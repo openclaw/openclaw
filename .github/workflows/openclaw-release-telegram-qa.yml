@@ -798,6 +798,10 @@ jobs:
           install-bun: "true"
           install-deps: "true"
 
+      - name: Prepare pinned TDLib before leasing
+        working-directory: .agents/skills/telegram-e2e-userbot/runtime
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+
       - name: Build trusted QA harness
         id: build_harness
         env:

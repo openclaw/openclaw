@@ -1310,7 +1310,9 @@ final class NodeAppModel {
     }
 
     func clearLocalMediaCache() async throws -> Int64 {
-        try await self.requireMediaCache().clear()
+        let cache = try await self.requireMediaCache()
+        self.chatPresentation.clearInfoMedia()
+        return try await cache.clear()
     }
 
     private func requireMediaCache() async throws -> OpenClawChatMediaCache {
@@ -7416,7 +7418,6 @@ extension NodeAppModel {
     func watchMessageJournal() async throws -> OpenClawWatchMessageJournal {
         var databaseOwner = self.clientDatabases
         do {
-            guard UIApplication.shared.isProtectedDataAvailable else { throw WatchMessagingError.admissionUnavailable }
             databaseOwner = await self.prepareClientDatabases()
             guard let databases = databaseOwner else { throw WatchMessagingError.admissionUnavailable }
             let journal = databases.watchMessages

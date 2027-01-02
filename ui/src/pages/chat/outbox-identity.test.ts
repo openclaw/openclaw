@@ -451,3 +451,34 @@ it("leaves an older missing routing target absent", () => {
   expect(item).toMatchObject({ sendState: "waiting-idle" });
   expect(item).not.toHaveProperty("routingSessionKey");
 });
+
+it.each([
+  {
+    saved: "a Retry from an older page",
+    row: { sendState: "waiting-reconnect", sendAttempts: 1, retryLifecycleRevision: "one" },
+    loaded: { sendState: "held", expectedLeafEntryId: undefined },
+  },
+  {
+    saved: "a Retry",
+    row: { sendState: "waiting-reconnect", sendAttempts: 1, expectedLeafEntryId: "leaf" },
+    loaded: { sendState: "waiting-reconnect", expectedLeafEntryId: "leaf" },
+  },
+  {
+    saved: "a first send",
+    row: { sendState: "waiting-reconnect", sendAttempts: 1 },
+    loaded: { sendState: "waiting-reconnect", expectedLeafEntryId: undefined },
+  },
+])("loads $saved without turning it into an offline message", ({ row, loaded }) => {
+  const item = normalizeStoredQueueItem({
+    id: "row",
+    text: "hello",
+    createdAt: 1,
+    sendRunId: "run",
+    sessionId: "session",
+    ...row,
+  });
+  expect(item).toMatchObject({ sessionId: "session", sendState: loaded.sendState });
+  expect(item?.expectedLeafEntryId).toBe(loaded.expectedLeafEntryId);
+  expect(item?.offlineTarget).toBeUndefined();
+  expect(item?.queueMode).toBeUndefined();
+});

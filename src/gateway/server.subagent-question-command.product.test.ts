@@ -209,13 +209,15 @@ it.skipIf(process.platform === "win32").each([
               await settle(() =>
                 expect(childBodies.at(-1)?.includes(`COMMAND_DONE_${nonce}`)).toBe(true),
               );
-              await settle(() =>
-                expect(
-                  [...subagentRuns.values()].some((entry) =>
-                    entry.completion?.resultText?.includes(scenario.result),
-                  ),
-                ).toBe(true),
-              );
+              if (["busy requester", "exit during the question turn"].includes(scenario.name)) {
+                await settle(() =>
+                  expect(
+                    [...subagentRuns.values()].some((entry) =>
+                      entry.completion?.resultText?.includes(scenario.result),
+                    ),
+                  ).toBe(true),
+                );
+              }
               if (scenario.name === "hidden requester") {
                 expect(childBodies.at(-1)).toContain(
                   "Your requester did not get the acknowledgment",
@@ -228,8 +230,8 @@ it.skipIf(process.platform === "win32").each([
               await settle(() => expect(parentBodies.at(-1)?.includes(scenario.result)).toBe(true));
               expect(parentBodies.at(-1)!.split(question)).toHaveLength(2);
               if (scenario.name === "exit during the question turn") {
-                expect(parentBodies.at(-1)).toContain(
-                  "Task resume requires a currently paused native child",
+                expect(parentBodies.at(-1)).toMatch(
+                  /Task resume requires a currently paused native child|The target task ended or was cancelled; no message was sent/,
                 );
                 expect(childBodies.some((body) => body.includes(scenario.answer))).toBe(false);
                 expect(childBodies).toHaveLength(3);

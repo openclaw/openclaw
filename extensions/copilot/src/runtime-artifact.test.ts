@@ -14,12 +14,21 @@ vi.mock("./sdk-loader.js", async (importOriginal) => ({
   loadCopilotSdkWithIdentity: vi.fn(),
 }));
 
+const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+const initialExcludeNetwork = Object.hasOwn(reportSettings, "excludeNetwork")
+  ? reportSettings.excludeNetwork
+  : null;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   vi.stubEnv("COPILOT_CLI_PATH", "");
   vi.stubEnv("COPILOT_SDK_DEFAULT_CONNECTION", "");
 });
 afterEach(() => {
+  if (initialExcludeNetwork === null) {
+    Reflect.deleteProperty(reportSettings, "excludeNetwork");
+  } else {
+    reportSettings.excludeNetwork = initialExcludeNetwork;
+  }
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
@@ -63,8 +72,18 @@ async function fixture() {
 }
 
 describe("Copilot runtime artifacts", () => {
-  it("preserves native links across equivalent captures and invalidates changed bytes", async () => {
+  it.each([
+    ["glibc", { glibcVersionRuntime: "2.39" }],
+    ["musl", {}],
+  ])("preserves native links and invalidates changed bytes on %s", async (_libc, header) => {
+    reportSettings.excludeNetwork = false;
+    using getReport = vi.spyOn(reportSettings, "getReport").mockReturnValue({ header });
     const files = await fixture();
+    const excluded: unknown[] = [];
+    getReport.mockImplementation(() => {
+      excluded.push(reportSettings.excludeNetwork);
+      return { header };
+    });
     const original = await captureCopilotRuntimeArtifact();
     expect(original.connection).toMatchObject({ kind: "spawned-stdio", path: files.executable });
     const nativeCapture = path.join(files.root, "native-capture");
@@ -79,6 +98,19 @@ describe("Copilot runtime artifacts", () => {
     expect(captured.connection.path).toContain(`${path.sep}replacement${path.sep}`);
     expect(captured.binding).toEqual(original.binding);
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
+    if (process.platform === "linux") {
+      expect(excluded.length).toBeGreaterThan(0);
+      expect(excluded).not.toContain(false);
+      let failedWithNetworkExcluded: boolean | undefined;
+      getReport.mockImplementationOnce(() => {
+        failedWithNetworkExcluded = reportSettings.excludeNetwork;
+        throw new Error("report failed");
+      });
+      await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
+      expect(failedWithNetworkExcluded).toBe(true);
+      expect(reportSettings.excludeNetwork).toBe(false);
+      await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
+    }
     await fs.writeFile(nativeCapture, "changed captured runtime");
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
   });

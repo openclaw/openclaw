@@ -214,6 +214,18 @@ export function createSessionsPageMenu(host: {
                 sessionScope: true,
               },
             );
+          case "hand-over":
+            return mutations.patchSession(
+              row.key,
+              {
+                ...expectedSessionPlacement(row),
+                sidebarParentKey: action.parentKey,
+                reportsToParent: true,
+              },
+              undefined,
+              row.sessionId,
+              { sessionScope: true },
+            );
           case "move-to-group":
             return groups.assign(row.key, action.category);
           case "new-group":

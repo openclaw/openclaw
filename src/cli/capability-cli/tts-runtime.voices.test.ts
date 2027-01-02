@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
-import { runTtsProviders, runTtsVoices } from "./tts-runtime.js";
+import { runTtsPersonas, runTtsProviders, runTtsVoices } from "./tts-runtime.js";
 
 it("distinguishes malformed Gateway TTS provider lists from empty and populated lists", async () => {
   using rpc = vi.spyOn(await import("../../gateway/call.js"), "callGateway");
@@ -20,6 +20,22 @@ it("distinguishes malformed Gateway TTS provider lists from empty and populated 
   await expect(runTtsProviders("gateway")).resolves.toEqual({ providers: [] });
   rpc.mockResolvedValueOnce({ active: "test", providers: [{ id: "test", configured: true }] });
   expect((await runTtsProviders("gateway")).providers).toMatchObject([{ selected: true }]);
+});
+
+it("distinguishes malformed Gateway TTS persona lists from empty and populated lists", async () => {
+  using rpc = vi.spyOn(await import("../../gateway/call.js"), "callGateway");
+  const message =
+    "Gateway tts.personas reply did not include a personas array. Try again, or contact the Gateway administrator if the problem persists.";
+  for (const payload of [{}, null, undefined, [], { personas: null }, { personas: {} }]) {
+    rpc.mockResolvedValueOnce(payload);
+    const run = runTtsPersonas("gateway");
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toMatchObject({ message, machineOutput: message });
+  }
+  rpc.mockResolvedValueOnce({ active: null, personas: [] });
+  await expect(runTtsPersonas("gateway")).resolves.toEqual({ active: null, personas: [] });
+  rpc.mockResolvedValueOnce({ active: "narrator", personas: [{ id: "narrator" }] });
+  expect((await runTtsPersonas("gateway")).personas).toMatchObject([{ id: "narrator" }]);
 });
 
 it("lists voices with a saved API key while preserving an explicit TTS key", async () =>

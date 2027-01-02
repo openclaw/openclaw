@@ -415,6 +415,7 @@ describe("registered maintenance commands", () => {
   });
 
   it.each([
+    ["--json --update-result=", true, "triage --update-result requires a non-empty path."],
     ["--json --run", true, "triage --json cannot be combined with --run."],
     ["--non-interactive --run", false, "triage --non-interactive cannot be combined with --run."],
     ["--run --agent codex", false, "triage --run cannot be combined with --agent."],

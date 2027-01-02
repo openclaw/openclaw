@@ -1,4 +1,5 @@
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { getFlagValue } from "./argv.js";
 
 type DoctorCliStartup =
   | { handled: true }
@@ -19,6 +20,7 @@ export async function prepareDoctorCliStartup(
     handled: false,
     preflight: await preflightUpdateDoctorCli({
       ...options,
+      clientCredentials: getFlagValue(argv, "--client-credentials") !== undefined,
       fullIntegrityCheck: argv.includes("--full-integrity-check"),
     }),
   };
