@@ -18,10 +18,13 @@ describe("long text work volume", () => {
     try {
       expect(skipWhitespaceGraphemes("a b", 1)).toBe(2);
       expect(skipWhitespaceGraphemes("a\nb", 1, 1)).toBe(2);
+      expect(findGraphemeChunkEnd("雪\n日", 0, 1)).toBe(1);
+      expect(skipWhitespaceGraphemes("雪\nb", 1)).toBe(2);
       expect(segment).not.toHaveBeenCalled();
     } finally {
       segment.mockRestore();
     }
+    expect(findGraphemeChunkEnd("雪\r\n日", 0, 2)).toBe(1);
     expect(skipWhitespaceGraphemes("a b", 1, 0)).toBe(1);
     expect(skipWhitespaceGraphemes("a  b", 1)).toBe(3);
     expect(skipWhitespaceGraphemes("a\r\nb", 1, 1)).toBe(3);

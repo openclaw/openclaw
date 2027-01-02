@@ -43,14 +43,11 @@ export function createGraphemeChunkEndFinder(text: string) {
   return graphemeChunkEndFinder(text, true);
 }
 
-function isAsciiGraphemeBoundary(text: string, offset: number): boolean {
+function isSimpleGraphemeBoundary(text: string, offset: number): boolean {
   const before = text.charCodeAt(offset - 1);
   const after = text.charCodeAt(offset);
   return (
-    Number.isInteger(offset) &&
-    before <= 0x7f &&
-    after <= 0x7f &&
-    !(before === 0x0d && after === 0x0a)
+    Number.isInteger(offset) && (after === 0x0a ? before !== 0x0d : before <= 0x7f && after <= 0x7f)
   );
 }
 
@@ -70,7 +67,7 @@ function graphemeChunkEndFinder(text: string, reuse: boolean) {
       return preferred;
     }
 
-    if (isAsciiGraphemeBoundary(text, preferred)) {
+    if (isSimpleGraphemeBoundary(text, preferred)) {
       lastBoundary = preferred;
       return preferred;
     }
@@ -134,8 +131,8 @@ export function skipWhitespaceGraphemes(
   }
   if (
     maxGraphemes > 0 &&
-    isAsciiGraphemeBoundary(text, start) &&
-    isAsciiGraphemeBoundary(text, start + 1) &&
+    isSimpleGraphemeBoundary(text, start) &&
+    isSimpleGraphemeBoundary(text, start + 1) &&
     !/\s/u.test(text.charAt(start + 1))
   ) {
     return start + 1;
