@@ -22,7 +22,7 @@ struct ChatModelFallback: Codable, Hashable, Sendable {
             }
     }
 
-    var label: String {
+    func label(choices: [OpenClawChatModelChoice]) -> String {
         let from = self.fromModel.split(separator: "/")
         let to = self.toModel.split(separator: "/")
         let restored = self.phase == .restored
@@ -31,22 +31,21 @@ struct ChatModelFallback: Codable, Hashable, Sendable {
         if sameModel, let oldRoute = from.first, let newRoute = to.first, oldRoute != newRoute {
             let source = ChatModelPickerStore.providerDisplayName(String(oldRoute))
             let destination = ChatModelPickerStore.providerDisplayName(String(newRoute))
+            let model = ChatModelDisplayName.name(self.toModel, choices: choices)
             return restored
-                ? String(format: String(localized: "Back to %@ via %@"), Self.modelName(to), destination)
+                ? String(format: String(localized: "Back to %@ via %@"), model, destination)
                 : String(format: String(localized: "Route: %@ → %@"), source, destination)
         }
         let needsMaker = from.last == to.last
-        let source = Self.modelName(from, includeMaker: needsMaker)
-        let destination = Self.modelName(to, includeMaker: needsMaker)
+        let source = Self.modelName(self.fromModel, choices: choices, includeMaker: needsMaker)
+        let destination = Self.modelName(self.toModel, choices: choices, includeMaker: needsMaker)
         if restored { return String(format: String(localized: "Back to %@"), destination) }
         return String(format: String(localized: "Model: %@ → %@"), source, destination)
     }
 
-    private static func modelName(_ parts: [Substring], includeMaker: Bool = false) -> String {
-        let id = String(parts.last ?? "")
-        let name = id.hasPrefix("gpt-") ? "GPT-" + id.dropFirst(4) : id.split(separator: "-")
-            .map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
-        guard includeMaker, let maker = parts.dropLast().last else { return name }
+    private static func modelName(_ ref: String, choices: [OpenClawChatModelChoice], includeMaker: Bool) -> String {
+        let name = ChatModelDisplayName.name(ref, choices: choices)
+        guard includeMaker, let maker = ref.split(separator: "/").dropLast().last else { return name }
         return ChatModelPickerStore.providerDisplayName(String(maker)) + " " + name
     }
 

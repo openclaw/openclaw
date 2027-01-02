@@ -191,11 +191,10 @@ struct AutomationDetail: View {
         }
     }
 
-    /// The catalog's display name when the Gateway lists the model, otherwise the configured reference.
     private func modelName(_ reference: String?) -> String {
         guard let reference else { return String(localized: "Agent default") }
-        guard let catalog, catalog.agent == self.job?.agentId else { return reference }
-        return catalog.models.first { $0.selectionID == reference || $0.modelID == reference }?.name ?? reference
+        let choices = self.catalog?.agent == self.job?.agentId ? self.catalog?.models : nil
+        return ChatModelDisplayName.name(reference, choices: choices ?? [])
     }
 
     // MARK: - Actions
