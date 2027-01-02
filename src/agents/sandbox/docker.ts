@@ -239,7 +239,7 @@ export async function checkDockerBindReceipts(
           : undefined);
       if (
         (bind.ordinaryDirectory && (idleEntry || !previous?.[entry])) ||
-        (browser && !bind.directory && bind.identity)
+        (idleEntry && !bind.directory && bind.identity)
       ) {
         if (idleEntry && state.running) {
           refusedStarts.set(name, {

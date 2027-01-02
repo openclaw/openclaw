@@ -771,12 +771,22 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])(
-    "defers a new Docker start after idle stop until the same workspace can be verified (prior receipt=%s)",
-    async (withReceipt) => {
+  it.each([
+    { target: "workspace", withReceipt: true },
+    { target: "workspace", withReceipt: false },
+    { target: "settings", withReceipt: true },
+    { target: "settings", withReceipt: false },
+  ])(
+    "defers an external start after idle stop for /$target (prior receipt=$withReceipt)",
+    async ({ target, withReceipt }) => {
+      if (target === "settings") {
+        const file = path.join(workspaceDir, target);
+        fs.writeFileSync(file, "initial");
+        cfg = createSandboxConfig([], [file + ":/settings:rw"], "ro");
+      }
       const idle = await restartIdleWorkspace(withReceipt);
       const { pendingDockerIdleStop } = await import("./docker.js");
-      await expect(ensure()).rejects.toThrow(/workspace.*idle stop/);
+      await expect(ensure()).rejects.toThrow(new RegExp("/" + target + ".*idle stop"));
       expect(pendingDockerIdleStop(idle)).toMatchObject({
         id: spawnState.containerId,
         startedAt: spawnState.startedAt,

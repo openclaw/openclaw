@@ -757,6 +757,24 @@ describe("sandbox browser lifecycle", () => {
     }
   });
 
+  it("reuses a verified browser after the first port lookup fails", async () => {
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    dockerMocks.readDockerPort.mockResolvedValueOnce(null);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow("port mapping");
+    expect(startBrowserBridgeServer).not.toHaveBeenCalled();
+    const pending = reuseCreatedBrowser();
+    expect(pending.cdpPort).toBe(0);
+    expect(Object.keys(pending.dockerBindReceipts)).toHaveLength(1);
+    await expect(ensureTestSandboxBrowser({ cfg })).resolves.toMatchObject({
+      containerName: browserName,
+    });
+    expect(dockerCalls("create")).toHaveLength(1);
+    expect(dockerCalls("start")).toHaveLength(1);
+    expect(updateBrowserRegistry.mock.calls.at(-1)?.[3]).toEqual(pending);
+    expect(updateBrowserRegistry.mock.calls.at(-1)?.[0].cdpPort).toBe(49100);
+  });
+
   it("tracks the latest refused browser start without refreshing its verified workspace", async () => {
     const cfg = buildConfig(false);
     cfg.workspaceAccess = "rw";
@@ -913,12 +931,11 @@ describe("sandbox browser lifecycle", () => {
           startBrowserBridgeServer.mockImplementationOnce(async ({ resolved }) => {
             if (phase === "startup") {
               await waitForRelease();
+            } else if (phase.startsWith("publication")) {
+              updateBrowserRegistry.mockImplementationOnce(waitForRelease);
             }
             return { ...bridgeFixture(resolved), server };
           });
-          if (phase.startsWith("publication")) {
-            updateBrowserRegistry.mockImplementationOnce(waitForRelease);
-          }
           preparation = ensureTestSandboxBrowser({ assertCurrent });
         }
         await awaitGateBeforeSettlement(
@@ -936,7 +953,9 @@ describe("sandbox browser lifecycle", () => {
         } else if (phase !== "CDP readiness") {
           expect(stopBrowserBridgeServer).toHaveBeenCalledExactlyOnceWith(server);
           expect(BROWSER_BRIDGES.size).toBe(0);
-          expect(updateBrowserRegistry).toHaveBeenCalledTimes(phase === "startup" ? 0 : 1);
+          expect(updateBrowserRegistry.mock.calls.map(([entry]) => entry.cdpPort)).toEqual(
+            phase === "startup" ? [0] : [0, 49100],
+          );
         }
         if (phase === "publication rejection") {
           expect(error).toBe(publicationError);

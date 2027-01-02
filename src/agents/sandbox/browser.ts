@@ -507,15 +507,13 @@ async function ensureSandboxBrowserContainer(
         files,
         ...commandGuard,
       });
-      if (attaching || params.withWorkspace) {
-        await publish(
-          {
-            ...(attaching && expected ? expected : { ...registryEntry, cdpPort: 0 }),
-            dockerBindReceipts,
-          },
-          expected,
-        );
-      }
+      await publish(
+        {
+          ...(attaching && expected ? expected : { ...registryEntry, cdpPort: 0 }),
+          dockerBindReceipts,
+        },
+        expected,
+      );
       receipts = dockerBindReceipts;
     } else {
       const assertCurrent = () => {
