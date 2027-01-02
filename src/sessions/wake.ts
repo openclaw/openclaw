@@ -87,6 +87,7 @@ export type OwedWake = {
     | "unansweredText"
   >;
   onStartFailed?: () => void;
+  onStopped?: () => void;
   /** The saved result as it should read now that its turn is about to start. */
   revise?: (saved: Owed) => Owed;
   /** The session the result came from; Stop looks for it there. */
@@ -96,15 +97,16 @@ export type OwedWake = {
 type OwedWakeReceipt = {
   /** Takes the result back, for example because the agent already read it. */
   withdraw: () => boolean;
-  /** True once a turn has read the result, undefined if it was stopped, otherwise false. */
-  settled: Promise<boolean | undefined>;
+  /** True once a turn has read the result; false if it was withheld or is left for a restart. */
+  settled: Promise<boolean>;
 };
 
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
 type Part = {
   withdrawn: boolean;
-  settled: Deferred<boolean | undefined>;
+  settled: Deferred<boolean>;
   onStartFailed?: () => void;
+  onStopped?: () => void;
 };
 class TurnDeferredError extends Error {}
 type Waiting = Omit<OwedWake, "admit"> & {
@@ -158,6 +160,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
     withdrawn: false,
     settled: createDeferredCore(),
     onStartFailed: wake.onStartFailed,
+    onStopped: wake.onStopped,
   };
   const gateway = getGatewayRestartDrainSignal();
   const loops = loopsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
@@ -545,16 +548,17 @@ async function end(
     await withhold(item.owed, cause, disposition);
   }
   if (cause === "user-stop") {
+    item.parts.forEach((part) => part.onStopped?.());
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {
     log.warn(
       `result ${item.owed.id} was withheld (${cause}); process log has the output while a command is kept`,
     );
   }
-  finish(waiting, item, cause === "user-stop" ? undefined : false);
+  finish(waiting, item, false);
 }
 
-function finish(waiting: Waiting[], item: Waiting, read: boolean | undefined) {
+function finish(waiting: Waiting[], item: Waiting, read: boolean) {
   const index = waiting.indexOf(item);
   if (index !== -1) {
     waiting.splice(index, 1);

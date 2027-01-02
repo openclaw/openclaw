@@ -203,10 +203,7 @@ export function wakeForResultOf(runId: string, wake: OwedWake) {
   const receipt = wakeForOwed(wake);
   const receipts = waitingResults.get(runId) ?? new Set();
   waitingResults.set(runId, receipts.add(receipt));
-  void receipt.settled.then((read) => {
-    if (read === undefined) {
-      resultsStopped.add(runId);
-    }
+  void receipt.settled.then(() => {
     receipts.delete(receipt);
     if (receipts.size === 0) {
       waitingResults.delete(runId);
@@ -333,6 +330,9 @@ export function wakeForSubagentResult(
     },
     onStartFailed: () => {
       resultsBeingRead.delete(subagent.runId);
+    },
+    onStopped: () => {
+      resultsStopped.add(subagent.runId);
     },
     revise: (saved) =>
       subagent.private && !staysPrivate(subagent)
