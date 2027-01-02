@@ -983,3 +983,94 @@ it.each([
   expect(warnings).toEqual([warning({ database, writerExecutionMs: 1_500 })]);
   expect(JSON.stringify(warnings)).not.toContain(root);
 });
+
+it("lets scoped ordered reads overlap unrelated session writes while preserving per-session FIFO", async ({
+  signal,
+}) => {
+  const { options, order, record } = makeFixture("main");
+  fs.writeFileSync(options.path, "db");
+  const readIdentity = readDatabasePathIdentitySync(options.path);
+  const writerBEntered = createDeferred();
+  const releaseWriterB = createDeferred();
+  const readA1Entered = createDeferred();
+  const releaseReadA1 = createDeferred();
+  const readA2Entered = createDeferred();
+  const releaseReadA2 = createDeferred();
+  let nestedRejection: unknown;
+  const writerB = workerWrite(
+    { ...options, admissionScope: { chatKeys: ["session-b"], sqlite: true } },
+    async () => {
+      writerBEntered.resolve();
+      await releaseWriterB.promise;
+      nestedRejection = await writeMany(
+        [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+        () => "x",
+      ).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      order.push("writer-b");
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "transcript-only",
+  );
+  await writerBEntered.promise;
+  const readA1 = writeMany(
+    [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+    async () => {
+      readA1Entered.resolve();
+      await releaseReadA1.promise;
+      order.push("read-a1");
+    },
+  );
+  const readA2 = writeMany(
+    [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+    async () => {
+      readA2Entered.resolve();
+      await releaseReadA2.promise;
+      order.push("read-a2");
+    },
+  );
+  const readB = writeMany(
+    [{ ...options, readIdentity, readSessionKeys: ["session-b"] }],
+    record("read-b"),
+  );
+  try {
+    await withinTest(Promise.all([readA1Entered.promise, readA2Entered.promise]), signal);
+    const writerATiming: { holderAtEnqueue?: { operation: string; heldMs: number } } = {};
+    const writerA = workerWrite(
+      { ...options, admissionScope: { chatKeys: ["session-a"], sqlite: true } },
+      record("writer-a"),
+      writerATiming,
+    );
+    await withinTest(
+      vi.waitFor(() => {
+        expect(writerATiming.holderAtEnqueue).toBeDefined();
+      }),
+      signal,
+    );
+    const readA3 = writeMany(
+      [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+      record("read-a3"),
+    );
+    expect(order).toEqual([]);
+    releaseReadA1.resolve();
+    releaseReadA2.resolve();
+    await Promise.all([readA1, readA2]);
+    await delay(10);
+    expect(order).toEqual(["read-a1", "read-a2"]);
+    releaseWriterB.resolve();
+    await Promise.all([writerB, readB, writerA, readA3]);
+    expect(String(nestedRejection)).toContain("cannot reenter an active SQLite writer admission");
+    expect(order.indexOf("writer-b")).toBeLessThan(order.indexOf("read-b"));
+    expect(order.indexOf("writer-a")).toBeLessThan(order.indexOf("read-a3"));
+  } finally {
+    releaseReadA1.resolve();
+    releaseReadA2.resolve();
+    releaseWriterB.resolve();
+    await Promise.allSettled([writerB, readA1, readA2, readB]);
+  }
+});

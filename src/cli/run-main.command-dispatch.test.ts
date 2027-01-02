@@ -39,6 +39,7 @@ import {
 import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { getCliGatewayTrace } from "../gateway/cli-trace.js";
 import {
   ensureGatewayServiceInstallationReady,
   getGatewayServiceInstallation,
@@ -162,6 +163,25 @@ describe("runCli exit behavior", () => {
     late?.();
   });
 
+  it.each([
+    { args: ["promos"], starts: 0 },
+    { args: ["--log-level", "info", "promos"], starts: 0 },
+    { args: ["promos", "list"], starts: 1 },
+    { args: ["promos", "--", "list"], starts: 1 },
+  ])("skips startup only for bare promos help: $args", async ({ args, starts }) => {
+    const database = await import("./database-engine-selection.js");
+    using prepare = vi.spyOn(database, "prepareCliDatabaseEngine");
+    const parseAsync = vi.fn();
+    buildProgramMock.mockReturnValueOnce(makeProgram("promos", parseAsync));
+
+    await runCli(cliArgs(...args));
+
+    expect(prepare).toHaveBeenCalledTimes(starts);
+    expect(loadConfigMock).toHaveBeenCalledTimes(starts);
+    expect(startProxyMock).toHaveBeenCalledTimes(starts);
+    expect(parseAsync).toHaveBeenCalledWith(cliArgs(...args));
+  });
+
   it("renders nodes help from startup metadata without building the full program", async () => {
     outputPrecomputedCommandHelpTextMock.mockReturnValueOnce(true);
 
@@ -259,6 +279,21 @@ describe("runCli exit behavior", () => {
     ]);
     expect(startProxyMock).toHaveBeenCalledWith(proxy);
     expect(createPluginCliLoadSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps caller tracing active during routed status before Commander dispatch", async () => {
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    tryRouteCliMock.mockImplementationOnce(async () => {
+      const traceRequest = getCliGatewayTrace();
+      expect(traceRequest?.("connect")).toBeUndefined();
+      expect(traceRequest?.("system-presence")?.traceparent).toBe(traceparent);
+      expect(traceRequest?.("status")?.traceparent).toBe(traceparent);
+      return true;
+    });
+    await withEnvAsync({ TRACEPARENT: traceparent }, () => runCli(cliArgs("status", "--json")));
+    expect(tryRouteCliMock).toHaveBeenCalledOnce();
+    expect(buildProgramMock).not.toHaveBeenCalled();
+    expect(getCliGatewayTrace()).toBeUndefined();
   });
 
   it("awaits runtime support before choosing source-only proxy config", async () => {

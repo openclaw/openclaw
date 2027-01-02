@@ -119,6 +119,70 @@ describe("literal recap fallback over Telegram HTTP", () => {
     expect(fixture.requests[1]?.fields.text).toBe("Call at A &amp; B");
   });
 
+  it.each([
+    {
+      name: "one code block",
+      markdown: "> ```sh\n> echo @copied\n> ```",
+      text: "echo @copied",
+      blocks: [{ type: "pre", text: "echo @copied", language: "sh" }],
+    },
+    {
+      name: "two code blocks",
+      markdown: "> ```\n> one\n> ```\n>\n> ```\n> two\n> ```",
+      text: "one\ntwo",
+      blocks: [
+        { type: "pre", text: "one" },
+        { type: "pre", text: "two" },
+      ],
+    },
+  ])(
+    "keeps quoted code copyable after rich rejection: $name",
+    async ({ markdown, text, blocks }) => {
+      fixture.rejections.push("Bad Request: RICH_MESSAGE_TEXT_INVALID");
+      await sendMessageTelegram("123", markdown, {
+        cfg: { channels: { telegram: { ...fixture.cfg.channels.telegram, richMessages: true } } },
+        api: fixture.bot.api,
+      });
+      expect(fixture.requests.map(({ method }) => method)).toEqual([
+        "sendRichMessage",
+        "sendMessage",
+      ]);
+      expect(fixture.requests[0]?.fields.rich_message).toEqual({
+        blocks: [{ type: "blockquote", blocks }],
+      });
+      expect(fixture.requests[1]?.fields).toMatchObject({
+        text,
+        entities: [{ type: "pre", offset: 0, length: text.length }],
+      });
+    },
+  );
+
+  it("keeps quoted code copyable after HTML rejection", async () => {
+    fixture.rejections.push("Bad Request: can't parse entities");
+    await sendMessageTelegram("123", "> ```sh\n> echo @copied\n> ```", {
+      cfg: fixture.cfg,
+      api: fixture.bot.api,
+    });
+    const text = "echo @copied\n";
+    expect(fixture.requests[1]?.fields).toMatchObject({
+      text,
+      entities: [{ type: "pre", offset: 0, length: text.length }],
+    });
+  });
+
+  it.each([true, false])("does not mark a quote with prose as code (rich: %s)", async (rich) => {
+    fixture.rejections.push(
+      rich ? "Bad Request: RICH_MESSAGE_TEXT_INVALID" : "Bad Request: can't parse entities",
+    );
+    await sendMessageTelegram("123", "> Run:\n>\n> ```\n> echo @copied\n> ```", {
+      cfg: { channels: { telegram: { ...fixture.cfg.channels.telegram, richMessages: rich } } },
+      api: fixture.bot.api,
+    });
+    expect(fixture.requests).toHaveLength(2);
+    expect(fixture.requests[1]?.fields.text).toContain("echo @copied");
+    expect(fixture.requests[1]?.fields).not.toHaveProperty("entities");
+  });
+
   it("keeps ordinary prose fallback free of literal entities", async () => {
     fixture.rejections.push("Bad Request: can't parse entities");
     await sendMessageTelegram("123", "**Read** https://example.invalid", {

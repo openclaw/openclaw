@@ -47,7 +47,7 @@ extension OpenClawChatComposer {
 
     var stopButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        OpenClawChatTheme.composerAction
         #else
         OpenClawChatTheme.danger
         #endif
@@ -110,7 +110,7 @@ extension OpenClawChatComposer {
             stop: .init(
                 canStop: self.viewModel.hasAbortableRun,
                 isAborting: self.viewModel.isAborting,
-                ink: Color(uiColor: OpenClawIOSBrand.danger),
+                ink: Color(uiColor: OpenClawIOSBrand.stopGlyph),
                 action: { self.viewModel.abort() }),
             talkControl: self.talkControl,
             sessionKey: self.viewModel.sessionKey,
@@ -123,8 +123,6 @@ extension OpenClawChatComposer {
         return ChatComposerPrimaryRole.resolve(
             // A preparing or failed tile also counts as draft content, so it never offers Start Talk.
             hasDraftToSend: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
-            // A tile still preparing goes with the message, so Send works while it prepares.
-            canSendDraft: self.canSendMessage,
             hasReplyToStop: self.viewModel.hasAbortableRun ||
                 (self.primaryReplyMark != nil && !self.replyMarkEnded),
             hasReplyRunningElsewhere: self.viewModel.hasAdvertisedLiveRun ||
@@ -167,7 +165,7 @@ extension OpenClawChatComposer {
     /// Ends the mark: the reply registered (live Stop takes over), the message went to the offline
     /// queue, or the send gave the draft back.
     private var replyMarkEnded: Bool {
-        self.viewModel.pendingRunCount > 0 || !self.viewModel.healthOK ||
+        self.viewModel.pendingRunCount > 0 || !self.viewModel.healthOK || self.viewModel.hasOnlyHeldRuns ||
             (!self.viewModel.isSubmittingDraft && !self.viewModel.isSending && self.viewModel.hasDraftToSend)
     }
     #endif
@@ -390,7 +388,7 @@ struct ChatComposerPrimaryButton: View {
 
     private func ink(for role: ChatComposerPrimaryRole) -> Color {
         switch role {
-        case .talk: .white
+        case .talk: OpenClawChatTheme.composerActionInk
         case .send: self.send.ink
         case .stop: self.stop.ink
         }
@@ -399,7 +397,8 @@ struct ChatComposerPrimaryButton: View {
     private func fill(for role: ChatComposerPrimaryRole) -> AnyShapeStyle {
         switch role {
         case .talk:
-            AnyShapeStyle(OpenClawChatTheme.accent.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
+            AnyShapeStyle(
+                OpenClawChatTheme.composerAction.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
         case .send:
             AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
         case .stop:
@@ -422,7 +421,10 @@ struct ChatComposerPrimaryButton: View {
         case .send where self.send.isSuggestion:
             ChatComposerPrimaryAccessibility(label: String(localized: "Send suggestion"), value: "", hint: "")
         case .send:
-            .send(isReplyRunning: self.send.isReplyRunning, sendKeepsReply: self.send.keepsReply)
+            .send(
+                isEnabled: self.send.isEnabled,
+                isReplyRunning: self.send.isReplyRunning,
+                sendKeepsReply: self.send.keepsReply)
         case .stop:
             .stop(canStop: self.stop.canStop, isStopping: self.stop.isAborting)
         }

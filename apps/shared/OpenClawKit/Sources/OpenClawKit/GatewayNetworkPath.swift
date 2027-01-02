@@ -60,11 +60,13 @@ enum GatewayNetworkPathMonitor {
                 let update = GatewayNetworkPath(
                     isSatisfied: path.status == .satisfied,
                     interfaces: path.availableInterfaces.map(\.name))
-                self?.state.withLock { state in
+                guard let self else { return }
+                let subscribers = self.state.withLock { state in
                     state.latest = update
-                    for subscriber in state.subscribers.values {
-                        subscriber.yield(update)
-                    }
+                    return Array(state.subscribers.values)
+                }
+                for subscriber in subscribers {
+                    subscriber.yield(update)
                 }
             }
         }

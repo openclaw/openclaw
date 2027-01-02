@@ -71,6 +71,13 @@ type DashscopeVideoGenerationResponse = {
 
 type DashscopeWanVideoMode = "t2v" | "i2v" | "r2v";
 
+function readOwnRecordValue<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function resolveDashscopeWanVideoModel(
   requestedModel: string,
   inputImageCount: number,
@@ -79,7 +86,8 @@ function resolveDashscopeWanVideoModel(
   const model = requestedModel.trim();
   if (/^wan[^/]*-t2v(?:-|$)/u.test(model) && inputImageCount === 1 && !inputVideoCount) {
     const sibling = model.replace("-t2v", "-i2v");
-    if (DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[sibling]?.modes?.includes("imageToVideo")) {
+    const entry = readOwnRecordValue(DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL, sibling);
+    if (entry?.modes?.includes("imageToVideo")) {
       return sibling;
     }
   }
@@ -115,7 +123,8 @@ export function resolveDashscopeWanVideoModelCapabilities(
   model: string,
   inputImageCount = 1,
 ): VideoGenerationProviderCapabilities {
-  const declared = DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model.trim()]?.capabilities;
+  const entry = readOwnRecordValue(DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL, model.trim());
+  const declared = entry?.capabilities;
   if (declared) {
     return declared;
   }
@@ -276,12 +285,12 @@ export function buildDashscopeVideoGenerationParameters(
     }
   } else {
     const ratio = req.aspectRatio?.trim() || "16:9";
-    const size =
-      requestedSize ||
-      (req.resolution
-        ? (DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY[req.resolution]?.[ratio] ??
-          resolutionToSize[req.resolution])
-        : undefined);
+    let size = requestedSize;
+    if (!size && req.resolution) {
+      const sizes = readOwnRecordValue(DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY, req.resolution);
+      size =
+        readOwnRecordValue(sizes, ratio) ?? readOwnRecordValue(resolutionToSize, req.resolution);
+    }
     if (size) {
       parameters.size = size;
     }

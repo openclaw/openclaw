@@ -20,6 +20,7 @@ import {
   resolveDiscordChannelConfigWithFallback,
   resolveDiscordGuildEntry,
   resolveDiscordMemberAccessState,
+  resolveDiscordRoleAllowList,
 } from "./allow-list.js";
 import { formatDiscordUserTag } from "./format.js";
 import { applyDiscordHistoryEdit } from "./history-edits.js";
@@ -168,7 +169,7 @@ async function isDiscordPresenceMemberAllowed(params: {
   if (!hasAccessRestrictions || memberAllowed) {
     return { allowed: true, channel };
   }
-  if (!(channelConfig?.roles ?? guildInfo.roles)?.length) {
+  if (resolveDiscordRoleAllowList({ channelConfig, guildInfo }).length === 0) {
     return { allowed: false };
   }
   return {
@@ -498,11 +499,13 @@ export class DiscordPresenceListener {
               groupChannel: member.channel.threadParentSlug
                 ? `#${member.channel.threadParentSlug}`
                 : undefined,
+              groupPolicyChannel: member.channel.threadParentName ?? "",
             }
           : {
               groupChannel: member.channel?.channelSlug
                 ? `#${member.channel.channelSlug}`
                 : undefined,
+              groupPolicyChannel: member.channel?.channelName,
             }),
       });
       const accepted = await receipt.accepted;

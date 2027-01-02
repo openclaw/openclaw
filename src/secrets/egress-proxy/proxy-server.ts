@@ -72,6 +72,7 @@ export type SecretEgressProcessGrant = {
 export type SecretEgressProxyHandle = {
   caCertPath: string;
   proxyOrigin: string;
+  restrictsTraffic: boolean;
   getCertificateStatus: () => SecretEgressCertificateStatus;
   registerProcess: (
     bindings?: readonly SecretEgressSentinelBinding[],
@@ -691,6 +692,7 @@ export async function startSecretEgressProxyServer(params: {
   return {
     caCertPath: certificates.caCertPath,
     proxyOrigin,
+    restrictsTraffic: allowedHosts !== undefined,
     getCertificateStatus: certificates.getStatus,
     registerProcess: (bindings = [], isActive = () => true) => {
       if (stopped) {

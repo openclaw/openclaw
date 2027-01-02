@@ -42,6 +42,7 @@ import {
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { createExecSchema } from "./bash-tools.schemas.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import * as sessionSlug from "./session-slug.js";
 import {
@@ -282,6 +283,7 @@ afterEach(async () => {
   drainSystemEvents(sessionKey);
   await Promise.all(completions.splice(0).map((receipt) => receipt.settled));
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
   if (proxy) {
     clearSecretEgressProxy(proxy);
@@ -401,6 +403,59 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
       body: "Secret egress proxy refused the request.\n",
     });
   }, 60_000);
+
+  it("runs without the proxy only when it does not limit traffic", async () => {
+    const owner = await createInvocation("egress-opt-out");
+    const proxiedArgs = {
+      command: 'printf "proxy=%s ca=%s" "${HTTPS_PROXY:-none}" "${NODE_EXTRA_CA_CERTS:-none}"',
+      yieldMs: 30_000,
+    };
+    const args = { ...proxiedArgs, secretProxy: false };
+    const startService = async (options?: { secretProxy: false }) => {
+      const started = await owner.exec({ command: "sleep 30", background: true, ...options });
+      const { sessionId } = runningSession(started.details);
+      processIds.push(sessionId);
+      await owner.process({ action: "kill", sessionId });
+      return collectTextContentBlocks(started.content).join("\n");
+    };
+    const restricted = await startService();
+    expect(restricted).toContain("a Gateway restart stops it");
+    expect(restricted).not.toContain("secretProxy=false");
+    await expect(owner.exec(args)).rejects.toThrow("secrets.egressProxy.allowedHosts");
+    expect(createExecSchema({ host: "gateway" }).properties).not.toHaveProperty("secretProxy");
+
+    clearSecretEgressProxy(proxy);
+    await proxy.stop();
+    proxy = await startSecretEgressProxyServer({
+      caDir: state.path("open-proxy-ca"),
+      onAudit: () => {},
+    });
+    publishSecretEgressProxy(proxy);
+    expect(createExecSchema({ host: "gateway" }).properties).toHaveProperty("secretProxy");
+    expect(await startService()).toContain(
+      "a Gateway restart stops it. If it needs no stored secret, start it with secretProxy=false",
+    );
+    expect(await startService({ secretProxy: false })).not.toContain("a Gateway restart stops it");
+    const sandbox = { containerName: "test", workspaceDir: "/w", containerWorkdir: "/w" };
+    const elevated = { enabled: true, allowed: true, defaultLevel: "off" as const };
+    for (const [defaults, offered] of [
+      [{ host: "sandbox", sandbox, elevated }, true],
+      [{ host: "sandbox", sandbox, elevated, sandboxRequired: true }, false],
+      [{ sandbox: { ...sandbox, placement: true as const }, elevated }, false],
+      [{ sandbox }, false],
+      [{ sandbox, elevated }, true],
+      [{ host: "node" }, false],
+    ] satisfies Array<[Parameters<typeof createExecSchema>[0], boolean]>) {
+      expect("secretProxy" in createExecSchema(defaults).properties).toBe(offered);
+    }
+    vi.stubEnv("HTTPS_PROXY", "http://operator.example:8080");
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", undefined);
+    const text = collectTextContentBlocks((await owner.exec(args)).content).join("\n");
+    expect(text).toContain("proxy=http://operator.example:8080 ca=none");
+    expect(text).toContain("Secret proxy off for this command");
+    const proxied = await owner.exec(proxiedArgs);
+    expect(collectTextContentBlocks(proxied.content).join("\n")).toContain("@127.0.0.1:");
+  });
 
   it("revokes a timed-out command before publishing its terminal result", async () => {
     const owner = await createInvocation("egress-timeout");

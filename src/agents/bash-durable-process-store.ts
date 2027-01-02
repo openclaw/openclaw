@@ -20,13 +20,17 @@ export type DurableProcessRecord = Pick<
   | "cwd"
   | "startedAt"
   | "startedByRunId"
+  | "restartTraceparent"
   | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
+  | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
+  | "replyOnExit"
   | "cancellationRequested"
   | "operatorSource"
+  | "sourcePolicy"
 > & {
   kind?: "ordinary";
   sandboxed?: true;
@@ -35,6 +39,8 @@ export type DurableProcessRecord = Pick<
   unitName: string;
   command: string;
   logPath: string;
+  readOffset?: number;
+  readFlushed?: true;
   result?: Pick<RunExit, "reason" | "exitCode" | "exitSignal" | "durationMs">;
   endedAt?: number;
   notificationSettled?: boolean;

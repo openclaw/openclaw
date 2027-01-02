@@ -151,9 +151,15 @@ it("ontology catalog is concise; definition detail is structured and filtered", 
   expect(typeof detail.definitions[0].behaviors).toBe("object");
   expect(detail.definitions[0].records.length).toBeTruthy();
   expect(detail.definitions[0].effective).toBe(undefined);
-  expect(
-    JSON.stringify(result).length < JSON.stringify(await vault.inspectOntology()).length / 2,
-  ).toBeTruthy();
+  const full = checked(
+    "ontology",
+    await inspectOntology(vault, {
+      view: "definitions",
+      includeRecords: true,
+      limit: result.total,
+    }),
+  );
+  expect(JSON.stringify(result).length).toBeLessThan(JSON.stringify(full).length / 2);
   expect(checked("ontology", await inspectOntology(vault, { name: "missing" })).total).toBe(0);
 });
 

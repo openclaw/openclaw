@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { JsonObject } from "./protocol.js";
+import type { JsonObject, JsonValue } from "./protocol.js";
+import { formatCalendarResetTime } from "./rate-limit-time.js";
 import {
   buildCodexAppServerUsageSnapshot,
   formatCodexUsageLimitErrorMessage,
@@ -132,8 +133,8 @@ describe("buildCodexAppServerUsageSnapshot", () => {
     });
 
     expect(buildCodexAppServerUsageSnapshot(payload).windows).toEqual([
-      { label: "5h", usedPercent: 100, resetAt: primaryReset * 1000 },
-      { label: "Week", usedPercent: 100, resetAt: weeklyReset * 1000 },
+      { label: "5h", usedPercent: 100, resetAt: primaryReset * 1000, durationMs: 18_000_000 },
+      { label: "Week", usedPercent: 100, resetAt: weeklyReset * 1000, durationMs: 604_800_000 },
     ]);
     expect(summarizeCodexAccountUsage(payload, nowMs)?.usageLine).toBe(
       "weekly 100% \u00b7 short-term 100%",
@@ -220,5 +221,104 @@ describe("summarizeCodexRateLimits", () => {
 
   it("ignores metadata-only Codex buckets", () => {
     expect(summarizeCodexRateLimits(byLimitId(namedBucket({ planType: "plus" })))).toBeUndefined();
+  });
+
+  it("summarizes banked reset credits with qualified earliest integer expiry without leaking voucher details", () => {
+    const payload: JsonObject = {
+      rateLimits: namedBucket({ primary: window(100, nowSeconds + 3600) }),
+      rateLimitResetCredits: {
+        availableCount: 2,
+        credits: [
+          {
+            id: "expired-secret",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds - 60,
+          },
+          {
+            id: "redeemed-secret",
+            status: "redeemed",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 600,
+          },
+          {
+            id: "other-type-secret",
+            status: "available",
+            resetType: "other",
+            expiresAt: nowSeconds + 900,
+          },
+          {
+            id: "incomplete-secret",
+            expiresAt: nowSeconds + 1200,
+          },
+          {
+            id: "   ",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 1500,
+          },
+          {
+            id: "fractional-secret",
+            status: "available",
+            resetType: "codexRateLimits",
+            expiresAt: nowSeconds + 1800.5,
+          },
+          {
+            id: "voucher-late",
+            status: "available",
+            resetType: "codexRateLimits",
+            title: "Secret Late Title",
+            expiresAt: nowSeconds + 7 * 86_400,
+          },
+          {
+            id: "voucher-early",
+            status: "available",
+            resetType: "codexRateLimits",
+            title: "Secret Early Title",
+            expiresAt: nowSeconds + 3 * 86_400,
+          },
+        ],
+      },
+    };
+
+    const expectedExpiry = formatCalendarResetTime((nowSeconds + 3 * 86_400) * 1000, nowMs);
+    const lateExpiry = formatCalendarResetTime((nowSeconds + 7 * 86_400) * 1000, nowMs);
+    const summary = summarizeCodexRateLimits(payload, nowMs);
+    expect(summary).toBe(
+      `Codex: primary 0% left ⏱1h; Banked resets: 2 available (earliest known expires ${expectedExpiry})`,
+    );
+    expect(summary).not.toContain(lateExpiry);
+    expect(summary).not.toMatch(/secret|voucher|Title/i);
+  });
+
+  it("renders authoritative count-only banked resets without expiry and preserves zero or invalid inventory", () => {
+    const base = { rateLimits: namedBucket({ primary: window(25, nowSeconds + 3600) }) };
+
+    expect(
+      summarizeCodexRateLimits(
+        { ...base, rateLimitResetCredits: { availableCount: 2, credits: null } },
+        nowMs,
+      ),
+    ).toBe("Codex: primary 75% left ⏱1h; Banked resets: 2 available");
+
+    expect(
+      summarizeCodexRateLimits(
+        { rateLimitResetCredits: { availableCount: 1, credits: [] } },
+        nowMs,
+      ),
+    ).toBe("Banked resets: 1 available");
+
+    const ignored: JsonValue[] = [
+      null,
+      { availableCount: 0, credits: [] },
+      { availableCount: -1 },
+      { availableCount: 1.5 },
+      { availableCount: "2" },
+    ];
+    for (const rateLimitResetCredits of ignored) {
+      expect(summarizeCodexRateLimits({ ...base, rateLimitResetCredits }, nowMs)).toBe(
+        "Codex: primary 75% left ⏱1h",
+      );
+    }
   });
 });

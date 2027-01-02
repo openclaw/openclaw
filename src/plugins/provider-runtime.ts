@@ -548,6 +548,7 @@ export async function resolveProviderUsageSnapshotWithPlugin(
 export type ProviderUsagePluginDescriptor = {
   provider: UsageProviderId;
   displayName: string;
+  profileTypes?: readonly string[];
 };
 
 export function listProviderUsagePluginDescriptors(params: {
@@ -565,6 +566,7 @@ export function listProviderUsagePluginDescriptors(params: {
       descriptors.set(provider, {
         provider,
         displayName: resolveProviderDisplayName(provider, { config: params.config }),
+        profileTypes: contract.profileTypes?.[provider],
       });
     }
   }

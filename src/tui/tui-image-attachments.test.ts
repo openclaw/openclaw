@@ -158,16 +158,22 @@ describe("tui-image-attachments", () => {
   it("resolves existing pasted image files and loads them from disk", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-img-"));
     tempDirs.push(dir);
-    const pngPath = path.join(dir, "My Shot.png");
+    const fileName = "Screenshot 2026-12-31 at 9.51.03\u202fPM.png";
+    const pngPath = path.join(dir, fileName);
     await writeFile(pngPath, TINY_PNG);
 
     expect(resolveExistingPastedImagePaths(`'${pngPath}'`)).toEqual([pngPath]);
+    const shellPath = pngPath.split(path.sep).join("/");
+    const escapedPath = shellPath.replaceAll(" ", "\\ ");
+    expect(resolveExistingPastedImagePaths(escapedPath, { platform: "darwin" })).toEqual([
+      shellPath,
+    ]);
     expect(resolveExistingPastedImagePaths(`'${path.join(dir, "missing.png")}'`)).toBeNull();
 
     const loaded = await loadPendingImageFromFile(pngPath);
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
-      expect(loaded.attachment.fileName).toBe("My Shot.png");
+      expect(loaded.attachment.fileName).toBe(fileName);
       expect(loaded.attachment.origin).toBe("file");
       expect(loaded.attachment.width).toBe(1);
       expect(loaded.attachment.height).toBe(1);

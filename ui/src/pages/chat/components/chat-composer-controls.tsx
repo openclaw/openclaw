@@ -3,6 +3,7 @@ import { createMemo, Show, createSignal, createUniqueId, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
 import { isMobileBrowserPlatform } from "../../../lib/browser-platform.ts";
 import { canSubmitBeforeChatHistory } from "../../../lib/chat/commands.ts";
@@ -22,6 +23,7 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MicrophoneActivity, voiceStatusLabel } from "./chat-voice-activity.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
+registerEnglishCatalog(registerChatSessionEnglish);
 
 const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"), {
   export: "MicrophoneMenu",
@@ -236,11 +238,11 @@ export function ComposerDictationSendAction(props: {
 }
 
 export function renderChatAbortActionSolid(
-  props: Pick<ChatRunControlsProps, "canStop" | "onAbort"> & {
+  props: Pick<ChatRunControlsProps, "canStop" | "onAbort" | "stopping"> & {
     shouldIgnoreClick?: (event: MouseEvent) => boolean;
   },
 ) {
-  const label = () => t("chat.runControls.stop");
+  const label = () => t(props.stopping ? "chat.subagentsPanel.stopping" : "chat.runControls.stop");
   return (
     <>
       {props.canStop ? (
@@ -255,10 +257,15 @@ export function renderChatAbortActionSolid(
                 props.onAbort?.();
               }
             }}
-            disabled={!props.onAbort}
+            disabled={!props.onAbort || props.stopping}
+            aria-busy={props.stopping ? "true" : undefined}
             aria-label={label()}
           >
-            <Icon name="stop" />
+            {props.stopping ? (
+              <span class="btn__spinner" aria-hidden="true" />
+            ) : (
+              <Icon name="stop" />
+            )}
             <span class="agent-chat__control-label">{label()}</span>
           </button>
         </openclaw-tooltip>
@@ -309,14 +316,15 @@ export function renderChatPrimaryActionsSolid(
   props: ChatRunControlsProps & ComposerRecordingProps,
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
+  const hasComposedContent = () =>
+    Boolean(props.draft.trim() || props.hasAttachments || props.preparingAttachments);
   const sending = () =>
     props.sending &&
     (Boolean(props.suggestionComposer) || props.recalling || !hasComposedContent());
   const labels = () =>
     props.suggestionComposer
       ? (["chat.sessionSuggestions.suggest", "chat.sessionSuggestions.suggestMessage"] as const)
-      : !props.canAbort || props.followUpMode === undefined || props.followUpMode === "interrupt"
+      : !props.turnOpen || props.followUpMode === undefined || props.followUpMode === "interrupt"
         ? (["chat.runControls.send", "chat.runControls.sendMessage"] as const)
         : props.followUpMode === "steer"
           ? (["chat.queue.steer", "chat.followUpModeSteer"] as const)
@@ -348,7 +356,11 @@ export function renderChatPrimaryActionsSolid(
         ? null
         : t("chat.composer.emptyHint"));
   const hasSendableContent = () =>
-    hasComposedContent() && props.canSend && !sending() && !sendDisabledReason();
+    hasComposedContent() &&
+    props.canSend &&
+    !props.recalling &&
+    !sending() &&
+    !sendDisabledReason();
   const showShortcutTooltip = () =>
     !isMobileBrowserPlatform() && !props.preparingAttachments && sendStatus() == null;
   const SendAction = () => (
@@ -392,7 +404,7 @@ export function renderChatPrimaryActionsSolid(
           noteSendClick(event);
           props.onSend(event);
         }}
-        disabled={props.recalling || !hasSendableContent()}
+        disabled={!hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
           sendBusy() || (props.videoPreparationStatus?.busy ?? props.preparingAttachments)
@@ -453,7 +465,7 @@ export function renderChatPrimaryActionsSolid(
         ) : (
           <SendAction />
         )
-      ) : props.canStop && !hasSendableContent() ? (
+      ) : props.canStop && !hasComposedContent() ? (
         <AbortAction {...props} shouldIgnoreClick={ignoreStopAfterPointerSend} />
       ) : showIdleTalk() ? (
         <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />
@@ -507,9 +519,9 @@ export function renderChatPrimaryActionsSolid(
       </Show>
       <Show
         when={
-          props.waitingForState &&
           props.canStop &&
-          hasSendableContent() &&
+          hasComposedContent() &&
+          (props.waitingForState || !hasSendableContent()) &&
           !props.voiceActive &&
           !props.readDictation?.()?.active
         }

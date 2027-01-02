@@ -9,7 +9,24 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
-import { createInboundDebouncer, type InboundDebounceCreateParams } from "./inbound-debounce.js";
+import {
+  createInboundDebouncer,
+  type InboundDebounceCreateParams,
+  resolveInboundDebounceMs,
+} from "./inbound-debounce.js";
+
+it.each([
+  ["constructor", 100, 500],
+  ["__proto__", 100, 500],
+  ["toString", 100, 500],
+  ["discord", 100, 100],
+  ["discord", 0, 0],
+])("resolves %s using only own channel entries (discord=%i)", (channel, discord, expected) => {
+  const cfg = { messages: { inbound: { debounceMs: 500, byChannel: { discord } } } };
+  const result = resolveInboundDebounceMs({ cfg, channel });
+  expect(result).toBe(expected);
+  expect(typeof result).toBe("number");
+});
 
 describe("createInboundDebouncer", () => {
   type TestInboundDebounceFlush = ReturnType<InboundDebounceCreateParams<unknown>["onFlush"]>;

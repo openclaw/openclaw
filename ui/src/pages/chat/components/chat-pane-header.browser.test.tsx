@@ -5,6 +5,7 @@ import { i18n, t } from "../../../i18n/index.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
+import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat/startup-layout.css";
@@ -258,6 +259,7 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
       const project = [
         ...container.querySelectorAll<HTMLButtonElement>(".chat-pane__workspace-chip"),
       ].find((button) => button.checkVisibility())!;
+      const menu = document.getElementById(project.getAttribute("aria-controls")!)!;
       const icon = project.querySelector<SVGElement>("svg")!;
       const title = [
         ...container.querySelectorAll<HTMLElement>(".chat-pane__session-title-text"),
@@ -285,6 +287,7 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
           expect(getComputedStyle(title).overflow).toBe("hidden");
         }
         await userEvent.keyboard("{Escape}");
+        await phase(menu, "hidden");
       }
     });
 
