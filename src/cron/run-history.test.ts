@@ -392,6 +392,22 @@ it("includes legacy delivery confirmations before paging cron history", () =>
         }).entries,
       ),
     ).toEqual(["other-run"]);
+    const manyNames = Object.fromEntries(
+      Array.from({ length: 80 }, (_, index) => [`job-${index}`, "Shared Catalog Name"]),
+    );
+    expect(
+      readCronRunHistoryPageInDatabase(
+        db,
+        storeKey,
+        "job",
+        "shared catalog",
+        {
+          ...manyNames,
+          job: "Shared Catalog Name",
+        },
+        { limit: 2 },
+      ).total,
+    ).toBe(6);
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>

@@ -86,6 +86,7 @@ const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
 const CANDIDATE_BATCH_SIZE = 512;
 const MAX_SQL_OFFSET = 2_147_483_647;
 const MAX_QUERY_PREFILTER_TOKENS = 8;
+const MAX_QUERY_PREFILTER_JOB_IDS = 64;
 const CRON_EXECUTION_ID_RE = /^cron:(.+):(\d+)$/u;
 const ASCII_QUERY_TOKEN_RE = /^[\x21-\x7e]+$/u;
 type SqlIntValue = number | string | bigint;
@@ -302,8 +303,14 @@ function asciiQueryPrefilterPredicates(
           foldSearchCase(normalizeLowercaseStringOrEmpty(name)).normalize("NFC").includes(token)
         ) {
           matchingJobIds.push(id);
+          if (matchingJobIds.length > MAX_QUERY_PREFILTER_JOB_IDS) {
+            break;
+          }
         }
       }
+    }
+    if (matchingJobIds.length > MAX_QUERY_PREFILTER_JOB_IDS) {
+      continue;
     }
     const jobClause =
       matchingJobIds.length > 0
@@ -441,6 +448,9 @@ export function readCronRunHistoryBindingInDatabase(
   jobId: string | undefined,
   selector: CronRunHistorySelector,
 ): CronRunRecord[] {
+  if (isPostgresSqlConnection(db) && selector.runId?.includes("\0")) {
+    return [];
+  }
   if (
     selector.runAtMs !== undefined &&
     (!Number.isSafeInteger(selector.runAtMs) ||
@@ -580,31 +590,64 @@ export function readCronRunHistoryPageInDatabase(
     };
 
     if (runId) {
+      if (isPostgresSqlConnection(db) && runId.includes("\0")) {
+        return emptyPage(0);
+      }
       const keys = normalizedQuery ? [...SELECTION_KEYS, ...SEARCH_KEYS] : SELECTION_KEYS;
-      const exactRows = executeSqliteQuerySync(
-        db,
-        applyBaseScope(historyQuery(db, keys, Boolean(normalizedQuery))).where((eb) =>
-          eb(exactRunIdPredicate(db, eb.ref("detail_json"), runId), "=", 1),
-        ),
-      )
-        .rows.map(decodeCronRunHistoryRow)
-        .filter((record) => cronRunRecordToRunLogEntry(record)?.runId === runId);
+      const queryMatchedTaskIds = normalizedQuery ? new Set<string>() : undefined;
+      const collectRunIdCandidates = (
+        select: ReturnType<typeof historyQuery>,
+        predicate: (
+          record: CronRunRecord,
+          entry: NonNullable<ReturnType<typeof cronRunRecordToRunLogEntry>>,
+        ) => boolean,
+      ): CronRunRecord[] => {
+        const matched: CronRunRecord[] = [];
+        for (const row of readHistoryCandidateRows(db, select)) {
+          const record = decodeCronRunHistoryRow(row);
+          const entry = cronRunRecordToRunLogEntry(record);
+          if (!entry || !predicate(record, entry)) {
+            continue;
+          }
+          if (queryMatchedTaskIds) {
+            if (cronRunHistoryMatchesQuery(entry, search!, jobNameById)) {
+              queryMatchedTaskIds.add(record.id);
+            }
+            if (
+              record.detail &&
+              typeof record.detail === "object" &&
+              !Array.isArray(record.detail)
+            ) {
+              for (const key of SEARCH_KEYS) {
+                delete record.detail[key];
+              }
+            }
+            delete record.error;
+            delete record.summary;
+          }
+          matched.push(record);
+        }
+        return matched;
+      };
+      const exactRows = collectRunIdCandidates(
+        applyBaseScope(historyQuery(db, keys, Boolean(normalizedQuery)))
+          .where((eb) => eb(exactRunIdPredicate(db, eb.ref("detail_json"), runId), "=", 1))
+          .orderBy("created_at", "asc")
+          .orderBy("task_id", "asc"),
+        (_record, entry) => entry.runId === runId,
+      );
 
       let candidateRecords: CronRunRecord[];
       if (exactRows.length > 0) {
         candidateRecords = exactRows;
       } else {
-        const aliasRows = executeSqliteQuerySync(
-          db,
+        queryMatchedTaskIds?.clear();
+        const aliasRows = collectRunIdCandidates(
           applyBaseScope(historyQuery(db, keys, Boolean(normalizedQuery)))
             .where((eb) => eb(aliasRunIdPredicate(db, eb.ref("detail_json"), runId), "=", 1))
             .limit(2),
-        )
-          .rows.map(decodeCronRunHistoryRow)
-          .filter((record) => {
-            const entry = cronRunRecordToRunLogEntry(record);
-            return entry !== null && cronRunEntryMatchesLink(runId, entry);
-          });
+          (_record, entry) => cronRunEntryMatchesLink(runId, entry),
+        );
         candidateRecords = aliasRows.length === 1 ? aliasRows : [];
       }
       if (candidateRecords.length === 0) {
@@ -618,6 +661,7 @@ export function readCronRunHistoryPageInDatabase(
         statuses: statuses ?? undefined,
         deliveryStatuses: deliveryStatuses ?? undefined,
         query: normalizedQuery || undefined,
+        queryMatchedTaskIds,
         sortDir,
         limit,
         offset,
