@@ -13,7 +13,11 @@ import {
 } from "./control-ui-database.runtime.ts";
 import { readChatOutboxRecovery } from "./outbox-recovery.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
-import { createStoredChatOutboxReader, listStoredChatOutboxes } from "./outbox-store-projection.ts";
+import {
+  createStoredChatOutboxReader,
+  listStoredChatOutboxes,
+  readStoredChatOutboxResult,
+} from "./outbox-store-projection.ts";
 import {
   readStoredOutboxStore,
   storedChatOutboxScopeKey,
@@ -466,6 +470,46 @@ it.each(["resolve agent", "same key"])(
   },
 );
 
+it("keeps a committed delivery readable beside a blocked move to the same agent", () => {
+  const host = {
+    ...state(),
+    assistantAgentId: "main",
+    agentsList: { defaultId: "main", scope: "global" },
+  };
+  const destination = { sessionKey: "global", agentId: "main" };
+  const saved = { ...ordinary, ...destination, sendRunId: "committed-run" };
+  const pending = { ...saved, id: "pending", sendRunId: "pending-run" };
+  writeStoredOutboxStore(sessionStorage, accountStore, {
+    ...base,
+    sessions: {
+      [storedChatOutboxScopeKey(destination)]: { updatedAt: 1, queue: [saved] },
+      [storedChatOutboxScopeKey({ sessionKey: "global" })]: {
+        updatedAt: 2,
+        awaitingDefaults: true,
+        queue: [pending],
+      },
+    },
+  });
+  vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("Storage full", "QuotaExceededError");
+  });
+  expect(readStoredChatOutboxResult(host, destination, saved.sendRunId)).toMatchObject({
+    status: "ready",
+    outbox: { queue: [saved] },
+  });
+  expect(readStoredChatOutboxResult(host, destination, pending.sendRunId)).toEqual({
+    status: "unavailable",
+  });
+  expect(readStoredChatOutboxResult(host, destination, "unrelated-run")).toMatchObject({
+    status: "ready",
+    outbox: { queue: [saved] },
+  });
+  expect(readStoredChatOutboxResult(host, { ...destination, agentId: "other" })).toEqual({
+    status: "ready",
+    outbox: undefined,
+  });
+});
+
 it.each([true, false])(
   "isolates pending Interrupt tags at quota (ordinary write fits: %s)",
   (fits) => {
@@ -499,7 +543,12 @@ it.each([true, false])(
         throw new DOMException("Storage full", "QuotaExceededError");
       });
       expect(listStoredChatOutboxes(host)).toEqual([]);
-      expect(listStoredChatOutboxes(host)).toEqual([]);
+      expect(readStoredChatOutboxResult(host, message)).toEqual({ status: "unavailable" });
+      expect(readStoredChatOutboxResult(host, queue[0]!)).toEqual({ status: "unavailable" });
+      expect(readStoredChatOutboxResult(host, { sessionKey: key("empty") })).toEqual({
+        status: "ready",
+        outbox: undefined,
+      });
       expect(writes).toHaveBeenCalledTimes(2);
       expect(sessionStorage.getItem(accountStore.key)).toBe(original);
       return;
@@ -513,7 +562,11 @@ it.each([true, false])(
       [storedKey("b")]: { updatedAt: 1, queue: [message] },
     });
     expect(listStoredChatOutboxes(host)).toEqual(visible);
-    expect(listStoredChatOutboxes(host)).toEqual(visible);
+    expect(readStoredChatOutboxResult(host, message)).toEqual({
+      status: "ready",
+      outbox: visible[0],
+    });
+    expect(readStoredChatOutboxResult(host, queue[0]!)).toEqual({ status: "unavailable" });
     expect(writes.mock.calls.length).toBeLessThanOrEqual(3);
     writes.mockRestore();
     clock.mockReturnValue(30_010);

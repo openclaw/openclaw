@@ -105,6 +105,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
   const [mounted, mount] = createSignal<"search" | "panel">();
   let pointerActivation = false;
+  let pendingMouseRelease = false;
   let frame = 0;
   const cancelPanelMount = () => cancelAnimationFrame(frame);
   onSettled(() => cancelPanelMount);
@@ -212,6 +213,25 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     >
       <summary
         ref={pickerOverlay.trigger}
+        onPointerDown={({ button, currentTarget, pointerId, pointerType }) => {
+          pendingMouseRelease = button === 0 && pointerType === "mouse" && !params.disabled;
+          if (pendingMouseRelease) {
+            currentTarget.setPointerCapture(pointerId);
+          }
+        }}
+        onPointerMove={({ currentTarget, pointerId, pointerType }) => {
+          if (pointerType === "mouse" && currentTarget.hasPointerCapture(pointerId)) {
+            currentTarget.releasePointerCapture(pointerId);
+          }
+        }}
+        onPointerUp={() => {
+          pendingMouseRelease = false;
+        }}
+        onClick={(event) => {
+          if (event.detail > 0 && pendingMouseRelease) {
+            event.preventDefault();
+          }
+        }}
         class="chat-controls__inline-select-trigger chat-controls__model-trigger"
         data-chat-model-select="true"
         data-chat-model-locked={params.modelSelectionLocked ? "true" : "false"}

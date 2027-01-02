@@ -648,7 +648,7 @@ describe("terminal retirement commit", () => {
     },
   );
 
-  it.each(["none", "command", "read", "read-once", "write", "foreign"])(
+  it.each(["none", "command", "read", "read-once", "write", "foreign", "blocked", "sibling"])(
     "renders the terminal reply but only wakes queues after retirement commits (failure: %s)",
     async (failure) => {
       pendingImport.release();
@@ -659,7 +659,12 @@ describe("terminal retirement commit", () => {
         { queued },
         { handleChatLiveEvent },
         actions,
-        { storageTargetForComposer },
+        {
+          storageTargetForComposer,
+          storedChatOutboxScopeKey,
+          readStoredOutboxStore,
+          writeStoredOutboxStore,
+        },
       ] = await Promise.all([
         import("./chat-host.test-support.ts"),
         import("./chat-outbox-recovery.test-support.ts"),
@@ -669,8 +674,14 @@ describe("terminal retirement commit", () => {
         import("./chat-send-actions.ts"),
         import("../../lib/chat/outbox-store.ts"),
       ]);
+      const sibling = failure === "sibling";
+      const blocked = failure === "blocked" || sibling;
       const host = makeChatHost({
-        sessionKey: "agent:main:main",
+        sessionKey: sibling
+          ? "agent:main:main:thread:$ab"
+          : blocked
+            ? "agent:main:main:thread:$Ab"
+            : "agent:main:main",
         currentSessionId: "selected-session",
         chatRunId: failure === "foreign" ? "foreign-run" : "terminal-run",
         chatQueue: [
@@ -680,7 +691,7 @@ describe("terminal retirement commit", () => {
             1,
             "sending",
             {
-              sendRunId: "terminal-run",
+              sendRunId: sibling ? "blocked-run" : "terminal-run",
               sendAttempts: 1,
             },
           ),
@@ -698,12 +709,51 @@ describe("terminal retirement commit", () => {
         compactionStatus: null,
       }) as unknown as ChatPageHost;
       const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
-      const key = storageTargetForComposer(host).key;
+      const storageTarget = storageTargetForComposer(host);
+      const { key } = storageTarget;
+      if (blocked) {
+        host.agentsList = { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] };
+        const store = readStoredOutboxStore(sessionStorage, storageTarget);
+        const pending = Object.values(store.sessions)[0]!;
+        pending.awaitingDefaults = true;
+        const input = pending.queue![0]!;
+        input.routingSessionKey = "agent:main:main:thread:$Ab";
+        if (sibling) {
+          const { resolveUiConversationIdentity, resolveStoredUiConversationIdentity } =
+            await import("../../lib/sessions/session-key.ts");
+          expect(resolveUiConversationIdentity(host, input.routingSessionKey)).not.toEqual(
+            resolveUiConversationIdentity(host, host.sessionKey),
+          );
+          expect(resolveStoredUiConversationIdentity(host, input.routingSessionKey)).toEqual(
+            resolveStoredUiConversationIdentity(host, host.sessionKey),
+          );
+        }
+        const sessionKey = "agent:main:other";
+        store.sessions[storedChatOutboxScopeKey({ sessionKey })] = {
+          updatedAt: 2,
+          awaitingDefaults: true,
+          queue: [
+            {
+              ...input,
+              id: "interrupt",
+              sessionKey,
+              routingSessionKey: sessionKey,
+              sessionId: "other-session",
+              offlineTarget: "captured",
+              queueMode: "interrupt",
+              sendRunId: "other-run",
+              sendState: "held",
+            },
+          ],
+        };
+        writeStoredOutboxStore(sessionStorage, storageTarget, store);
+      }
+      const before = sessionStorage.getItem(key);
       const original = sessionStorage.setItem.bind(sessionStorage);
       const originalRemove = sessionStorage.removeItem.bind(sessionStorage);
       let refused = false;
       const refuseRemoval = (target: string) => {
-        if (failure === "write" && !refused && target === key) {
+        if ((blocked || (failure === "write" && !refused)) && target === key) {
           refused = true;
           throw new DOMException("Storage unavailable", "QuotaExceededError");
         }
@@ -751,7 +801,10 @@ describe("terminal retirement commit", () => {
         });
         await vi.dynamicImportSettled();
         expect(JSON.stringify(state.chatMessages)).toContain("Terminal reply");
-        const succeeded = failure === "none" || failure === "command";
+        const succeeded = failure === "none" || failure === "command" || sibling;
+        if (sibling) {
+          expect(state.chatError ?? "").not.toContain("check saved messages");
+        }
         expect(resume).toHaveBeenCalledTimes(succeeded ? 1 : 0);
         if (!succeeded) {
           expect(state.chatError).toBe(
@@ -759,8 +812,12 @@ describe("terminal retirement commit", () => {
           );
           expect(state.chatError).not.toContain("accepted");
         }
-        if (failure === "write") {
+        if (failure === "write" || blocked) {
           expect(refused).toBe(true);
+        }
+        if (blocked) {
+          expect(sessionStorage.getItem(key)).toBe(before);
+          return;
         }
         if (failure === "read" || failure === "read-once" || failure === "foreign") {
           expect(readFailed).toBe(true);

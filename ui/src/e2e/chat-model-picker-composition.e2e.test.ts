@@ -49,6 +49,7 @@ suite.define(() => {
       const panel = await holdModuleResponse(page, pickerPanel());
       const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
       const gateway = await installMockGateway(page, {
+        deferredMethods: ["models.list"],
         agentModel: "fixture/echo",
         models,
         methodResponses: {
@@ -76,7 +77,12 @@ suite.define(() => {
       await draft.fill("one two");
       await draft.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(4, 4));
       try {
-        await trigger.click();
+        await gateway.waitForRequest("models.list");
+        await trigger.hover();
+        await page.mouse.down();
+        await gateway.resolveDeferred("models.list");
+        await expectBrowser(trigger).toHaveAttribute("aria-label", /Echo/);
+        await page.mouse.up();
         await page.keyboard.type("Juniper");
         expect(await draft.inputValue()).toBe("one two");
         await expectBrowser(search).toBeFocused();

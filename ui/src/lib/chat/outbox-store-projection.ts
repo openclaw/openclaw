@@ -198,9 +198,15 @@ export function createStoredChatOutboxReader() {
   };
 }
 
+type ComposerRow = {
+  scope: StoredChatOutboxScope;
+  session: StoredComposerSession;
+  blocked?: ChatQueueItem[];
+};
+
 function listStoredComposerRows(state: ChatComposerScope): {
   available: boolean;
-  rows: Array<{ scope: StoredChatOutboxScope; session: StoredComposerSession }>;
+  rows: ComposerRow[];
 } {
   const storage = getSafeSessionStorage();
   if (!storage) {
@@ -223,25 +229,23 @@ function listStoredComposerRows(state: ChatComposerScope): {
     }
     const rows = Object.entries(store.sessions).flatMap(([key, session]) => {
       const scope = parseStoredChatOutboxScope(key);
-      return scope
-        ? [
-            {
-              scope,
-              session: {
-                ...session,
-                queue:
-                  session.awaitingDefaults && store.recoveryBlocked
-                    ? []
-                    : session.queue?.filter((item) => outboxPayloadMatchesOwner(state, item)),
-              },
-            },
-          ]
-        : [];
+      if (!scope) {
+        return [];
+      }
+      const queue = session.queue?.filter((item) => outboxPayloadMatchesOwner(state, item));
+      const blocked = session.awaitingDefaults && store.recoveryBlocked ? queue : undefined;
+      return [{ scope, session: { ...session, queue: blocked ? [] : queue }, blocked }];
     });
     return { available: true, rows };
   } catch {
     return { available: false, rows: [] };
   }
+}
+
+function visibleOutbox({ scope, session }: ComposerRow) {
+  return session.queue?.length
+    ? { ...scope, queue: session.queue.toSorted(compareChatQueueOrder) }
+    : undefined;
 }
 
 export function listStoredChatOutboxesResult(
@@ -252,16 +256,7 @@ export function listStoredChatOutboxesResult(
     return { status: "unavailable" };
   }
   const outboxes = result.rows
-    .flatMap(({ scope, session }) =>
-      session.queue?.length
-        ? [
-            {
-              ...scope,
-              queue: session.queue.toSorted(compareChatQueueOrder),
-            },
-          ]
-        : [],
-    )
+    .flatMap((row) => visibleOutbox(row) ?? [])
     .toSorted(
       (left, right) =>
         (left.queue[0]?.createdAt ?? Number.MAX_SAFE_INTEGER) -
@@ -279,17 +274,28 @@ export function listStoredChatOutboxes(state: ChatComposerScope): StoredChatOutb
 export function readStoredChatOutboxResult(
   state: ChatComposerScope,
   scope: StoredChatOutboxScope,
+  runId?: string,
 ): { status: "ready"; outbox: StoredChatOutbox | undefined } | { status: "unavailable" } {
   // Mutation callers must distinguish an unreadable store from an absent queue.
-  const result = listStoredChatOutboxesResult(state);
-  return result.status === "unavailable"
-    ? result
-    : {
-        status: "ready",
-        outbox: result.outboxes.find(
-          (outbox) => storedChatOutboxScopeKey(outbox) === storedChatOutboxScopeKey(scope),
-        ),
-      };
+  const { available, rows } = listStoredComposerRows(state);
+  const key = storedChatOutboxScopeKey(scope);
+  const row = rows.find((entry) => storedChatOutboxScopeKey(entry.scope) === key);
+  const outbox = row && visibleOutbox(row);
+  const matches = (queue?: ChatQueueItem[]) =>
+    runId ? queue?.some((item) => item.sendRunId === runId) : queue?.length;
+  if (matches(outbox?.queue)) {
+    return { status: "ready", outbox };
+  }
+  const scopeBlocked =
+    matches(row?.blocked) ||
+    rows.some(
+      ({ blocked, scope: source }) =>
+        matches(blocked) &&
+        storedChatOutboxScopeKey(
+          resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
+        ) === key,
+    );
+  return !available || scopeBlocked ? { status: "unavailable" } : { status: "ready", outbox };
 }
 
 export function readStoredChatOutbox(

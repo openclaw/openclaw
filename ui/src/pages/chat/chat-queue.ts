@@ -191,7 +191,7 @@ export function readDeliveredQueuedChatSendForRun(
   if (!runId) {
     return null;
   }
-  const result = readStoredChatOutboxResult(host, scope);
+  const result = readStoredChatOutboxResult(host, scope, runId);
   return result.status === "unavailable"
     ? "storage-failed"
     : (result.outbox?.queue.find((candidate) => candidate.sendRunId === runId) ?? null);
