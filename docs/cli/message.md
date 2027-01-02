@@ -71,6 +71,10 @@ resolved, the action fails. Problems with other channels do not matter.
 
 Some actions, such as `read --channel discord`, need a running Gateway.
 
+External channel plugins that are not loaded locally qualify when their
+manifest lists the action in
+[`channelConfigs.<id>.gatewayMessageActions`](/plugins/manifest/surfaces#channelconfigs-reference).
+
 ## Actions
 
 ### Core
