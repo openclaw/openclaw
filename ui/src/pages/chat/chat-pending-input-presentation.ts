@@ -5,6 +5,7 @@ import {
   preparePendingInputItems,
   preparePendingInputQueueItems,
 } from "./chat-pending-input-display.ts";
+import type { ChatSteerFeedback } from "./chat-pending-inputs.types.ts";
 import { describeChatQueueAttachmentLabels } from "./chat-send-presentation.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
 import type { UnreadSteer } from "./chat-unread-steers.ts";
@@ -15,8 +16,9 @@ export function buildPendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   cancelling?: ReadonlySet<string>,
   canEdit?: boolean,
+  steerFeedback?: ChatSteerFeedback,
 ) {
-  return preparePendingInputQueueItems(inputs, preparation, cancelling, canEdit);
+  return preparePendingInputQueueItems(inputs, preparation, cancelling, canEdit, steerFeedback);
 }
 
 export function buildPendingInputItems(

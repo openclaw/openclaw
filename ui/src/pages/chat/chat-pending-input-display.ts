@@ -7,6 +7,7 @@ import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.t
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isRealUserInput, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
+import type { ChatSteerFeedback, ChatSteerNote } from "./chat-pending-inputs.types.ts";
 import { buildMessageItems } from "./chat-thread-item-identity.ts";
 import type { UnreadSteer } from "./chat-unread-steers.ts";
 
@@ -48,11 +49,67 @@ function describePendingInputMessage(
   );
 }
 
+type QueuedSteerReason = NonNullable<PendingInput["steerOutcome"]>["reason"];
+
+const queuedSteerTexts: Partial<Record<NonNullable<QueuedSteerReason>, string>> = {
+  no_active_run: "steerNoActiveRun",
+  target_ended: "steerTargetEnded",
+  incompatible: "steerIncompatible",
+  busy: "steerBusy",
+};
+
+export function describeQueuedSteer(
+  reason: QueuedSteerReason,
+  t: PendingInputPreparation["t"],
+  paused?: boolean,
+): NonNullable<ChatQueueDisplayItem["steerNote"]> {
+  const key = (reason && queuedSteerTexts[reason]) ?? "steerQueued";
+  if (!paused) {
+    const label = key === "steerQueued" ? "queued" : reason;
+    return {
+      label: t(`chat.pendingInputs.steerLabel.${label}`),
+      text: t(`chat.pendingInputs.${key}`),
+    };
+  }
+  const text = t(
+    `chat.pendingInputs.${reason === "incompatible" ? "steerIncompatiblePaused" : key}`,
+  );
+  return {
+    label: t("chat.pendingInputs.steerLabel.refused"),
+    text: `${text}\n${t("chat.pendingInputs.steerPaused")}`,
+  };
+}
+
+function describeSteer(
+  input: UnreadSteer,
+  note: ChatSteerNote | undefined,
+  t: PendingInputPreparation["t"],
+): ChatQueueDisplayItem["steerNote"] {
+  const outcome = input.steerOutcome ?? note?.previousOutcome;
+  const recorded = outcome && describeQueuedSteer(outcome.reason, t, input.paused);
+  if (!note) {
+    return input.steering ? undefined : recorded;
+  }
+  if (note.kind === "recorded") {
+    return recorded;
+  }
+  const { label, text } =
+    note.kind === "queued" && note.outcome
+      ? describeQueuedSteer(note.outcome.reason, t, input.paused)
+      : note;
+  if (!recorded || note.kind === "queued") {
+    return { label, text };
+  }
+  const last = t("chat.pendingInputs.steerRecorded", { outcome: recorded.text });
+  return { label, text: `${text}\n${last}` };
+}
+
 export function preparePendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
   canEdit = true,
+  steerFeedback?: ChatSteerFeedback,
 ): ChatQueueDisplayItem[] {
   return inputs
     .filter(
@@ -90,6 +147,9 @@ export function preparePendingInputQueueItems(
         steering: input.steering,
         sendNow: input.sendNow,
         sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
+        steerNote: input.stuck
+          ? undefined
+          : describeSteer(input, steerFeedback?.get(input.runId ?? ""), preparation.t),
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,

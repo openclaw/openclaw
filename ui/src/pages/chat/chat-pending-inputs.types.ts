@@ -29,6 +29,15 @@ export type PendingInputRequest = {
   connectionEpoch: number;
 };
 
+export type ChatSteerNote = {
+  kind: "queued" | "refused" | "unconfirmed" | "recorded";
+  label: string;
+  text: string;
+  outcome?: ChatPendingInputsPage["items"][number]["steerOutcome"];
+  previousOutcome?: ChatPendingInputsPage["items"][number]["steerOutcome"];
+};
+export type ChatSteerFeedback = ReadonlyMap<string, ChatSteerNote>;
+
 export type ChatPendingInputView = {
   sessionKey: string;
   sessionId: string | null;
@@ -47,6 +56,7 @@ export type ChatPendingInputView = {
   before?: number;
   readonly loading: boolean;
   error?: string;
+  steerFeedback?: ChatSteerFeedback;
   request?: PendingInputRequest;
   cancelling?: Set<string>;
   clearing?: Promise<boolean>;

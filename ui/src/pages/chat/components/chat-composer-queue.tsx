@@ -534,6 +534,7 @@ function ChatQueueItem(rowProps: {
     (item().waitingForInjection &&
       !isFollowUpQueueMode(item().queueMode) &&
       (item().sendState === "submitting" || item().sendState === "sending"));
+  const reasonId = `chat-queue-reason-${createUniqueId()}`;
   const stateLabel = (): string | null => {
     if (steering()) {
       return t("chat.pendingInputs.steering");
@@ -582,6 +583,13 @@ function ChatQueueItem(rowProps: {
     item().sendState === "submitting" ||
     item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
+  const reason = () => (editing() ? undefined : item().steerNote);
+  const reasonText = createMemo(() => reason()?.text);
+  const reasonDisclosure = createMemo(() => {
+    reasonText();
+    return createSignal(false);
+  });
+  const reasonOpen = () => reasonDisclosure()[0]();
   const editBlockedReason = () =>
     editing() &&
     (edit()?.blocked ??
@@ -864,7 +872,9 @@ function ChatQueueItem(rowProps: {
                 {t("chat.queue.steer")}
               </span>
             ) : null}
-            {stateLabel() && (!failed() || !item().sendError) ? (
+            {stateLabel() &&
+            (!reason() || item().waitingFor) &&
+            (!failed() || !item().sendError) ? (
               <span
                 class={{
                   "chat-queue__badge": failed() || reconnecting(),
@@ -875,6 +885,20 @@ function ChatQueueItem(rowProps: {
               >
                 {stateLabel()}
               </span>
+            ) : null}
+            {reason() ? (
+              <button
+                class="chat-queue__state chat-queue__reason"
+                type="button"
+                aria-expanded={reasonOpen() ? "true" : "false"}
+                aria-controls={reasonOpen() ? reasonId : undefined}
+                title={reason()!.text}
+                onClick={() => reasonDisclosure()[1]((open) => !open)}
+                onDblClick={(event: MouseEvent) => event.stopPropagation()}
+              >
+                <span class="chat-queue__reason-label">{reason()!.label}</span>
+                <span class="chat-queue__reason-why">{t("chat.pendingInputs.steerWhy")}</span>
+              </button>
             ) : null}
           </span>
         </span>
@@ -1004,6 +1028,11 @@ function ChatQueueItem(rowProps: {
           />
         )}
       </span>
+      {reason() && reasonOpen() ? (
+        <span class="chat-queue__reason-text" id={reasonId}>
+          {reason()!.text}
+        </span>
+      ) : null}
       {editBlockedReason() ? (
         !sharedReasonId() && (
           <span class="chat-queue__error" id={editReasonId()}>

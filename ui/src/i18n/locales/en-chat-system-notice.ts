@@ -34,8 +34,35 @@ const catalog = {
       noActiveRun: "There’s no active reply to stop. Refresh the chat to see its latest status.",
       historyPending: "Chat history is still loading. Try again in a moment.",
       stuck: "The last reply is stuck. Start a new session.",
+      steerQueued: "The message remains queued and hasn’t joined the current reply.",
+      steerBusy: "OpenClaw is still handling this message. It remains queued for now.",
+      steerIncompatible:
+        "The current reply can’t take this message, so it waits for the next turn.",
+      steerIncompatiblePaused: "The current reply can’t take this message.",
+      steerPaused: "It stays paused until you choose Resume.",
+      steerRefused: "Couldn’t steer this message. It remains queued.",
+      steerUnavailable:
+        "OpenClaw was restarting or suspended and couldn’t take this message. It remains queued. Steer it again once OpenClaw is available.",
+      steerRecorded: "Last recorded result: {outcome}",
+      steerNoActiveRun: "There is no active reply to guide. The message remains queued.",
+      steerTargetEnded:
+        "The reply ended before the message could join it. The message remains queued.",
       steerUnconfirmed:
-        "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
+        "It isn’t clear yet whether this message joined the reply. Chat checks the queue again as soon as it can.",
+      steerConnectionLost:
+        "The connection dropped before OpenClaw answered, so it isn’t clear yet whether this message joined the reply. Chat checks the queue when it reconnects.",
+      steerNotSent:
+        "The connection dropped before this message could be steered. It remains queued. Try again when Chat reconnects.",
+      steerLabel: {
+        queued: "Not joined",
+        busy: "Still being handled",
+        incompatible: "Waits for next turn",
+        refused: "Couldn’t steer",
+        no_active_run: "No active reply",
+        target_ended: "Reply ended",
+        unconfirmed: "Not confirmed",
+      },
+      steerWhy: "Why?",
       reason,
       heldReason,
       heldResult: {

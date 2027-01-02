@@ -465,6 +465,7 @@ export function createChatViewFrame(
         props.historyState &&
         isGatewayCapabilityAdvertised(props.historyState, CHAT_SEND_REPLACES_QUEUED),
       ),
+      pendingInputs?.steerFeedback,
     ),
     ...localQueueRows(inputDisplay.queue, unread),
   ];

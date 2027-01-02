@@ -198,6 +198,7 @@ export type ChatQueueDisplayItem = ChatQueueItem & {
   unconfirmed?: true;
   waitingFor?: "automation" | "background";
   steering?: true;
+  steerNote?: { label: string; text: string };
   sendNow?: true;
   removing?: boolean;
   cancelled?: true;

@@ -1,4 +1,9 @@
+import { ErrorCodes, GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { lazyModule } from "solid-js";
+import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../../../packages/gateway-protocol/src/restart-unavailable.ts";
 import {
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
@@ -7,8 +12,11 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
@@ -21,6 +29,7 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
+  ChatSteerNote,
   CommitOwnInputs,
   PendingInputHistory,
   PendingInputRequest,
@@ -38,6 +47,8 @@ import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
+
+registerChatSystemNoticeEnglish();
 
 function importPendingInputRuntime() {
   return import("./chat-pending-inputs.runtime.ts");
@@ -176,6 +187,7 @@ export function replaceQueuedInput(
   return {
     ...input,
     runId: edit.sendRunId,
+    steerOutcome: undefined,
     message: buildLocalUserMessage({ ...shown, runId: edit.sendRunId }) ?? input.message,
   };
 }
@@ -198,6 +210,94 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
     : undefined;
 }
 
+export function setSteerFeedback(
+  view: ChatPendingInputView,
+  runId: string,
+  note?: ChatSteerNote,
+): void {
+  const next = new Map(view.steerFeedback);
+  next.delete(runId);
+  if (note) {
+    next.set(runId, note);
+    view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
+  }
+  view.steerFeedback = next;
+}
+
+export function describeFailedSteer(
+  error: unknown,
+  sent: boolean,
+  previousOutcome: ChatPendingInputView["queuedInputs"][number]["steerOutcome"],
+): ChatSteerNote {
+  const answered = error instanceof GatewayRequestError;
+  if (!sent && !answered) {
+    return {
+      kind: "refused",
+      label: t("chat.pendingInputs.steerLabel.refused"),
+      text: t("chat.pendingInputs.steerNotSent"),
+      previousOutcome,
+    };
+  }
+  if (isGatewayRestartUnavailableError(error) || isGatewaySuspendUnavailableError(error)) {
+    return {
+      kind: "refused",
+      label: t("chat.pendingInputs.steerLabel.refused"),
+      text: t("chat.pendingInputs.steerUnavailable"),
+      previousOutcome,
+    };
+  }
+  const detail = answered ? formatUiError(error) : "";
+  const refused =
+    answered &&
+    (error.gatewayCode === ErrorCodes.FORBIDDEN ||
+      error.gatewayCode === ErrorCodes.INVALID_REQUEST);
+  const connectionLost =
+    error !== undefined && !answered && !(error instanceof GatewayProtocolRequestTimeoutError);
+  const outcome = refused
+    ? t("chat.pendingInputs.steerRefused")
+    : t(`chat.pendingInputs.${connectionLost ? "steerConnectionLost" : "steerUnconfirmed"}`);
+  return {
+    kind: refused ? "refused" : "unconfirmed",
+    label: t(`chat.pendingInputs.steerLabel.${refused ? "refused" : "unconfirmed"}`),
+    text: [outcome, detail].filter(Boolean).join("\n"),
+    previousOutcome,
+  };
+}
+
+function settleSteerFeedback(
+  view: ChatPendingInputView,
+  page: ChatPendingInputsPage | undefined,
+  receipts: ChatInputReceipts | undefined,
+  queriedRunIds: readonly string[] | undefined,
+): void {
+  for (const [runId, note] of view.steerFeedback ?? []) {
+    const receipt = receipts?.find((item) => item.runId === runId);
+    const pending = page?.items.find((item) => item.runId === runId);
+    const joined =
+      pending &&
+      !pending.queued &&
+      (pending.steerNow?.status === "available" || Boolean(pending.steerNow?.tools.length));
+    const newerOutcome =
+      pending &&
+      ((note.kind === "refused" && !pending.queued) ||
+        (pending.steerOutcome &&
+          (pending.steerOutcome.reason === note.outcome?.reason ||
+            pending.steerOutcome.reason !== note.previousOutcome?.reason)));
+    const ended = receipt?.state === "consumed" || receipt?.cancelled;
+    if (!ended && newerOutcome && pending.paused && pending.steerOutcome) {
+      if (note.kind !== "recorded") {
+        setSteerFeedback(view, runId, { ...note, kind: "recorded", previousOutcome: undefined });
+      }
+      continue;
+    }
+    const absent =
+      !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
+    if (ended || joined || newerOutcome || (pending ? pending.state !== "queued" : absent)) {
+      setSteerFeedback(view, runId);
+    }
+  }
+}
+
 export function clearChatPendingInputs(state: ChatState): void {
   state.chatPendingInputs = undefined;
 }
@@ -214,6 +314,9 @@ function collectChatInputRunIds(state: ChatState): string[] {
       current.add(id);
     }
   };
+  for (const runId of view?.steerFeedback?.keys() ?? []) {
+    add(runId);
+  }
   for (const input of view?.queuedInputs ?? []) {
     add(input.runId);
   }
@@ -263,8 +366,11 @@ export function reconcilePendingInputPage(
   queriedRunIds?: readonly string[],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
+  const view = getChatPendingInputs(state);
+  if (view) {
+    settleSteerFeedback(view, page, receipts, queriedRunIds);
+  }
   const stopped = new Set<string>();
-  const view = receipts?.length ? getChatPendingInputs(state) : undefined;
   for (const receipt of receipts ?? []) {
     if (receipt.state === "pending" && receipt.cancelled) {
       stopped.add(receipt.runId);

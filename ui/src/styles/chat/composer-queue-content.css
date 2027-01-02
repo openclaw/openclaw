@@ -354,6 +354,37 @@
   line-height: 1.35;
 }
 
+.chat-queue__reason {
+  padding: 0;
+  border: none;
+  background: none;
+  color: color-mix(in srgb, var(--warn) 78%, var(--text-strong));
+  font-family: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: var(--cursor-action);
+
+  &:focus-visible {
+    border-radius: var(--radius-sm);
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+}
+
+.chat-queue__reason-why {
+  display: none;
+}
+
+.chat-queue__reason-text {
+  grid-column: copy / -1;
+  min-width: 0;
+  padding-bottom: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .chat-queue__mention {
   display: inline-block;
   max-width: 100%;
