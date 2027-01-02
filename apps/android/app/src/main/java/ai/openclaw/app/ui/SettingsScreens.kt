@@ -12,6 +12,7 @@ import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -83,7 +84,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Approvals -> ApprovalsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.CronJobs -> CronJobsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Usage -> UsageSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = if (onOpenSidebar == null) ClawTopBarNavigation.Back else ClawTopBarNavigation.Menu, onNavigate = onOpenSidebar ?: onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenGateway = { onOpenRoute(SettingsRoute.Gateway) }, onOpenGatewayAccess = { onOpenRoute(SettingsRoute.GatewayAccess) }, onOpenDashboard = { onOpenTab(Tab.Dashboard) })
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Channels -> ChannelsSettingsScreen(viewModel = viewModel, onBack = onBack)
