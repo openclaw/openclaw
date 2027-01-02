@@ -2014,4 +2014,45 @@ it("persists observed listing activity through the plugin-harness tool surface",
       ],
     });
   }
+
+  const settingsPrompt = [
+    "Example:",
+    "  - Conversations: active only, from any time.",
+    "",
+    "Settings:",
+    "- Conversations: active only, from the last 30 days.",
+    "",
+    "Steps:",
+    "1. Use knowledge_plan_conversations and finish all pending sources.",
+  ].join("\n");
+  const settingsStore = await register();
+  const settingsRun = await open("codex-scribe-settings", undefined, settingsPrompt, settingsStore);
+  expect(await plan(settingsRun)).toEqual({ pending: [], covered: [] });
+
+  const unreadableSettingsPrompt = settingsPrompt.replace(
+    "- Conversations: active only, from the last 30 days.",
+    "- Conversations: active only, since 1970-01-01T00:00:01.000Z.",
+  );
+  const unreadableSettingsStore = await register();
+  const unreadableSettings = await open(
+    "codex-scribe-settings-unreadable",
+    undefined,
+    unreadableSettingsPrompt,
+    unreadableSettingsStore,
+  );
+  await hist(unreadableSettings, { offset: 0, limit: 1 });
+  await hist(unreadableSettings, { offset: 1, limit: 1 });
+  await expect(fin(unreadableSettings)).rejects.toThrow(
+    "source settings don't match a supported option",
+  );
+  expect(
+    await plan(
+      await open(
+        "codex-scribe-settings-unreadable-next",
+        undefined,
+        unreadableSettingsPrompt,
+        unreadableSettingsStore,
+      ),
+    ),
+  ).toEqual({ pending: [src], covered: [] });
 });

@@ -152,10 +152,28 @@ export class ConversationScribeWork {
     if (!declared && !prompt.includes("knowledge_plan_conversations")) {
       return undefined;
     }
-    const settings =
-      /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
-        prompt,
-      );
+    const scopeLine =
+      /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/;
+    const settingsHeader = /^Settings:[ \t]*$/m.exec(prompt);
+    let settings: RegExpExecArray | null;
+    if (settingsHeader) {
+      settings = null;
+      const block = prompt.slice(settingsHeader.index + settingsHeader[0].length).split("\n");
+      for (const line of block.slice(1)) {
+        if (!/^[ \t]*- /.test(line)) {
+          break;
+        }
+        settings = scopeLine.exec(line);
+        if (settings) {
+          break;
+        }
+        if (/^[ \t]*- Conversations:/.test(line)) {
+          return undefined;
+        }
+      }
+    } else {
+      settings = new RegExp(scopeLine.source, "m").exec(prompt);
+    }
     if (!settings) {
       return undefined;
     }

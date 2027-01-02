@@ -535,6 +535,31 @@ it("recognizes a declared conversation Scribe from its binding and tolerates sur
   ).toBeUndefined();
 });
 
+it("keeps the saved Settings scope when an indented example precedes it", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const example = "Example:\n  - Conversations: active only, from any time.";
+  const steps = "Steps:\n1. Use knowledge_plan_conversations and finish all pending sources.";
+  const saved = declared(
+    `${example}\n\nSettings:\n- Conversations: active only, from the last 30 days.\n- Each run: learn up to 2 pending conversations.\n\n${steps}`,
+  );
+  expect(saved?.requiredAfter()).toBe(cutoff);
+  expect(saved?.batch).toBe(2);
+  expect(
+    declared(
+      `${example}\n\nSettings:\n- Conversations: active only, since 1970-01-01T00:00:01.000Z.\n\n${steps}`,
+    ),
+  ).toBeUndefined();
+  expect(
+    declared(
+      `${example}\n\nSettings:\n- Each run: learn up to 2 pending conversations.\n\n${steps}`,
+    ),
+  ).toBeUndefined();
+});
+
 it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
