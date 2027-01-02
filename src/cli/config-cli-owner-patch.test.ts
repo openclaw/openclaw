@@ -113,6 +113,20 @@ describe("bindConfigOwner", () => {
     ]);
   });
 
+  it("keeps empty and whitespace-only keys in replacement intent", async () => {
+    const cfg = (params: Record<string, unknown>): OpenClawConfig => ({
+      agents: { defaults: { params } },
+    });
+    const request = await commitThroughOwner({
+      previous: cfg({ "": [3], " ": [1, 2], named: true }),
+      next: cfg({ " ": [1], named: true }),
+    });
+    expect(request.replacePaths).toEqual(["agents.defaults.params.", "agents.defaults.params. "]);
+    expect([...normalizeConfigPatchReplacePaths(request.replacePaths)]).toEqual(
+      request.replacePaths,
+    );
+  });
+
   it("normalizes and deduplicates array replace paths after checking final values", async () => {
     const cfg = (params: Record<string, unknown>): OpenClawConfig => ({
       agents: { entries: { main: { params } } },

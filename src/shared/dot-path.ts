@@ -42,7 +42,7 @@ function parseBracketPathSegment(raw: string, fullPath: string): ConcreteConfigP
   if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
     try {
       const parsed = parseQuotedBracketPathSegment(trimmed);
-      if (typeof parsed === "string" && parsed.trim()) {
+      if (typeof parsed === "string") {
         return parsed;
       }
     } catch (err) {

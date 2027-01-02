@@ -31,8 +31,8 @@ export function collectBaseArrayPaths(base: unknown, path: string): string[] {
 }
 
 function normalizeConfigPatchReplacePath(value: string): string {
-  const trimmed = value.trim();
-  return trimmed.replace(/\[\]$/, "").replace(/\[\d+\](?=\.)/g, "[]");
+  // No trim: a trailing space can be a literal whitespace-only key.
+  return value.replace(/\[\]$/, "").replace(/\[\d+\](?=\.)/g, "[]");
 }
 
 export function normalizeConfigPatchReplacePaths(
