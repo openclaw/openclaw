@@ -44,6 +44,7 @@ export function installDatabaseEngineSelection(selection: DatabaseEngineSelectio
   }
   Object.freeze(selection.effectiveEngines);
   if (selection.postgres) {
+    Object.freeze(selection.postgres.reader);
     Object.freeze(selection.postgres);
   }
   state.selection = Object.freeze(selection);
@@ -57,6 +58,10 @@ function assertSameDatabaseEngineSelection(
     previous.postgres?.connection !== next.postgres?.connection ||
     previous.postgres?.schemaPrefix !== next.postgres?.schemaPrefix ||
     previous.postgres?.connectionEnvKey !== next.postgres?.connectionEnvKey ||
+    previous.postgres?.reader?.connection !== next.postgres?.reader?.connection ||
+    previous.postgres?.reader?.connectionEnvKey !== next.postgres?.reader?.connectionEnvKey ||
+    previous.postgres?.reader?.maxLagMs !== next.postgres?.reader?.maxLagMs ||
+    previous.postgres?.reader?.timeoutMs !== next.postgres?.reader?.timeoutMs ||
     previous.postgres?.readOnly !== next.postgres?.readOnly ||
     previous.postgres?.ownership !== next.postgres?.ownership ||
     listDatabaseEngineStores().some(

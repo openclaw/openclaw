@@ -1,6 +1,8 @@
+import type { PostgresReaderStatus } from "./postgres-reader.js";
 import type { DatabaseEngineId } from "./types.js";
 
 export type DatabaseStoreDiagnostic = {
+  reader?: PostgresReaderStatus;
   family: string;
   path: string | null;
   configured: {

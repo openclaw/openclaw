@@ -59,6 +59,7 @@ import {
   buildDeliveryQueueHealthSummary,
   captureDeliveryQueueHealthContext,
 } from "./delivery-queue.js";
+import { expireHealthSummary } from "./summary-expiry.js";
 import type {
   AgentHealthSummary,
   ChannelAccountHealthSummary,
@@ -617,9 +618,12 @@ export async function collectGatewayHealthSnapshot(params: {
   }
 
   const pluginHealth = buildPluginHealthSummary(cfg);
+  let expiresAt: number | undefined;
   const [contextEngineHealth, deliveryQueueHealth] = await settleCurrentReadPreparations([
     buildContextEngineHealthSummary(),
-    buildDeliveryQueueHealthSummary(stateContext),
+    buildDeliveryQueueHealthSummary(stateContext, (deadline) => {
+      expiresAt = deadline;
+    }),
   ] as const);
   const { agents, sessions } = agentSummaries.publish();
   const summaryAgent = agents.find((agent) => agent.isDefault) ?? agents[0];
@@ -627,7 +631,7 @@ export async function collectGatewayHealthSnapshot(params: {
   const heartbeatSeconds = heartbeatSummaryAgent?.heartbeat.everyMs
     ? Math.round(heartbeatSummaryAgent.heartbeat.everyMs / 1000)
     : 0;
-  return {
+  const summary: HealthSummary = {
     ok: true,
     ts: Date.now(),
     durationMs: Math.floor(performance.now() - start),
@@ -646,6 +650,10 @@ export async function collectGatewayHealthSnapshot(params: {
     agents,
     sessions,
   };
+  if (expiresAt !== undefined) {
+    expireHealthSummary(summary, expiresAt);
+  }
+  return summary;
 }
 
 async function readRuntimeHealthConfig(): Promise<OpenClawConfig> {

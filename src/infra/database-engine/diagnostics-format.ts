@@ -19,6 +19,12 @@ export function formatDatabaseStoreDiagnostic(store: DatabaseStoreDiagnostic): s
     `backup=${store.backup?.status ?? "unknown"}`,
     `legacy=${store.legacyMigrations.state}${store.legacyMigrations.pending.length ? ` (${store.legacyMigrations.pending.join(", ")})` : ""}`,
   ];
+  if (store.reader) {
+    const { reachable, lagMs, routing, reason } = store.reader;
+    fields.push(
+      `reader=configured, reachable=${reachable ?? "unknown"}, lag=${lagMs === null ? "unknown" : String(lagMs) + "ms"}, routing=${routing} (${reason})`,
+    );
+  }
   if (store.issues.length) {
     fields.push(store.issues.join(" "));
   }

@@ -10,11 +10,14 @@ import {
   getOrLoadSqliteDatabaseAdmissionForPath,
 } from "../sqlite-database-admission.js";
 import { schemaAdmission } from "../sqlite-schema-admission.js";
+import { getDatabaseEngineInput } from "./context.js";
 import { createDatabaseStoreDiagnostic } from "./diagnostic-record.js";
 import type { DatabaseStoreDiagnostic } from "./diagnostics.js";
 import { listLocalDatabaseDiagnosticStores } from "./local-diagnostics.js";
 import { getPostgresPhysicalFactsForPath } from "./physical-facts.js";
 import { databasePortProviders } from "./port-provider.js";
+import { postgresReaderStatus } from "./postgres-reader-status.js";
+import { postgresReaderFallback } from "./postgres-reader.js";
 import { describeDatabaseEngineSelection } from "./report.js";
 
 function unknownStore(
@@ -22,6 +25,12 @@ function unknownStore(
   configured: DatabaseStoreDiagnostic["configured"],
 ): DatabaseStoreDiagnostic {
   const result = createDatabaseStoreDiagnostic({ family, path: null, configured });
+  if (family === "state" && configured.effective === "postgres") {
+    const reader = getDatabaseEngineInput("state")?.reader;
+    if (reader) {
+      result.reader = postgresReaderStatus(reader);
+    }
+  }
   result.issues.push("Status reports admitted facts; unobserved facts remain unknown.");
   result.nextSteps.push(
     "Run openclaw doctor on the Gateway host for physical connectivity, schema migrations, and ownership diagnostics.",
@@ -115,6 +124,13 @@ export function describeAdmittedDatabaseStores(config: OpenClawConfig): Database
           fixedLocal: true,
         }),
       );
+    }
+  }
+  if (config.database?.postgres?.readConnection) {
+    for (const row of rows) {
+      if (row.family === "state" && row.configured.effective === "postgres") {
+        row.reader ??= postgresReaderFallback("unprobed");
+      }
     }
   }
   return rows;

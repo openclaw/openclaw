@@ -11,6 +11,11 @@ import type {
 
 type HealthCache = {
   path: string;
+  replica?: {
+    expiresAt: number;
+    failed: ChannelIngressFailedHealth[];
+    pressure: ChannelIngressPressureSnapshot;
+  };
   failed?: ChannelIngressFailedHealth[];
   pressure?: ChannelIngressPressureSnapshot & { readAtMs: number };
 };

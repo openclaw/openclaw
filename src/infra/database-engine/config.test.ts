@@ -54,6 +54,48 @@ describe("host database engine selection", () => {
     expect(Object.isFrozen(selection.postgres)).toBe(true);
   });
 
+  it("resolves a separate reader without making its credential a writer prerequisite", async () => {
+    const readConnection = { source: "env", provider: "default", id: "TEST_READER_DSN" } as const;
+    const database = { engine: "postgres", postgres: { connection, readConnection } } as const;
+    const replica = "postgresql://localhost/replica";
+    const expected = { connection, schemaPrefix: "openclaw" };
+    expect((await select(database, {})).postgres).toEqual({
+      ...expected,
+      reader: {
+        connection: "",
+        connectionEnvKey: "TEST_READER_DSN",
+        maxLagMs: 5000,
+        timeoutMs: 1500,
+      },
+    });
+    const resolved = await select(
+      { ...database, postgres: { ...database.postgres, readMaxLagMs: 200, readTimeoutMs: 50 } },
+      { TEST_READER_DSN: replica },
+    );
+    expect(resolved.postgres).toEqual({
+      ...expected,
+      reader: {
+        connection: replica,
+        connectionEnvKey: "TEST_READER_DSN",
+        maxLagMs: 200,
+        timeoutMs: 50,
+      },
+    });
+    expect(Object.isFrozen(resolved.postgres?.reader)).toBe(true);
+  });
+
+  it("refuses a store-backed bootstrap reader", async () => {
+    await expect(
+      input({
+        engine: "postgres",
+        postgres: {
+          connection,
+          readConnection: { source: "store", provider: "default", id: "replica" },
+        },
+      }),
+    ).rejects.toThrow(/store-backed SecretRef/);
+  });
+
   it.each([undefined, { engine: "sqlite", postgres: unavailable }] as const)(
     "defaults to SQLite without resolving unused credentials %#",
     async (database) => {
@@ -81,19 +123,28 @@ describe("host database engine selection", () => {
 
   it("resolves a file SecretRef on the host with the configured prefix", async () => {
     const file = path.join(tempDirs.make("workboard-database-secret-"), "connection.json");
-    fs.writeFileSync(file, JSON.stringify({ dsn: connection }), { mode: 0o600 });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ dsn: connection, reader: "postgresql://localhost/replica" }),
+      { mode: 0o600 },
+    );
     await expect(
       resolveDatabaseEngineInput({
         database: {
           engine: "postgres",
           postgres: {
             connection: { source: "file", provider: "database", id: "/dsn" },
+            readConnection: { source: "file", provider: "database", id: "/reader" },
             schemaPrefix: "fixture",
           },
         },
         secrets: { providers: { database: { source: "file", path: file } } },
       }),
-    ).resolves.toEqual({ connection, schemaPrefix: "fixture" });
+    ).resolves.toEqual({
+      connection,
+      schemaPrefix: "fixture",
+      reader: { connection: "postgresql://localhost/replica", maxLagMs: 5000, timeoutMs: 1500 },
+    });
   });
 
   it.each([undefined, "portable", "server"] as const)(

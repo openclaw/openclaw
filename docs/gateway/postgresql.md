@@ -12,11 +12,11 @@ doc-schema-version: 1
 
 <a id="postgresql-operator-guide" />
 
-OpenClaw uses **SQLite by default**, and most installations should keep it. PostgreSQL 16–19 is a **supported alternative** for five store families: shared state, agent databases, Workboard, Logbook and Team Reports. Some families can use PostgreSQL while others stay on SQLite.
+Most installations should keep **SQLite**. PostgreSQL 16–19 supports some or all of the five store families below.
 
 ## When to use PostgreSQL
 
-Choose PostgreSQL when you want Gateway data on a separately managed database server, and can run its access control, availability and backups. It does not add failover, replication or several active Gateways.
+Choose PostgreSQL for separately managed storage. You manage access, backups, replication and failover. Run one Gateway per store.
 
 ## Support matrix
 
@@ -26,7 +26,7 @@ Choose PostgreSQL when you want Gateway data on a separately managed database se
 | CLI, setup, Doctor, Gateway                                       | Supported              | `onboard --reset` refuses PostgreSQL.                                                 |
 | Moving data in both directions, backup, restore                   | Supported              | Memory indexes are rebuilt.                                                           |
 | Updates                                                           | Qualification pending  | Back up first. See [updates](#updates-and-schema-migrations).                         |
-| Mixed engines                                                     | Supported              | One PostgreSQL connection for all families.                                           |
+| Mixed engines                                                     | Supported              | One writer across PostgreSQL families.                                                |
 | Independent Gateways on one server                                | Supported              | Use one database for each.                                                            |
 | Several active Gateways on one store                              | Not supported          |                                                                                       |
 | Memory and transcript search                                      | Supported              | Needs the `unaccent`, `pg_trgm` and `vector` extensions. Ranking differs from SQLite. |
@@ -38,7 +38,7 @@ Choose PostgreSQL when you want Gateway data on a separately managed database se
 
 ### What stays local
 
-Keep the local state and agent directories. Each PostgreSQL store has a small SQLite **anchor** at its usual database path. The anchor and its PostgreSQL data belong together: back them up and restore them together.
+Keep local state and agent directories. Back up and restore each store's local SQLite **anchor** with its PostgreSQL data.
 
 <Warning>
 Never delete an anchor to change engines. If an agent's namespace is lost, follow
@@ -57,7 +57,7 @@ Incognito sessions stay in memory. When shared state uses PostgreSQL and the ser
 
 ### Connection budget
 
-For one Gateway with up to 13 agents, allow at least 40 connections for the runtime role and `max_connections` of at least 100. For several Gateways, add up their budgets. Check `pg_stat_activity` during startup and busy periods.
+Per Gateway (up to 13 agents), allow 40 writer connections and `max_connections` of at least 100. Add budgets across Gateways. Check peak `pg_stat_activity`.
 
 ## Configure the engine
 
@@ -65,7 +65,10 @@ For one Gateway with up to 13 agents, allow at least 40 connections for the runt
 | -------------------------------------------- | --------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `database.engine`                            | `"sqlite"` \| `"postgres"`              | `"sqlite"`          | Default engine. Changing it does not move data.                                                                                                                  |
 | `database.families.<id>.engine`              | `"sqlite"` \| `"postgres"`              | Inherit             | Override for `state`, `agent`, `workboard`, `logbook` or `team-reports`. See [mixed engines](#mixed-engines).                                                    |
-| `database.postgres.connection`               | DSN string or env/file/exec SecretRef   | None                | Required when any family uses PostgreSQL.                                                                                                                        |
+| `database.postgres.connection`               | DSN or env/file/exec SecretRef          | None                | Required PostgreSQL writer.                                                                                                                                      |
+| `database.postgres.readConnection`           | Same as writer                          | None                | Optional [reporting reader](#reporting-reader).                                                                                                                  |
+| `database.postgres.readMaxLagMs`             | positive integer                        | 5000                | Maximum replica age (ms).                                                                                                                                        |
+| `database.postgres.readTimeoutMs`            | positive integer                        | 1500                | Reader connection and request timeout (ms).                                                                                                                      |
 | `database.postgres.schemaPrefix`             | string                                  | `"openclaw"`        | Prefix for new schemas: 1–27 lowercase letters, digits or underscores, starting with a letter or underscore, but not `pg` or `pg_`. Existing stores keep theirs. |
 | `database.postgres.recoveryCaptures`         | `"portable"` \| `"server"`              | `"portable"`        | Where [rollback copies](#server-recovery-captures) are kept.                                                                                                     |
 | `database.postgres.recoveryCaptureRetention` | `{ maxEntries?, maxAgeDays? }`          | Keep all            | Per-store [Doctor retention](#doctor-capture-retention).                                                                                                         |
@@ -83,11 +86,31 @@ For one Gateway with up to 13 agents, allow at least 40 connections for the runt
 }
 ```
 
-`OPENCLAW_DATABASE_DSN` is only the name of the secret in this example.
+Restart after changing settings or secrets. PostgreSQL never falls back to SQLite. [Migrate existing data](#migrate-an-existing-installation) before switching engines.
 
-Restart the Gateway after you change any of these, or the variable that holds the connection.
+### Reporting reader
 
-OpenClaw never falls back to SQLite when PostgreSQL fails. If a store already has data in the other engine, it refuses to open. [Move the data](#migrate-an-existing-installation) instead of changing the setting.
+If Gateway ingress failure and queue pressure counts can lag, add this field beside `connection` for PostgreSQL shared state:
+
+```json5 validate=false
+readConnection: { source: "env", provider: "default", id: "OPENCLAW_READER_DSN" }
+```
+
+Point both secrets at the same replicated database with `sslmode=verify-full`:
+
+| Deployment        | Writer           | Reader            |
+| ----------------- | ---------------- | ----------------- |
+| Self-managed      | Primary          | Streaming standby |
+| RDS PostgreSQL    | Primary instance | Read replica      |
+| Aurora PostgreSQL | Cluster writer   | Cluster reader    |
+
+Allow two extra reader sessions per shared-state read pool, plus one for Doctor. Look for `:reader:` in `application_name`. No extra extensions or superuser required.
+
+Only those display counts can lag. Writes, read-after-write, permissions, leases, migrations, Doctor inspections, backups, restores and updates need authoritative writer data.
+
+`openclaw status` reports the last route; `openclaw doctor` probes reachability and lag. Slow, unavailable or mismatched readers and excessive or unknown lag send both counts to the writer. Idle standbys can prove catch-up using WAL positions. Aurora needs instance-specific replica lag. Verify managed endpoints before deployment.
+
+In split mode, a read-only writer session is replaced without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway. Remove reader settings to disable routing or downgrade.
 
 ## Requirements
 
@@ -116,16 +139,11 @@ For semantic or hybrid memory search, also install **pgvector 0.7 or newer**:
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 ```
 
-If `vector` is older, upgrade the server's pgvector package and run `ALTER EXTENSION vector UPDATE`.
-
-- OpenClaw never installs extensions. On Amazon RDS, Google Cloud SQL, Neon and Supabase, check that they are available.
-- Keep the `CREATE` grant after setup. Updates need it.
-- The runtime role must own its schemas and tables. Keep that ownership when you restore or change roles.
-- If your administrator removed PostgreSQL's default public privileges, grant the role access to the extension functions and types.
+For older pgvector, upgrade the package and run `ALTER EXTENSION vector UPDATE`. Install extensions yourself; check managed service availability. Preserve runtime schema/table ownership, `CREATE` for updates and access to extension functions and types.
 
 ### Connection poolers
 
-Connect directly, or use a pooler in **session mode**. Transaction mode is **not supported**. This includes PgBouncer with `pool_mode=transaction` and Supavisor transaction mode. Size the pooler for the [connection budget](#connection-budget); with too few connections, queries time out or the Gateway does not start.
+Use direct or session pooling. Transaction mode (including PgBouncer and Supavisor) is unsupported. Undersized [pools](#connection-budget) can block startup.
 
 - **Neon:** use the direct endpoint, not `-pooler`.
 - **RDS Proxy:** not tested. Expect it to hold one backend per connection.
@@ -133,11 +151,7 @@ Connect directly, or use a pooler in **session mode**. Transaction mode is **not
 
 ### Supply the connection securely
 
-Keep the DSN in a secret manager and reference it with an env, file or exec [SecretRef](/gateway/secrets/secretref-contract). Do not put it in `openclaw.json`, shell history or logs. A store-backed SecretRef does not work, because it is in the database you want to open.
-
-- The Gateway hides an env secret from agent commands and sandboxes, unless you set it there yourself.
-- CLI commands that read stored data need the same secret, such as `doctor`, `onboard`, `agents add`, `models list` and `config set`.
-- While the Gateway is stopped, `config set`, `config patch` and `config unset` can repair settings under `database` without a connection.
+Use env, file or exec [SecretRefs](/gateway/secrets/secretref-contract), never store refs, inline credentials or shell history. Database commands need the writer secret. The Gateway excludes secret variables from agent commands and sandboxes unless explicitly supplied. Offline `config set`, `patch` and `unset` can repair database settings without connecting.
 
 Put TLS options in the DSN. For example (the password is a placeholder):
 
@@ -208,23 +222,10 @@ The executable must meet the [exec provider trust rules](/gateway/secrets/secret
 
 ## Set up a fresh installation
 
-1. Create the database, role, extensions and connection secret.
-2. Add the PostgreSQL config before the first start, then run the normal [setup](/start/getting-started). If SQLite stores already exist, [migrate](#migrate-an-existing-installation) instead.
-3. Start the Gateway. Each store is created when it is first used.
-4. Check it:
-
-   ```bash
-   openclaw doctor
-   openclaw status
-   openclaw health
-   ```
-
-Doctor's `Database engines` section should include:
-
-```text
-Shared state: default=postgres, override=inherit, effective=postgres (configured)
-Agent data: default=postgres, override=inherit, effective=postgres (configured)
-```
+1. Provision the database, role, extensions and secret.
+2. Configure PostgreSQL before [setup](/start/getting-started). [Migrate](#migrate-an-existing-installation) existing SQLite stores instead.
+3. Start the Gateway. Stores initialize on demand.
+4. Run `openclaw doctor`, `openclaw status` and `openclaw health`. Confirm the intended families report `effective=postgres`.
 
 ## Mixed engines
 
@@ -267,23 +268,7 @@ Give each installation its own state directory and run exactly one Gateway on it
 
 ### Gateway ownership in PostgreSQL
 
-By default, a lock file stops a second Gateway on the same host only. When every family uses PostgreSQL, the server can stop a second one on any host:
-
-```json5
-{
-  database: {
-    engine: "postgres",
-    postgres: {
-      connection: { source: "env", provider: "default", id: "OPENCLAW_DATABASE_DSN" },
-      ownership: "installation",
-    },
-  },
-}
-```
-
-This needs `database.engine: "postgres"` with no family on `sqlite`. A second Gateway or maintenance command is refused, and the error names the process and host that hold the store.
-
-If the Gateway loses this ownership, it closes. Check the connection, then restart it. Keep the server's `tcp_keepalives_*` and `tcp_user_timeout` above 20 seconds.
+The default lock protects one host. With all families on PostgreSQL, set `database.postgres.ownership: "installation"` to exclude other Gateways and maintenance commands across hosts. Refusals identify the holder. Ownership loss stops the Gateway; check connectivity before restarting. Keep server `tcp_keepalives_*` and `tcp_user_timeout` above 20 seconds.
 
 ## Migrate an existing installation
 

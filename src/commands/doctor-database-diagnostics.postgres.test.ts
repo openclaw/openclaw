@@ -81,6 +81,33 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
     );
   });
 
+  it("reports the PostgreSQL reader separately from writer connectivity", async () => {
+    const replica = getEnvironmentData("openclaw.test.state.conformance.reader");
+    const config = diagnosticConfig(connection);
+    const checkReader = async (readConnection: string, reason: string) => {
+      const stores = await inspect(postgresRoot, {
+        ...config,
+        database: { ...config.database, postgres: { connection, readConnection } },
+      });
+      const state = stores.find(
+        (store) => store.path === path.join(postgresRoot, diagnosticPaths.state),
+      );
+      expect(state).toMatchObject({
+        connectivity: "reachable",
+        reader: { configured: true, routing: reason === "available" ? "reader" : "writer", reason },
+      });
+      expect(stores.find((store) => store.family === "agent")?.reader).toBeUndefined();
+    };
+    await checkReader(
+      "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+      "unreachable",
+    );
+    await checkReader(connection!, "wrong-role");
+    if (typeof replica === "string") {
+      await checkReader(replica, "available");
+    }
+  });
+
   it.each(["state", "agent"] as const)(
     "reports mixed mode with only %s on PostgreSQL",
     async (postgresFamily) => {

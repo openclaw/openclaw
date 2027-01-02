@@ -20,6 +20,12 @@ import {
 } from "./diagnostic-record.js";
 import type { BackupEngine } from "./physical-store.js";
 import type { PortDescriptor } from "./port-types.js";
+import {
+  assessPostgresReader,
+  postgresReaderFallback,
+  readerPositionQuery,
+  writerPositionSql,
+} from "./postgres-reader.js";
 import { readPostgresStoreMetadata, withPostgresConnection } from "./postgres-store-metadata.js";
 import {
   inspectSqliteStoreImage,
@@ -126,6 +132,31 @@ async function inspectPostgres(
             );
           }
           if (result.family === "state") {
+            if (input.reader) {
+              const { connection, timeoutMs, maxLagMs } = input.reader;
+              result.reader = postgresReaderFallback("unreachable");
+              if (connection) {
+                const {
+                  rows: [position],
+                } = await client.query<Record<string, unknown>>(
+                  writerPositionSql(engine.namespace),
+                );
+                if (position) {
+                  const probe = readerPositionQuery(engine.namespace, position);
+                  result.reader = await withPostgresConnection(
+                    { connection, schemaPrefix: input.schemaPrefix },
+                    async (reader) => {
+                      await reader.query(
+                        "SELECT set_config('application_name', 'openclaw:reader:doctor', false), set_config('default_transaction_read_only', 'on', false)",
+                      );
+                      const response = await reader.query<Record<string, unknown>>(probe);
+                      return assessPostgresReader(position, response.rows[0], maxLagMs);
+                    },
+                    { connectionTimeoutMillis: timeoutMs, query_timeout: timeoutMs },
+                  ).catch(() => postgresReaderFallback("unreachable"));
+                }
+              }
+            }
             const rows = await client.query<{
               owner: string;
               createdAt: string;

@@ -388,6 +388,14 @@ function assertOwnerCanBeIsolated(
     error,
     fallback: describeSecretResolutionError(error),
   });
+  if (
+    owner.disposition === "optional" &&
+    !owner.requiredForGateway &&
+    owner.ownerKind !== "unknown" &&
+    isSecretResolutionError(error)
+  ) {
+    return reason ?? "secret resolution failed";
+  }
   const isolatableFailure =
     owner.isolateAnyFailure ||
     reason === AUTH_STORE_PROVIDER_UNCONFIGURED_REASON ||
@@ -405,13 +413,43 @@ function assertOwnerCanBeIsolated(
   return reason;
 }
 
-export async function resolveAndApplySecretAssignments(params: {
+type AssignmentBatchParams = {
   assignments: SecretAssignment[];
   context: ResolverContext;
   options: SecretResolutionOptions;
   allowOwnerIsolation?: boolean;
   forceColdRefKeys?: ReadonlySet<string>;
-}): Promise<{ degradedOwners: DegradedSecretOwner[]; resolvedValues: Map<string, unknown> }> {
+};
+type AssignmentBatchResult = {
+  degradedOwners: DegradedSecretOwner[];
+  resolvedValues: Map<string, unknown>;
+};
+
+export async function resolveAndApplySecretAssignments(
+  params: AssignmentBatchParams,
+): Promise<AssignmentBatchResult> {
+  const optional = params.assignments.filter((assignment) => assignment.disposition === "optional");
+  if (!optional.length) {
+    return resolveAssignmentBatch(params);
+  }
+  const normal = await resolveAssignmentBatch({
+    ...params,
+    assignments: params.assignments.filter((assignment) => assignment.disposition !== "optional"),
+  });
+  const fallback = await resolveAssignmentBatch({
+    ...params,
+    assignments: optional,
+    allowOwnerIsolation: true,
+  });
+  return {
+    degradedOwners: [...normal.degradedOwners, ...fallback.degradedOwners],
+    resolvedValues: new Map([...normal.resolvedValues, ...fallback.resolvedValues]),
+  };
+}
+
+async function resolveAssignmentBatch(
+  params: AssignmentBatchParams,
+): Promise<AssignmentBatchResult> {
   const rehearsal = resolveUpdateRehearsalRoot(params.context.env) !== undefined;
   if (!(params.allowOwnerIsolation ?? rehearsal)) {
     return {
@@ -486,7 +524,7 @@ export async function resolveAndApplySecretAssignments(params: {
       assignments.some((assignment) => {
         const refKey = secretRefKey(assignment.ref);
         return (
-          assignment.isolateAnyFailure &&
+          (assignment.isolateAnyFailure || assignment.disposition === "optional") &&
           resolution.resolved.has(refKey) &&
           !isExpectedResolvedSecretValue(resolution.resolved.get(refKey), assignment.expected)
         );

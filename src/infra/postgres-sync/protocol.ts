@@ -70,6 +70,8 @@ export type BridgeWorkerData = {
   lockTimeoutMs: number;
   statementTimeoutMs: number;
   readOnly?: boolean;
+  requireWritable?: boolean;
+  readerTimeoutMs?: number;
 };
 
 export function preparePostgresQuery(sql: string): {

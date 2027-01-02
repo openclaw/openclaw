@@ -54,12 +54,18 @@ describe("Gateway database credentials in child environments", () => {
 
   it("retains the env source after configuration substitution", async () => {
     await withOpenClawTestState(
-      { scenario: "minimal", env: { CUSTOM_STORE_CONNECTION: connection } },
+      {
+        scenario: "minimal",
+        env: { CUSTOM_STORE_CONNECTION: connection, CUSTOM_READER_CONNECTION: connection },
+      },
       async (state) => {
         await state.writeConfig({
           database: {
             ...config("CUSTOM_STORE_CONNECTION").database,
-            postgres: { connection: "${CUSTOM_STORE_CONNECTION}" },
+            postgres: {
+              connection: "${CUSTOM_STORE_CONNECTION}",
+              readConnection: "${CUSTOM_READER_CONNECTION}",
+            },
           },
         });
         const snapshot = await readConfigFileSnapshot({
@@ -72,10 +78,13 @@ describe("Gateway database credentials in child environments", () => {
           snapshot,
           await resolveDatabaseEngineSelection(snapshot.config),
         );
-        const inherited = { CUSTOM_STORE_CONNECTION: connection };
-        expect(sanitizeHostExecEnv({ baseEnv: inherited })).not.toHaveProperty(
-          "CUSTOM_STORE_CONNECTION",
-        );
+        const inherited = {
+          CUSTOM_STORE_CONNECTION: connection,
+          CUSTOM_READER_CONNECTION: connection,
+        };
+        const sanitized = sanitizeHostExecEnv({ baseEnv: inherited });
+        expect(sanitized).not.toHaveProperty("CUSTOM_STORE_CONNECTION");
+        expect(sanitized).not.toHaveProperty("CUSTOM_READER_CONNECTION");
         expect(sanitizeEnvVars(inherited).allowed).toEqual({});
       },
     );

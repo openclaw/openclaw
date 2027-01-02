@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { REDACTED_SENTINEL, redactConfigObject } from "./redact-snapshot.js";
 import { buildConfigSchemaCore } from "./schema.js";
 import { validateConfigObjectRaw } from "./validation-core.js";
 import { OpenClawSchema } from "./zod-schema.js";
@@ -16,8 +17,8 @@ describe("database config", () => {
     { source: "env", provider: "default", id: "OPENCLAW_DATABASE_DSN" },
     { source: "file", provider: "database", id: "/dsn" },
     { source: "exec", provider: "database", id: "dsn" },
-  ])("accepts a bootstrap connection from $source", (connection) => {
-    const database = { engine: "postgres", postgres: { connection } };
+  ])("accepts writer and reader connections from $source", (connection) => {
+    const database = { engine: "postgres", postgres: { connection, readConnection: connection } };
     expect(OpenClawSchema.parse({ database }).database).toEqual(database);
   });
 
@@ -25,12 +26,18 @@ describe("database config", () => {
     "reports a store-backed DSN for Doctor with %s selected",
     (engine) => {
       const connection = { source: "store", provider: "default", id: "OPENCLAW_DATABASE_DSN" };
-      const result = validateConfigObjectRaw({ database: { engine, postgres: { connection } } });
+      const result = validateConfigObjectRaw({
+        database: { engine, postgres: { connection, readConnection: connection } },
+      });
       expect(result).toMatchObject({
         ok: false,
         issues: [
           {
             path: "database.postgres.connection",
+            message: expect.stringMatching(/use an env, file or exec SecretRef/),
+          },
+          {
+            path: "database.postgres.readConnection",
             message: expect.stringMatching(/use an env, file or exec SecretRef/),
           },
         ],
@@ -49,7 +56,26 @@ describe("database config", () => {
     };
     expect(OpenClawSchema.parse({ database }).database).toEqual(database);
     const hints = buildConfigSchemaCore().uiHints;
-    expect(hints["database.postgres.connection"]?.sensitive).toBe(true);
+    expect(
+      redactConfigObject(
+        {
+          database: {
+            postgres: {
+              connection: "postgresql:///fixture-writer",
+              readConnection: "postgresql:///fixture-reader",
+            },
+          },
+        },
+        hints,
+      ),
+    ).toEqual({
+      database: {
+        postgres: {
+          connection: REDACTED_SENTINEL,
+          readConnection: REDACTED_SENTINEL,
+        },
+      },
+    });
     expect(hints.database?.label).toBe("Database");
     expect(hints.database?.docsUrl).toBe("https://docs.openclaw.ai/gateway/postgresql");
   });
@@ -59,6 +85,14 @@ describe("database config", () => {
     { engine: "sqlite" },
     { engine: "postgres" },
     { engine: "postgres", postgres: { schemaPrefix: "pgopenclaw" } },
+    {
+      engine: "postgres",
+      postgres: {
+        readConnection: "postgresql:///fixture-reader",
+        readMaxLagMs: 1,
+        readTimeoutMs: 2,
+      },
+    },
     { families: familyEngines(Array.from({ length: 5 }, () => "postgres")) },
     { families: {} },
     {
@@ -107,6 +141,11 @@ describe("database config", () => {
   it.each([
     { engine: "unknown" },
     { postgres: { connection: 123 } },
+    { postgres: { readConnection: 123 } },
+    { postgres: { readMaxLagMs: 0 } },
+    { postgres: { readMaxLagMs: 1.5 } },
+    { postgres: { readTimeoutMs: -1 } },
+    { postgres: { readTimeoutMs: 1.5 } },
     { postgres: { schemaPrefix: 'bad"prefix' } },
     { postgres: { schemaPrefix: "a".repeat(28) } },
     { families: { state: {} } },

@@ -2,7 +2,11 @@ import { DatabaseSync } from "node:sqlite";
 import { MessageChannel, MessagePort, type Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
-import { createPostgresBridge, preparePostgresBridge } from "./bridge-prestart.js";
+import {
+  createPostgresBridge,
+  preparePostgresBridge,
+  postgresBridgeReuseKey,
+} from "./bridge-prestart.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { bindPostgresPool, postgresPoolWorkerFailure } from "./pool-state.js";
 import { closePostgresPool } from "./pool.js";
@@ -138,6 +142,29 @@ function bindPoolFixture(failed: boolean[], start: number, nextStep?: string) {
     },
   };
 }
+
+it("isolates endpoint roles and reader budgets on the same URL and forwards the reader deadline", () => {
+  const readOnly = { ...params, readOnly: true };
+  const bounded = { ...readOnly, readerTimeoutMs: 350 };
+  const roles = [
+    params,
+    { ...params, requireWritable: true },
+    readOnly,
+    bounded,
+    { ...bounded, readerTimeoutMs: 700 },
+  ];
+  expect(new Set(roles.map(postgresBridgeReuseKey)).size).toBe(5);
+  using pool = bindPoolFixture([false], 0);
+  const post = vi.spyOn(pool.services[0]!.port, "postMessage");
+  const bridge = createPostgresBridge(bounded);
+  try {
+    expect(post.mock.calls[0]?.[0]).toMatchObject({
+      connection: { readOnly: true, readerTimeoutMs: 350, connectTimeoutMs: 350 },
+    });
+  } finally {
+    bridge.port.close();
+  }
+});
 
 it("wraps past failed I/O services and opens one fresh bridge on the healthy service", () => {
   using pool = bindPoolFixture([true, false, true, true], 3);

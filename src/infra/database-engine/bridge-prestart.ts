@@ -28,6 +28,10 @@ export function prepareAdmittedPostgresBridge(
       schema: facts.namespace,
       storeId: facts.storeId,
       reuse: options?.reuse,
+      ...(selection.postgres.readOnly ? { readOnly: true } : {}),
+      ...(selection.postgres.reader && !selection.postgres.readOnly
+        ? { requireWritable: true }
+        : {}),
     },
     options?.signal,
   );

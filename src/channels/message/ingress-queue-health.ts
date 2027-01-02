@@ -1,3 +1,8 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import {
+  observePostgresReader,
+  shouldProbePostgresReader,
+} from "../../infra/database-engine/postgres-reader-status.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -23,6 +28,7 @@ export async function countFailedChannelIngressQueueEntries(
 }
 
 export type ChannelIngressQueueHealth = {
+  expiresAt?: number;
   failed: ChannelIngressFailedHealth[];
   pressure: ChannelIngressPressureHealth[];
   errors?: ChannelIngressHealthErrors;
@@ -31,9 +37,27 @@ export type ChannelIngressQueueHealth = {
 export async function countChannelIngressQueueHealth(
   stateDir?: string,
   context?: OpenClawStateWorkerContext,
+  writerOnly = false,
 ): Promise<ChannelIngressQueueHealth> {
-  const cache = context ? channelIngressHealthCache(context) : undefined;
+  const reader = getDatabaseEngineInput("state")?.reader;
+  const shared = context ? channelIngressHealthCache(context) : undefined;
+  const cache = reader ? undefined : shared;
   const now = Date.now();
+  const started = performance.now();
+  const cached = shared?.replica;
+  if (
+    reader &&
+    !writerOnly &&
+    cached &&
+    started < cached.expiresAt &&
+    now < (cached.pressure.nextClaimExpiryAtMs ?? Infinity)
+  ) {
+    return {
+      failed: cached.failed,
+      pressure: cached.pressure.pressure,
+      expiresAt: cached.expiresAt,
+    };
+  }
   const failed = cache?.failed;
   const pressure =
     cache?.pressure &&
@@ -49,11 +73,34 @@ export async function countChannelIngressQueueHealth(
       { env: resolveChannelIngressStateEnv(stateDir) },
       {
         type: "channelIngress.health",
-        input: { now, failed: !failed, pressure: !pressure },
+        input: {
+          now,
+          failed: !failed,
+          pressure: !pressure,
+          ...(reader && !writerOnly && shouldProbePostgresReader(reader)
+            ? { useReader: true }
+            : {}),
+        },
       },
     );
     if (!reply) {
       return { failed: failed ?? [], pressure: pressure ?? [] };
+    }
+    const status = reply.result.reader;
+    if (reader && status) {
+      observePostgresReader(reader, status);
+      if (status.routing === "reader" && reply.result.failed && reply.result.pressure) {
+        const expiresAt = started + reader.maxLagMs - (status.lagMs ?? reader.maxLagMs);
+        const snapshot = {
+          failed: reply.result.failed,
+          pressure: reply.result.pressure,
+          expiresAt,
+        };
+        if (shared) {
+          shared.replica = snapshot;
+        }
+        return { failed: snapshot.failed, pressure: snapshot.pressure.pressure, expiresAt };
+      }
     }
     if (cache) {
       if (reply.result.failed) {

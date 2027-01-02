@@ -75,11 +75,11 @@ const storeFamilies = new Set<string>(
     .map((item) => item.id),
 );
 
-function storeIdentity(namespace: string, label: string) {
+function storeIdentity(namespace: string, label: string, reader: boolean) {
   const match = /^([a-z_][a-z0-9_]{0,26})_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace);
   const prefix = label || match?.[1] || "openclaw";
   const family = match?.[2] && storeFamilies.has(match[2]) ? match[2] : "other";
-  const suffix = `:${family}:${process.pid}`;
+  const suffix = `:${family}${reader ? ":reader" : ""}:${process.pid}`;
   return {
     family,
     applicationName: prefix.slice(0, APPLICATION_NAME_BYTES - suffix.length) + suffix,
@@ -202,6 +202,8 @@ function createStatementCache(client: pg.Client) {
 
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
+  const readerTimeoutMs = data.readOnly ? data.readerTimeoutMs : undefined;
+  const setupTimeoutMs = readerTimeoutMs ?? TRANSPORT_TIMEOUT_MS;
   let startupName = "";
   let schema = data.schema;
   let store = "other";
@@ -212,8 +214,13 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   let statements: ReturnType<typeof createStatementCache>;
   let connectionError: Error | undefined;
   const close = () => {
-    clients.delete(close);
+    if (!clients.delete(close)) {
+      return;
+    }
     port.close();
+    if (readerTimeoutMs !== undefined) {
+      client?.connection.stream.destroy();
+    }
     void client?.end().catch(() => {});
   };
   clients.add(close);
@@ -226,37 +233,61 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   }
 
   async function configureSchema(namespace: string, initial = false) {
-    const identity = storeIdentity(namespace, startupName);
+    const identity = storeIdentity(namespace, startupName, readerTimeoutMs !== undefined);
     const settings = {
       text:
         "SELECT set_config('search_path', $1, false), " +
         "CASE WHEN current_setting('application_name') = $2 " +
+        (initial && readerTimeoutMs !== undefined ? "OR $2 IS NULL " : "") +
         "THEN set_config('application_name', $3, false) END AS generated_name, " +
         "pg_backend_pid() AS backend_pid" +
+        (data.requireWritable
+          ? ", pg_catalog.current_setting('transaction_read_only') AS transaction_read_only, pg_catalog.pg_is_in_recovery() AS in_recovery"
+          : "") +
         (initial
           ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false), " +
             SERVER_KEEPALIVES
           : ""),
       values: [
         `"${namespace.replaceAll('"', '""')}"`,
-        initial ? startupName : generatedName,
+        initial ? (readerTimeoutMs === undefined ? startupName : null) : generatedName,
         identity.applicationName,
-        ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
+        ...(initial ? [`${lockTimeoutMs}ms`, `${readerTimeoutMs ?? statementTimeoutMs}ms`] : []),
       ],
-      query_timeout: TRANSPORT_TIMEOUT_MS,
+      query_timeout: setupTimeoutMs,
     };
-    const result = await client.query<{ generated_name: string | null; backend_pid: number }>(
-      settings,
-    );
+    const result = await client.query<{
+      generated_name: string | null;
+      backend_pid: number;
+      transaction_read_only?: string;
+      in_recovery?: boolean;
+    }>(settings);
+    const row = result.rows[0];
+    if (
+      data.requireWritable &&
+      (row?.transaction_read_only !== "off" || row.in_recovery !== false)
+    ) {
+      throw Object.assign(new Error("PostgreSQL writer endpoint is not writable"), {
+        code: "25006",
+      });
+    }
     if (initial && data.readOnly) {
       const readOnly = {
         text: "SET default_transaction_read_only = on",
-        query_timeout: TRANSPORT_TIMEOUT_MS,
+        query_timeout: setupTimeoutMs,
       };
       await client.query(readOnly);
+      if (readerTimeoutMs !== undefined) {
+        const effective = await client.query<{ transaction_read_only: string }>(
+          "SHOW transaction_read_only",
+        );
+        if (effective.rows[0]?.transaction_read_only !== "on") {
+          throw new Error("PostgreSQL reader session is not read-only");
+        }
+      }
     }
-    generatedName = result.rows[0]?.generated_name ?? null;
-    backendPid = result.rows[0]?.backend_pid;
+    generatedName = row?.generated_name ?? null;
+    backendPid = row?.backend_pid;
     schema = namespace;
     store = identity.family;
   }
@@ -269,7 +300,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     backendPid = undefined;
     ({ client, startupName } = createNamedPostgresClient(pg.Client, {
       connectionString: url,
-      connectionTimeoutMillis: connectTimeoutMs,
+      connectionTimeoutMillis: readerTimeoutMs ?? connectTimeoutMs,
+      ...(readerTimeoutMs === undefined ? {} : { query_timeout: readerTimeoutMs }),
       keepAlive: true,
       keepAliveInitialDelayMillis: TRANSPORT_TIMEOUT_MS,
       types: {
@@ -290,7 +322,11 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
 
   async function useSchema(namespace: string, reconnectIfIdle: boolean, validateIfIdle: boolean) {
     if (connectionError) {
-      if (!reconnectIfIdle || client.getTransactionStatus() !== "I") {
+      if (
+        readerTimeoutMs !== undefined ||
+        !reconnectIfIdle ||
+        client.getTransactionStatus() !== "I"
+      ) {
         throw connectionError;
       }
       await connect(namespace);
@@ -307,10 +343,16 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       if (switching) {
         await configureSchema(namespace);
       } else {
-        const validation = { text: "SELECT 1", query_timeout: TRANSPORT_TIMEOUT_MS };
+        const validation = { text: "SELECT 1", query_timeout: setupTimeoutMs };
         await client.query(validation);
       }
-    } catch {
+    } catch (error) {
+      if (
+        readerTimeoutMs !== undefined ||
+        (data.requireWritable && error instanceof pg.DatabaseError && error.code === "25006")
+      ) {
+        throw error;
+      }
       await connect(namespace);
     }
   }
@@ -333,7 +375,11 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await client.query("SELECT 1");
       return await submit(request, batch);
     } finally {
-      if (ownTransaction && client.getTransactionStatus() !== "I") {
+      if (
+        ownTransaction &&
+        !(readerTimeoutMs !== undefined && connectionError) &&
+        client.getTransactionStatus() !== "I"
+      ) {
         await client.query("ROLLBACK");
       }
     }
@@ -468,7 +514,19 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     let batch: PostgresStatementBatch | undefined;
     let cutoff: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
-    if (request.operation === "query" || request.operation === "recovery-generation") {
+    let readerTimeout: Error | undefined;
+    if (readerTimeoutMs !== undefined) {
+      cutoff = setTimeout(
+        () => {
+          readerTimeout = Object.assign(new Error("PostgreSQL reader request timed out"), {
+            code: "ETIMEDOUT",
+          });
+          connectionError = readerTimeout;
+          client?.connection.stream.destroy(readerTimeout);
+        },
+        Math.min(request.deadlineMs, readerTimeoutMs),
+      );
+    } else if (request.operation === "query" || request.operation === "recovery-generation") {
       const cutoffAt = performance.now() + request.deadlineMs - 20_000;
       let extendedMs = 0;
       const arm = () => {
@@ -497,7 +555,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     try {
       if (request.operation === "connect") {
-        await connect(request.schema);
+        if (client && data.requireWritable && !connectionError) {
+          try {
+            await configureSchema(request.schema);
+          } catch {
+            await connect(request.schema);
+          }
+        } else {
+          await connect(request.schema);
+        }
         reply = {
           id: request.id,
           result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
@@ -574,12 +640,16 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           },
         };
       }
+      if (readerTimeout) {
+        throw readerTimeout;
+      }
     } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
+      const failure = readerTimeout ?? (error instanceof Error ? error : new Error(String(error)));
+      const setting = readerTimeoutMs === undefined ? "connection" : "readConnection";
       const reported =
         request.operation === "connect"
           ? new Error(
-              `PostgreSQL connection failed: ${failure.message}. Check database.postgres.connection, network, and credentials.`,
+              `PostgreSQL connection failed: ${failure.message}. Check database.postgres.${setting}, network, and credentials.`,
             )
           : failure;
       if (request.operation === "connect") {
@@ -590,14 +660,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         message: reported.message,
         stack: reported.stack,
       };
+      const code = "code" in failure && typeof failure.code === "string" ? failure.code : undefined;
       if (
-        request.operation === "connect" &&
-        "code" in failure &&
-        typeof failure.code === "string"
+        request.operation === "connect" ||
+        readerTimeout ||
+        (data.requireWritable && code === "25006")
       ) {
-        details.code = failure.code;
+        details.code = code;
       }
-      if (error instanceof pg.DatabaseError) {
+      if (!readerTimeout && error instanceof pg.DatabaseError) {
         Object.assign(details, {
           code: error.code,
           detail: error.detail,
@@ -616,6 +687,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     if (
       request.operation === "close" ||
       (request.operation === "connect" && "error" in reply) ||
+      readerTimeout ||
+      (readerTimeoutMs !== undefined && "error" in reply && reply.error.code === "57014") ||
       ("reusable" in reply && !reply.reusable)
     ) {
       close();

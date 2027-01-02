@@ -69,6 +69,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private lastResponseAt = Date.now();
   private readonly bridgeParameters: Parameters<typeof createPostgresBridge>[0];
   private failure: Error | undefined;
+  private retireWriter = false;
   private outcomeUnknown = true;
   private readOnlyTransaction = false;
   private pendingWrite = false;
@@ -87,6 +88,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       statementTimeoutMs?: number;
       reuse?: boolean;
       readOnly?: boolean;
+      requireWritable?: boolean;
+      readerTimeoutMs?: number;
     },
   ) {
     assertEngineStoreExecutionAllowed();
@@ -100,7 +103,8 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   private connect(): PostgresBridge {
     tracePostgresOperation();
-    const idle = this.reuseKey ? takeIdlePostgresBridge(this.reuseKey) : undefined;
+    const idle =
+      this.reuseKey && !this.retireWriter ? takeIdlePostgresBridge(this.reuseKey) : undefined;
     const bridge =
       idle?.bridge ??
       takePreparedPostgresBridge(this.bridgeParameters) ??
@@ -108,13 +112,14 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     this.bridge = bridge;
     this.idleCheckout = idle ? (idle.validate ? "validate" : "reconnect") : undefined;
     bridge.port.unref();
-    if (idle) {
+    if (idle && !this.bridgeParameters.requireWritable) {
       return bridge;
     }
     try {
       this.request({ operation: "connect", schema: this.schema });
+      this.retireWriter = false;
     } catch (error) {
-      this.isOpen = false;
+      this.isOpen = this.retireWriter;
       this.isTransaction = false;
       this.bridge = undefined;
       bridge.port.close();
@@ -150,18 +155,20 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     );
   }
 
-  private loseConnection(): Error {
+  private loseConnection(reason?: Error): Error {
     const unconfirmedReadClose = this.outcomeUnknown && isCommittingPostgresReadSnapshot(this);
     if (!this.failure && this.outcomeUnknown && !unconfirmedReadClose) {
       this.pendingWrite = true;
       beginSqliteDatabaseWrite(sqlPublicationAnchor(this), true);
     }
     this.finishWrite();
-    this.failure ??= unconfirmedReadClose
-      ? new Error("PostgreSQL connection lost; read-only transaction close unconfirmed")
-      : this.outcomeUnknown
-        ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
-        : new Error("PostgreSQL connection lost; transaction rolled back");
+    this.failure ??=
+      reason ??
+      (unconfirmedReadClose
+        ? new Error("PostgreSQL connection lost; read-only transaction close unconfirmed")
+        : this.outcomeUnknown
+          ? new SqliteWorkerError("PostgreSQL connection lost; outcome unknown", "outcome-unknown")
+          : new Error("PostgreSQL connection lost; transaction rolled back"));
     const bridge = this.bridge;
     if (bridge?.nextStep && !this.failure.message.includes(bridge.nextStep)) {
       this.failure.message += ` Run ${bridge.nextStep}.`;
@@ -211,12 +218,14 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     const postgres = request.operation === "connect" ? undefined : tracePostgresOperation();
     this.assertOpen();
     const bridge = this.bridge ?? this.connect();
-    this.outcomeUnknown = outcomeUnknown;
+    this.outcomeUnknown = outcomeUnknown && !this.admissionReadOnly;
     const id = ++bridge.requestId;
     if (id > 2_147_483_647) {
       throw this.loseConnection();
     }
+    const readerTimeoutMs = this.bridgeParameters.readerTimeoutMs;
     const deadlineMs =
+      readerTimeoutMs ??
       (this.maintenance
         ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
         : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) + 30_000;
@@ -246,7 +255,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
-        ...(this.mainThread ? {} : { busyServerGraceMs: POSTGRES_BUSY_SERVER_GRACE_MS }),
+        ...(!this.mainThread && readerTimeoutMs === undefined
+          ? { busyServerGraceMs: POSTGRES_BUSY_SERVER_GRACE_MS }
+          : {}),
       },
       [],
     );
@@ -259,11 +270,20 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (Atomics.load(bridge.service, 1)) {
         throw this.loseConnection();
       }
-      const remaining = deadline + Atomics.load(bridge.control, 1) - performance.now();
+      const remaining =
+        deadline +
+        (readerTimeoutMs === undefined ? Atomics.load(bridge.control, 1) : 0) -
+        performance.now();
       if (remaining <= 0) {
-        Atomics.store(bridge.service, 1, 1);
-        Atomics.notify(bridge.service, 1);
-        throw this.loseConnection();
+        if (readerTimeoutMs === undefined) {
+          Atomics.store(bridge.service, 1, 1);
+          Atomics.notify(bridge.service, 1);
+        }
+        throw this.loseConnection(
+          readerTimeoutMs === undefined
+            ? undefined
+            : Object.assign(new Error("PostgreSQL reader timed out"), { code: "ETIMEDOUT" }),
+        );
       }
       Atomics.wait(bridge.control, 0, observed, Math.min(remaining, 50));
     }
@@ -282,6 +302,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (request.operation === "connect") {
         throw decodePostgresError(reply.error);
       }
+      if (
+        readerTimeoutMs !== undefined &&
+        (reply.error.code === "ETIMEDOUT" || reply.error.code === "57014")
+      ) {
+        throw this.loseConnection(decodePostgresError(reply.error));
+      }
       if (isPostgresConnectionError(reply.error.code)) {
         throw this.loseConnection();
       }
@@ -289,6 +315,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         this.isTransaction = false;
         this.readOnlyTransaction = false;
         this.finishWrite();
+      }
+      if (this.bridgeParameters.requireWritable && reply.error.code === "25006") {
+        this.retireWriter = true;
+        if (!this.isTransaction) {
+          bridge.port.close();
+          this.bridge = undefined;
+        }
       }
       throw decodePostgresError(reply.error);
     }
@@ -298,6 +331,10 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       return reply.reusable;
     }
     bridge.inTransaction = "generation" in reply ? reply.inTransaction : reply.result.inTransaction;
+    if (this.retireWriter && !bridge.inTransaction && request.operation !== "connect") {
+      bridge.port.close();
+      this.bridge = undefined;
+    }
     return "generation" in reply ? reply.generation : reply.result;
   }
 

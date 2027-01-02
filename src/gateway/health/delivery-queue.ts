@@ -44,9 +44,10 @@ export function captureDeliveryQueueHealthContext(): DeliveryQueueHealthContext 
 
 export async function buildDeliveryQueueHealthSummary(
   context: DeliveryQueueHealthContext = captureDeliveryQueueHealthContext(),
+  setExpiry?: (expiresAt: number) => void,
 ) {
   const stateContext = "stateContext" in context ? context.stateContext : undefined;
-  const [failed, ingress] = await Promise.all([
+  const [failed, initial] = await Promise.all([
     readQueueHealth(
       "outbound delivery queue health read failed",
       () => {
@@ -63,6 +64,17 @@ export async function buildDeliveryQueueHealthSummary(
       { failed: [], pressure: [] },
     ),
   ]);
+  const ingress =
+    initial.expiresAt !== undefined && performance.now() >= initial.expiresAt
+      ? await countChannelIngressQueueHealth(
+          stateContext?.stateDir,
+          stateContext?.workerContext,
+          true,
+        )
+      : initial;
+  if (ingress.expiresAt !== undefined) {
+    setExpiry?.(ingress.expiresAt);
+  }
   if (ingress.errors?.failed) {
     logQueueHealthReadFailure(
       "channel ingress failed queue health read failed",

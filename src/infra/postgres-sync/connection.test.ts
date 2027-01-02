@@ -140,9 +140,8 @@ function transportFixture(
   control.set([1, 1]);
   const service = new Int32Array(new SharedArrayBuffer(8));
   const db = harness.connection();
-  Object.assign(db, {
-    bridge: { port: port1, control, service, requestId: 1 },
-  });
+  const bridge = { port: port1, control, service, requestId: 1 };
+  Object.assign(db, { bridge });
   const sent = vi.spyOn(port1, "postMessage");
   const waits: Array<{ observed: number | bigint; timeout: number | undefined }> = [];
   let now = 0;
@@ -227,6 +226,7 @@ function transportFixture(
   });
   return {
     db,
+    bridge,
     sent,
     waits,
     elapse: (ms: number) => {
@@ -333,6 +333,26 @@ it("waits past the deadline only while the bridge extends it for the current req
   fixture.db.exec("BEGIN");
   fixture.delayNextReply();
   expect(() => fixture.db.exec("COMMIT")).toThrow("PostgreSQL connection lost; outcome unknown");
+});
+
+it("bounds a stalled reader without retiring the I/O service or publishing a writer outcome", () => {
+  const { db: initial, bridge, sent, waits } = transportFixture("timeout");
+  Object.assign(initial, { bridge: undefined });
+  vi.spyOn(bridgePrestart, "createPostgresBridge").mockReturnValue(bridge);
+  const anchor = harness.nativeDatabase();
+  withEngineStoreAdmission(() => {
+    const reader = new PostgresSyncConnection("unused", "read", anchor, "store", {
+      readOnly: true,
+      readerTimeoutMs: 70,
+    });
+    const before = readToken(anchor, "entry");
+    expect(() => reader.exec("SELECT 1")).toThrow(/PostgreSQL/);
+    expect(reader.isOpen).toBe(false);
+    expect(sent.mock.calls.at(-1)?.[0]).not.toHaveProperty("busyServerGraceMs");
+    expect(waits.map(({ timeout }) => timeout)).toEqual([50, 20]);
+    expect(Atomics.load(bridge.service, 1)).toBe(0);
+    expect(readToken(anchor, "entry")).toBe(before);
+  });
 });
 
 it("lets only worker requests wait for a busy server", () => {

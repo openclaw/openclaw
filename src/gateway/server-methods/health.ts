@@ -4,10 +4,12 @@ import {
   prepareChildRuntimeViability,
   type ChildRuntimeViability,
 } from "../../infra/child-runtime-viability.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { readGatewayMaintenanceWork } from "../../infra/gateway-active-work.js";
 import { getGatewayRecentCrashes } from "../../infra/gateway-crash.js";
 import { prepareStatusSummary } from "../../status/summary.js";
+import { isExpiredHealthSummary } from "../health/summary-expiry.js";
 import type { HealthSummary } from "../health/types.js";
 import { createGatewayServerActiveWorkInspectors } from "../server-active-work.js";
 import type { GatewayShutdownStatus } from "../server-public.js";
@@ -61,9 +63,12 @@ export const healthHandlers: GatewayRequestHandlers = {
     };
     if (params?.probe === true) {
       await respondUnavailableOnThrow(respond, async () => {
-        const snap = await refreshHealthSnapshot({ probe: true, includeSensitive });
+        let snap = await refreshHealthSnapshot({ probe: true, includeSensitive });
         const childRuntime = await prepareChildRuntimeViability();
         const sessionMaintenanceWarnings = await getSessionWarnings();
+        if (isExpiredHealthSummary(snap)) {
+          snap = await refreshHealthSnapshot({ probe: false, includeSensitive });
+        }
         respond(true, {
           ...snap,
           ...liveFields(childRuntime.publish()),
@@ -73,7 +78,11 @@ export const healthHandlers: GatewayRequestHandlers = {
       return;
     }
     const sessionMaintenanceWarnings = await getSessionWarnings();
-    const snapshot = getHealthCache();
+    const snapshot =
+      getHealthCache() ??
+      (getDatabaseEngineInput("state")?.reader
+        ? await refreshHealthSnapshot({ probe: false, includeSensitive })
+        : null);
     const { eventLoop: _sampledEventLoop, ...sample } = snapshot ?? unpublishedHealth;
     const eventLoop = context.getEventLoopHealth?.();
     const hotReloadStatus = context.getConfigReloaderHotReloadStatus?.();

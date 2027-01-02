@@ -15,6 +15,7 @@ import { resolveGatewayAgentSelectionState } from "../agent-list.js";
 import type { GatewayHotReloadStatus } from "../config-reload-status.types.js";
 import type { GatewayConfigRevisionProjector } from "../config-revision-token.js";
 import { projectUpdateAvailable, projectUpdateSchedule } from "../events.js";
+import { isExpiredHealthSummary } from "../health/summary-expiry.js";
 import type { ChannelHealthSummary, HealthSummary } from "../health/types.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import type { ChannelRuntimeSnapshot } from "../server-channel-runtime.types.js";
@@ -99,7 +100,7 @@ export function buildGatewaySnapshot(opts: {
 }
 
 export function getHealthCache(): HealthSummary | null {
-  return healthCache;
+  return healthCache && !isExpiredHealthSummary(healthCache) ? healthCache : null;
 }
 
 export function getHealthVersion(): number {
@@ -211,7 +212,7 @@ export async function refreshGatewayHealthSnapshot(opts?: {
     if (eventLoop) {
       snap.eventLoop = eventLoop;
     }
-    if (!includeSensitive) {
+    if (!includeSensitive && !isExpiredHealthSummary(snap)) {
       const digest = healthEventDigest(snap);
       healthCache = snap;
       if (digest !== healthDigest) {

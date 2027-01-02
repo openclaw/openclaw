@@ -3,6 +3,12 @@ export type DatabaseEngineInput =
       connection: string;
       schemaPrefix: string;
       connectionEnvKey?: string;
+      reader?: Readonly<{
+        connection: string;
+        maxLagMs: number;
+        timeoutMs: number;
+        connectionEnvKey?: string;
+      }>;
       readOnly?: true;
       serverRecoveryCaptures?: true;
       ownership?: "installation";

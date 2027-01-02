@@ -1,3 +1,4 @@
+import { getEnvironmentData } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { INGRESS_CLAIM_LEASE_MS } from "../../channels/message/ingress-claim-owner.js";
 import { countChannelIngressQueueHealth } from "../../channels/message/ingress-queue-health.js";
@@ -5,7 +6,9 @@ import { createChannelIngressQueue } from "../../channels/message/ingress-queue.
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { getDatabaseEngineSelection, withDatabaseEngineSelection } from "./context.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
+import { postgresReaderStatus } from "./postgres-reader-status.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () => {
   const state = useMixedAgentPair("postgres", "sqlite");
@@ -25,6 +28,8 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
     await queue.enqueue("follower", {}, { laneKey: "lane", receivedAt: claimedAt - 1 });
 
     using _ = vi.spyOn(Date, "now").mockReturnValue(claimedAt + INGRESS_CLAIM_LEASE_MS);
+    const selection = getDatabaseEngineSelection()!;
+    expect(selection.postgres?.reader).toBeUndefined();
     const { pressure } = await countChannelIngressQueueHealth(state.root);
     expect(pressure).toEqual([
       {
@@ -37,5 +42,20 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL channel ingress health", () =
         oldestReceivedAt: claimedAt - 2,
       },
     ]);
+    const check = async (connection: string, expected: string) => {
+      const reader = { connection, maxLagMs: 5_000, timeoutMs: 1_500 };
+      const result = await withDatabaseEngineSelection(
+        { ...selection, postgres: { ...selection.postgres!, reader } },
+        () => countChannelIngressQueueHealth(state.root),
+      );
+      expect(result.pressure).toEqual(pressure);
+      expect(postgresReaderStatus(reader).reason).toBe(expected);
+    };
+    await check("postgresql://localhost/test?host=/nonexistent&sslmode=disable", "unreachable");
+    await check(mixedAgentConnection!, "wrong-role");
+    const replica = getEnvironmentData("openclaw.test.state.conformance.reader");
+    if (typeof replica === "string") {
+      await check(replica, "available");
+    }
   });
 });

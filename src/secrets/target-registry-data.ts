@@ -146,6 +146,7 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "agents.entries.*.sandbox.ssh.knownHostsData",
     "cron.webhookToken",
     "database.postgres.connection",
+    "database.postgres.readConnection",
     "gateway.auth.token",
     "gateway.auth.password",
     "gateway.controlUi.github.token",

@@ -1,7 +1,8 @@
 import type { ExecutionIdentityInspectionOutcome } from "../audit/execution-identity-inspection.types.js";
 import { isChannelIngressReadCommand } from "../channels/message/ingress-queue-read-contract.js";
 import { isWorkspaceJournalReadCommand } from "../gateway/worker-environments/placement-workspace-journal.types.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
 import { isPluginStateReadCommand } from "../plugin-state/plugin-state-worker-contract.js";
 import { isTuiLastSessionReadCommand } from "../tui/tui-last-session.contract.js";
@@ -83,6 +84,37 @@ export async function prepareOpenClawStateRead(
   if (isChannelIngressReadCommand(command)) {
     const { readChannelIngressInDatabase } =
       await import("../channels/message/ingress-queue-read.worker.js");
+    if (
+      command.type === "channelIngress.health" &&
+      command.input.useReader &&
+      !input.postgresSnapshot &&
+      !input.exportPostgresSnapshot
+    ) {
+      const { tryPostgresReport } =
+        await import("../infra/database-engine/postgres-report.worker.js");
+      return (db: EngineConnection) => {
+        const config = getDatabaseEngineInput("state");
+        if (!config?.reader || config.readOnly || !isPostgresSqlConnection(db)) {
+          return readChannelIngressInDatabase(db, command);
+        }
+        const attempt = tryPostgresReport(db, config.reader, (replica) => {
+          const reply = readChannelIngressInDatabase(replica, command);
+          if (
+            reply.type !== "channelIngress.health" ||
+            reply.result.errors.failed ||
+            reply.result.errors.pressure
+          ) {
+            throw new Error("Incomplete PostgreSQL queue health report");
+          }
+          return reply;
+        });
+        const reply = attempt.value ?? readChannelIngressInDatabase(db, command);
+        if (reply.type === "channelIngress.health") {
+          reply.result.reader = attempt.status;
+        }
+        return reply;
+      };
+    }
     return (db: EngineConnection) => readChannelIngressInDatabase(db, command);
   }
   if (command.type === "subagents.runs") {
