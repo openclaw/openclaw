@@ -207,10 +207,6 @@ export function waitForQueuedChatHistory(
       return null;
     }
     if (!loaded) {
-      const failure = getChatHistoryLoadState(host);
-      if (options?.userInitiated && failure.phase === "failed") {
-        setChatError(host, failure.message);
-      }
       if (branchChange) {
         const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
         if (!write(queuedChatRejectionState(item), t("chat.sendErrors.activeLeafChanged"))) {
