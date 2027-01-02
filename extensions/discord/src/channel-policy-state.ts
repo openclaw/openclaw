@@ -55,6 +55,10 @@ export function isDiscordChannelIdKey(key = ""): boolean {
   return /^#?\d{17,20}$/.test(key);
 }
 
+export function hasDiscordChannelNameRules(channels?: Record<string, unknown>): boolean {
+  return Object.keys(channels ?? {}).some((key) => key !== "*" && !isDiscordChannelIdKey(key));
+}
+
 export function normalizeDiscordDisplaySlug(value?: string | null) {
   return normalizeLowercaseStringOrEmpty(value)
     .normalize("NFC")

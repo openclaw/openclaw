@@ -8,7 +8,7 @@ import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
 import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
-import { resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
+import { loadVoiceSessionChannel, resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
 import type { DiscordVoiceMembershipTracker } from "./membership.js";
 import { DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS } from "./receive-recovery.js";
 import {
@@ -247,6 +247,7 @@ export class DiscordVoiceSessions {
     let agentSessionContext: VoiceAgentSessionContext = {
       groupId: sessionChannelId,
       groupSpace: guildId,
+      groupChannel: channelInfo.name ?? undefined,
     };
     let agentSessionMode: "voice" | "target" = "voice";
     let agentSessionTarget: string | undefined;
@@ -305,10 +306,10 @@ export class DiscordVoiceSessions {
           });
           agentSessionContext = isDirectMessage
             ? {}
-            : {
+            : await loadVoiceSessionChannel(this.params.client, {
                 groupId: targetChannel.id,
                 groupSpace: targetChannel.guildId,
-              };
+              });
         }
         route = resolveAgentRoute({
           ...routeParams,

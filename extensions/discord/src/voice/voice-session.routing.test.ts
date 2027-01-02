@@ -1,4 +1,3 @@
-import { clearDiscordChannelInfoCacheForTest } from "../monitor/message-channel-info.test-support.js";
 import { listToolDifferences } from "../test-support/channel-rules.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
@@ -121,7 +120,6 @@ defineDiscordVoiceTests((h) => {
       expect(listToolDifferences(entry.agentSessionContext, message)).toEqual([]);
 
       names.set("2002", "lounge");
-      clearDiscordChannelInfoCacheForTest();
       await manager["receive"].resolveDiscordVoiceIngressContext(entry, "u-guest");
       expect(entry.agentSessionContext.groupChannel).toBe("lounge");
     },
