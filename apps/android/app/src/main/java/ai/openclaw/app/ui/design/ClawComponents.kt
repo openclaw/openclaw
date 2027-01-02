@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -663,6 +664,8 @@ internal fun ClawRow(
   spacing: Dp = 16.dp,
   detailSpacing: Dp = 1.dp,
   verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
+  titleFontFamily: FontFamily? = null,
+  titleMaxLines: Int = Int.MAX_VALUE,
   leading: (@Composable () -> Unit)? = icon?.let { { ClawRowIcon(it) } },
   trailing: (@Composable () -> Unit)? = value?.let { { ClawRowValue(it) } },
   onClick: (() -> Unit)? = null,
@@ -693,7 +696,10 @@ internal fun ClawRow(
       Text(
         text = title,
         style = if (emphasized) ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold) else ClawTheme.type.body,
+        fontFamily = titleFontFamily,
         color = if (selected) ClawTheme.colors.selectedText else ClawTheme.colors.text,
+        maxLines = titleMaxLines,
+        overflow = TextOverflow.Ellipsis,
       )
       detail?.let { Text(it as? AnnotatedString ?: AnnotatedString(it.toString()), style = ClawTheme.type.caption, color = if (selected) ClawTheme.colors.selectedTextMuted else ClawTheme.colors.textMuted) }
     }

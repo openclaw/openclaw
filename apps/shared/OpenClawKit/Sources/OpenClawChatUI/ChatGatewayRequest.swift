@@ -748,6 +748,7 @@ public enum OpenClawChatGatewayRequests {
         fallbackAgentID: String?) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
+            "provider": AnyCodable("webchat"),
             "scope": AnyCodable("text"),
             "includeArgs": AnyCodable(true),
         ]

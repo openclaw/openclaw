@@ -1,7 +1,12 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.SkippedAttachment
+import ai.openclaw.app.SkippedAttachmentReason
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHumanMention
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.SessionEditorAttachment
+import ai.openclaw.app.chat.afterTrim
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +33,10 @@ internal data class ChatComposerSendRequest(
   val owner: ChatComposerOwner,
   val message: String,
   val attachments: List<PendingAttachment>,
+  val mentions: List<ChatHumanMention> = emptyList(),
+  /** Carries only [attachments]; the draft it was sent from keeps its text and files. */
+  val standalone: Boolean = false,
+  val reply: ChatReplyTarget? = null,
 )
 
 internal data class ChatComposerSendStart(
@@ -47,10 +56,12 @@ internal data class ChatComposerSendState(
 internal class ChatComposerStateStore(
   initialDrafts: ChatComposerDraftSnapshot = ChatComposerDraftSnapshot(),
   onDraftSnapshotChanged: (ArrayList<String>) -> Unit = {},
+  val replies: ChatReplyDrafts = ChatReplyDrafts(),
 ) {
   private val lock = Any()
   private val attachmentStore = ChatComposerAttachmentStore()
   private val mediaOwners = linkedMapOf<String, ChatComposerOwner>()
+  private val sources = mutableMapOf<String, ChatAttachmentSource>()
 
   val textDrafts =
     ChatComposerTextDraftStore(
@@ -75,6 +86,9 @@ internal class ChatComposerStateStore(
     )
   val sendStates: StateFlow<Map<ChatComposerOwner, ChatComposerSendState>> = sendStatesState.asStateFlow()
 
+  private val shareReviewStore = ChatShareReviewStore()
+  val shareReviews = shareReviewStore.reviews
+
   fun recoveredSends(): List<PendingChatComposerSend> = recoveredSends
 
   fun resolveRecoveredSend(
@@ -83,7 +97,11 @@ internal class ChatComposerStateStore(
     admitted: Boolean,
   ) {
     synchronized(lock) {
-      val resolvedOwner = textDrafts.resolveAdmission(commandId, admitted)?.owner ?: fallbackOwner
+      val pending = textDrafts.resolveAdmission(commandId, admitted, recovered = true)
+      val resolvedOwner = pending?.owner ?: fallbackOwner
+      // A voice note has no text, and it never carries the reply waiting in the draft.
+      val sent = pending?.inputSnapshot.orEmpty().trim()
+      if (admitted && sent.isNotEmpty() && replies[resolvedOwner]?.goesWith(sent) == true) replies[resolvedOwner] = null
       finishActiveSendLocked(fallbackOwner, resolvedOwner, commandId)
     }
   }
@@ -109,6 +127,9 @@ internal class ChatComposerStateStore(
 
   fun hasPendingImport(owner: ChatComposerOwner): Boolean = synchronized(lock) { attachmentStore.hasPendingImport(owner) }
 
+  /** True only until picked files have a name and a place in the draft; each then shows its own state. */
+  fun isImporting(owner: ChatComposerOwner): Boolean = synchronized(lock) { attachmentStore.isImporting(owner) }
+
   /** Only unsettled work blocks leaving; completed send receipts await their UI without holding navigation. */
   fun hasPendingGatewaySwitchWork(owner: ChatComposerOwner): Boolean =
     synchronized(lock) {
@@ -119,7 +140,7 @@ internal class ChatComposerStateStore(
 
   fun beginSend(owner: ChatComposerOwner): ChatComposerSendStart =
     synchronized(lock) {
-      if (owner in sendStatesState.value || hasPendingImport(owner)) {
+      if (owner in sendStatesState.value || hasPendingImport(owner) || attachmentStore.get(owner).any { it.preparation != AttachmentPreparation.Ready }) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.Unavailable)
       }
       val inputSnapshot = textDrafts[owner]
@@ -127,7 +148,11 @@ internal class ChatComposerStateStore(
       if (inputSnapshot.isBlank() && attachments.isEmpty()) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.Unavailable)
       }
-      if (inputSnapshot.length > CHAT_COMPOSER_MAX_SEND_CHARS) {
+      val draft = inputSnapshot.trim()
+      val reply = replies[owner]?.takeIf { it.goesWith(draft) }
+      val message = reply?.messageFor(draft) ?: draft
+      val quoteLength = message.length - draft.length
+      if (maxOf(inputSnapshot.length, message.length) > CHAT_COMPOSER_MAX_SEND_CHARS) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.MessageTooLong)
       }
       val commandId = UUID.randomUUID().toString()
@@ -138,8 +163,38 @@ internal class ChatComposerStateStore(
         sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
       ChatComposerSendStart(
         result = ChatComposerSendStartResult.Started,
-        request = ChatComposerSendRequest(commandId, owner, inputSnapshot.trim(), attachments),
+        request =
+          ChatComposerSendRequest(
+            commandId,
+            owner,
+            message = message,
+            attachments = attachments,
+            mentions =
+              textDrafts
+                .pendingAdmission(commandId)
+                ?.mentions
+                .orEmpty()
+                .afterTrim(inputSnapshot)
+                .map { it.copy(start = it.start + quoteLength, end = it.end + quoteLength) },
+            reply = reply,
+          ),
       )
+    }
+
+  /** Sends a finished recording by itself. Null leaves the recording with the caller. */
+  fun beginVoiceNoteSend(
+    owner: ChatComposerOwner,
+    mediaAuthorizationId: String,
+    recording: PendingAttachment,
+  ): ChatComposerSendRequest? =
+    synchronized(lock) {
+      if (mediaOwners[mediaAuthorizationId] != owner || owner in sendStatesState.value) return@synchronized null
+      val commandId = UUID.randomUUID().toString()
+      if (!textDrafts.beginAdmission(commandId, owner, "")) return@synchronized null
+      mediaOwners.remove(mediaAuthorizationId)
+      sendStatesState.value =
+        sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
+      ChatComposerSendRequest(commandId, owner, message = "", attachments = listOf(recording), standalone = true)
     }
 
   fun completeSend(
@@ -159,10 +214,15 @@ internal class ChatComposerStateStore(
         return
       }
       if (accepted) {
+        replies.consume(resolvedOwner, request.reply)
         attachmentStore.remove(
           resolvedOwner,
           request.attachments.mapTo(linkedSetOf()) { attachment -> attachment.id },
         )
+        shareReviewStore.removeOwners { it == resolvedOwner }
+      } else if (request.standalone) {
+        // A refused recording exists nowhere else, so it waits in the draft.
+        addAttachments(resolvedOwner, request.attachments)
       }
       finishActiveSendLocked(
         owner = request.owner,
@@ -232,8 +292,10 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       val owner = textDrafts.takeRestoreOwner(guard) ?: return
       textDrafts[owner] = text.orEmpty()
+      replies[owner] = null
       // Rewind replaces the whole prompt, including images staged during the round trip.
       val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
+      releaseUnusedSourcesLocked()
       val notice =
         if (attachments.all { it.mimeType.startsWith("image/", ignoreCase = true) }) {
           ChatComposerAttachmentNotice.Image
@@ -257,7 +319,103 @@ internal class ChatComposerStateStore(
   fun removeAttachments(
     owner: ChatComposerOwner,
     ids: Set<String>,
-  ) = synchronized(lock) { attachmentStore.remove(owner, ids) }
+  ) = synchronized(lock) {
+    attachmentStore.remove(owner, ids)
+    releaseUnusedSourcesLocked()
+  }
+
+  /** Holds Send for this composer while an import that needs no picker lease is described. */
+  fun beginImport(owner: ChatComposerOwner): Long = synchronized(lock) { attachmentStore.beginImport(owner) }
+
+  /** Shows every accepted file at once, in picked order, before any of them is read. */
+  fun stageImport(
+    importId: Long,
+    items: List<Pair<PendingAttachment, ChatAttachmentSource>>,
+    omittedCount: Int,
+    unsupportedCount: Int,
+    unreadableMetadataCount: Int,
+  ): List<String> =
+    synchronized(lock) {
+      items.forEach { (item, source) -> sources[item.id] = source }
+      attachmentStore.completeImport(importId, items.map { it.first })?.let { (owner, omitted) ->
+        val staged = attachmentStore.get(owner).mapTo(mutableSetOf()) { it.id }
+        val named = skipLocked(owner, items.map { it.first }.filterNot { it.id in staged }, SkippedAttachmentReason.TooMany)
+        recordImportOmissionsLocked(owner, omittedCount + if (named) 0 else omitted, unsupportedCount, unreadableMetadataCount)
+        if (omitted < items.size) importedMedia.tryEmit(owner)
+      }
+      releaseUnusedSourcesLocked()
+      items.map { it.first.id }.filter { it in sources }
+    }
+
+  /** A file removed or cleared while it was being read never comes back. */
+  fun completePreparation(
+    id: String,
+    loaded: PendingAttachment,
+  ) {
+    synchronized(lock) {
+      val owner = attachmentStore.ownerOf(id)
+      val waiting = owner?.let(attachmentStore::get)?.filter { it.id == id }.orEmpty()
+      val fits = attachmentStore.settle(id) { loaded.copy(id = id, preparation = AttachmentPreparation.Ready) }
+      if (!fits && owner != null && !skipLocked(owner, waiting, SkippedAttachmentReason.TooLarge)) {
+        recordAttachmentOmissionLocked(owner, 1, setOf(ChatComposerAttachmentNotice.Attachment))
+      }
+      releaseUnusedSourcesLocked()
+    }
+  }
+
+  fun failPreparation(id: String) {
+    synchronized(lock) { attachmentStore.settle(id) { it.copy(preparation = AttachmentPreparation.Failed) } }
+  }
+
+  /** Drops a file that another attempt cannot fix and says why. */
+  fun rejectPreparation(
+    id: String,
+    notice: ChatComposerAttachmentNotice,
+    reason: SkippedAttachmentReason? = null,
+  ): PendingAttachment? =
+    synchronized(lock) {
+      val owner = attachmentStore.ownerOf(id) ?: return@synchronized null
+      val rejected = attachmentStore.get(owner).first { it.id == id }
+      removeAttachments(owner, setOf(id))
+      if (reason == null || !skipLocked(owner, listOf(rejected), reason)) recordAttachmentOmissionLocked(owner, 1, setOf(notice))
+      rejected
+    }
+
+  fun retryPreparation(id: String): ChatAttachmentSource? =
+    synchronized(lock) {
+      val owner = attachmentStore.ownerOf(id) ?: return@synchronized null
+      if (attachmentStore.get(owner).first { it.id == id }.preparation != AttachmentPreparation.Failed) return@synchronized null
+      attachmentStore.settle(id) { it.copy(preparation = AttachmentPreparation.Preparing) }
+      sources[id]
+    }
+
+  fun addShareReview(
+    owner: ChatComposerOwner,
+    skipped: List<SkippedAttachment>,
+  ) = synchronized(lock) { shareReviewStore.add(owner, skipped) }
+
+  fun clearShareReview(owner: ChatComposerOwner) = synchronized(lock) { shareReviewStore.removeOwners { it == owner } }
+
+  private fun skipLocked(
+    owner: ChatComposerOwner,
+    items: List<PendingAttachment>,
+    reason: SkippedAttachmentReason,
+  ): Boolean {
+    if (owner !in shareReviews.value) return false
+    shareReviewStore.add(owner, items.map { SkippedAttachment(it.fileName.ifBlank { null }, reason) })
+    return true
+  }
+
+  private fun releaseUnusedSourcesLocked() {
+    val waiting =
+      attachmentStore.attachments.value.values
+        .flatten()
+        .filter { it.preparation != AttachmentPreparation.Ready }
+        .mapTo(mutableSetOf()) { it.id }
+    val unused = sources.filterKeys { it !in waiting }
+    sources.keys.removeAll(unused.keys)
+    unused.values.forEach { it.release() }
+  }
 
   fun beginMediaImport(
     owner: ChatComposerOwner,
@@ -316,24 +474,30 @@ internal class ChatComposerStateStore(
   fun resolveAliases(
     to: ChatComposerOwner,
     mainSessionKey: String,
+  ): Set<ChatComposerOwner> = moveOwners(to) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+
+  fun moveOwners(
+    to: ChatComposerOwner,
+    matches: (ChatComposerOwner) -> Boolean,
   ): Set<ChatComposerOwner> =
     synchronized(lock) {
       val mediaSources =
-        mediaOwners.values.filterTo(linkedSetOf()) { source ->
-          shouldMigrateComposerDraft(source, to, mainSessionKey)
-        }
+        mediaOwners.values.filterTo(linkedSetOf(), matches)
       if (mediaSources.isNotEmpty()) {
         mediaOwners.replaceAll { _, owner -> if (owner in mediaSources) to else owner }
       }
 
-      val textSources = textDrafts.migrateMatching(to = to, mainSessionKey = mainSessionKey)
-      val attachmentMigration = attachmentStore.migrateMatching(to = to, mainSessionKey = mainSessionKey)
-      val sendSources = sendStatesState.value.keys.filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+      val textSources = textDrafts.migrateMatching(to, matches)
+      val attachmentMigration = attachmentStore.migrateMatching(to, matches)
+      val sendSources = sendStatesState.value.keys.filterTo(linkedSetOf(), matches)
       val noticeSources =
-        attachmentNoticesState.value.keys.filterTo(linkedSetOf()) { source ->
-          shouldMigrateComposerDraft(source, to, mainSessionKey)
-        }
-      val sources = textSources + attachmentMigration.sources + sendSources + mediaSources + noticeSources
+        attachmentNoticesState.value.keys.filterTo(linkedSetOf(), matches)
+      val reviewSources = shareReviewStore.migrateMatching(to, matches)
+      val replySources =
+        replies.targets.value.keys
+          .filterTo(linkedSetOf(), matches)
+      replies.migrate(replySources, to)
+      val sources = textSources + replySources + attachmentMigration.sources + sendSources + mediaSources + noticeSources + reviewSources
 
       if (sendSources.isNotEmpty()) {
         val owners = sendSources + to
@@ -351,6 +515,7 @@ internal class ChatComposerStateStore(
         }
       if (reasons.isNotEmpty()) nextNotices += (to to reasons)
       attachmentNoticesState.value = nextNotices
+      releaseUnusedSourcesLocked()
       sources
     }
 
@@ -365,6 +530,8 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       removeMediaOwnersLocked(matches)
       textDrafts.removeOwners(matches)
+      shareReviewStore.removeOwners(matches)
+      replies.removeOwners(matches)
       val currentSendStates = sendStatesState.value
       var nextSendStates = currentSendStates.filterKeys { !matches(it) }
       val retainedEntry =
@@ -415,6 +582,7 @@ internal class ChatComposerStateStore(
   private fun removeMediaOwnersLocked(matches: (ChatComposerOwner) -> Boolean) {
     mediaOwners.entries.removeAll { matches(it.value) }
     attachmentStore.removeOwners(matches)
+    releaseUnusedSourcesLocked()
   }
 
   private fun recordAttachmentOmissionLocked(

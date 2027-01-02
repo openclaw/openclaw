@@ -27,7 +27,6 @@ export function saveRecording(
     sendError: undefined,
     waitingForInjection: undefined,
     offlineTarget: undefined,
-    retryAbortedAttempt: undefined,
     retryLifecycleRevision: undefined,
     queueMode: undefined,
   };

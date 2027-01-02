@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
+import { pickSandboxToolPolicy, type SandboxToolPolicyConfig } from "./sandbox-tool-policy.js";
 import { isToolAllowed, resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
@@ -9,6 +9,7 @@ import {
   createToolPolicyMatcher,
   isToolAllowedByPolicyName,
 } from "./tool-policy-match.js";
+import { intersectToolPolicies, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -150,6 +151,37 @@ describe("tool-policy", () => {
     const policy = pickSandboxToolPolicy({ allow, alsoAllow: ["lobster"] });
     expect(collectExplicitAllowlist([policy])).toEqual(expected);
     expect(hasRestrictiveAllowPolicy(policy)).toBe(false);
+  });
+
+  it.each([
+    [{ alsoAllow: ["lobster"] }, { deny: ["exec"] }],
+    [{ deny: ["exec"] }, { alsoAllow: ["lobster"] }],
+  ])("keeps additional tools when %j and %j are combined", (first, second) => {
+    const policy = pickSandboxToolPolicy(intersectToolPolicies(first, second));
+    expect(policy).toEqual({ allow: ["*", "lobster"], deny: ["exec"] });
+    expect(collectExplicitAllowlist([policy])).toEqual([
+      "lobster",
+      DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+    ]);
+  });
+
+  it.each<[SandboxToolPolicyConfig, SandboxToolPolicy]>([
+    [{ alsoAllow: ["lobster"] }, { allow: ["*", "lobster"] }],
+    [{ allow: ["read"], alsoAllow: ["lobster"] }, { allow: ["read", "lobster"] }],
+  ])("applies a single policy's additional tools: %j", (single, expected) => {
+    for (const policy of [
+      intersectToolPolicies(single, undefined),
+      intersectToolPolicies(undefined, single),
+    ]) {
+      expect(policy).toEqual(expected);
+      expect(readToolAllowlistIntersection(policy?.allow ?? [])).toBeUndefined();
+    }
+  });
+
+  it("keeps a single policy without additional tools as it is", () => {
+    const policy = { allow: ["read"] };
+    expect(intersectToolPolicies(policy, undefined)).toBe(policy);
+    expect(intersectToolPolicies(undefined, policy)).toBe(policy);
   });
 
   it("still treats explicit bounded allowlists as restrictive", () => {

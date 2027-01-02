@@ -67,6 +67,8 @@ internal fun FoldAwareDialog(
   dismissOnBackPress: Boolean = true,
   dismissOnClickOutside: Boolean = true,
   securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
+  // A page fills the fold-safe pane and owns its insets; a prompt floats inside it.
+  page: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val activity = LocalActivity.current
@@ -97,10 +99,24 @@ internal fun FoldAwareDialog(
     val geometry = rememberOverlayWindowGeometry(activity, activityView, LocalView.current)
     Layout(
       modifier =
-        Modifier.fillMaxSize().background(tint).dismissOnOutsideTap(Unit, { promptBounds }) {
-          if (outsideEnabled) dismiss()
+        if (page) {
+          Modifier.fillMaxSize().background(ClawTheme.colors.canvas)
+        } else {
+          Modifier.fillMaxSize().background(tint).dismissOnOutsideTap(Unit, { promptBounds }) {
+            if (outsideEnabled) dismiss()
+          }
         },
       content = {
+        if (page) {
+          Box(
+            Modifier
+              .recalculateWindowInsets()
+              .clipToBounds()
+              .fillMaxSize()
+              .semantics { paneTitle = title },
+          ) { content() }
+          return@Layout
+        }
         Box(
           Modifier
             .recalculateWindowInsets()

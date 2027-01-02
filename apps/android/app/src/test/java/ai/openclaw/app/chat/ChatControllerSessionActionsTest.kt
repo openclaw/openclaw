@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -695,6 +696,31 @@ class ChatControllerSessionActionsTest {
       assertEquals("main", params.getValue("sessionKey").jsonPrimitive.content)
       assertEquals("main", params.getValue("agentId").jsonPrimitive.content)
       assertEquals("entry-user", params.getValue("entryId").jsonPrimitive.content)
+    }
+
+  @Test
+  fun resetClearsTheHistoryOnlyAfterTheGatewayAcceptsIt() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{"sessionId":"session-1","messages":[{"role":"user","content":[{"type":"text","text":"old"}],"timestamp":1}]}""",
+      )
+      gateway.respond("sessions.reset") { throw IllegalStateException("offline") }
+      val controller = controller(this, gateway)
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertFalse(controller.resetSessionHistory("main", "session-1"))
+      advanceUntilIdle()
+      assertEquals(1, controller.messages.value.size)
+
+      gateway.respondWith("sessions.reset", "{}")
+      gateway.respondWith("chat.history", """{"sessionId":"session-2","messages":[]}""")
+      assertTrue(controller.resetSessionHistory("main", "session-1"))
+      assertTrue(controller.messages.value.isEmpty())
+      val params = json.parseToJsonElement(gateway.calls.last { it.method == "sessions.reset" }.paramsJson!!).jsonObject
+      assertEquals("session-1", params.getValue("expectedSessionId").jsonPrimitive.content)
     }
 
   @Test

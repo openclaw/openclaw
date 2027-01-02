@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { chunkTextByBreakResolver, splitLongTextLine } from "./text-chunking.js";
 
 it("returns empty for blank input and preserves text that needs no split", () => {
@@ -48,10 +48,22 @@ it("normalizes positive fractional limits before splitting", () => {
   expect(splitLongTextLine("😀😀", 0.5, { preserveWhitespace: false })).toEqual(["😀", "😀"]);
 });
 
+it("skips character scans when a long line has no soft breaks", () => {
+  const prefix = "x".repeat(64);
+  using reads = vi.spyOn(String.prototype, "charAt");
+  const chunks = splitLongTextLine(prefix + "y", prefix.length, { preserveWhitespace: false });
+  expect(reads).not.toHaveBeenCalled();
+  expect(chunks).toEqual([prefix, "y"]);
+});
+
 it("keeps hard cuts and CJK or CRLF soft breaks on cluster boundaries", () => {
   const cases: [text: string, limit: number, expected: string[], modes: boolean[]][] = [
     ["aaaaaaaaaa👨‍👩‍👧‍👦Z", 12, ["aaaaaaaaaa", "👨‍👩‍👧‍👦Z"], [true, false]],
     ["👨‍👩‍👧‍👦", 4, ["👨‍", "👩‍", "👧‍", "👦"], [true, false]],
+    ["ab。de", 4, ["ab。", "de"], [false]],
+    ["。abcd", 4, ["。abc", "d"], [false]],
+    [" a。bz", 4, [" a。", "bz"], [false]],
+    ["a b。z", 4, ["a", " b。z"], [false]],
     ["ab。\u0301cd", 4, ["ab", "。\u0301cd"], [false]],
     ["ab\r\ncd", 4, ["ab", "\r\ncd"], [false]],
     ["\u0600 \u0301abcd", 4, ["\u0600 \u0301a", "bcd"], [false]],

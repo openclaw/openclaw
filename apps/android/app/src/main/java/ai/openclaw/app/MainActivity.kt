@@ -157,6 +157,9 @@ class MainActivity : AppCompatActivity() {
     if (!readyViewModel.claimInitialIntentRouting()) {
       pendingIntentRouter.discardInitialIntent()
     }
+    (application as NodeApp).conversationNotificationLaunchStore.takeRejectedReplies().forEach { launch ->
+      readyViewModel.restoreRejectedReply(launch.target, launch.rejectedReply)
+    }
     pendingIntentRouter.activate { pending, initial ->
       handleLaunchIntent(viewModel = readyViewModel, intent = pending, initial = initial)
     }

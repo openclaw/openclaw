@@ -52,6 +52,7 @@ import org.bouncycastle.asn1.x509.V3TBSCertificateGenerator
 import org.bouncycastle.asn1.x509.Validity
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -357,6 +358,15 @@ class GatewaySessionCustomHeadersTest {
         assertInboundPhotos(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = proxyAcceptsRead)
       }
     }
+
+  @Test
+  fun embedPlaybackNeedsAPolicyTheOperatorCanSee() {
+    fun config(mode: String?) = Json.parseToJsonElement(if (mode == null) "{}" else """{"gateway":{"controlUi":{"embedSandbox":"$mode"}}}""").jsonObject
+
+    assertTrue(resolveGatewayAllowsEmbedScripts(config(null), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config("strict"), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config(null), adminView = false))
+  }
 
   @Test
   fun inboundPhotosUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =
@@ -727,6 +737,12 @@ class GatewaySessionCustomHeadersTest {
                     .setHeader("Content-Type", "video/mp4")
                     .setBody(Buffer().write(videoBytes))
                 }
+                if (request.path == "$contextPath$audioPath") {
+                  mediaRequests.add(request)
+                  return MockResponse()
+                    .setHeader("Content-Type", "audio/mp4")
+                    .setBody(Buffer().write(audioBytes))
+                }
                 if (request.path == "$contextPath$audioPlaybackPath") {
                   mediaRequests.add(request)
                   if (audioRequestCount.incrementAndGet() == 1) {
@@ -951,6 +967,34 @@ class GatewaySessionCustomHeadersTest {
           val afterCancellation =
             session.loadMediaArtifact(stableId, "main", "main", fileArtifactId, GatewayMediaKind.File) as? GatewayLoadedMedia.Buffered
           assertArrayEquals(fileBytes, afterCancellation?.bytes)
+        }
+        // Exports reuse the same artifact route and ticketed path as playback, streamed for every media type.
+        val exports =
+          listOf(
+            Triple(videoArtifactId to GatewayMediaKind.Video, videoBytes, "video/mp4"),
+            Triple(audioArtifactId to GatewayMediaKind.Audio, audioBytes, "audio/mp4"),
+            Triple(fileArtifactId to GatewayMediaKind.File, fileBytes, "application/pdf"),
+          )
+        for ((media, bytes, mimeType) in exports) {
+          val (id, kind) = media
+          val export = session.loadMediaArtifact(stableId, "main", "main", id, kind, download = true) as GatewayLoadedMedia.Streaming
+          assertEquals(kind.acceptHeader, export.headers["Accept"])
+          val sink = java.io.ByteArrayOutputStream()
+          var openedWith: String? = null
+          val progress = mutableListOf<Long>()
+          val result = export.copyTo({ served -> sink.also { openedWith = served } }, GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES) { written, _ -> progress += written }
+          assertArrayEquals(bytes, sink.toByteArray())
+          assertEquals(mimeType, openedWith)
+          assertEquals(bytes.size.toLong(), result.bytes)
+          assertEquals(bytes.size.toLong(), progress.last())
+          assertEquals(export.url.substringAfter("127.0.0.1:${server.port}"), mediaRequests.last().path)
+        }
+        val inlineCsv =
+          session.loadMediaArtifact(stableId, "main", "main", "inline-csv", GatewayMediaKind.File, download = true) as GatewayLoadedMedia.Buffered
+        assertArrayEquals(csvBytes, inlineCsv.bytes)
+        assertNull(session.loadMediaArtifact(stableId, "main", "main", fileArtifactId, GatewayMediaKind.Video, download = true))
+        for (artifactId in invalidMediaPaths.keys) {
+          assertNull(session.loadMediaArtifact(stableId, "main", "main", "file-$artifactId", GatewayMediaKind.File, download = true))
         }
         assertTrue(
           artifactRequests.all {

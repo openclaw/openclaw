@@ -275,6 +275,13 @@ internal class ConversationNotificationLaunchStore(
 
   @Synchronized
   fun take(token: String): ConversationNotificationLaunch? = launches.remove(token)
+
+  @Synchronized
+  fun takeRejectedReplies(): List<ConversationNotificationLaunch> {
+    val rejected = launches.values.filter { it.rejectedReply != null }
+    launches.replaceAll { _, launch -> launch.copy(rejectedReply = null) }
+    return rejected
+  }
 }
 
 // This non-exported activity is a notification security boundary, not a launch screen.

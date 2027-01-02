@@ -1,44 +1,37 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.AppDropdownMenu
+import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.commonmark.node.FencedCodeBlock
@@ -90,117 +83,87 @@ internal data class ChatMermaidRequest(
       .put("theme", theme.payload())
 }
 
+/** A drawn diagram, or null while it renders. The drawing paints its own [background]. */
+@Composable
+internal fun rememberChatDiagram(
+  source: String,
+  widthPx: Int,
+  background: Color,
+  attempt: Int = 0,
+): ChatRichBlockResult<ChatRichBlockImage>? {
+  val colors = ClawTheme.colors
+  val density = LocalDensity.current.density
+  val request =
+    remember(source, widthPx, density, background, colors) {
+      val theme =
+        ChatMermaidTheme(
+          background = chatRenderCssColor(background.toArgb()),
+          foreground = chatRenderCssColor(colors.text.toArgb()),
+          muted = chatRenderCssColor(colors.textMuted.toArgb()),
+          border =
+            chatRenderCssColor(
+              colors.text
+                .copy(alpha = 0.15f)
+                .compositeOver(background)
+                .toArgb(),
+            ),
+          accent = chatRenderCssColor(colors.accent.toArgb()),
+          darkMode = background.luminance() < 0.5f,
+        )
+      ChatMermaidRequest(source, widthPx, density, theme)
+    }
+  return rememberChatRichBlockRender(request, attempt)
+}
+
+/** A diagram in a reply. It opens in a reader that also holds its source. */
 @Composable
 internal fun ChatMermaidBlock(source: String) {
-  val context = LocalContext.current
-  val density = LocalDensity.current
-  val colors = ClawTheme.colors
-  val theme =
-    remember(colors) {
-      ChatMermaidTheme(
-        background = chatRenderCssColor(colors.surfaceRaised.toArgb()),
-        foreground = chatRenderCssColor(colors.text.toArgb()),
-        muted = chatRenderCssColor(colors.textMuted.toArgb()),
-        border = chatRenderCssColor(colors.borderStrong.toArgb()),
-        accent = chatRenderCssColor(colors.accent.toArgb()),
-        darkMode = colors.surfaceRaised.luminance() < 0.5f,
-      )
-    }
-  var showSource by rememberSaveable(source) { mutableStateOf(false) }
-  var expanded by rememberSaveable(source) { mutableStateOf(false) }
-  var menuExpanded by remember(source) { mutableStateOf(false) }
-  var retryGeneration by remember(source) { mutableIntStateOf(0) }
+  val readers = rememberChatReaders()
+  var attempt by remember(source) { mutableIntStateOf(0) }
+  BoxWithConstraints(Modifier.widthIn(max = 540.dp).fillMaxWidth()) {
+    val widthPx = with(LocalDensity.current) { (maxWidth - 24.dp).roundToPx().coerceAtLeast(1) }
+    val result = rememberChatDiagram(source, widthPx, ClawTheme.colors.block, attempt)
+    val open = { readers.open { onDismiss -> ChatCodeReader(source, "mermaid", readers.quote, onDismiss) } }
+    when (result) {
+      null -> {
+        ChatBlock {
+          Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) { ClawSpinner(nativeString("Rendering diagram…")) }
+        }
+      }
 
-  BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-    val widthPx = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
-    val request = remember(source, widthPx, density.density, theme) { ChatMermaidRequest(source, widthPx, density.density, theme) }
-    val state = rememberChatRichBlockRender(request, retryGeneration)
-    val rendered = (state as? ChatRichBlockResult.Success)?.value
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(8.dp),
-      border = BorderStroke(1.dp, colors.border),
-      color = colors.surfaceRaised,
-    ) {
-      Box(modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
-        when {
-          showSource -> {
-            Column(modifier = Modifier.padding(top = 48.dp)) { ChatCodeBlock(source, language = null) }
-          }
-
-          rendered != null -> {
-            val anchor = rememberChatReaderAnchor(request)
+      is ChatRichBlockResult.Success -> {
+        val anchor = rememberChatReaderAnchor(source)
+        ChatBlock(Modifier.clickable(role = Role.Button, onClickLabel = nativeString("Show full diagram"), onClick = open)) {
+          FadedPreview(maxHeight = 190.dp) {
             Image(
-              bitmap = rendered.bitmap.asImageBitmap(),
+              bitmap = result.value.bitmap.asImageBitmap(),
               contentDescription = nativeString("Mermaid diagram"),
-              contentScale = ContentScale.Fit,
+              contentScale = ContentScale.FillWidth,
               modifier =
                 Modifier
                   .fillMaxWidth()
-                  .clickable(role = Role.Button, onClickLabel = nativeString("Expand diagram")) { expanded = true }
-                  .padding(start = 8.dp, end = 8.dp, top = 48.dp, bottom = 8.dp)
+                  .wrapContentHeight(Alignment.Top, unbounded = true)
+                  .padding(start = 12.dp, top = 16.dp, end = 12.dp)
                   .then(anchor?.modifier ?: Modifier),
             )
           }
-
-          else -> {
-            Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 48.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Text(
-                text =
-                  when {
-                    state == null -> nativeString("Rendering diagram…")
-                    state == ChatRichBlockResult.TransientFailure -> nativeString("Diagram temporarily unavailable. Open Diagram options and choose Retry diagram. You can still read or copy its source.")
-                    else -> nativeString("Diagram unavailable. Check the syntax or simplify the diagram. You can still read or copy its source.")
-                  },
-                style = ClawTheme.type.caption,
-                color = colors.textMuted,
-              )
-              ChatCodeBlock(source, language = null)
-            }
-          }
-        }
-        Surface(modifier = Modifier.align(Alignment.TopEnd), shape = RoundedCornerShape(8.dp), color = colors.surfaceRaised.copy(alpha = 0.92f)) {
-          Row {
-            IconButton(onClick = { copyChatText(context, source) }) {
-              Icon(Icons.Default.ContentCopy, contentDescription = nativeString("Copy diagram source"), modifier = Modifier.size(18.dp), tint = colors.textMuted)
-            }
-            Box {
-              IconButton(onClick = { menuExpanded = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = nativeString("Diagram options"), modifier = Modifier.size(20.dp), tint = colors.textMuted)
-              }
-              AppDropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                DropdownMenuItem(
-                  text = { Text(if (showSource) nativeString("View diagram") else nativeString("View source")) },
-                  onClick = {
-                    showSource = !showSource
-                    menuExpanded = false
-                  },
-                )
-                DropdownMenuItem(
-                  text = { Text(nativeString("Expand diagram")) },
-                  enabled = rendered?.svg != null,
-                  onClick = {
-                    expanded = true
-                    menuExpanded = false
-                  },
-                )
-                if (state == ChatRichBlockResult.TransientFailure) {
-                  DropdownMenuItem(
-                    text = { Text(nativeString("Retry diagram")) },
-                    onClick = {
-                      retryGeneration += 1
-                      menuExpanded = false
-                    },
-                  )
-                }
-              }
-            }
-          }
+          ChatMoreButton(nativeString("Show full diagram"), Modifier.fillMaxWidth(), onClick = open)
         }
       }
-    }
-    if (expanded && rendered?.svg != null) {
-      ChatMermaidPreview(svg = rendered.svg, background = colors.surfaceRaised, onDismiss = { expanded = false })
+
+      ChatRichBlockResult.Failure, ChatRichBlockResult.TransientFailure -> {
+        // The source stays readable. Trying again only helps when the diagram itself was not the problem.
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+          ClawStatusStrip(
+            text = nativeString("Couldn’t draw this diagram"),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_broken_image),
+            inline = true,
+            actionLabel = nativeString("Retry").takeIf { result == ChatRichBlockResult.TransientFailure },
+            onAction = { attempt += 1 },
+          )
+          ChatCodeBlock(source, language = "mermaid", renders = false)
+        }
+      }
     }
   }
 }
