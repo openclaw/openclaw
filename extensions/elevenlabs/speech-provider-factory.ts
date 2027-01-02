@@ -9,6 +9,7 @@ import type {
   SpeechVoiceOption,
 } from "openclaw/plugin-sdk/speech";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   MAX_AUDIO_BYTES,
   normalizeApplyTextNormalization,
@@ -30,7 +31,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
 import { ELEVENLABS_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
-import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
+import {
+  DEFAULT_ELEVENLABS_BASE_URL,
+  isValidElevenLabsVoiceId,
+  normalizeElevenLabsBaseUrl,
+} from "./shared.js";
 
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const DEFAULT_ELEVENLABS_SPEED: number = ELEVENLABS_SPEECH_DEFAULTS.speed;
@@ -137,6 +142,7 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
     await assertOkOrThrowProviderError(
       result.response,
       params.usesSavedKey ? "ElevenLabs API error with your saved API key" : "ElevenLabs API error",
+      { requestHeaders: { "xi-api-key": params.apiKey } },
     );
     return result;
   } catch (error) {
@@ -547,6 +553,20 @@ export function buildElevenLabsSpeechProvider({
           await release();
         }
       }
+    },
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig, selectedExplicitly }) => {
+      if (
+        selectedExplicitly === true ||
+        readElevenLabsProviderConfig(providerConfig).baseUrl !== DEFAULT_ELEVENLABS_BASE_URL
+      ) {
+        return undefined;
+      }
+      return resolveBoundSpeechApiKey({
+        provider: "elevenlabs",
+        cfg,
+        agentDir,
+        baseUrl: DEFAULT_ELEVENLABS_BASE_URL,
+      });
     },
     isConfigured,
     isConfiguredAsync: async (ctx) =>

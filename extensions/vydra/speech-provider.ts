@@ -1,6 +1,9 @@
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type { SpeechProviderConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
-import { resolveSpeechProviderApiKey } from "openclaw/plugin-sdk/speech-provider";
+import {
+  resolveBoundSpeechApiKey,
+  resolveSpeechProviderApiKey,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -65,6 +68,17 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
     voices: VYDRA_SPEECH_VOICES.map((voice) => voice.id),
     resolveConfig: ({ rawConfig }) => normalizeVydraSpeechConfig(rawConfig),
     listVoices: async () => VYDRA_SPEECH_VOICES.map((voice) => Object.assign({}, voice)),
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (readVydraSpeechConfig(providerConfig).baseUrl !== DEFAULT_VYDRA_BASE_URL) {
+        return undefined;
+      }
+      return resolveBoundSpeechApiKey({
+        provider: "vydra",
+        cfg,
+        agentDir,
+        baseUrl: DEFAULT_VYDRA_BASE_URL,
+      });
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
@@ -109,6 +123,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
         dispatcherPolicy,
         errorLabel: "Vydra speech synthesis failed",
         responseLabel: "Vydra speech synthesis",
+        errorOptions: { requestHeaders: headers },
       });
       const audioUrl = extractVydraResultUrls(payload, "audio")[0];
       if (!audioUrl) {

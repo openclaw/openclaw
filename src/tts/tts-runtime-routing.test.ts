@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   buildTtsSystemPromptHint,
   createMockSpeechProvider,
@@ -275,6 +276,146 @@ describe("TTS runtime native voice-note routing", () => {
       expect(JSON.stringify(cfg)).toBe(saved);
     },
   );
+
+  it("uses only the speech owner's approved recovery for configured references", async () => {
+    await withOpenClawTestState({}, async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "mock:models": { type: "api_key", provider: "mock", key: "models-key" },
+        },
+      });
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      expect(
+        await resolveProviderAuthProfileApiKey({
+          cfg: {},
+          provider: "mock",
+          agentDir: state.agentDir("main"),
+          profileTypes: ["api_key"],
+        }),
+      ).toBe("models-key");
+      for (const { owner, model, expected, ...options } of [
+        { owner: "missing", model: "voice", expected: undefined },
+        { owner: "missing", model: undefined, native: "native-key", expected: "native-key" },
+        { owner: "declines", model: "voice", expected: undefined },
+        { owner: "approves", model: "voice", expected: "speech-key" },
+        { owner: "approves", model: "voice", native: "native-key", expected: "native-key" },
+        { owner: "approves", model: "unsupported", expected: undefined },
+        { owner: "approves", model: undefined, expected: undefined },
+      ] as const) {
+        synthesizeMock.mockClear();
+        const recover = vi.fn(async () => (owner === "approves" ? "speech-key" : undefined));
+        const native = "native" in options ? options.native : undefined;
+        installSpeechProviders([
+          createMockSpeechProvider("mock", {
+            models: ["voice"],
+            isConfigured: ({ providerConfig }) => Boolean(providerConfig.apiKey),
+            ...(owner === "missing" ? {} : { resolveSavedApiKey: recover }),
+          }),
+        ]);
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: { main: {} },
+            defaults: { voiceModel: { fallbacks: model ? ["mock/" + model] : [] } },
+          },
+          models: {
+            providers: {
+              mock: { baseUrl: "https://models.example.test", models: [], apiKey: "mock:models" },
+            },
+          },
+          tts: { provider: "unavailable", providers: { mock: native ? { apiKey: native } : {} } },
+        };
+        setRuntimeConfigSnapshot(cfg, cfg);
+        await expect(synthesizeSpeech({ text: "Hello", cfg })).resolves.toMatchObject({
+          success: expected !== undefined,
+        });
+        if (expected) {
+          expect(requireFirstSynthesisRequest("speech owner credential")).toMatchObject({
+            providerConfig: { apiKey: expected },
+            selectedExplicitly: false,
+          });
+        } else {
+          expect(synthesizeMock).not.toHaveBeenCalled();
+        }
+        if (native || model !== "voice" || owner === "missing") {
+          expect(recover).not.toHaveBeenCalled();
+        }
+      }
+    });
+  });
+
+  it("masks an owner-recovered key before reporting the native error", async () => {
+    await withOpenClawTestState({}, async (state) => {
+      const key = "saved-speech-credential-fixture";
+      installSpeechProviders([
+        createMockSpeechProvider("mock", {
+          isConfigured: ({ providerConfig }) => Boolean(providerConfig.apiKey),
+          resolveSavedApiKey: async () => key,
+          synthesize: async () => {
+            throw new Error("Service refused " + key + "; check account access.");
+          },
+        }),
+      ]);
+      const cfg: OpenClawConfig = { agents: { entries: { main: {} } }, tts: { provider: "mock" } };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg, cfg);
+      const result = await synthesizeSpeech({ text: "Hello", cfg });
+      expect(result.success).toBe(false);
+      expect(result.error).toContain("Service refused ***; check account access.");
+      expect(JSON.stringify(result)).not.toContain(key);
+    });
+  });
+
+  it("keeps persona-key attempts ahead of a later ready automatic provider", async () => {
+    installSpeechProviders([
+      createMockSpeechProvider("unbound", { autoSelectOrder: 1 }),
+      createMockSpeechProvider("persona", {
+        autoSelectOrder: 2,
+        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "persona-key",
+      }),
+      createMockSpeechProvider("ready", { autoSelectOrder: 3 }),
+    ]);
+    const cfg: OpenClawConfig = {
+      tts: {
+        persona: "narrator",
+        personas: {
+          narrator: {
+            fallbackPolicy: "fail",
+            providers: { persona: { apiKey: "persona-key" }, ready: {} },
+          },
+        },
+      },
+    };
+    await expect(synthesizeSpeech({ text: "Hello", cfg })).resolves.toMatchObject({
+      success: true,
+      provider: "persona",
+    });
+    expect(synthesizeMock).toHaveBeenCalledTimes(1);
+    expect(requireFirstSynthesisRequest("persona key").providerConfig.apiKey).toBe("persona-key");
+  });
+
+  it("does not mark configured fallbacks as explicitly selected for existing plugins", async () => {
+    const isConfigured = vi.fn(
+      ({ selectedExplicitly }: { selectedExplicitly?: boolean }) => selectedExplicitly === true,
+    );
+    installSpeechProviders([createMockSpeechProvider("mock", { models: ["voice"], isConfigured })]);
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { voiceModel: { fallbacks: ["mock/voice"] } } },
+      tts: { provider: "unavailable" },
+    };
+    await expect(synthesizeSpeech({ text: "Hello", cfg })).resolves.toMatchObject({
+      success: false,
+    });
+    expect(isConfigured).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedExplicitly: false }),
+    );
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    await expect(
+      synthesizeSpeech({ text: "Hello", cfg: { tts: { provider: "mock" } } }),
+    ).resolves.toMatchObject({ success: true, provider: "mock" });
+    expect(requireFirstSynthesisRequest("explicit plugin selection").selectedExplicitly).toBe(true);
+  });
 
   it("uses persona provider aliases while keeping canonical bindings and fail policy", async () => {
     installSpeechProviders([createMockSpeechProvider("mock", { aliases: ["mock-alias"] })]);

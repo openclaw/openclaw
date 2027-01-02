@@ -25,8 +25,8 @@ import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
   resolveChosenTtsProvider,
+  prepareTtsProviderConfiguration,
   resolvePersonaProviderConfig,
-  resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
   resolveTtsProviderAsync,
   resolveTtsProviderCandidates,
@@ -115,7 +115,7 @@ type TtsRequestSetup = {
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
   persona?: ResolvedTtsPersona;
-  providers: VoiceProviderCandidate[];
+  providers: AsyncIterable<VoiceProviderCandidate>;
   providerRegistry: TtsProviderRegistry;
 };
 
@@ -193,19 +193,39 @@ export async function acquireTtsRequest(
         (await resolveTtsProviderAsync(config, prefsPath, providerRegistry, prefs));
       const provider =
         providerRegistry.canonicalizeSpeechProviderId(params.providerOverride, cfg) ?? userProvider;
-      return {
-        chosenProvider: resolveChosenTtsProvider(
-          config,
-          params.isTalk ? undefined : prefs,
+      const chosenProvider = resolveChosenTtsProvider(
+        config,
+        params.isTalk ? undefined : prefs,
+        providerRegistry,
+      );
+      async function* candidates(): AsyncGenerator<VoiceProviderCandidate> {
+        for await (const candidate of resolveTtsProviderCandidates(
+          provider,
+          cfg,
           providerRegistry,
-        ),
+          async (providerId) => {
+            const resolved = await queries.resolveProvider({ providerId, cfg });
+            lookups.set(providerId, resolved);
+            const canonical = normalizeSpeechProviderId(resolved?.id);
+            if (canonical) {
+              lookups.set(canonical, resolved);
+            }
+            return resolved;
+          },
+        )) {
+          yield candidate;
+          if (params.disableFallback) {
+            return;
+          }
+        }
+      }
+      return {
+        chosenProvider,
         agentDir: params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined,
         cfg,
         config,
         persona,
-        providers: params.disableFallback
-          ? [resolvePrimaryTtsProviderCandidate(provider, cfg, providerRegistry)]
-          : resolveTtsProviderCandidates(provider, cfg, providerRegistry),
+        providers: candidates(),
         providerRegistry,
       };
     });
@@ -262,7 +282,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
   persona?: ResolvedTtsPersona;
-  providers: VoiceProviderCandidate[];
+  providers: AsyncIterable<VoiceProviderCandidate>;
   synthesisText: string;
   isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
@@ -282,7 +302,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   const attemptedProviders: string[] = [];
   const attemptedVoiceModels = new Set<VoiceModelRef>();
   const attempts: TtsProviderAttempt[] = [];
-  const primaryProvider = providers[0]?.provider;
+  let primaryProvider: TtsProvider | undefined;
   const recordSkipped = (
     provider: TtsProvider,
     skipped: Extract<TtsProviderOperation<TSynthesis>, { kind: "skip" }>,
@@ -299,23 +319,17 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     });
     logVerbose(`${params.logLabel}: provider ${provider} skipped (${skipped.message})`);
   };
-  logVerbose(
-    `${params.logLabel}: starting with provider ${primaryProvider}, fallbacks: ${
-      providers
-        .slice(1)
-        .map((entry) => entry.provider)
-        .join(", ") || "none"
-    }`,
-  );
-
-  for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
+  for await (const { provider, voiceModel } of providers) {
+    primaryProvider ??= provider;
     params.signal?.throwIfAborted();
     if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
       continue;
     }
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
+    logVerbose(`${params.logLabel}: trying provider ${provider}`);
     const providerStart = Date.now();
+    let recoveredApiKey: string | undefined;
     try {
       const providerRegistry = params.providerRegistry;
       const target = params.target;
@@ -374,15 +388,20 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
-        const configured = await (candidateProvider.isConfiguredAsync
-          ? candidateProvider.isConfiguredAsync(context)
-          : candidateProvider.isConfigured(context));
-        if (!configured) {
+        const prepared = await prepareTtsProviderConfiguration({
+          provider: candidateProvider,
+          context,
+          allowSavedKey: context.selectedExplicitly || Boolean(voiceModel),
+        });
+        if (!prepared.configured) {
           return {
             kind: "skip",
             reasonCode: "not_configured",
             message: `${provider}: not configured`,
           };
+        }
+        if (prepared.providerConfig.apiKey !== context.providerConfig.apiKey) {
+          recoveredApiKey = normalizeOptionalString(prepared.providerConfig.apiKey);
         }
         if (target === "telephony" && !candidateProvider.synthesizeTelephony) {
           return {
@@ -394,7 +413,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         return {
           kind: "ready",
           provider: candidateProvider,
-          providerConfig: merged.providerConfig,
+          providerConfig: prepared.providerConfig,
           personaProviderConfig: merged.personaProviderConfig,
           synthesisPersona:
             persona?.fallbackPolicy === "provider-defaults" && merged.personaBinding === "missing"
@@ -454,17 +473,34 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           ? { ...request.providerOverrides, ...overrides.providerOverrides }
           : request.providerOverrides,
       };
-      const synthesis = await operation.synthesize({
-        text: prepared.text,
-        cfg,
-        agentDir: params.agentDir,
-        selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
-        providerConfig: prepared.providerConfig,
-        target: params.target,
-        providerOverrides: prepared.providerOverrides,
-        timeoutMs,
-        signal: params.signal,
-      });
+      let synthesis: TSynthesis;
+      try {
+        synthesis = await operation.synthesize({
+          text: prepared.text,
+          cfg,
+          agentDir: params.agentDir,
+          selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
+          providerConfig: prepared.providerConfig,
+          target: params.target,
+          providerOverrides: prepared.providerOverrides,
+          timeoutMs,
+          signal: params.signal,
+        });
+      } catch (error: unknown) {
+        if (
+          recoveredApiKey &&
+          prepared.providerConfig.apiKey === recoveredApiKey &&
+          error instanceof Error &&
+          "status" in error &&
+          error.status === 401
+        ) {
+          const message = `${resolvedProvider.provider.label} refused your saved API key. Check the key and its remaining quota.`;
+          const { createSubsystemLogger } = await import("../logging/subsystem.js");
+          createSubsystemLogger("tts").warn(message);
+          throw new Error(`${message} ${error.message}`, { cause: error });
+        }
+        throw error;
+      }
       try {
         params.signal?.throwIfAborted();
         const latencyMs = Date.now() - providerStart;
@@ -500,7 +536,13 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       }
     } catch (err) {
       params.signal?.throwIfAborted();
-      const errorMsg = formatTtsProviderError(provider, err);
+      let error = err instanceof Error ? err : new Error(String(err));
+      if (recoveredApiKey && !isTtsTimeoutError(error)) {
+        const { createExactSecretValueRedactor } =
+          await import("../infra/request-header-secrets.js");
+        error = new Error(createExactSecretValueRedactor([recoveredApiKey])(error.message, false));
+      }
+      const errorMsg = formatTtsProviderError(provider, error);
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;
       errors.push(errorMsg);
@@ -521,11 +563,8 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
               : "none",
         error: errorMsg,
       });
-      const hasFallbacks = providers
-        .slice(attemptIndex + 1)
-        .some((entry) => !entry.voiceModel || !attemptedVoiceModels.has(entry.voiceModel));
       logVerbose(
-        `${params.logLabel}: ${provider === primaryProvider ? "primary provider " : ""}${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers remain."}`,
+        `${params.logLabel}: ${provider === primaryProvider ? "primary provider " : ""}${provider} failed (${reasonCode})`,
       );
     }
   }

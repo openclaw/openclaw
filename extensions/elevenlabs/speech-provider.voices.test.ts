@@ -54,6 +54,25 @@ it("uses a saved credential after explicit, configured, environment and shell-pr
       },
     },
     async (state) => {
+      const cfg = { tts: { providers: { elevenlabs: {} } } };
+      await state.writeConfig(cfg);
+      const provider = buildElevenLabsSpeechProvider({ formatErrorMessage });
+      const auth = await import("openclaw/plugin-sdk/provider-auth");
+      const probe = vi.spyOn(auth, "isProviderAuthProfileConfiguredAsync");
+      const chosen = {
+        cfg,
+        agentDir: state.agentDir("main"),
+        providerConfig: {},
+        timeoutMs: 1_000,
+        selectedExplicitly: true,
+      };
+      try {
+        await expect(provider.isConfiguredAsync?.(chosen)).resolves.toBe(false);
+        expect(await provider.resolveSavedApiKey?.(chosen)).toBeUndefined();
+        expect(probe).toHaveBeenCalledOnce();
+      } finally {
+        probe.mockRestore();
+      }
       await state.writeAuthProfiles({
         version: 1,
         profiles: {
@@ -64,8 +83,6 @@ it("uses a saved credential after explicit, configured, environment and shell-pr
           },
         },
       });
-      const cfg = { tts: { providers: { elevenlabs: {} } } };
-      await state.writeConfig(cfg);
       vi.spyOn(os, "homedir").mockReturnValue(state.home);
       let expectedKey = "saved-profile-key";
       await withServer(
@@ -80,7 +97,6 @@ it("uses a saved credential after explicit, configured, environment and shell-pr
           );
         },
         async (baseUrl) => {
-          const provider = buildElevenLabsSpeechProvider({ formatErrorMessage });
           const list = (overrides: Record<string, unknown> = {}) =>
             provider.listVoices?.({ cfg, baseUrl, timeoutMs: 5_000, ...overrides });
 

@@ -15,7 +15,10 @@ import {
   listSpeechProviders,
 } from "../../tts/provider-registry.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
-import { resolvePreparedTtsProvider } from "../../tts/tts-provider-resolution.js";
+import {
+  resolveConfiguredSpeechProviders,
+  resolvePreparedTtsProvider,
+} from "../../tts/tts-provider-resolution.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList, resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
 import {
@@ -39,14 +42,14 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
     cfg,
     preparedTtsPreferences: await prepareTtsPreferences(),
   });
-  const speechProviders = listSpeechProviders(cfg);
+  let speechProviders = listSpeechProviders(cfg);
   const configuredByProvider = new Map(
     await Promise.all(
       speechProviders.map(
-        async (provider) =>
+        async (entry) =>
           [
-            provider.id,
-            await isTtsProviderConfiguredAsync(settings.config, provider, cfg, undefined, settings),
+            entry.id,
+            await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, settings),
           ] as const,
       ),
     ),
@@ -56,6 +59,19 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
     prefs: settings.prefs,
     configuredByProvider,
   });
+  speechProviders = await resolveConfiguredSpeechProviders(cfg, speechProviders, (id) =>
+    getSpeechProvider(id, cfg),
+  );
+  await Promise.all(
+    speechProviders.map(async (entry) => {
+      if (!configuredByProvider.has(entry.id)) {
+        configuredByProvider.set(
+          entry.id,
+          await isTtsProviderConfiguredAsync(settings.config, entry, cfg, undefined, settings),
+        );
+      }
+    }),
+  );
   return { configuredByProvider, provider, settings, speechProviders };
 }
 

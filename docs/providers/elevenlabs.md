@@ -26,7 +26,11 @@ export ELEVENLABS_API_KEY="..."
 ```
 
 If no key is set in config or the environment, a saved `elevenlabs` API key also
-works for the voice list, and for speech when ElevenLabs is the provider you chose.
+works for the voice list and chosen speech provider. A speech-capable
+`agents.defaults.voiceModel.fallbacks` entry can recover the API-key account bound
+in Models at the default ElevenLabs endpoint. Models bindings do not replace a
+working native speech key. See
+[saved-key recovery limits](/tools/tts/configuration#saved-api-keys).
 
 ## Text-to-speech
 

@@ -19,8 +19,34 @@ speech and Models endpoints match. If the account cannot be resolved, the
 configured value is used unchanged. For a different speech endpoint, configure
 its key explicitly in `tts.providers.<provider>.apiKey`.
 
+<a id="saved-api-keys" />
+
+A chosen speech provider or a supported `agents.defaults.voiceModel` fallback can
+recover a saved API key when its own speech authentication supports that key.
+Existing working credentials always take precedence. Recovery is available for
+DeepInfra, ElevenLabs, Google Gemini, OpenAI, OpenRouter, Vydra and Xiaomi MiMo
+at their supported native service endpoints. Other providers keep their existing
+auth behavior; a Models key is not automatically a speech key. In particular,
+Volcengine needs its separate speech credential, and MiniMax keeps its existing
+native account selection. Automatic fallbacks and transcription-only references
+do not gain saved-key access.
+
+For this recovery, bind a saved API-key account in
+`models.providers.<provider>.apiKey`. Only that account is used, even when auth
+order prefers another account. The Models and speech base URLs must match; a key
+bound to a separate proxy or API path is not reused for a public speech endpoint.
+An absent or unusable binding does not fall back
+to auth order. Personal accounts, OAuth and token profiles are not converted into
+API keys. Existing native authentication is unchanged. Custom endpoints need
+explicit credentials unless native speech auth already supports them. Gateway
+readiness uses the same recovery path as synthesis.
+
+Saved profiles do not record which endpoint or service an older key was created
+for. This feature does not add that history or infer it from your current Models
+URL. Keep keys for unrelated services in their own provider setup.
 <Tabs>
-  <Tab title="Azure Speech">
+<Tab title="Azure Speech">
+
 ```json5
 {
   tts: {
@@ -39,6 +65,7 @@ its key explicitly in `tts.providers.<provider>.apiKey`.
   },
 }
 ```
+
   </Tab>
   <Tab title="ElevenLabs">
 ```json5

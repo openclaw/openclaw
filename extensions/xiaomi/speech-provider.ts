@@ -6,6 +6,7 @@ import type {
   SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -123,6 +124,17 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
     resolveConfig: ({ rawConfig }) => normalizeXiaomiTtsProviderConfig(rawConfig),
     parseDirectiveToken,
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (resolveXiaomiTtsProviderConfig(providerConfig).baseUrl !== DEFAULT_XIAOMI_TTS_BASE_URL) {
+        return undefined;
+      }
+      return resolveBoundSpeechApiKey({
+        provider: "xiaomi",
+        cfg,
+        agentDir,
+        baseUrl: DEFAULT_XIAOMI_TTS_BASE_URL,
+      });
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
@@ -170,8 +182,11 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         auditContext: "xiaomi.tts",
       });
       try {
-        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error");
-        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API");
+        const requestHeaders = { "api-key": config.apiKey };
+        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error", { requestHeaders });
+        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API", {
+          requestHeaders,
+        });
         const root = asOptionalRecord(body);
         const choices = Array.isArray(root?.choices) ? root.choices : [];
         const firstChoice = asOptionalRecord(choices[0]);

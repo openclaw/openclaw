@@ -55,6 +55,19 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
+    A speech provider can implement `resolveSavedApiKey(ctx)` when its own speech-auth contract
+    permits reuse of a saved API key. Shared preparation calls it only after native readiness fails,
+    for a chosen provider or a supported configured voice-model reference, and only when no
+    explicit `providerConfig.apiKey` is present. Return a key valid for the actual speech service
+    and destination, or `undefined`. Use `resolveBoundSpeechApiKey({ cfg, provider, agentDir, baseUrl })`
+    from `openclaw/plugin-sdk/speech-provider` to recover only the API-key profile bound to that
+    Models connection, with `baseUrl` set to the actual speech destination. The helper requires the
+    Models and speech base URLs to match before reading the saved key. It never chooses from auth
+    order or falls back to another profile, a literal
+    Models key or an environment key. Keep service and destination checks in the speech provider.
+    The host supplies the returned key through `providerConfig.apiKey` and rechecks readiness once;
+    native-ready providers bypass recovery. `selectedExplicitly` keeps its existing meaning.
+
     Use `assertOkOrThrowProviderError(...)` for HTTP failures. When requests carry credentials, pass
     `{ requestHeaders: headers }` as its third argument to redact reflected header values, and pass the same option to
     `readProviderJsonResponse(...)`. For provider-specific error payloads, use

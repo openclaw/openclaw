@@ -1,6 +1,7 @@
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type { SpeechProviderPlugin, SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   buildOpenAiSpeechRequestBody,
   OPENAI_TTS_MODELS,
@@ -265,7 +266,7 @@ async function requestOpenAISpeech(
         .catch(() => {});
     }
 
-    await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
+    await assertOkOrThrowProviderError(response, "OpenAI TTS API error", { requestHeaders });
 
     const format = normalizeOptionalLowercaseString(payload.response_format);
     const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
@@ -405,6 +406,20 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
             ? "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd."
             : undefined,
       }));
+    },
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (
+        normalizeOpenAIProviderConfig(providerConfig, "resolved").baseUrl !==
+        DEFAULT_OPENAI_BASE_URL
+      ) {
+        return undefined;
+      }
+      return resolveBoundSpeechApiKey({
+        provider: "openai",
+        cfg,
+        agentDir,
+        baseUrl: DEFAULT_OPENAI_BASE_URL,
+      });
     },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
