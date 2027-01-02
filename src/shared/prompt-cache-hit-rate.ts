@@ -17,10 +17,27 @@ export function promptCacheHitRate(usage: PromptCacheUsage): number | null {
   return prompt > 0 ? usage.cacheRead / prompt : null;
 }
 
-type ProviderCosts = Partial<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+const costBuckets = ["input", "output", "cacheRead", "cacheWrite"] as const;
+type ProviderCosts = Record<(typeof costBuckets)[number], number>;
 
-export function latestRunUsage(messages: readonly unknown[] | undefined, includeCosts = false) {
-  let readCosts = includeCosts;
+function readProviderCosts(value: unknown): ProviderCosts | undefined {
+  const cost = asNullableObjectRecord(value);
+  const input = asNonNegativeFiniteNumber(cost?.input);
+  const output = asNonNegativeFiniteNumber(cost?.output);
+  const cacheRead = asNonNegativeFiniteNumber(cost?.cacheRead);
+  const cacheWrite = asNonNegativeFiniteNumber(cost?.cacheWrite);
+  if (
+    input !== undefined &&
+    output !== undefined &&
+    cacheRead !== undefined &&
+    cacheWrite !== undefined
+  ) {
+    return { input, output, cacheRead, cacheWrite };
+  }
+}
+
+export function latestRunUsage(messages: readonly unknown[] | undefined, turnCost?: number) {
+  let readCosts = turnCost !== undefined;
   let costs: ProviderCosts | undefined;
   let input = 0;
   let cacheRead = 0;
@@ -37,14 +54,18 @@ export function latestRunUsage(messages: readonly unknown[] | undefined, include
       readCosts = false;
       continue;
     }
-    if (readCosts && !costs) {
-      const direct = asNullableObjectRecord(message.cost);
-      const nested = asNullableObjectRecord(usage?.cost);
-      for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-        const cost =
-          asNonNegativeFiniteNumber(direct?.[key]) ?? asNonNegativeFiniteNumber(nested?.[key]);
-        if (cost !== undefined) {
-          (costs ??= {})[key] = cost;
+    if (readCosts) {
+      const call =
+        usage?.costStatus === "unavailable"
+          ? undefined
+          : (readProviderCosts(message.cost) ?? readProviderCosts(usage?.cost));
+      if (!call) {
+        readCosts = false;
+      } else if (!costs) {
+        costs = call;
+      } else {
+        for (const key of costBuckets) {
+          costs[key] += call[key];
         }
       }
     }
@@ -65,7 +86,17 @@ export function latestRunUsage(messages: readonly unknown[] | undefined, include
     input += uncached;
     cacheRead += read;
   }
-  return { costs, cacheHitRate: promptCacheHitRate({ input, cacheRead, cacheWrite: 0 }) };
+  const componentTotal = costs && Object.values(costs).reduce((sum, cost) => sum + cost, 0);
+  const matchesTurn =
+    readCosts &&
+    turnCost !== undefined &&
+    componentTotal !== undefined &&
+    Number.isFinite(componentTotal) &&
+    Math.abs(componentTotal - turnCost) <= 1e-12 * Math.max(1, turnCost);
+  return {
+    costs: matchesTurn ? costs : undefined,
+    cacheHitRate: promptCacheHitRate({ input, cacheRead, cacheWrite: 0 }),
+  };
 }
 
 export function latestRunCacheHitRate(messages: readonly unknown[] | undefined): number | null {

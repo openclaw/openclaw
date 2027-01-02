@@ -196,6 +196,7 @@ suite.define(() => {
             role: "assistant",
             content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
             usage: { input: 3, output: 4, cacheRead: 260_000, cacheWrite: 2_000 },
+            cost: { input: 0.02, output: 0.01, cacheRead: 0.02, cacheWrite: 0.001 },
           },
           {
             role: "toolResult",
@@ -207,6 +208,7 @@ suite.define(() => {
             role: "assistant",
             content: "Ready when you are.",
             usage: { input: 1, output: 5, cacheRead: 270_000, cacheWrite: 0 },
+            cost: { input: 0.025, output: 0.02, cacheRead: 0.02, cacheWrite: 0 },
           },
         ],
         methodResponses: { "sessions.usage": { sessions: [usageRow(99.14)] } },
@@ -222,6 +224,11 @@ suite.define(() => {
       });
       const latest = summary.locator('[data-chat-usage-row="run"]');
       expect(await latest.textContent()).toMatch(/Latest run\s*99\.62%\s*\$0\.116/);
+      const costBreakdown = latest.locator('[role="cell"][title]');
+      const costTitle = await costBreakdown.getAttribute("title");
+      for (const amount of ["$0.045", "$0.03", "$0.04", "$0.001"]) {
+        expect(costTitle).toContain(amount);
+      }
       expect(await latest.locator('[role="rowheader"]').getAttribute("title")).toBe(
         "In (excluding reported cache) 4 · Out 9",
       );
@@ -241,6 +248,7 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", { ...next, sessionKey });
       await expect.poll(() => total.textContent()).toMatch(/≥\s*\$99\.31/);
       expect(await latest.textContent()).toContain("$0.17");
+      expect(await costBreakdown.count()).toBe(0);
     });
   });
 

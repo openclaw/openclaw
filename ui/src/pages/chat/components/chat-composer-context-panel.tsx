@@ -165,7 +165,13 @@ export function ChatComposerContextPanel(
   const formatStat = (value: number | null) =>
     value === null ? t("usage.common.emptyValue") : formatCompactTokenCount(value);
   const latest = createMemo(
-    () => (props.open && props.model ? latestRunUsage(props.messages, showCosts()) : undefined),
+    () =>
+      props.open && props.model
+        ? latestRunUsage(
+            props.messages,
+            showCosts() && !props.runActive ? (props.model.cost ?? undefined) : undefined,
+          )
+        : undefined,
     { lazy: true },
   );
   const promptCache = createMemo(() => {
