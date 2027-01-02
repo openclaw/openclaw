@@ -40,9 +40,16 @@ describe("block HTML islands", () => {
     ]);
   });
 
-  it("renders an indented details opener after a list item as a disclosure", () => {
-    const blocks = blocksFor("- a\n  <details><summary>S</summary>\n\n  body\n\n  </details>");
-    expect(blocks.map((block) => block.type)).toEqual(["list", "details"]);
+  it.each([
+    "- a\n\n  <details><summary>S</summary>\n\n  body\n\n  </details>\n\n- b",
+    "- a\n  <details><summary>S</summary>body</details>\n  still inside item a\n- b",
+    "- a\n  <details><summary>S</summary>body</details>\n  - nested under a\n- b",
+    "1. a\n   <details><summary>S</summary>body</details>\n2. b",
+  ])("keeps an indented details opener inside its list item: %s", (markdown) => {
+    const blocks = blocksFor(markdown);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.type).toBe("list");
+    expect(JSON.stringify(blocks)).toContain('"type":"details"');
     expect(JSON.stringify(blocks)).not.toContain("<details>");
   });
 
