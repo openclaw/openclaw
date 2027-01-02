@@ -60,6 +60,14 @@ case "$TASK" in
       echo "Current CI targets must provide the check:browser-inspect-script:swift package script." >&2
       exit 1
     fi
+    if has_package_script "check:ios-theme-palettes:swift"; then
+      run_check ios-theme-palettes pnpm check:ios-theme-palettes:swift
+    elif [[ "$FROZEN_TARGET" == "true" ]]; then
+      echo "[skip] frozen target predates the iOS theme palette guard"
+    else
+      echo "Current CI targets must provide the check:ios-theme-palettes:swift package script." >&2
+      exit 1
+    fi
     if has_package_script "check:temp-path-guardrails"; then
       run_check temp-path-guardrails pnpm check:temp-path-guardrails
     elif [[ "$FROZEN_TARGET" == "true" ]]; then

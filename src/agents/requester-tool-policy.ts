@@ -1,17 +1,24 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import {
+  getToolPolicyChannelPlugin,
+  scheduledAccountStatus,
+} from "../channels/tool-policy-account.js";
 import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import {
   readSessionConversationScope,
   resolveSessionKeyConversationScope,
 } from "../sessions/session-conversation-scope.js";
+import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -46,7 +53,7 @@ import {
   isUnpreparedSessionCapabilityRead,
   type SessionCapabilityEntry,
 } from "./subagents/spawn/subagent-session-store.js";
-import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
+import { intersectToolPolicies } from "./tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -105,6 +112,7 @@ export function isOwnerWebChatTurn(
 
 type RequesterToolPolicyParams = {
   runId?: string;
+  skipOwnRoom?: boolean;
   requesterOrigin?: RequesterOrigin;
   toolPolicyCeilingOrigin?: RequesterOrigin;
   conversationId?: string | null;
@@ -340,31 +348,6 @@ function resolveDelegatedPolicy(
   return { delegated: false };
 }
 
-function intersectToolPolicies(
-  policy: SandboxToolPolicy | undefined,
-  ceiling: SandboxToolPolicy | undefined,
-): SandboxToolPolicy | undefined {
-  if (!policy || !ceiling) {
-    return policy ?? ceiling;
-  }
-  // A plain empty allowlist means "no allowlist", so it adds no limit; stored
-  // intersection members and execution allowlists keep their meaning.
-  const limits = [policy.allow, ceiling.allow].flatMap((allow) => {
-    if (!allow) {
-      return [];
-    }
-    return (
-      readToolAllowlistIntersection(allow) ??
-      (allow.length > 0 || isToolExecutionAllowlist(allow) ? [allow] : [])
-    );
-  });
-  const deny = [...(policy.deny ?? []), ...(ceiling.deny ?? [])];
-  return {
-    ...(limits.length > 0 ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) } : {}),
-    ...(deny.length > 0 ? { deny } : {}),
-  };
-}
-
 export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
@@ -397,8 +380,8 @@ function resolveConversationToolPolicy(
     params.requesterOrigin.sessionKey === params.sessionKey;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const channel = normalizeMessageChannel(requester.messageProvider);
-  const parentRoomKey = params.requesterIsOwner ? undefined : readParentRoomKey(params);
-  const direct = normalizeChatType(requester.chatType) === "direct" && !parentRoomKey;
+  const room = params.requesterIsOwner ? undefined : readRoom(params);
+  const direct = normalizeChatType(requester.chatType) === "direct" && !room;
   const configuredDirectPolicy =
     direct && channel && params.config && requester.conversationId
       ? getLoadedChannelPlugin(channel)?.security?.resolveDirectToolPolicy?.({
@@ -423,14 +406,14 @@ function resolveConversationToolPolicy(
           sessionKey:
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
           spawnedBy:
-            parentRoomKey ??
+            room?.sessionKey ??
             (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
-          groupParentId: params.requesterOrigin?.groupParentId,
-          groupChannel: requester.groupChannel,
-          groupSpace: requester.groupSpace,
-          accountId: requester.accountId,
+          groupParentId: params.requesterOrigin?.groupParentId ?? room?.groupParentId,
+          groupChannel: requester.groupChannel ?? room?.groupChannel,
+          groupSpace: requester.groupSpace ?? room?.groupSpace,
+          accountId: room?.accountId === undefined ? requester.accountId : room.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
           senderAliases: requester.senderAliases,
@@ -464,7 +447,7 @@ function readPolicySessionEntry(
   }
 }
 
-function readParentRoomKey(params: RequesterToolPolicyParams): string | undefined {
+function readRoom(params: RequesterToolPolicyParams) {
   const origin = params.requesterOrigin ?? params;
   if (
     !params.sessionKey ||
@@ -475,7 +458,38 @@ function readParentRoomKey(params: RequesterToolPolicyParams): string | undefine
   }
   const entry = readPolicySessionEntry(params, params.sessionKey);
   const parentKey = resolveSessionLimitSource(entry).sessionKey;
-  return resolveSessionKeyConversationScope(parentKey) ? parentKey : undefined;
+  const ownKey = params.requesterOrigin && !params.skipOwnRoom ? params.sessionKey : undefined;
+  const sessionKey = [parentKey, ownKey].find((key) => resolveSessionKeyConversationScope(key));
+  if (!sessionKey) {
+    return undefined;
+  }
+  const room =
+    sessionKey === params.sessionKey ? entry : readPolicySessionEntry(params, sessionKey);
+  const roomOrigin = sessionDeliveryOrigin(room);
+  if (normalizeChatType(roomOrigin?.chatType) === "direct") {
+    return undefined;
+  }
+  const scope = resolveSessionKeyConversationScope(sessionKey);
+  const channel = scope?.channel;
+  const accountId = roomOrigin?.accountId && normalizeAccountId(roomOrigin.accountId);
+  const retired =
+    accountId &&
+    channel &&
+    params.config &&
+    (isChannelAccountExplicitlyDisabled({ cfg: params.config, channel, accountId }) ||
+      scheduledAccountStatus(getToolPolicyChannelPlugin(channel), params.config, accountId) ===
+        "account not listed");
+  const threadId = roomOrigin?.threadId;
+  const threadIsRoom =
+    threadId != null && String(threadId).toLowerCase() === scope?.id.toLowerCase();
+  const groupParentId = roomOrigin?.threadParentId;
+  return {
+    sessionKey,
+    accountId: retired ? null : accountId,
+    groupParentId,
+    groupChannel: roomOrigin?.policyChannel ?? (threadId == null ? room?.groupChannel : undefined),
+    groupSpace: threadIsRoom && !groupParentId ? undefined : room?.space,
+  };
 }
 
 /**

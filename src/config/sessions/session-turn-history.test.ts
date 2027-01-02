@@ -182,10 +182,9 @@ it("keeps a message sent during the turn when the disk is full for a while", asy
     },
   });
   const history = createSessionTurnHistory({ ...scope, signal: new AbortController().signal });
-  await Promise.all([
-    history.user(() => recorder.persistApproved()),
-    history.append([answer("reply", "a1")]),
-  ]);
+  const save = vi.fn(() => recorder.persistApproved());
+  await Promise.all([history.user(save), history.append([answer("reply", "a1")])]);
+  expect(save).toHaveBeenCalledTimes(2);
   expect(await savedKeys()).toEqual(["u1", "a1"]);
 });
 

@@ -1,8 +1,11 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
 import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 function elapsed(startedAt: number, now: number): string {
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));

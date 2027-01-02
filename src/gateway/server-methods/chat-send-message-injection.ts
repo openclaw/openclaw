@@ -34,8 +34,10 @@ import {
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import { captureSessionActiveSteerTarget } from "../../config/sessions/session-active-steer.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
@@ -48,6 +50,7 @@ import type {
   ReplyToolAuthorityOverlay,
   SessionControllerInput,
 } from "../../sessions/session-controller.contracts.js";
+import { replyMessageInjectionTargetOwner } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -55,12 +58,18 @@ import {
   type ReplyMessageInjectionAttempt,
   type ReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
+import {
+  getSessionControllerInjectionPredecessors,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
+import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { waitForReplyOperationBackend } from "../../sessions/session-controller.state.js";
 import {
   beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
@@ -208,9 +217,10 @@ export function createChatSendMessageInjectionStarter(params: {
   ): Promise<ReplyMessageInjectionAttempt | undefined>;
   async function start(
     assertRetryCurrent?: () => void,
-    target = params.target,
+    initialTarget = params.target,
     followup?: InternalFollowupRun,
   ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]> {
+    let target = initialTarget;
     const waitForAutomation = waitsForAutomation(target);
     if (waitForAutomation && input.steer) {
       input.steer.requestedAtSequence = undefined;
@@ -224,6 +234,37 @@ export function createChatSendMessageInjectionStarter(params: {
     };
     if (!target || isInternalTextSlashCommandTurn) {
       return rejected(target ? "incompatible" : "target_ended");
+    }
+    if (activeSteer) {
+      const predecessors = getSessionControllerInjectionPredecessors(input);
+      if (predecessors.length > 0 && canInjectReplyMessageTarget(target)) {
+        const operation = input.mailbox.owner.active;
+        const signal = resolveSessionControllerInjectionSignal(input, params.abortSignal);
+        await racePromiseWithAbortSignal(Promise.all(predecessors), signal);
+        assertCurrent();
+        const captureCurrent = () =>
+          captureSessionActiveSteerTarget({
+            activeRunScopeKey: input.mailbox.owner.id,
+            storePath,
+            sessionKey,
+            agentId,
+            sessionId: operation?.sessionId,
+            runId: activeSteer.runId,
+          });
+        let current = captureCurrent();
+        if (!current && operation && (await waitForReplyOperationBackend(operation, signal))) {
+          assertCurrent();
+          current = captureCurrent();
+        }
+        if (
+          !current ||
+          current[replyMessageInjectionTargetOwner].ownerSettlement !==
+            target[replyMessageInjectionTargetOwner].ownerSettlement
+        ) {
+          return rejected("target_ended");
+        }
+        target = current;
+      }
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
     assertCurrent();

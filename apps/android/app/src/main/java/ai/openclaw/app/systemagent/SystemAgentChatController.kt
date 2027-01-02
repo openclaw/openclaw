@@ -61,6 +61,8 @@ data class SystemAgentChatMessage(
   val role: Role,
   val text: String,
   val question: SystemAgentChatQuestion? = null,
+  /** Names the setup step that asks for a private answer. */
+  val privateTitle: String? = null,
 ) {
   enum class Role {
     Assistant,
@@ -83,6 +85,12 @@ data class SystemAgentChatState(
   val retiredQuestionIds: Set<String> = emptySet(),
   val handoff: SystemAgentChatHandoff? = null,
 )
+
+/** The Gateway reads any other text at a private question as the secret itself. */
+private const val STOP_PRIVATE_QUESTION = "cancel"
+
+/** Typing this instruction would fill the secret field, so the private page offers Cancel setup instead. */
+private const val PRIVATE_QUESTION_STOP_HINT = "\nSay `cancel` to stop this setup."
 
 private fun newSystemAgentSessionId(): String = "android-settings-openclaw-${UUID.randomUUID()}"
 
@@ -195,6 +203,11 @@ internal class SystemAgentChatController(
     )
   }
 
+  fun cancelPrivateAnswer() {
+    if (!state.value.expectsSensitiveReply) return
+    request(message = STOP_PRIVATE_QUESTION, displayText = nativeString("Cancel setup"))
+  }
+
   fun openHandoff(): SystemAgentChatHandoff? {
     val handoff = state.value.handoff ?: return null
     _state.update { it.copy(handoff = null) }
@@ -273,8 +286,9 @@ internal class SystemAgentChatController(
                 it.messages +
                   SystemAgentChatMessage(
                     role = SystemAgentChatMessage.Role.Assistant,
-                    text = reply,
+                    text = if (sensitive == true) reply.removeSuffix(PRIVATE_QUESTION_STOP_HINT) else reply,
                     question = parseQuestion(result["question"]),
+                    privateTitle = (result["step"] as? JsonObject)?.takeIf { sensitive == true }?.trimmedString("title"),
                   ),
               sending = false,
               expectsSensitiveReply = sensitive == true,

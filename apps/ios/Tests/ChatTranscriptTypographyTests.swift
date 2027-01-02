@@ -34,8 +34,7 @@ private struct SourceLine: View {
     var body: some View {
         ChatForwardedAttributionLine(
             source: .init(name: "Retired", link: self.link),
-            sharingChanges: self.changes,
-            showsAssistantAvatar: false)
+            sharingChanges: self.changes)
             .environment(\.openClawForwardedSessionAccess, .init(
                 generation: 1, missing: self.$state.missing, read: self.state.read))
             .environment(\.openClawForwardedSession) { _ in }
@@ -132,7 +131,7 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
-    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+    @Test func `inline faces preserve code weight and dynamic type`() throws {
         let typography = ChatMarkdownRenderer.Typography.response
         let heading = typography.headingFont(level: 2)
         let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)
@@ -463,11 +462,12 @@ struct ChatTranscriptTypographyTests {
         }
     }
 
-    @Test func `link color is searched once per mode until the accent changes`() {
+    @Test func `link color is searched once per mode until the accent or theme changes`() throws {
         var links = OpenClawChatTheme.MessageLinks()
         var searches = 0
+        var palette = OpenClawThemePalette.native
         func link(_ scheme: ColorScheme, _ accent: Color?, finds result: Color) -> Color {
-            links.link(in: scheme, accent: accent) {
+            links.link(in: scheme, accent: accent, palette: palette) {
                 searches += 1
                 return result
             }
@@ -481,6 +481,9 @@ struct ChatTranscriptTypographyTests {
         #expect(link(.light, nil, finds: .orange) == .orange)
         #expect(link(.dark, .blue, finds: .black) == .green)
         #expect(searches == 3)
+        palette = try #require(OpenClawThemePalette.builtins["tide"])
+        #expect(link(.dark, .blue, finds: .purple) == .purple)
+        #expect(searches == 4)
     }
 
     @Test func `link color stays readable for every accent`() {
@@ -517,6 +520,10 @@ struct ChatTranscriptTypographyTests {
                 }
             }
         }
+        // The app's own accent keeps its brighter dark link, whether the chat names it or not.
+        let named = OpenClawChatTheme.messageLink(in: .dark, accent: OpenClawBrand.accent)
+        let unnamed = OpenClawChatTheme.messageLink(in: .dark, accent: nil)
+        #expect(named.resolve(in: EnvironmentValues()) == unnamed.resolve(in: EnvironmentValues()))
     }
 
     @Test func `answer prose pads code for its fill and marks struck text and links`() throws {
@@ -542,5 +549,41 @@ struct ChatTranscriptTypographyTests {
         var plainFonts = typography.inlineFonts(base: typography.proseFont)
         let plain = ChatMarkdownInlineChips.restyled(source, fonts: &plainFonts)
         #expect(plain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil })
+    }
+
+    @Test func `inline code metrics apply to code and swatches without touching plain prose`() throws {
+        let typography = AssistantTextSegment.Kind.response.markdownTypography
+        let plainSource = try AttributedString(markdown: "Plain prose with *emphasis* and **strong** text.")
+        var plainFonts = typography.inlineFonts(base: typography.proseFont, ink: .primary)
+        let styledPlain = ChatMarkdownInlineChips.restyled(plainSource, fonts: &plainFonts)
+        #expect(String(styledPlain.characters) == String(plainSource.characters))
+        #expect(styledPlain.runs.allSatisfy { $0[ChatInlineCodeInsetAttribute.self] == nil })
+        #expect(styledPlain.runs.allSatisfy { $0[ChatInlineCodeSwatchAttribute.self] == nil })
+
+        let codeSource = try AttributedString(markdown: "Set `v12` and `#ff0000` before `retry`.")
+        var codeFonts = typography.inlineFonts(base: typography.proseFont, ink: .primary)
+        let styledCode = ChatMarkdownInlineChips.restyled(codeSource, fonts: &codeFonts)
+        let insets = styledCode.runs[ChatInlineCodeInsetAttribute.self].compactMap { inset, range in
+            inset.map { ($0, String(styledCode[range].characters), range) }
+        }
+        try #require(insets.count == 3)
+        #expect(insets.map(\.1) == ["v12", "#ff0000", "retry"])
+        let expectedInset = insets[0].0
+        #expect(expectedInset > 0)
+        #expect(insets.allSatisfy { $0.0 == expectedInset })
+
+        let swatches = styledCode.runs[ChatInlineCodeSwatchAttribute.self].compactMap { swatch, range in
+            swatch.map { ($0, String(styledCode[range].characters), range) }
+        }
+        try #require(swatches.count == 1)
+        #expect(swatches[0].1 == "#ff0000")
+        #expect(swatches[0].0.size > 0)
+
+        let swatchRange = swatches[0].2
+        let swatchBefore = styledCode.characters.index(before: swatchRange.lowerBound)
+        let swatchLast = styledCode.characters.index(before: swatchRange.upperBound)
+        #expect(styledCode[swatchBefore..<swatchRange.lowerBound].runs.first?.kern == expectedInset)
+        #expect(styledCode[swatchLast..<swatchRange.upperBound].runs.first?.kern ==
+            expectedInset + swatches[0].0.advance)
     }
 }

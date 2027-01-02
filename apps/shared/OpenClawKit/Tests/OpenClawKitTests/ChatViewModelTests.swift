@@ -9501,6 +9501,70 @@ struct ChatViewModelTests {
         #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `chats with the same agent share one read until Add opens or the connection changes`() async throws {
+        let reads = AsyncStringRecorder()
+        let catalog = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            modelMutationAvailable: true,
+            skillsAvailable: true,
+            permissionMutationAvailable: true)
+        let failed = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            modelMutationAvailable: true,
+            skillsAvailable: true,
+            permissionMutationAvailable: true,
+            loadFailureMessage: "Could not load Skills.")
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload()],
+            composerCapabilityCatalogHook: { key, _ in
+                await reads.append(key)
+                return key == "agent:main:broken" || Task.isCancelled ? failed : catalog
+            }))
+        func open(_ key: String) async {
+            vm.switchSession(to: key)
+            await vm.bootstrapTask?.value
+            await vm.loadComposerCapabilities()
+            await waitForObservedState { vm.composerModelMutationAvailable }
+        }
+
+        await open("agent:main:a")
+        let before = await reads.current()
+        #expect(before.last == "agent:main:a")
+        await open("agent:main:b")
+        #expect(await reads.current() == before)
+        #expect(vm.addSnapshot.catalog == catalog)
+
+        await vm.loadComposerCapabilitiesForAdd()
+        #expect(await reads.current() == before + ["agent:main:b"])
+        await vm.loadComposerCapabilitiesForAdd()
+        #expect(await reads.current() == before + ["agent:main:b"])
+
+        await open("agent:main:broken")
+        await vm.loadComposerCapabilitiesForAdd()
+        await open("agent:main:a")
+        let reloaded = before + ["agent:main:b", "agent:main:broken", "agent:main:a"]
+        #expect(await reads.current() == reloaded)
+
+        await open("agent:main:b")
+        await open("agent:main:a")
+        #expect(await reads.current() == reloaded)
+        let closedAdd = Task { await vm.loadComposerCapabilitiesForAdd() }
+        closedAdd.cancel()
+        await closedAdd.value
+        #expect(vm.composerCapabilityErrorMessage == nil)
+        #expect(await reads.current() == reloaded + ["agent:main:a"])
+
+        await open("agent:writer:c")
+        #expect(await reads.current().last == "agent:writer:c")
+
+        transport.emit(.health(ok: false))
+        await waitForObservedState { !vm.composerModelMutationAvailable }
+        let offline = await reads.current().count
+        await open("agent:writer:d")
+        #expect(await reads.current().count > offline)
+    }
+
     @Test func `Add distinguishes unavailable shortcuts from a recoverable catalog failure`() async throws {
         let failed = "Could not load Skills. Try again."
         let catalog = OpenClawChatComposerCapabilityCatalog(
@@ -14423,6 +14487,22 @@ struct ChatViewModelSessionManagementTests {
         await waitForObservedState { vm.errorText != nil }
         #expect(await MainActor.run { vm.sessions.first?.displayName } == "Trip planning")
         #expect(await MainActor.run { vm.errorText } == "Couldn’t update this chat.")
+    }
+
+    @Test @MainActor func `archiving says whether the Gateway accepted it`() async {
+        for refused in [false, true] {
+            let transport = TestChatTransport(
+                historyResponses: [],
+                setSessionArchivedHook: { _, _ in
+                    if refused { throw OpenClawChatTransportSendError.notDispatched }
+                })
+            let model = OpenClawChatViewModel(sessionKey: "agent:main:topic", transport: transport)
+            defer { model.detachTransport() }
+            let side = sessionEntry(key: "agent:main:side", sessionId: "side-session")
+            model.sessions = [side]
+            #expect(await model.setSessionArchived(side, archived: true)?.value == !refused)
+            #expect(model.sessions.contains { $0.key == side.key } == refused)
+        }
     }
 
     @Test @MainActor func `a failed chat rename keeps newer run activity`() async {

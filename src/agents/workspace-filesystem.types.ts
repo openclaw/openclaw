@@ -32,6 +32,7 @@ export type WorkspaceFilesystemMutation =
       sourcePath: string;
       destination: string;
       prepareDirectory?: string;
+      reuseKey?: string;
       maxBytes: number;
     }
   | { kind: "remove-empty-input"; dir: string; directory: string }
@@ -72,6 +73,7 @@ export type WorkspaceFilesystemReply =
       type: "workspace";
       published?: string;
       created: boolean;
+      stagedPath?: string;
       filesystem: WorkspaceFilesystemEvidence[];
     }
   | {
