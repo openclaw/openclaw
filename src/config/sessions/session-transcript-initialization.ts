@@ -7,6 +7,7 @@ import {
   type SessionTranscriptInitializationPublication,
 } from "./session-accessor.sqlite-entry-cache.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
+import { transcriptWriteKeys } from "./session-actor-command.js";
 import { prepareSessionSourceEffect } from "./session-source-authority.js";
 import { parseSessionTranscriptAuthorityReceipts } from "./session-transcript-authority.js";
 import type { TranscriptInitialization } from "./session-transcript-initialization.types.js";
@@ -115,5 +116,6 @@ export async function initializeSessionTranscriptInWorker(
     undefined,
     authority.workspaceEvidence,
     authority.readCustody,
+    transcriptWriteKeys(input.sessionKey, input.sessionId),
   );
 }

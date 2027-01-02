@@ -861,7 +861,7 @@ class NodeRuntime internal constructor(
   private val gatewayLifecycleIntentSeq = AtomicLong()
 
   // Guarded by gatewayLifecycleIntentLock; cleared by the next Gateway intent or backgrounding.
-  private var foregroundDiscoveryReconnectId: String? = null
+  private var pendingForegroundReconnectId: String? = null
 
   // Retain one pending request while reconciliation awaits cleanup; equal desired values can
   // still require new work after a synchronous retirement or lifecycle invalidation.
@@ -1126,12 +1126,15 @@ class NodeRuntime internal constructor(
       voiceWakeAvailable = ::isVoiceWakeCapabilityEnabled,
     )
 
+  private val inlineWidgetsAvailable =
+    lazy(LazyThreadSafetyMode.PUBLICATION) { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
+
   private val connectionManager: ConnectionManager =
     ConnectionManager(
       prefs = prefs,
       advertisedCapabilities = invokeDispatcher::buildCapabilities,
       advertisedCommands = invokeDispatcher::buildInvokeCommands,
-      inlineWidgetsAvailable = { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) },
+      inlineWidgetsAvailable = inlineWidgetsAvailable::value,
       permissionSnapshot = permissionSnapshot,
       credentials = { stableId -> browserSessions?.pending(stableId)?.replacement ?: prefs.loadGatewayCredentials(stableId) },
       manualTls = { endpoint ->
@@ -3353,7 +3356,7 @@ class NodeRuntime internal constructor(
         gateways.collect { list ->
           seedLastDiscoveredGateway(list)
           autoConnectIfNeeded()
-          reconnectAfterForegroundDiscovery()
+          resumePendingForegroundReconnect()
         }
       }
       scope.launch(Dispatchers.Default) {
@@ -3482,7 +3485,7 @@ class NodeRuntime internal constructor(
         (_isForeground.value != value).also {
           _isForeground.value = value
           if (!value) {
-            foregroundDiscoveryReconnectId = null
+            pendingForegroundReconnectId = null
             disconnectSecondaryGatewayConnections()
           }
           requestBackgroundGatewayReconciliation()
@@ -3946,6 +3949,8 @@ class NodeRuntime internal constructor(
     try {
       if (!drainGatewayConnectionsForConnect(endpoint, intent)) return false
       if (!prepare()) return false
+      // The first WebView query can wait for the main thread, which can itself be waiting for this lock.
+      inlineWidgetsAvailable.value
       synchronized(gatewayLifecycleIntentLock) {
         if (!intent()) return false
         if (prefs.gatewayRegistry.entries.value
@@ -3998,6 +4003,10 @@ class NodeRuntime internal constructor(
         }
       } else {
         val preferred = prefs.gatewayRegistry.activeEntry() ?: return@synchronized
+        if (gatewayConnectionOperation?.invoke() == true) {
+          pendingForegroundReconnectId = preferred.stableId
+          return@synchronized
+        }
         val endpoint = resolveRegistryEndpoint(preferred)
         if (endpoint != null) {
           connect(endpoint)
@@ -4007,7 +4016,7 @@ class NodeRuntime internal constructor(
         ) {
           // A resumed scan clears cached addresses before the first fresh advertisement arrives.
           // Cold startup (intent 0) already has its own discovery-driven connection attempt.
-          foregroundDiscoveryReconnectId = preferred.stableId
+          pendingForegroundReconnectId = preferred.stableId
         }
       }
     }
@@ -4046,19 +4055,19 @@ class NodeRuntime internal constructor(
     return (connection to candidate).takeIf { connectionManager.resolveTlsParams(candidate) == connection.tls }
   }
 
-  private fun reconnectAfterForegroundDiscovery() {
+  private fun resumePendingForegroundReconnect() {
     synchronized(gatewayLifecycleIntentLock) {
-      val pendingId = foregroundDiscoveryReconnectId ?: return
+      val pendingId = pendingForegroundReconnectId ?: return
       val preferred = prefs.gatewayRegistry.activeEntry()
       if (!_isForeground.value || preferredGatewayReconnectSuppressed || preferred == null || preferred.stableId != pendingId ||
-        gatewayConnectionDisplay.value.isConnected || connectingEndpoint != null || connectedEndpoint != null ||
-        gatewayConnectionOperation != null
+        gatewayConnectionDisplay.value.isConnected || connectingEndpoint != null || connectedEndpoint != null
       ) {
-        foregroundDiscoveryReconnectId = null
+        pendingForegroundReconnectId = null
         return
       }
+      if (gatewayConnectionOperation != null) return
       val endpoint = resolveRegistryEndpoint(preferred) ?: return
-      foregroundDiscoveryReconnectId = null
+      pendingForegroundReconnectId = null
       connect(endpoint)
     }
   }
@@ -5143,11 +5152,11 @@ class NodeRuntime internal constructor(
       } else {
         setStandaloneGatewayStatus("Verify gateway TLS fingerprint…")
       }
-    }
+    } ?: resumePendingForegroundReconnect()
   }
 
   private fun advanceGatewayRequestIntent(): Long {
-    foregroundDiscoveryReconnectId = null
+    pendingForegroundReconnectId = null
     gatewayConnectionOperation
       ?.takeUnless { acceptedConnectAttempt.value?.operation === it }
       ?.let { finishGatewayConnectionOperation(it) }
@@ -5493,6 +5502,7 @@ class NodeRuntime internal constructor(
     endpoint: GatewayEndpoint,
     operation: GatewayConnectionOperation? = null,
   ): Long {
+    pendingForegroundReconnectId = null
     clearAcceptedConnectAttempt()
     activeGatewayConnection?.bootstrapHandoff?.invalidate()
     preferredGatewayReconnectSuppressed = false

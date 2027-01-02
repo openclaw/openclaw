@@ -124,7 +124,7 @@ function TranscriptRowView(props: {
               opacity: 0,
               "pointer-events": "none",
             }
-          : {}
+          : { "min-height": props.row?.minHeight ? `${props.row.minHeight}px` : undefined }
       }
       data-index={String(props.entry.index)}
       data-retained={props.entry.retained ? "true" : undefined}

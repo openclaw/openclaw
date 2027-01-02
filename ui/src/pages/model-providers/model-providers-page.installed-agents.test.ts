@@ -679,9 +679,17 @@ it("releases the initial provider gate after inventory failure and recovers on r
   await waitForSolid(() => expect(requestCount(request, "acpx.agents.list")).toBe(1));
   expect(agentRow(page, "opencode")).toBeNull();
   expect(page.querySelector("[data-models-catalog]")).toBeNull();
+  expect(page.querySelector("[data-models-add-provider]")).toBeNull();
   initial.reject(new Error("Inventory unavailable"));
   await waitForProviders(page);
+  await waitForSolid(() =>
+    expect(page.querySelector<HTMLButtonElement>("[data-models-add-provider]")?.disabled).toBe(
+      false,
+    ),
+  );
+  page.querySelector<HTMLButtonElement>("[data-models-add-provider]")!.click();
   await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
+  page.querySelector<HTMLButtonElement>("[data-models-catalog] .oc-dialog__close")!.click();
   const section = page.querySelector<HTMLElement>(".model-providers__installed-agents")!;
   const message = "Couldn’t complete the request. Try again. Inventory unavailable";
   await waitForSolid(() =>
