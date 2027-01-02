@@ -11,6 +11,7 @@ import {
   revokeSqliteDatabaseAdmissions,
 } from "../sqlite-database-admission.js";
 import { StartupMaintenanceRequiredError } from "../startup-maintenance-required.js";
+import { databaseEngineAdapters } from "./adapters.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import type { StoreSchema } from "./contract.js";
 import {
@@ -49,6 +50,80 @@ function fixture(
 }
 
 describe.skipIf(!connection)("PostgreSQL schema admission", () => {
+  function withSessionWriter(writer: PostgresSyncConnection, check: () => void) {
+    revokeSqliteDatabaseAdmissions(writer.anchor);
+    const connect = databaseEngineAdapters.postgres.openConnection;
+    using _ = vi
+      .spyOn(databaseEngineAdapters.postgres, "openConnection")
+      .mockImplementation((store) => {
+        const db = connect(store);
+        db.exec("SET lock_timeout = '250ms'");
+        return db;
+      });
+    writer.runTransaction(check, { postgresSessionKey: "session:writing" });
+  }
+
+  it.each(["fresh", "outdated", "unsealed"] as const)(
+    "locks the %s store for maintenance but not its next cold open",
+    (state) => {
+      withEngineStoreAdmission(() => {
+        using store = createPostgresEngineTestFixture({
+          directory: dirs.make("pg-open-lock-"),
+          connection: connection!,
+          schemaPrefix: "r2",
+          schema,
+        });
+        let target = schema;
+        if (state !== "fresh") {
+          const original = store.open();
+          if (state === "unsealed") {
+            original.exec("UPDATE openclaw_schema_meta SET fingerprint = NULL, ddl_hash = NULL");
+          } else {
+            const sql = "ALTER TABLE items ADD COLUMN label TEXT";
+            const postgres = ddl + sql;
+            target = {
+              ...schema,
+              version: 2,
+              postgres,
+              postgresMigrations: [
+                { version: 2, sql, fromSchema: { postgres: ddl }, schema: { postgres } },
+              ],
+            };
+          }
+          revokeSqliteDatabaseAdmissions(original.anchor);
+        }
+        using queries = vi.spyOn(PostgresSyncConnection.prototype, "query");
+        const writer = store.open(target);
+        const exclusive = expect.stringContaining(
+          `pg_advisory_xact_lock(${writer.advisoryLockKey})`,
+        );
+        expect(queries).toHaveBeenCalledWith(exclusive);
+        expect(queries).toHaveBeenCalledWith(
+          expect.stringContaining("SET LOCAL statement_timeout"),
+        );
+        const seal = writer
+          .prepare("SELECT version, fingerprint, ddl_hash FROM openclaw_schema_meta")
+          .get();
+        expect(seal).toEqual({
+          version: target.version,
+          fingerprint: expect.any(String),
+          ddl_hash: expect.any(String),
+        });
+        withSessionWriter(writer, () => {
+          queries.mockClear();
+          const opened = store.open(target);
+          expect(queries).not.toHaveBeenCalledWith(exclusive);
+          expect(queries).toHaveBeenCalledWith("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+          expect(
+            queries.mock.calls.filter(([sql]) => sql.startsWith("WITH captured")),
+          ).toHaveLength(1);
+          expect(getPostgresPhysicalFacts(opened)?.schemaHash).toBe(seal?.ddl_hash);
+          expect(opened.prepare("SELECT id FROM items").all()).toEqual([]);
+        });
+      });
+    },
+  );
+
   it("verifies an unsealed catalog in a quoted namespace", () => {
     withEngineStoreAdmission(() => {
       using store = createPostgresEngineTestFixture({
@@ -378,10 +453,11 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
       "CREATE OR REPLACE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.value := NEW.value + 2; RETURN NEW; END$$",
     ],
   ])("refuses changed %s", (_name, sql) => {
-    fixture(({ db, open, invalidate }) => {
+    fixture(({ db, open }) => {
       db.exec(sql);
-      invalidate();
-      expect(() => open()).toThrow("schema drift");
+      withSessionWriter(db, () => {
+        expect(() => open()).toThrow("schema drift");
+      });
     });
   });
 
