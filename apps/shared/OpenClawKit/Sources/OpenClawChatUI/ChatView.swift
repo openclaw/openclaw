@@ -218,7 +218,7 @@ public struct OpenClawChatView: View {
         .modifier(ChatTranscriptRoom.Provider())
         #if os(iOS)
         .modifier(ChatMessageMenuPresenter(viewModel: self.viewModel) { message in
-            self.reactionPicker = ChatReactionPickerRequest(message: message, custom: true)
+            self.reactionPicker = ChatReactionPickerRequest(message: message)
         })
         .modifier(ChatBlockReaderPresenter(
             stage: self.artifactStage,
@@ -231,7 +231,7 @@ public struct OpenClawChatView: View {
         }
         #endif
         .sheet(item: self.$reactionPicker) {
-            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message, showsCustom: $0.custom)
+            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message)
         }
         .sheet(item: self.$fullMessageRequest) { request in
             ChatFullMessageReader(
