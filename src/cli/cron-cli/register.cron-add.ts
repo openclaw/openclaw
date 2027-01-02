@@ -188,6 +188,12 @@ export function registerCronAddCommand(cron: Command) {
                   "Choose exactly one payload: --system-event, --message, --command, or --script",
                 );
               }
+              if (opts.scriptTimeoutSeconds !== undefined && !scriptPath) {
+                throw new CronCliError("--script-timeout-seconds requires --script");
+              }
+              if (opts.scriptToolBudget !== undefined && !scriptPath) {
+                throw new CronCliError("--script-tool-budget requires --script");
+              }
               if (opts.lightContext && !message) {
                 throw new CronCliError(
                   "--light-context requires --message or a positional message",
