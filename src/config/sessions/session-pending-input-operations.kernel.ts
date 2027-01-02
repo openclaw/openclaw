@@ -29,6 +29,7 @@ import {
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
+import { assertRecordingLeaf } from "./session-accessor.sqlite-transcript-parent.js";
 import {
   readSessionActorTransactionState,
   writableSessionActorMap,
@@ -48,7 +49,9 @@ import {
   isFinalInputCompletion,
   parseSessionPendingInputMessage,
   projectSessionPendingInputCustody,
+  readReplacedPendingInput,
   restagePendingInputMessageJson,
+  withdrawnPendingInput,
   withoutPolicy,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
@@ -205,6 +208,9 @@ export function mutatePendingInput(
         }
         withoutSqliteDatabaseWriteScope(current.db, () => admit("transaction", grant));
         if (input.kind === "stage") {
+          if (!row && input.recordingLeaf !== undefined) {
+            assertRecordingLeaf(current, input.sessionId, input.recordingLeaf);
+          }
           ensureSessionPendingInputsSchema(current.db);
           if (input.trackCompletion && !tableExists(current.db, SESSION_INPUT_COMPLETIONS_TABLE)) {
             ensureSessionInputCompletionsSchema(current.db);
@@ -229,25 +235,54 @@ export function mutatePendingInput(
                 .returningAll(),
             );
           } else {
+            const replaced = input.replacesIdempotencyKey
+              ? readReplacedPendingInput(
+                  readSessionPendingInputByKey(current, input, input.replacesIdempotencyKey),
+                )
+              : undefined;
+            const db = getSessionKysely(current.db);
+            const staged = {
+              input_id: input.inputId,
+              idempotency_key: input.idempotencyKey,
+              run_id: input.runId,
+              request_hash: input.requestHash,
+              message_json: input.messageJson,
+              lifecycle_generation: input.lifecycleGeneration,
+              origin_source_json: input.originSourceJson ?? null,
+            };
             receipt.stagedInput = executeSqliteQueryTakeFirstSync(
               current.db,
-              getSessionKysely(current.db)
-                .insertInto("session_pending_inputs")
-                .values({
-                  input_id: input.inputId,
-                  session_key: input.sessionKey,
-                  session_id: input.sessionId,
-                  idempotency_key: input.idempotencyKey,
-                  run_id: input.runId,
-                  request_hash: input.requestHash,
-                  message_json: input.messageJson,
-                  lifecycle_generation: input.lifecycleGeneration,
-                  state: "queued",
-                  accepted_at: Date.now(),
-                  origin_source_json: input.originSourceJson ?? null,
-                })
-                .returningAll(),
+              replaced
+                ? db
+                    .updateTable("session_pending_inputs")
+                    .set(staged)
+                    .where("input_id", "=", replaced.input_id)
+                    .returningAll()
+                : db
+                    .insertInto("session_pending_inputs")
+                    .values({
+                      ...staged,
+                      session_key: input.sessionKey,
+                      session_id: input.sessionId,
+                      state: "queued",
+                      accepted_at: Date.now(),
+                    })
+                    .returningAll(),
             );
+            if (replaced) {
+              const { seq: _seq, ...withdrawn } = withdrawnPendingInput(replaced);
+              const saved = executeSqliteQueryTakeFirstSync(
+                current.db,
+                db.insertInto("session_pending_inputs").values(withdrawn).returningAll(),
+              );
+              if (actor && saved) {
+                actor.pendingInputs = writableSessionActorMap(actor.pendingInputs);
+                actor.pendingInputs.set(
+                  saved.idempotency_key,
+                  projectSessionPendingInputCustody(saved),
+                );
+              }
+            }
           }
           if (!receipt.stagedInput) {
             throw new SessionPendingInputCustodyError(

@@ -2,9 +2,11 @@ import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/no
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
+  resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
@@ -16,6 +18,7 @@ import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
@@ -197,12 +200,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
-  const visibleActivityAt =
+  const stop =
+    params.event.data?.stopReason === "rpc" &&
+    resolveSessionLifecycleTerminal(params.event).status === "killed" &&
+    !isIncognitoSessionKey(sessionEntry.canonicalKey) &&
+    Boolean(getDatabaseEngineInput("agent"));
+  const readActivity = () =>
     phase === "start" ||
     params.event.preserveSessionActivity ||
     isIncognitoSessionKey(sessionEntry.canonicalKey)
       ? undefined
-      : await measureDiagnosticsTimelineSpan(
+      : measureDiagnosticsTimelineSpan(
           "gateway.session_lifecycle.activity_backfill",
           () =>
             readVisibleSessionActivityAt({
@@ -214,6 +222,33 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
+  const visibleActivityAt = stop ? undefined : await readActivity();
+  const orderedRunIds = phase === "start" ? undefined : previousEntry.queueOrder?.slice(0, 50);
+  const settledQueueRunIds =
+    orderedRunIds &&
+    (await runSessionReadWithCapacityWait(
+      () =>
+        readSessionPendingInputReceiptsInWorker(
+          {
+            agentId: sessionEntry.agentId,
+            storePath: sessionEntry.storePath,
+            sessionKey: sessionEntry.canonicalKey,
+            sessionId: previousEntry.sessionId,
+          },
+          { runIds: orderedRunIds },
+        ),
+      TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS,
+    ).then(
+      (receipts) => {
+        const waiting = new Set(
+          receipts.flatMap((receipt) =>
+            receipt.state === "pending" && !receipt.cancelled ? [receipt.runId] : [],
+          ),
+        );
+        return orderedRunIds.filter((runId) => !waiting.has(runId));
+      },
+      () => undefined,
+    ));
   let effects: SessionLifecyclePatchEffects | undefined;
   const failureSummary = resolveLifecycleFailureSummary(
     params.event,
@@ -250,6 +285,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           gatewayShutdown: resumeOnShutdown,
           restartSource,
           visibleActivityAt,
+          settledQueueRunIds,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview
             ? {
@@ -265,6 +301,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         skipMaintenance: true,
         takeCacheOwnership: true,
         requireWriteSuccess: true,
+        readStopActivity: stop ? readActivity : undefined,
         workerGuard: {
           source: composeSessionSourceAssertion([
             params.assertCommitAllowed,

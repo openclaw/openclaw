@@ -10,7 +10,6 @@ import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPill
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawSearchField
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
@@ -25,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -126,7 +126,7 @@ internal fun CronJobsSettingsScreen(
             )
           }
         }
-        item(key = "search") { ClawSearchField(query, { query = it }, nativeString("Search automations"), Modifier.padding(8.dp)) }
+        item(key = "search") { WorkSearchField(query, { query = it }, nativeString("Search automations")) }
         item(key = "filters") { CronFilters(filter) { filter = it } }
         if (visibleJobs.isEmpty()) {
           item {

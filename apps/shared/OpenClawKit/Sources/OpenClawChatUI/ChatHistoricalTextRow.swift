@@ -15,7 +15,6 @@ struct ChatHistoricalTextRowInputs: Equatable {
     let tokens: Int?
     let variant: ChatMarkdownVariant
     let options: OpenClawChatDisplayOptions
-    let showsAvatar: Bool
     let footerState: Bool?
     let speech: ObjectIdentifier?
     let onboarding: Bool

@@ -51,6 +51,65 @@ function toolUseStopWithoutCall(
 describe("terminal resolution for a tool-use stop without a tool call", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("reports an empty tool-use stop as a failed optional cron turn", async () => {
+    const input = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+
+    let resolved = await resolveEmbeddedRunTerminal(input);
+    if (resolved.action === "retry") {
+      resolved = await resolveEmbeddedRunTerminal(input);
+    }
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(resolved.result.meta.stopReason).toBe("error");
+  });
+
+  it("fails an optional turn when a call-less final stop follows completed reads", async () => {
+    const turn = toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] }));
+    turn.attempt.toolMetas = [{ toolName: "read", replaySafe: true }];
+    turn.attempt.itemLifecycle = { startedCount: 1, completedCount: 1, activeCount: 0 };
+    const input = makeTerminalInput({
+      ...turn,
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+
+    let resolved = await resolveEmbeddedRunTerminal(input);
+    if (resolved.action === "retry") {
+      resolved = await resolveEmbeddedRunTerminal(input);
+    }
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(resolved.result.meta.stopReason).toBe("error");
+  });
+
+  it.each([
+    { reply: "", failed: true },
+    { reply: "Done.", failed: false },
+    { reply: "NO_REPLY", failed: false },
+  ])("resolves a call-less tool-use stop followed by %j", async ({ reply, failed }) => {
+    const first = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+    expect(await resolveEmbeddedRunTerminal(first)).toEqual({ action: "retry" });
+
+    const continuation = makeTerminalInput({
+      assistant: textAssistant(reply, { stopReason: "stop" }),
+      retryState: first.retryState,
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+    const resolved = await resolveEmbeddedRunTerminal(continuation);
+    expectComplete(resolved);
+    if (failed) {
+      expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+      expect(resolved.result.meta.stopReason).toBe("error");
+    } else {
+      expect(resolved.result.meta.error).toBeUndefined();
+    }
+  });
+
   it.each(["pseudo", "toolUse", "length"] as const)("recovers %s", async (kind) => {
     const pseudo = kind === "pseudo";
     const sessionKey = "agent:main:telegram:direct:user";

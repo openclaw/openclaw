@@ -15,11 +15,7 @@ import {
   resolveCronDeliveryFields,
 } from "../delivery-defaults.js";
 import { cronChatTarget } from "../delivery-target-validation.js";
-import {
-  clearCronOwnerAccountPins,
-  resolveCronOwnerTransferError,
-  retireTransferredCronAuthority,
-} from "../human-owner.js";
+import { resolveCronOwnerTransferError, retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -27,7 +23,7 @@ import {
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
 import { CRON_CREATOR_CHANNEL_RECOVERY } from "../scheduled-tool-policy.js";
-import { declarativeFields } from "../service/jobs-declarative.js";
+import { declarativeFields, declaredDeliveryFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
@@ -39,7 +35,8 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
-import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
+import { assertFailureDestinationSupport } from "../service/jobs-validation.js";
+import { applyDeclarativeJobSpec, createJob, prepareCronUpdateDraft } from "../service/jobs.js";
 import {
   selectOpenClawIdJobs,
   requiresCronRecreation,
@@ -318,7 +315,7 @@ export function planCronJobMutation(
       if (previousJob) {
         snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
-        applyDeclarativeJobSpec(nextJob, mutation.input, {
+        plan.declaration = applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,
           scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           enabledExplicit: options.enabledExplicit === true,
@@ -421,25 +418,37 @@ export function planCronJobMutation(
       if (mutation.patch.ownerProfileId !== undefined) {
         delete nextJob.pendingOwnerProfileId;
       }
-      if (options.adoptPersonalOwner) {
-        nextJob.owner = options.adoptPersonalOwner;
-      }
       const patch = previousJob.openClawIdSuspension
         ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
         : mutation.patch;
-      applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
-      if (options.sourceConversation) {
-        nextJob.sourceConversation = options.sourceConversation;
-      }
-      if (nextJob.ownerProfileId !== previousJob.ownerProfileId) {
-        clearCronOwnerAccountPins(nextJob);
-      }
+      prepareCronUpdateDraft(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
       prepareDelivery?.(previousJob, nextJob);
+      if (nextJob.delivery && options.preparedFailureDestination) {
+        nextJob.delivery.failureDestination = options.preparedFailureDestination;
+        assertFailureDestinationSupport(nextJob);
+      }
+      if (
+        previousJob.failureDeliveryIntent &&
+        (patch.delivery?.failureDestination?.to !== undefined ||
+          !isDeepStrictEqual(
+            declaredDeliveryFields(previousJob.delivery),
+            declaredDeliveryFields(nextJob.delivery),
+          ) ||
+          previousJob.agentId !== nextJob.agentId ||
+          previousJob.sessionKey !== nextJob.sessionKey ||
+          previousJob.sessionTarget !== nextJob.sessionTarget ||
+          previousJob.ownerProfileId !== nextJob.ownerProfileId)
+      ) {
+        delete nextJob.failureDeliveryIntent;
+      }
+      if (options.failureDeliveryIntent) {
+        nextJob.failureDeliveryIntent = options.failureDeliveryIntent;
+      }
       finalizeUpdatedJob({
         job: previousJob,
         nextJob,

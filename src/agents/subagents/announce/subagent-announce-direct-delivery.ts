@@ -15,10 +15,11 @@ import {
   submitSessionControllerSteer,
   type SessionControllerSteerResult,
 } from "../../../sessions/session-controller.steer.js";
-import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { isCronRunSessionKey, isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { sessionDeliveryChannel } from "../../../utils/delivery-context.read.js";
 import {
   isGatewayMessageChannel,
+  isInternalMessageChannel,
   normalizeMessageChannel,
 } from "../../../utils/message-channel.js";
 import {
@@ -134,9 +135,14 @@ async function sendSubagentAnnounceDirectlyBound(
       !parentOnly && !retainedReplyMode && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})
         : { deliver: false };
-    const normalizedSessionOnlyOriginChannel = !params.requesterIsSubagent
-      ? normalizeMessageChannel(sessionOnlyOrigin?.channel)
-      : undefined;
+    const hasPrivateChatReader =
+      parentOnly &&
+      isInternalMessageChannel(sessionOnlyOrigin?.channel) &&
+      isDashboardSessionKey(canonicalRequesterSessionKey);
+    const normalizedSessionOnlyOriginChannel =
+      !params.requesterIsSubagent || hasPrivateChatReader
+        ? normalizeMessageChannel(sessionOnlyOrigin?.channel)
+        : undefined;
     const sessionOnlyOriginChannel =
       normalizedSessionOnlyOriginChannel &&
       isGatewayMessageChannel(normalizedSessionOnlyOriginChannel)

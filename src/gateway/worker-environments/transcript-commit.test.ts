@@ -37,7 +37,6 @@ import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner
 import {
   onInternalSessionTranscriptUpdate,
   onSessionTranscriptUpdate,
-  type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -76,6 +75,10 @@ const SESSION_KEY = "agent:main:worker-transcript";
 
 const IDENTITY = createTranscriptCommitIdentity(SESSION_ID, RUN_EPOCH);
 
+function userMessage(text: string, timestamp: number) {
+  return { role: "user" as const, content: [{ type: "text" as const, text }], timestamp };
+}
+
 function requireAppendableWorkerMessage(
   message: unknown,
 ): Parameters<SessionManager["appendMessage"]>[0] {
@@ -99,7 +102,13 @@ describe("worker transcript commit application", () => {
   let cfg: OpenClawConfig;
   let committer: WorkerTranscriptCommitter;
   let ledgerStore: WorkerTranscriptCommitStore;
-  let unsubscribe: (() => void) | undefined;
+  const subscriptions: (() => void)[] = [];
+
+  function captureUpdates<T>(subscribe: (listener: (update: T) => void) => () => void) {
+    const updates: T[] = [];
+    subscriptions.push(subscribe((update) => updates.push(update)));
+    return updates;
+  }
 
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-turn-"));
@@ -139,7 +148,10 @@ describe("worker transcript commit application", () => {
   });
 
   afterEach(async () => {
-    unsubscribe?.();
+    for (const unsubscribe of subscriptions) {
+      unsubscribe();
+    }
+    subscriptions.length = 0;
     clearRuntimeConfigSnapshot();
     try {
       await waitForSessionTranscriptIndexReconcilesInStateDir(root);
@@ -184,13 +196,7 @@ describe("worker transcript commit application", () => {
           expectedLifecycleRevision: "worker-original-revision",
         },
         request: createRequest({
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: "Persist through the admitted owner" }],
-              timestamp: 100,
-            },
-          ],
+          messages: [userMessage("Persist through the admitted owner", 100)],
         }),
       });
 
@@ -215,8 +221,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("commits a global session for an explicitly selected agent", async () => {
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onSessionTranscriptUpdate);
     const workStorePath = path.join(root, "agents", "work", "sessions", "sessions.json");
     await upsertSessionEntryCore(
       { agentId: "work", sessionKey: "global", storePath: workStorePath },
@@ -232,13 +237,7 @@ describe("worker transcript commit application", () => {
       ...ADMITTED_OWNER,
       sessionTarget: workTarget,
       request: createRequest({
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "Persist in the owning agent" }],
-            timestamp: 100,
-          },
-        ],
+        messages: [userMessage("Persist in the owning agent", 100)],
       }),
     });
 
@@ -267,11 +266,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("preserves a tool-result suffix after an already persisted prefix", async () => {
-    const prefixMessage = {
-      role: "user" as const,
-      content: [{ type: "text" as const, text: "Already persisted worker input" }],
-      timestamp: 50,
-    };
+    const prefixMessage = userMessage("Already persisted worker input", 50);
     const request = createRequest({
       messages: [prefixMessage, ...createTurnMessages()],
     });
@@ -284,8 +279,7 @@ describe("worker transcript commit application", () => {
     };
     await manager.appendMessageAsync(persistedMessage);
     const entriesBefore = structuredClone(manager.getEntries());
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onSessionTranscriptUpdate);
 
     const outcome = await committer.commit({ ...ADMITTED_OWNER, request });
     expect(outcome.ok).toBe(true);
@@ -372,8 +366,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("rejects a commit when lifecycle ownership changes in the writer queue", async () => {
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const { promise: ownerChangeGate, resolve: releaseOwnerChange } = createDeferred();
     const { promise: ownerChangeStarted, resolve: markOwnerChangeStarted } = createDeferred();
     const ownerChange = updateSessionEntry(
@@ -427,8 +420,7 @@ describe("worker transcript commit application", () => {
   });
 
   it("recovers an interrupted terminal write after later transcript activity", async () => {
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const interruptedCommitter = createInterruptedCommitter(
       ledgerStore,
       "simulated commit-result interruption",
@@ -445,11 +437,9 @@ describe("worker transcript commit application", () => {
     const afterInterruption = await SessionManager.openAsync(sessionTarget);
     const committedEntryIds = afterInterruption.getEntries().map((entry) => entry.id);
     expect(committedEntryIds).toHaveLength(request.messages.length);
-    const laterLeafId = await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Later local activity" }],
-      timestamp: 400,
-    });
+    const laterLeafId = await afterInterruption.appendMessageAsync(
+      userMessage("Later local activity", 400),
+    );
     updates.length = 0;
 
     const replay = await committer.commit({ ...ADMITTED_OWNER, request });
@@ -490,8 +480,7 @@ describe("worker transcript commit application", () => {
         request,
       }),
     ).rejects.toThrow("simulated commit-result interruption");
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
 
     const replay = await committer.commit({ ...ADMITTED_OWNER, request });
 
@@ -512,11 +501,7 @@ describe("worker transcript commit application", () => {
   it("replays an interrupted terminal write after its branch is abandoned", async () => {
     const initialManager = await SessionManager.openAsync(sessionTarget);
     const baseLeafId = expectDefined(
-      await initialManager.appendMessageAsync({
-        role: "user",
-        content: [{ type: "text", text: "Local base" }],
-        timestamp: 50,
-      }),
+      await initialManager.appendMessageAsync(userMessage("Local base", 50)),
       "Expected the fixture's persisted base message",
     );
     const interruptedCommitter = createInterruptedCommitter(
@@ -554,25 +539,13 @@ describe("worker transcript commit application", () => {
       requireAppendableWorkerMessage(firstCommitted.message),
       { idempotencyLookup: "caller-checked" },
     );
-    await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Incomplete duplicate branch" }],
-      timestamp: 350,
-    });
+    await afterInterruption.appendMessageAsync(userMessage("Incomplete duplicate branch", 350));
     await afterInterruption.branchAsync(baseLeafId);
-    const localLeafId = await afterInterruption.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Local branch wins" }],
-      timestamp: 400,
-    });
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    const internalUpdates: InternalSessionTranscriptUpdate[] = [];
-    const offPublic = onSessionTranscriptUpdate((update) => updates.push(update));
-    const offInternal = onInternalSessionTranscriptUpdate((update) => internalUpdates.push(update));
-    unsubscribe = () => {
-      offPublic();
-      offInternal();
-    };
+    const localLeafId = await afterInterruption.appendMessageAsync(
+      userMessage("Local branch wins", 400),
+    );
+    const updates = captureUpdates(onSessionTranscriptUpdate);
+    const internalUpdates = captureUpdates(onInternalSessionTranscriptUpdate);
     const entriesBeforeReplay = structuredClone(afterInterruption.getEntries());
     const sessionEntryBeforeReplay = structuredClone(
       loadSessionEntry({ agentId: "main", sessionKey: SESSION_KEY, storePath }),
@@ -641,8 +614,7 @@ describe("worker transcript commit application", () => {
       }
       admit(request, grant);
     });
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const request = createRequest();
     const entryBeforeFailure = loadSessionEntry({
       agentId: "main",
@@ -677,11 +649,9 @@ describe("worker transcript commit application", () => {
     expect(entryAfterFailure).toEqual(entryBeforeFailure);
 
     const manager = await SessionManager.openAsync(sessionTarget);
-    const localLeafId = await manager.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Local activity after interruption" }],
-      timestamp: 400,
-    });
+    const localLeafId = await manager.appendMessageAsync(
+      userMessage("Local activity after interruption", 400),
+    );
     const retry = await committer.commit({ ...ADMITTED_OWNER, request });
 
     expect(retry).toEqual({ ok: false, reason: "stale-base-leaf" });
@@ -710,23 +680,13 @@ describe("worker transcript commit application", () => {
     };
     const abandonedId = await manager.appendMessageAsync(abandonedMessage);
     await manager.branchAsync(first.result.newLeafId);
-    const activeLeafId = await manager.appendMessageAsync({
-      role: "user",
-      content: [{ type: "text", text: "Active local row" }],
-      timestamp: 500,
-    });
+    const activeLeafId = await manager.appendMessageAsync(userMessage("Active local row", 500));
 
     const outcome = await committer.commit({
       ...ADMITTED_OWNER,
       request: createRequest({
         baseLeafId: activeLeafId,
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "Fresh worker row" }],
-            timestamp: 600,
-          },
-        ],
+        messages: [userMessage("Fresh worker row", 600)],
         seq: 2,
       }),
     });
@@ -745,15 +705,8 @@ describe("worker transcript commit application", () => {
   });
 
   it("persists run and delivery facts while only the terminal envelope completes it", async () => {
-    const updates: Parameters<Parameters<typeof onSessionTranscriptUpdate>[0]>[0][] = [];
-    unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
-    const internalUpdates: InternalSessionTranscriptUpdate[] = [];
-    const offPublic = unsubscribe;
-    const offInternal = onInternalSessionTranscriptUpdate((update) => internalUpdates.push(update));
-    unsubscribe = () => {
-      offPublic();
-      offInternal();
-    };
+    const updates = captureUpdates(onSessionTranscriptUpdate);
+    const internalUpdates = captureUpdates(onInternalSessionTranscriptUpdate);
     const literalUserText = "Keep [[reply_to_current]] as user text";
     const image = {
       type: "image" as const,
@@ -878,8 +831,7 @@ describe("worker transcript commit application", () => {
     if (message.role !== "user") {
       throw new Error("expected a user input");
     }
-    const updates: InternalSessionTranscriptUpdate[] = [];
-    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    const updates = captureUpdates(onInternalSessionTranscriptUpdate);
     const text = "Sender: <operator>\nActive exec sessions: none";
     const fragments = [{ kind: "conversation-data" as const, text }];
     const carrier = buildRuntimeContextCustomMessage(text, fragments);
@@ -922,9 +874,10 @@ describe("worker transcript commit application", () => {
 
     const reopened = await SessionManager.openAsync(sessionTarget);
     expect(reopened.getEntries()).toHaveLength(3);
-    expect(reopened.buildSessionContext().messages[0]).toMatchObject(message);
-    expect(reopened.buildSessionContext().messages[1]).toMatchObject(legacy);
-    expect(reopened.buildSessionContext().messages[2]).toEqual({
+    const { messages } = reopened.buildSessionContext();
+    expect(messages[0]).toMatchObject(message);
+    expect(messages[1]).toMatchObject(legacy);
+    expect(messages[2]).toEqual({
       ...carrier,
       display: false,
       idempotencyKey: expect.any(String),
@@ -1017,13 +970,7 @@ describe("worker transcript commit application", () => {
         assertCurrent: () => undefined,
         request: {
           ...request,
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: "Fresh request after cancellation" }],
-              timestamp: 101,
-            },
-          ],
+          messages: [userMessage("Fresh request after cancellation", 101)],
         },
       }),
     ).resolves.toMatchObject({ ok: true });
