@@ -285,7 +285,7 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
   }
 });
 
-test("pastes multiline JSON unchanged and submits it with LF on piped stdin", async () => {
+test("keeps stdin usable after rejecting text writes", async () => {
   const scopeKey = "agent:main:paste-json";
   const run = await runSandboxProcess({
     command: "read-json",
@@ -295,8 +295,11 @@ test("pastes multiline JSON unchanged and submits it with LF on piped stdin", as
     scopeKey,
   });
   markBackgrounded(run.session);
-  const { checkRunning } = processActions(scopeKey, run.session.id);
+  const { call, checkRunning } = processActions(scopeKey, run.session.id);
   const text = '{\n\t"answer": 42\n}';
+  for (const data of [undefined, "unexpected"]) {
+    await expect(call("write", { text, data, eof: true })).rejects.toThrow('use "data"');
+  }
   await checkRunning("paste", { text });
   await checkRunning("submit");
   await checkRunning("write", { eof: true });
