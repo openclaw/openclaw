@@ -817,7 +817,9 @@ describe("chat pane retained presentation lifecycle", () => {
   it("retains the submitted text and file when the destination adopts while disconnected", async (test) => {
     installOutboxBrowserStorage();
     vi.stubGlobal("sessionStorage", createStorageMock());
-    test.onTestFinished(() => vi.restoreAllMocks());
+    test.onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
     const client = versionsClient();
     const request = vi.spyOn(client, "request");
     const target = "agent:main:new-chat";
