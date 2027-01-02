@@ -13,6 +13,7 @@ const MIN_LAST_LINE_VISIBLE_FRACTION = 0.66;
 export function findMessageDisclosureLine(
   rects: readonly MessageTextRect[],
   lineNumber: number,
+  fullLines = false,
 ): (MessageTextRect & { clamp: number }) | undefined {
   const ordered = rects
     .filter((rect) => rect.width > 0 && rect.bottom > rect.top)
@@ -34,14 +35,14 @@ export function findMessageDisclosureLine(
       line.lineHeight = Math.max(line.lineHeight, rect.lineHeight);
     }
   }
-  if (lines.length < lineNumber) {
+  if (lines.length < lineNumber || (fullLines && lines.length === lineNumber)) {
     return undefined;
   }
   for (let index = lineNumber - 1; index >= 0; index--) {
     const candidate = lines[index]!;
     const next = lines[index + 1];
     const clamp = Math.min(
-      candidate.top + candidate.lineHeight * LAST_LINE_VISIBLE_FRACTION,
+      candidate.top + candidate.lineHeight * (fullLines ? 1 : LAST_LINE_VISIBLE_FRACTION),
       next?.glyphTop ?? Infinity,
     );
     if (clamp >= candidate.top + candidate.lineHeight * MIN_LAST_LINE_VISIBLE_FRACTION) {

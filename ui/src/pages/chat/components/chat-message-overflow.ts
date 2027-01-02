@@ -52,6 +52,7 @@ export function messageOverflowRef(
   getNodes: () => { toggle?: HTMLButtonElement; text?: HTMLElement },
 ) {
   let current: HTMLElement | undefined;
+  let clippedControls: HTMLElement[] = [];
   let measurement: MessageOverflowMeasurement | undefined;
   const update = () => {
     if (measurement && readOptions().connected) {
@@ -90,11 +91,14 @@ export function messageOverflowRef(
       }
       let clamp: string | undefined;
       let fadeSize: string | undefined;
+      let clipped: HTMLElement[] = [];
       const scrollHeight = element.scrollHeight;
-      const overflows = scrollHeight > element.clientHeight + 1;
+      let overflows = scrollHeight > element.clientHeight + 1;
       if (!expanded && overflows && text && element.clientWidth > 0) {
         const origin = element.getBoundingClientRect().top - element.scrollTop;
-        const defaultLineHeight = Number.parseFloat(getComputedStyle(text).lineHeight);
+        const textStyle = getComputedStyle(text);
+        const defaultLineHeight = Number.parseFloat(textStyle.lineHeight);
+        const sentLines = Number(textStyle.getPropertyValue("--chat-sent-preview-lines"));
         const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
         const rects: MessageTextRect[] = [];
@@ -102,6 +106,7 @@ export function messageOverflowRef(
           if (
             !node.textContent?.trim() ||
             !node.parentElement?.checkVisibility() ||
+            (sentLines && node.parentElement.closest(".code-block-header, button")) ||
             node.parentElement.matches("details:not([open])")
           ) {
             continue;
@@ -140,14 +145,44 @@ export function messageOverflowRef(
             lineHeight,
           });
         }
-        const lastLine = findMessageDisclosureLine(rects, USER_MESSAGE_PREVIEW_LINES);
-        if (lastLine) {
+        const lastLine = findMessageDisclosureLine(
+          rects,
+          sentLines || USER_MESSAGE_PREVIEW_LINES,
+          Boolean(sentLines),
+        );
+        if (sentLines) {
+          let height = rects.length ? lastLine?.clamp : element.clientHeight;
+          for (const image of text.querySelectorAll("img")) {
+            const bounds = image.getBoundingClientRect();
+            if (bounds.bottom - origin > element.clientHeight + 1) {
+              const limit = Math.max(element.clientHeight, bounds.top - origin);
+              height = Math.min(height ?? limit, limit);
+              break;
+            }
+          }
+          overflows = height !== undefined;
+          clamp = height === undefined ? "none" : `${height}px`;
+          if (height !== undefined) {
+            const cutoff = origin + height;
+            const controls = text.querySelectorAll<HTMLElement>("a, button, summary, [tabindex]");
+            clipped = Array.from(controls).filter(
+              (control) => control.getBoundingClientRect().top >= cutoff,
+            );
+          }
+        } else if (lastLine) {
           clamp = `${lastLine.clamp}px`;
           fadeSize = `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
         }
       }
       const hidden = !expanded && !overflows;
       return () => {
+        for (const control of clippedControls) {
+          control.inert = false;
+        }
+        for (const control of clipped) {
+          control.inert = true;
+        }
+        clippedControls = clipped;
         for (const [property, value] of [
           ["--chat-disclosure-clamp", clamp],
           ["--chat-disclosure-fade-size", fadeSize],
