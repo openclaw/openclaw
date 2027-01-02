@@ -904,6 +904,40 @@ it.skipIf(process.platform === "win32").each([
   },
 );
 
+it("shares a single interpreter deadline after the initial workspace copy", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const { revision } = await seedReleased(f);
+  const caller = new AbortController();
+  const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget");
+  const prepare = vi.fn(async (_signal?: AbortSignal) => {});
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) =>
+    String(stdin).includes("for name in python3 python")
+      ? { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) }
+      : { code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) },
+  );
+  f.selection.backend = {
+    ...guest("managed-guest"),
+    id: "ssh",
+    skillRuntimeTransport: { initialWorkspaceCopy: true, prepare, runCommand },
+  };
+  const options = f.syncOptions();
+  const [working] = await syncWorkspaceSkills({
+    ...options,
+    readOnlyTarget: false,
+    sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
+  });
+  expect(working?.sourceRevision).toBe(revision);
+  expect(prepare).toHaveBeenCalledWith(caller.signal);
+  expect(prepare).toHaveBeenCalledBefore(budget);
+  expect(budget).toHaveBeenCalledExactlyOnceWith(caller.signal);
+  expect(runCommand).toHaveBeenCalledTimes(2);
+  const probe = runCommand.mock.calls[0]![0].signal;
+  expect(probe).toBeInstanceOf(AbortSignal);
+  expect(probe).not.toBe(caller.signal);
+  expect(runCommand.mock.calls[1]![0].signal).toBe(probe);
+});
+
 it.each(
   ["python", "node"].flatMap((previous) =>
     ["storage", "deadline", "cancel", "edited"].map((failure) => ({ previous, failure })),

@@ -100,19 +100,30 @@ function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeO
 
 async function prepareRuntimeOwner(
   backend: SandboxBackendHandle,
-  signal: AbortSignal,
+  parent?: AbortSignal,
   pathPrepend?: string[],
-): Promise<SandboxSkillRuntimeOwner | undefined> {
-  signal.throwIfAborted();
+  getBudget: () => SkillRuntimeBudget = () => createSkillRuntimeBudget(parent),
+): Promise<{ owner: SandboxSkillRuntimeOwner; budget: SkillRuntimeBudget } | undefined> {
+  parent?.throwIfAborted();
   const owner = runtimeOwners.get(backend) ?? remoteRuntimeOwner(backend);
-  if (owner && "prepareRuntime" in owner) {
+  if (!owner) {
+    return undefined;
+  }
+  const probeBudget = backend.skillRuntimeTransport?.initialWorkspaceCopy ? undefined : getBudget();
+  if ("prepareRuntime" in owner) {
+    const signal = probeBudget?.signal ?? parent;
+    signal?.throwIfAborted();
     await owner.prepareRuntime?.(signal);
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
   }
-  if (!owner || !pathPrepend?.length) {
-    return owner;
-  }
-  return { ...owner, runRuntimeProbe: (input) => owner.runRuntimeProbe({ ...input, pathPrepend }) };
+  const budget = probeBudget ?? getBudget();
+  budget.signal.throwIfAborted();
+  return {
+    budget,
+    owner: pathPrepend?.length
+      ? { ...owner, runRuntimeProbe: (input) => owner.runRuntimeProbe({ ...input, pathPrepend }) }
+      : owner,
+  };
 }
 
 export type SandboxSkillRuntimeAdmission =
@@ -253,12 +264,16 @@ export async function canRunReleasedSkill(
   backend: SandboxBackendHandle,
   parent?: AbortSignal,
   pathPrepend?: string[],
-  { signal } = createSkillRuntimeBudget(parent),
+  getBudget?: () => SkillRuntimeBudget,
 ): Promise<boolean> {
-  const owner = await prepareRuntimeOwner(backend, signal, pathPrepend);
-  if (!owner) {
+  const prepared = await prepareRuntimeOwner(backend, parent, pathPrepend, getBudget);
+  if (!prepared) {
     return false;
   }
+  const {
+    owner,
+    budget: { signal },
+  } = prepared;
   const image = "engine" in owner ? await inspectRuntimeImage(owner, signal) : undefined;
   const result = await owner.runRuntimeProbe({
     script: `for name in python3 python; do
@@ -318,7 +333,7 @@ export async function admitSandboxSkillRuntime(params: {
   guestSkillsDir: string;
   rootIdentity: string;
   signal?: AbortSignal;
-  budget?: SkillRuntimeBudget;
+  getBudget?: () => SkillRuntimeBudget;
   requireFresh?: boolean;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
   stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
@@ -329,13 +344,15 @@ export async function admitSandboxSkillRuntime(params: {
   ) => Promise<VerifiedSandboxNode>;
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
-  const budget = params.budget ?? createSkillRuntimeBudget(params.signal);
-  const { signal } = budget;
-  signal.throwIfAborted();
-  const owner = backend && (await prepareRuntimeOwner(backend, signal, params.pathPrepend));
-  if (!backend || !owner) {
+  params.signal?.throwIfAborted();
+  const prepared =
+    backend &&
+    (await prepareRuntimeOwner(backend, params.signal, params.pathPrepend, params.getBudget));
+  if (!backend || !prepared) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
+  const { owner, budget } = prepared;
+  const { signal } = budget;
   if (!("engine" in owner)) {
     const installed = await probeInstalledRuntime(owner, signal, params.requiredRuntime);
     return installed

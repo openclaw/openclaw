@@ -821,7 +821,7 @@ export async function syncWorkspaceSkills(params: {
       sandboxRuntime &&
       admitSandboxSkillRuntime({
         ...sandboxRuntime,
-        budget: admissionBudget(),
+        getBudget: admissionBudget,
         requireFresh: replacements.length > 0,
         rootIdentity: sha256Hex(
           JSON.stringify([
@@ -893,7 +893,7 @@ export async function syncWorkspaceSkills(params: {
         sandboxRuntime.backend,
         sandboxRuntime.signal,
         sandboxRuntime.pathPrepend,
-        admissionBudget(),
+        admissionBudget,
       ).catch((error: unknown) => {
         admissionFailure(error);
         return false;

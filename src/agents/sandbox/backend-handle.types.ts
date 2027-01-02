@@ -79,6 +79,7 @@ export type SandboxBackendHandle = {
     readOnlyResourceMounts?: boolean;
   };
   skillRuntimeTransport?: {
+    initialWorkspaceCopy?: boolean;
     prepare: (signal?: AbortSignal) => Promise<void>;
     runCommand: (
       params: SandboxBackendCommandParams,

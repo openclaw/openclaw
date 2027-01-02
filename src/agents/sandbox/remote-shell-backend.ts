@@ -134,6 +134,7 @@ export async function createRemoteShellSandboxBackend(
   const handle = backend.asHandle();
   if (params.cfg.workspaceAccess === "rw" && !options.preprovisionedWorkdir) {
     handle.skillRuntimeTransport = {
+      initialWorkspaceCopy: true,
       prepare: (signal) => backend.ensureRuntime(signal),
       runCommand: (command) => backend.runRemoteShellScript(command, "probe"),
     };
