@@ -253,6 +253,7 @@ export async function runSetupMigrationImport(params: {
   ) => Promise<OpenClawConfig>;
   allowProviderBack?: boolean;
   continueOnboarding?: boolean;
+  signal?: AbortSignal;
 }): Promise<{ kind: "back" } | Awaited<ReturnType<typeof finalizeSetupMigrationPromotion>>> {
   const [
     { applyLocalSetupWorkspaceConfig, applySkipBootstrapConfig },
@@ -500,6 +501,7 @@ export async function runSetupMigrationImport(params: {
             stateDir: stage.staged.stateDir,
             configTarget: stage.inferenceConfigTarget,
             required: true,
+            ...(params.signal ? { signal: params.signal } : {}),
           });
           if (!verification.verified || !verification.modelRef) {
             throw new Error("Imported inference was not verified.");

@@ -42,6 +42,7 @@ export type SetupWizardRunner = (
   opts: OnboardOptions,
   runtime: RuntimeEnv,
   prompter: WizardPrompter,
+  signal?: AbortSignal,
 ) => Promise<void>;
 
 export type ChannelSetupWizardRunner = (
@@ -145,7 +146,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
     const operatorProfile =
       flow === "channels" ? await resolveChannelSetupOperatorProfile(request) : undefined;
     const createSession = () =>
-      new WizardSession((prompter, _signal, wizardSession) =>
+      new WizardSession((prompter, signal, wizardSession) =>
         runHostedWizard((runtime) =>
           flow === "channels"
             ? context.channelWizardRunner(
@@ -168,6 +169,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
                 },
                 runtime,
                 prompter,
+                signal,
               ),
         ),
       );

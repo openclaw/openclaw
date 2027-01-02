@@ -69,9 +69,14 @@ type ChannelRuntime = ReturnType<
   (typeof import("../plugins/runtime/runtime-channel.js"))["createRuntimeChannel"]
 >;
 
-const runDefaultSetupWizard: GatewayRequestContext["wizardRunner"] = async (...args) => {
+const runDefaultSetupWizard: GatewayRequestContext["wizardRunner"] = async (
+  opts,
+  runtime,
+  prompter,
+  signal,
+) => {
   const { runSetupWizard } = await import("../wizard/setup.js");
-  return runSetupWizard(...args);
+  return runSetupWizard(opts, runtime, prompter, undefined, signal);
 };
 
 const runDefaultChannelSetupWizard: GatewayRequestContext["channelWizardRunner"] = async (
