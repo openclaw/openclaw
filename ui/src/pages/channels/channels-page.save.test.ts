@@ -301,24 +301,22 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
   async function loseSave() {
     const held = createDeferred<never>();
     const opened = await openTelegram({ patch: () => held.promise });
+    const patch = vi.spyOn(opened.source.runtimeConfig, "patchFromSnapshot");
     await choose(opened.page, "DM policy", "Pairing");
     findButton(opened.page, ".channels-detail .btn.primary").click();
     await waitForSolid(() => expect(opened.patches()).toHaveLength(1));
     opened.gateway.emit({ phase: "reconnecting" });
     held.reject(new Error("gateway closed"));
     await settle();
-    return opened;
+    return { ...opened, saved: () => patch.mock.results[0]!.value };
   }
 
   it("claims nothing about a lost Save while offline and confirms it after reconnecting", async () => {
-    const { page, gateway, setFile } = await loseSave();
+    const { page, gateway, setFile, saved } = await loseSave();
     await setFile(telegram({ ...before.channels.telegram, dmPolicy: "pairing" }), "h1");
     gateway.emit({ phase: "offline" });
-    await waitForSolid(() =>
-      expect(text(page, ".channels-detail__footer .channels-detail__status")).toBe(
-        "Unsaved changes",
-      ),
-    );
+    await expect(saved()).resolves.toBe(false);
+    await settle();
     expect(alertText(page)).toBe("Disconnected while saving. Reconnect to check your changes.");
     gateway.emit({ phase: "connected" });
     await waitForSolid(() =>
