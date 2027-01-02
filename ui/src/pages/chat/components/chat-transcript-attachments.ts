@@ -1,6 +1,5 @@
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
-import { isSameOriginMediaRoute, labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
 import { buildMessageItems, rawMessageTimestamp } from "../chat-thread-items.ts";
@@ -9,33 +8,14 @@ import {
   createMessageMediaOptions,
   type MessageMediaOptions,
 } from "./chat-message-bubble-presentation.ts";
-import { projectMessageMedia } from "./chat-message-media-projection.ts";
-import type { ImageBlock } from "./chat-message-media.ts";
+import { projectMessageMedia, transcriptImageName } from "./chat-message-media-projection.ts";
 import type {
   TranscriptAttachmentEntry,
   TranscriptAttachments,
   SidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
-function sourceName(image: ImageBlock): string | undefined {
-  const url = image.url ?? image.inboundOriginal;
-  if (!url || /^(?:data|blob):/i.test(url)) {
-    return undefined;
-  }
-  const source =
-    url.startsWith("/media/") || isSameOriginMediaRoute(url)
-      ? `https://openclaw.invalid${url}`
-      : url;
-  const name = labelForMediaPath(source);
-  const stem = /^(.+)\.[a-z\d]{1,8}$/i.exec(name)?.[1];
-  return stem && !/^[\da-f-]{16,}$/i.test(stem) && name !== URL.parse(source)?.hostname
-    ? name
-    : undefined;
-}
-
-export function transcriptImageName(image: ImageBlock): string | undefined {
-  return image.fileName?.trim() || image.alt?.trim() || sourceName(image);
-}
+export { transcriptImageName };
 
 export function representedArtifactIds(
   entries: readonly TranscriptAttachmentEntry[] | undefined,

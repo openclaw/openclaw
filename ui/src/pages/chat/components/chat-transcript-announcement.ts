@@ -19,8 +19,7 @@ import {
 } from "../chat-turn-boundary.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
-import { projectMessageMedia } from "./chat-message-media-projection.ts";
-import { transcriptImageName } from "./chat-transcript-attachments.ts";
+import { projectMessageMedia, transcriptImageName } from "./chat-message-media-projection.ts";
 
 registerChatComposerEnglish();
 

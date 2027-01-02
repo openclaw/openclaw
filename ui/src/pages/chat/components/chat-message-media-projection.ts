@@ -9,6 +9,7 @@ import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import {
   isAudioTranscriptMediaPath,
   isImageMediaPath,
+  isSameOriginMediaRoute,
   isSvgImageMediaPath,
   isVideoTranscriptMediaPath,
   labelForMediaPath,
@@ -25,6 +26,26 @@ import type {
 registerChatComposerEnglish();
 
 registerChatMediaEnglish();
+
+function sourceName(image: ImageBlock): string | undefined {
+  const url = image.url ?? image.inboundOriginal;
+  if (!url || /^(?:data|blob):/i.test(url)) {
+    return undefined;
+  }
+  const source =
+    url.startsWith("/media/") || isSameOriginMediaRoute(url)
+      ? `https://openclaw.invalid${url}`
+      : url;
+  const name = labelForMediaPath(source);
+  const stem = /^(.+)\.[a-z\d]{1,8}$/i.exec(name)?.[1];
+  return stem && !/^[\da-f-]{16,}$/i.test(stem) && name !== URL.parse(source)?.hostname
+    ? name
+    : undefined;
+}
+
+export function transcriptImageName(image: ImageBlock): string | undefined {
+  return image.fileName?.trim() || image.alt?.trim() || sourceName(image);
+}
 
 function appendImageBlock(images: ImageBlock[], block: ImageBlock) {
   if (
