@@ -25,6 +25,7 @@ import {
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { prepareOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
@@ -34,6 +35,7 @@ import { SessionStoreUnavailableError } from "./session-utils-store-error.js";
 import {
   prepareGatewaySessionStoreTargetReadOnly,
   prepareGatewaySessionStoreTargetReadPlan,
+  prepareGatewaySessionStoreTargetsReadOnly,
   resolveNativeGatewaySessionStoreTargetWithStore,
   type GatewaySessionStoreLookupParams,
 } from "./session-utils-store-lookup.js";
@@ -110,6 +112,265 @@ export async function resolveGatewaySessionStoreTargetInWorker(
   const target = await includeDirectChildEntriesInWorker(prepared.target, params);
   params.assertActive?.();
   return target;
+}
+
+export async function resolveGatewaySessionStoreTargetsInWorker(params: {
+  cfg: OpenClawConfig;
+  targets: readonly { key: string; agentId?: string }[];
+  env?: NodeJS.ProcessEnv;
+  assertActive?: () => void;
+  signal?: AbortSignal;
+}): Promise<GatewaySessionStoreTargetWithStore[]> {
+  if (params.targets.length === 0) {
+    return [];
+  }
+  if (params.targets.length === 1) {
+    const only = params.targets[0]!;
+    return [
+      await resolveGatewaySessionStoreTargetInWorker({
+        cfg: params.cfg,
+        key: only.key,
+        agentId: only.agentId,
+        env: params.env,
+        assertActive: params.assertActive,
+        signal: params.signal,
+        pointRead: true,
+        reuseAdmittedStore: true,
+      }),
+    ];
+  }
+  params.assertActive?.();
+  const results = Array.from<GatewaySessionStoreTargetWithStore | undefined>({
+    length: params.targets.length,
+  });
+  const durable: Array<{ index: number; key: string; agentId?: string; resolvedAgentId: string }> =
+    [];
+  const allAgentIds = new Set<string>();
+  const configuredAgentIds = listAgentIds(params.cfg);
+  for (const [index, target] of params.targets.entries()) {
+    if (isIncognitoSessionKey(target.key)) {
+      results[index] = resolveNativeGatewaySessionStoreTargetWithStore({
+        cfg: params.cfg,
+        key: target.key,
+        agentId: target.agentId,
+        env: params.env,
+        readOnly: true,
+        projection: "list",
+        exactRead: true,
+      });
+      continue;
+    }
+    const parsedAgent = parseAgentSessionKey(target.key)?.agentId;
+    const retiredOwner = parsedAgent && !isConfiguredSessionStoreAgentId(params.cfg, parsedAgent);
+    const agentId = retiredOwner
+      ? parsedAgent
+      : resolveSessionStoreIdentity({
+          cfg: params.cfg,
+          sessionKey: target.key,
+          agentId: target.agentId,
+        }).agentId;
+    allAgentIds.add(agentId);
+    if (retiredOwner) {
+      for (const id of configuredAgentIds) {
+        allAgentIds.add(id);
+      }
+    }
+    if (parsedAgent && parsedAgent !== agentId) {
+      allAgentIds.add(parsedAgent);
+    }
+    durable.push({ index, key: target.key, agentId: target.agentId, resolvedAgentId: agentId });
+  }
+  const fallbackAgentId = durable[0]?.resolvedAgentId ?? "";
+  if (durable.length === 0) {
+    params.assertActive?.();
+    return results.filter(
+      (entry): entry is GatewaySessionStoreTargetWithStore => entry !== undefined,
+    );
+  }
+  const { candidates, ...inventory } = {
+    ...(await prepareSessionStorePointInventory(
+      {
+        config: params.cfg,
+        agentIds: [...allAgentIds],
+        env: { ...(params.env ?? process.env) },
+        captureIdentity: isArtifactPreservingStateRead() ? undefined : false,
+      },
+      {
+        signal: params.signal,
+      },
+    )),
+    ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
+  };
+  const inventoryRead = prepareSessionStoreTargetInventoryRead(
+    { ...inventory, candidates },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  );
+  const resolvedDurable = await inventoryRead.withRead(
+    async (sources, assertCurrent) => {
+      const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
+      for (const source of sources.agents) {
+        if (!source.result.available && source.result.reason !== "database-missing") {
+          throw new SessionStoreUnavailableError(
+            source.agentId,
+            source.result.reason,
+            source.result.error,
+          );
+        }
+        targetDiscoveryCache.set(source.agentId, {
+          existing: source.result.available ? source.result.targets : [],
+          fallback: {
+            agentId: source.agentId,
+            storePath: inventory.paths.get(source.agentId)!.configured,
+          },
+        });
+      }
+      const prepareReads = async <T>(
+        reads: readonly GatewaySessionStoreRead[],
+        select: () => T,
+      ): Promise<T> => {
+        assertCurrent();
+        const pending = reads.filter((read) => read.result === undefined);
+        if (pending.length === 0) {
+          return select();
+        }
+        if (pending.some((read) => read.options.exactKeys === undefined)) {
+          const readNext = async (index: number): Promise<T> => {
+            const read = pending[index];
+            if (!read) {
+              return select();
+            }
+            return withSessionStoreReaderInWorker(
+              { agentId: read.agentId, storePath: read.storePath, env: inventory.env },
+              async (source) => {
+                const { database } = source;
+                const result = await readSessionEntryListing(source, {
+                  agentId: database.agentId,
+                  storePath: database.path,
+                  env: database.env,
+                  projection: read.options.projection === "list" ? "list" : "full",
+                  sessionKeys: read.options.exactKeys,
+                });
+                read.result = createGatewaySessionStore(result.entries);
+                read.readSource = { agentId: database.agentId, path: database.path };
+                read.capturedReadSource = result.source;
+                return readNext(index + 1);
+              },
+              { dataOnly: true },
+            );
+          };
+          return readNext(0);
+        }
+        const groups = new Map<
+          string,
+          {
+            agentId: string;
+            storePath: string;
+            projection: "list" | "exact";
+            snapshotFields?: Extract<
+              GatewaySessionStoreRead["options"]["projection"],
+              readonly unknown[]
+            >;
+            sessionKeys: string[];
+            keySet: Set<string>;
+            reads: GatewaySessionStoreRead[];
+          }
+        >();
+        for (const read of pending) {
+          const readAgentId = read.agentId ?? fallbackAgentId;
+          const projection =
+            read.options.projection === "list" ? ("list" as const) : ("exact" as const);
+          const snapshotFields =
+            typeof read.options.projection === "object" ? read.options.projection : undefined;
+          const groupKey = `${readAgentId}\0${read.storePath}\0${projection}\0${snapshotFields ? snapshotFields.join(",") : ""}`;
+          let group = groups.get(groupKey);
+          if (!group) {
+            group = {
+              agentId: readAgentId,
+              storePath: read.storePath,
+              projection,
+              snapshotFields,
+              sessionKeys: [],
+              keySet: new Set<string>(),
+              reads: [],
+            };
+            groups.set(groupKey, group);
+          }
+          group.reads.push(read);
+          for (const key of read.options.exactKeys!) {
+            if (!group.keySet.has(key)) {
+              group.keySet.add(key);
+              group.sessionKeys.push(key);
+            }
+          }
+        }
+        const grouped = [...groups.values()];
+        return await withSessionEntriesFromStoresInWorker(
+          grouped.map((group) => ({
+            agentId: group.agentId,
+            storePath: group.storePath,
+            sessionKeys: group.sessionKeys,
+            projection: group.projection,
+            snapshotFields: group.snapshotFields,
+            env: inventory.env,
+          })),
+          (loaded) => {
+            assertCurrent();
+            for (const [index, group] of grouped.entries()) {
+              const preparedRead = loaded[index]!;
+              preparedRead.assertCurrent();
+              const readSource = {
+                agentId: preparedRead.database.agentId,
+                path: preparedRead.database.path,
+              };
+              const capturedReadSource =
+                preparedRead.result.snapshotSource ?? preparedRead.result.source;
+              const entryByKey = new Map(
+                preparedRead.result.entries.map((entry) => [entry.sessionKey, entry] as const),
+              );
+              for (const read of group.reads) {
+                const matched: Array<{ sessionKey: string; entry: SessionEntry }> = [];
+                for (const key of read.options.exactKeys!) {
+                  const found = entryByKey.get(key);
+                  if (found) {
+                    matched.push(found);
+                  }
+                }
+                read.result = createGatewaySessionStore(matched);
+                read.readSource = readSource;
+                read.capturedReadSource = capturedReadSource;
+              }
+            }
+            return select();
+          },
+          { ordered: false, signal: params.signal },
+        );
+      };
+      const selected = await prepareGatewaySessionStoreTargetsReadOnly(
+        durable.map((item) => ({
+          cfg: params.cfg,
+          key: item.key,
+          agentId: item.agentId,
+          env: inventory.env,
+          targetDiscoveryCache,
+        })),
+        prepareReads,
+      );
+      assertCurrent();
+      return selected;
+    },
+    params.assertActive,
+    params.signal,
+  );
+  for (const [offset, item] of durable.entries()) {
+    results[item.index] = resolvedDurable[offset]!;
+  }
+  params.assertActive?.();
+  return results.filter(
+    (entry): entry is GatewaySessionStoreTargetWithStore => entry !== undefined,
+  );
 }
 
 async function includeDirectChildEntriesInWorker(

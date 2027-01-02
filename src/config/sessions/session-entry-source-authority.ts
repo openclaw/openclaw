@@ -266,3 +266,268 @@ export function captureSessionEntrySourceAssertion(params: {
     },
   });
 }
+
+type BatchSessionEntrySourceAssertionRequest = Omit<
+  Parameters<typeof captureSessionEntrySourceAssertion>[0],
+  "preparedEntry" | "prepareConversations"
+>;
+
+export async function prepareSessionEntrySourceAssertions(
+  requests: readonly BatchSessionEntrySourceAssertionRequest[],
+): Promise<
+  Array<{ ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown }>
+> {
+  if (requests.length === 0) {
+    return [];
+  }
+  const results = Array.from<
+    { ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown } | undefined
+  >({ length: requests.length });
+  const fallbackIndexes: number[] = [];
+  type GroupedItem = {
+    index: number;
+    request: BatchSessionEntrySourceAssertionRequest;
+    locator: ReturnType<typeof captureSessionStoreReadCandidate>;
+    candidate: ReturnType<typeof captureSessionStoreReadCandidate>;
+    identityKey: string;
+    fields: (keyof SessionEntry)[];
+    expected: Partial<SessionEntry> | undefined;
+    env: NodeJS.ProcessEnv;
+  };
+  const groups = new Map<
+    string,
+    {
+      source: CapturedSessionEntryReadSource;
+      env: NodeJS.ProcessEnv;
+      items: GroupedItem[];
+    }
+  >();
+  for (const [index, request] of requests.entries()) {
+    const readSource = request.readSource;
+    if (
+      !readSource ||
+      typeof readSource.databaseIdentity !== "string" ||
+      captureSessionEntryMetadataRead(request.scope, () => request.assertHostCurrent?.())
+    ) {
+      fallbackIndexes.push(index);
+      continue;
+    }
+    const locator = captureSessionStoreReadCandidate(
+      resolveUnsuffixedSqliteTargetFromSessionStorePath(request.scope.storePath).path,
+    );
+    const candidate = captureSessionStoreReadCandidate(readSource.path);
+    const identities = captureSessionStoreCandidateIdentities([candidate]);
+    let physicalPath: string | undefined;
+    try {
+      physicalPath = assertSessionStoreReadCandidate(readSource.path, [candidate]);
+    } catch {
+      physicalPath = undefined;
+    }
+    const identity = physicalPath ? identities.get(physicalPath) : undefined;
+    if (!physicalPath || readSource.path !== physicalPath || !identity?.key.startsWith("file:")) {
+      fallbackIndexes.push(index);
+      continue;
+    }
+    const fields = [...request.fields];
+    const expected: Partial<SessionEntry> | undefined = request.expected
+      ? structuredClone(
+          Object.fromEntries(fields.map((field) => [field, request.expected?.[field]])),
+        )
+      : undefined;
+    const env = captureSessionTranscriptStorageEnvironment(request.scope.env ?? process.env);
+    const groupKey = `${readSource.agentId}\0${readSource.path}\0${readSource.databaseIdentity}\0${readSource.databaseBirthtime ?? ""}\0${JSON.stringify(env)}`;
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = { source: readSource, env, items: [] };
+      groups.set(groupKey, group);
+    }
+    group.items.push({
+      index,
+      request,
+      locator,
+      candidate,
+      identityKey: identity.key,
+      fields,
+      expected,
+      env,
+    });
+  }
+  await Promise.all([
+    ...fallbackIndexes.map(async (index) => {
+      try {
+        results[index] = {
+          ok: true,
+          value: await captureSessionEntrySourceAssertion(requests[index]!).prepareSessionSource(),
+        };
+      } catch (error) {
+        results[index] = { ok: false, error };
+      }
+    }),
+    ...[...groups.values()].map(async (group) => {
+      if (group.items.length === 1) {
+        const only = group.items[0]!;
+        try {
+          results[only.index] = {
+            ok: true,
+            value: await captureSessionEntrySourceAssertion(only.request).prepareSessionSource(),
+          };
+        } catch (error) {
+          results[only.index] = { ok: false, error };
+        }
+        return;
+      }
+      const { source, env, items } = group;
+      const database = { agentId: source.agentId, path: source.path, env };
+      let retained: ReturnType<typeof retainSessionHistoryWorkerDatabase> | undefined;
+      const sharedAdmission = canShareSqliteDatabaseAdmissions();
+      let admission: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
+      const predicates: Array<{
+        item: GroupedItem;
+        predicate: ReturnType<typeof retainPreparedSessionEntryPredicate>;
+        revision: ReturnType<
+          ReturnType<typeof retainPreparedSessionEntryPredicate>["captureRevision"]
+        >;
+      }> = [];
+      let releasedShared = false;
+      const releaseShared = () => {
+        if (releasedShared) {
+          return;
+        }
+        releasedShared = true;
+        admission?.release();
+        retained?.release();
+      };
+      try {
+        assertExistingDatabaseIdentity(
+          source.path,
+          `file:${source.databaseIdentity}`,
+          source.databaseBirthtime,
+        );
+        retained = retainSessionHistoryWorkerDatabase(database);
+        if (sharedAdmission) {
+          admission = retainSqliteDatabaseAdmissionForPath(source.path);
+        }
+        const sessionKeys = new Set<string>();
+        for (const item of items) {
+          const predicate = retainPreparedSessionEntryPredicate({
+            databaseIdentity: item.identityKey,
+            sessionKey: item.request.scope.sessionKey,
+            entry: undefined,
+            matches: (_before, current) =>
+              (current === undefined) === (item.expected === undefined) &&
+              item.fields.every((field) =>
+                isDeepStrictEqual(current?.[field], item.expected?.[field]),
+              ),
+          });
+          predicates.push({ item, predicate, revision: predicate.captureRevision() });
+          sessionKeys.add(item.request.scope.sessionKey);
+        }
+        const readResult = await retained.owner.readExactEntries({
+          sessionKeys: [...sessionKeys],
+          projection: "full",
+          includeAuthorization: true,
+          env,
+        });
+        const entryByKey = new Map(
+          readResult.entries.map((row) => [row.sessionKey, row.entry] as const),
+        );
+        const identityValid =
+          readResult.databaseIdentity?.identity === source.databaseIdentity &&
+          readResult.databaseIdentity?.birthtime === source.databaseBirthtime;
+        let remaining = 0;
+        const ownerRef = retained.owner;
+        for (const { item, predicate, revision } of predicates) {
+          let active = true;
+          let itemReleased = false;
+          const releaseItem = () => {
+            if (itemReleased) {
+              return;
+            }
+            itemReleased = true;
+            active = false;
+            predicate.release();
+            if (--remaining === 0) {
+              releaseShared();
+            }
+          };
+          const assertCurrent = () => {
+            item.request.assertHostCurrent?.();
+            ownerRef.assertCurrent();
+            if (!active || (sharedAdmission && !admission?.isCurrent()) || !predicate.isCurrent()) {
+              item.request.refuse();
+            }
+            if (!sharedAdmission) {
+              if (![item.locator, item.candidate].every(isSessionStoreReadCandidateCurrent)) {
+                item.request.refuse();
+              }
+              assertExistingDatabaseIdentity(
+                source.path,
+                `file:${source.databaseIdentity}`,
+                source.databaseBirthtime,
+              );
+            }
+          };
+          try {
+            item.request.assertHostCurrent?.();
+            if (
+              ![item.locator, item.candidate].every(isSessionStoreReadCandidateCurrent) ||
+              !identityValid ||
+              !predicate.acknowledge(entryByKey.get(item.request.scope.sessionKey), revision)
+            ) {
+              item.request.refuse();
+            }
+            assertCurrent();
+            remaining += 1;
+            results[item.index] = {
+              ok: true,
+              value: {
+                assertCurrent,
+                checks: [
+                  {
+                    predicate: {
+                      source,
+                      sessionKey: item.request.scope.sessionKey,
+                      fields: item.fields,
+                      expected: item.expected,
+                    },
+                    refuse: item.request.refuse,
+                  },
+                ],
+                release: releaseItem,
+              },
+            };
+          } catch (error) {
+            active = false;
+            predicate.release();
+            results[item.index] = { ok: false, error };
+          }
+        }
+        if (remaining === 0) {
+          releaseShared();
+        }
+      } catch (error) {
+        for (const { predicate } of predicates) {
+          predicate.release();
+        }
+        admission?.release();
+        if (retained) {
+          releasedShared = true;
+          try {
+            await releaseSessionSourceAuthorities([retained], [error]);
+          } catch (cleanupError) {
+            for (const item of items) {
+              results[item.index] ??= { ok: false, error: cleanupError };
+            }
+            return;
+          }
+        }
+        for (const item of items) {
+          results[item.index] ??= { ok: false, error };
+        }
+      }
+    }),
+  ]);
+  return results as Array<
+    { ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown }
+  >;
+}

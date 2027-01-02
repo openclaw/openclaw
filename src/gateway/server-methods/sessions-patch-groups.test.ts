@@ -79,3 +79,35 @@ it("keeps ordinary patches grouped by physical store and omits undrained archive
   );
   expect(calls).toEqual([[0, 2], [1]]);
 });
+
+it("batches same-depth tree siblings per store while keeping child-before-parent waves", async () => {
+  const parentA = target(0, "main", 0);
+  const parentB = target(1, "main", 0);
+  const childA1 = target(2, "main", 1);
+  const childA2 = target(3, "main", 1);
+  const childB1 = target(4, "other", 1);
+  const calls: number[][] = [];
+  await runSessionPatchGroups([parentA, childA1, parentB, childB1, childA2], async (group) => {
+    calls.push(group.map((entry) => entry.index));
+  });
+  expect(calls).toEqual([[2, 3], [4], [0, 1]]);
+});
+
+it("separates same-depth targets when one lists another in expectedSidebarAncestors", async () => {
+  const middle = target(0, "main", 1);
+  const leaf = target(1, "main", 1);
+  leaf.fullPatch.expectedSidebarAncestors = [
+    {
+      key: middle.canonicalKey,
+      agentId: "main",
+      expectedSessionId: "middle",
+      expectedSidebarRoot: false,
+      expectedCategory: null,
+    },
+  ];
+  const calls: number[][] = [];
+  await runSessionPatchGroups([middle, leaf], async (group) => {
+    calls.push(group.map((entry) => entry.index));
+  });
+  expect(calls).toEqual([[1], [0]]);
+});

@@ -47,6 +47,7 @@ export async function publishSessionPatchEffects(params: {
   }>;
 }) {
   const archivedSessions = new Map<string, (typeof params.targets)[number]>();
+  const subagentArchiveRoots: Array<{ agentId: string; sessionKey: string }> = [];
   for (const item of params.targets) {
     const { target, entry, accessChanged, assertCurrent } = item;
     triggerSessionPatchHook({
@@ -120,23 +121,27 @@ export async function publishSessionPatchEffects(params: {
     if (target.fullPatch.archived === true) {
       archivedSessions.set(target.canonicalKey, item);
       if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
-        try {
-          await archiveSubagentDescendants({
-            cfg: params.cfg,
-            root: {
-              agentId: target.targetAgentId,
-              sessionKey: target.canonicalKey,
-            },
-          });
-        } catch (error) {
-          sessionLog.warn(
-            "sessions.patch: subagent archive failed for " +
-              target.canonicalKey +
-              ": " +
-              formatErrorMessage(error),
-          );
-        }
+        subagentArchiveRoots.push({
+          agentId: target.targetAgentId,
+          sessionKey: target.canonicalKey,
+        });
       }
+    }
+  }
+  if (subagentArchiveRoots.length > 0) {
+    try {
+      await archiveSubagentDescendants({
+        cfg: params.cfg,
+        roots: subagentArchiveRoots,
+      });
+    } catch (error) {
+      const label =
+        subagentArchiveRoots.length === 1
+          ? subagentArchiveRoots[0]!.sessionKey
+          : `${subagentArchiveRoots.length} archived sessions`;
+      sessionLog.warn(
+        "sessions.patch: subagent archive failed for " + label + ": " + formatErrorMessage(error),
+      );
     }
   }
 

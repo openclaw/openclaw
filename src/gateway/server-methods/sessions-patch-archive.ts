@@ -15,7 +15,9 @@ import type { SessionAccessScope } from "../../config/sessions/session-accessor.
 import {
   captureSessionEntryMetadataRead,
   captureSessionEntrySourceAssertion,
+  prepareSessionEntrySourceAssertions,
 } from "../../config/sessions/session-entry-source-authority.js";
+import type { PreparedSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
@@ -71,33 +73,90 @@ export async function prepareSessionPatchArchives(
     loadCatalog: (agentId: string) => Promise<ModelCatalogSnapshot>;
   },
 ) {
-  await Promise.all(
-    params.targets
-      .filter((target) => target.fullPatch.archived === true)
-      .map(async (target) => {
-        try {
-          const result = await prepareSessionPatchArchive({
-            cfg: params.cfg,
-            context: params.context,
-            personalModelSelection: params.personalModelSelection,
-            pluginOwnerId: params.pluginOwnerId,
-            target,
-            commitGuard: params.mutationTargets[target.index]!.commitGuard,
-            assertDrainStartAllowed: params.assertDrainStartAllowed,
-            loadGatewayModelCatalogSnapshot: () => params.loadCatalog(target.targetAgentId),
-          });
-          if (result.ok) {
-            target.archivePreparation = result.value;
-          } else {
-            params.outcomes[target.index] = result;
+  const archiveTargets = params.targets.filter((target) => target.fullPatch.archived === true);
+  if (archiveTargets.length === 0) {
+    return;
+  }
+  const prefetchedSources = new Map<
+    number,
+    { ok: true; value: PreparedSessionSourceAuthority } | { ok: false; error: unknown }
+  >();
+  if (archiveTargets.length > 1) {
+    const sessionIds = archiveTargets
+      .map((target) => target.initialEntry?.sessionId)
+      .filter((id): id is string => Boolean(id));
+    const placementWarmup =
+      sessionIds.length > 0
+        ? params.context.workerSessionPlacementService
+            ?.getManyAsync?.(sessionIds)
+            .catch(() => undefined)
+        : undefined;
+    const batchTargets: PreparedPatchTarget[] = [];
+    const batchRequests: Array<Parameters<typeof prepareSessionEntrySourceAssertions>[0][number]> =
+      [];
+    for (const target of archiveTargets) {
+      const commitGuard = params.mutationTargets[target.index]!.commitGuard;
+      const metadata = captureSessionEntryMetadataRead(
+        {
+          agentId: target.requestedAgentId,
+          sessionKey: target.canonicalKey,
+          storePath: target.storePath,
+        },
+        () => {
+          const error = commitGuard();
+          if (error) {
+            throw new SessionMutationAuthorizationChangedError(error);
           }
-        } catch (error) {
-          params.outcomes[target.index] = {
-            ok: false,
-            error: unexpectedPatchError(target.key, error),
-          };
+        },
+      );
+      if (metadata) {
+        continue;
+      }
+      batchTargets.push(target);
+      batchRequests.push(
+        buildArchiveSourceAssertionRequest({
+          target,
+          commitGuard,
+          personalModelSelection: params.personalModelSelection,
+        }),
+      );
+    }
+    const [preparedBatch] = await Promise.all([
+      batchRequests.length > 0
+        ? prepareSessionEntrySourceAssertions(batchRequests)
+        : Promise.resolve([]),
+      placementWarmup,
+    ]);
+    for (const [offset, target] of batchTargets.entries()) {
+      prefetchedSources.set(target.index, preparedBatch[offset]!);
+    }
+  }
+  await Promise.all(
+    archiveTargets.map(async (target) => {
+      try {
+        const result = await prepareSessionPatchArchive({
+          cfg: params.cfg,
+          context: params.context,
+          personalModelSelection: params.personalModelSelection,
+          pluginOwnerId: params.pluginOwnerId,
+          target,
+          commitGuard: params.mutationTargets[target.index]!.commitGuard,
+          assertDrainStartAllowed: params.assertDrainStartAllowed,
+          loadGatewayModelCatalogSnapshot: () => params.loadCatalog(target.targetAgentId),
+          preparedSource: prefetchedSources.get(target.index),
+        });
+        if (result.ok) {
+          target.archivePreparation = result.value;
+        } else {
+          params.outcomes[target.index] = result;
         }
-      }),
+      } catch (error) {
+        params.outcomes[target.index] = {
+          ok: false,
+          error: unexpectedPatchError(target.key, error),
+        };
+      }
+    }),
   );
 }
 
@@ -142,6 +201,9 @@ type SessionPatchArchiveParams = {
   loadGatewayModelCatalogSnapshot: () => Promise<ModelCatalogSnapshot>;
   personalModelSelection?: UserModelAccountSelection;
   pluginOwnerId?: string;
+  preparedSource?:
+    | { ok: true; value: PreparedSessionSourceAuthority }
+    | { ok: false; error: unknown };
   target: SessionPatchArchiveTarget;
 };
 
@@ -166,34 +228,13 @@ const archivePolicyFields = [
   "modelOverrideFallbackOriginModel",
 ] as const;
 
-async function prepareSessionPatchArchive(
-  params: SessionPatchArchiveParams,
-): Promise<Result<SessionPatchArchivePreparation, ErrorShape>> {
-  const metadata = captureSessionEntryMetadataRead(
-    {
-      agentId: params.target.requestedAgentId,
-      sessionKey: params.target.canonicalKey,
-      storePath: params.target.storePath,
-    },
-    () => {
-      const error = params.commitGuard();
-      if (error) {
-        throw new SessionMutationAuthorizationChangedError(error);
-      }
-    },
-  );
-  if (metadata) {
-    return withGatewaySessionEntryReadOnly(
-      { cfg: params.cfg, key: params.target.key, agentId: params.target.requestedAgentId },
-      async (selected) =>
-        prepareSessionPatchArchiveFromSource(params, {
-          selected,
-          readCurrent: () => metadata.readCurrent(),
-        }),
-    );
-  }
+function buildArchiveSourceAssertionRequest(params: {
+  target: SessionPatchArchiveTarget;
+  commitGuard: () => ErrorShape | undefined;
+  personalModelSelection?: UserModelAccountSelection;
+}) {
   const selected = params.target.initialTarget;
-  const source = await captureSessionEntrySourceAssertion({
+  return {
     scope: {
       agentId: selected.agentId,
       sessionKey: selected.canonicalKey,
@@ -221,7 +262,49 @@ async function prepareSessionPatchArchive(
     refuse: () => {
       throw new SessionMutationAuthorizationChangedError(archiveChangedError(params.target.key));
     },
-  }).prepareSessionSource();
+  };
+}
+
+async function prepareSessionPatchArchive(
+  params: SessionPatchArchiveParams,
+): Promise<Result<SessionPatchArchivePreparation, ErrorShape>> {
+  if (!params.preparedSource) {
+    const metadata = captureSessionEntryMetadataRead(
+      {
+        agentId: params.target.requestedAgentId,
+        sessionKey: params.target.canonicalKey,
+        storePath: params.target.storePath,
+      },
+      () => {
+        const error = params.commitGuard();
+        if (error) {
+          throw new SessionMutationAuthorizationChangedError(error);
+        }
+      },
+    );
+    if (metadata) {
+      return withGatewaySessionEntryReadOnly(
+        { cfg: params.cfg, key: params.target.key, agentId: params.target.requestedAgentId },
+        async (selected) =>
+          prepareSessionPatchArchiveFromSource(params, {
+            selected,
+            readCurrent: () => metadata.readCurrent(),
+          }),
+      );
+    }
+  }
+  const selected = params.target.initialTarget;
+  let source: PreparedSessionSourceAuthority;
+  if (params.preparedSource) {
+    if (!params.preparedSource.ok) {
+      throw params.preparedSource.error;
+    }
+    source = params.preparedSource.value;
+  } else {
+    source = await captureSessionEntrySourceAssertion(
+      buildArchiveSourceAssertionRequest(params),
+    ).prepareSessionSource();
+  }
   let transferred = false;
   try {
     const result = await prepareSessionPatchArchiveFromSource(params, {

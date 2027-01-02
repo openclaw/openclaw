@@ -536,6 +536,61 @@ export async function prepareGatewaySessionStoreTargetReadOnly(
   return (await prepareGatewaySessionStoreTargetReadPlan(params, prepareReads)).target;
 }
 
+export async function prepareGatewaySessionStoreTargetsReadOnly(
+  requests: readonly (GatewaySessionStoreLookupParams & {
+    targetDiscoveryCache: GatewaySessionStoreDiscoveryCache;
+  })[],
+  prepareReads: <T>(reads: readonly GatewaySessionStoreRead[], select: () => T) => Promise<T>,
+): Promise<GatewaySessionStoreTargetWithStore[]> {
+  if (requests.length === 0) {
+    return [];
+  }
+  const normalized = requests.map((params) => ({
+    ...params,
+    key: normalizeOptionalString(params.key) ?? "",
+    exactRead: params.exactRead ?? true,
+    readOnly: true,
+    projection: params.projection ?? ("list" as const),
+  }));
+  const legacyPlans = normalized.map(prepareExplicitDeletedLegacyMainStoreTarget);
+  const resolved = Array.from<GatewaySessionStoreTargetWithStore | undefined>({
+    length: requests.length,
+  });
+  const legacyReads = legacyPlans.flatMap((plan) => plan?.reads ?? []);
+  if (legacyReads.length > 0) {
+    await prepareReads(legacyReads, () => {
+      for (const [index, plan] of legacyPlans.entries()) {
+        if (!plan) {
+          continue;
+        }
+        if (plan.reads.some((read) => read.result === undefined)) {
+          throw new Error("Session lookup facts were not prepared");
+        }
+        const match = plan.resolve();
+        if (match) {
+          resolved[index] = match;
+        }
+      }
+    });
+  }
+  const currentPlans = normalized.map((params, index) =>
+    resolved[index] ? undefined : prepareGatewaySessionStoreTarget(params),
+  );
+  const currentReads = currentPlans.flatMap((plan) => plan?.reads ?? []);
+  await prepareReads(currentReads, () => {
+    for (const [index, plan] of currentPlans.entries()) {
+      if (!plan) {
+        continue;
+      }
+      if (plan.reads.some((read) => read.result === undefined)) {
+        throw new Error("Session lookup facts were not prepared");
+      }
+      resolved[index] = plan.resolve();
+    }
+  });
+  return resolved as GatewaySessionStoreTargetWithStore[];
+}
+
 export async function prepareGatewaySessionStoreTargetReadPlan(
   params: GatewaySessionStoreLookupParams & {
     targetDiscoveryCache: GatewaySessionStoreDiscoveryCache;

@@ -126,31 +126,59 @@ export function isSubagentArchiveProtectionConflict(error: unknown): boolean {
 
 export async function archiveSubagentDescendants(params: {
   cfg: OpenClawConfig;
-  root: { agentId: string; sessionKey: string };
+  root?: { agentId: string; sessionKey: string };
+  roots?: readonly { agentId: string; sessionKey: string }[];
 }): Promise<void> {
-  const { cfg, root } = params;
+  const { cfg } = params;
+  const initialRoots = params.roots ?? (params.root ? [params.root] : []);
+  if (initialRoots.length === 0) {
+    return;
+  }
   const stores = await resolveAllAgentSessionStoreTargetsAsync(cfg);
-  const pending = [root.sessionKey];
-  const seen = new Set(pending);
+  const pending: string[] = [];
+  const seen = new Set<string>();
+  const unqualifiedRootAgents = new Map<string, Set<string>>();
+  for (const root of initialRoots) {
+    if (!parseAgentSessionKey(root.sessionKey)) {
+      let agents = unqualifiedRootAgents.get(root.sessionKey);
+      if (!agents) {
+        agents = new Set<string>();
+        unqualifiedRootAgents.set(root.sessionKey, agents);
+      }
+      agents.add(root.agentId);
+    }
+    if (!seen.has(root.sessionKey)) {
+      seen.add(root.sessionKey);
+      pending.push(root.sessionKey);
+    }
+  }
   for (let offset = 0; offset < pending.length;) {
     const parents = pending.slice(offset, offset + ARCHIVE_PAGE_SIZE);
+    const parentSet = new Set(parents);
     offset += parents.length;
-    for (const store of stores) {
-      const children = await listSessionChildEntriesReadOnly(
-        { ...store, sessionKey: "", projection: "list" },
-        parents,
-      );
+    const storeMatches = await Promise.all(
+      stores.map(async (store) => ({
+        store,
+        children: await listSessionChildEntriesReadOnly(
+          { ...store, sessionKey: "", projection: "list" },
+          parents,
+        ),
+      })),
+    );
+    const activeByStore: Array<{ store: SessionStoreTarget; active: ArchiveChild[] }> = [];
+    for (const { store, children } of storeMatches) {
       const active: ArchiveChild[] = [];
       for (const child of children) {
         const { sessionKey, entry } = child;
         const parentKey = archiveParentKey(sessionKey, entry);
-        if (
-          !parentKey ||
-          !parents.includes(parentKey) ||
-          seen.has(sessionKey) ||
-          (!parseAgentSessionKey(parentKey) && store.agentId !== root.agentId)
-        ) {
+        if (!parentKey || !parentSet.has(parentKey) || seen.has(sessionKey)) {
           continue;
+        }
+        if (!parseAgentSessionKey(parentKey)) {
+          const allowedAgents = unqualifiedRootAgents.get(parentKey);
+          if (allowedAgents && !allowedAgents.has(store.agentId)) {
+            continue;
+          }
         }
         seen.add(sessionKey);
         pending.push(sessionKey);
@@ -158,6 +186,11 @@ export async function archiveSubagentDescendants(params: {
           active.push({ ...child, parentKey });
         }
       }
+      if (active.length > 0) {
+        activeByStore.push({ store, active });
+      }
+    }
+    for (const { store, active } of activeByStore) {
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
         const page = active.slice(start, start + ARCHIVE_PAGE_SIZE);
         try {

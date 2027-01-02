@@ -251,7 +251,7 @@ export async function prepareSessionPatchTargets(params: {
         )
         .map((target) => target.targetAgentId + "\0" + target.canonicalKey),
     );
-    for (const target of params.prepared) {
+    const ancestorTasks = params.prepared.flatMap((target) => {
       const ancestors = target.fullPatch.expectedSidebarAncestors;
       const destination = restoring.has(target.targetAgentId + "\0" + target.canonicalKey)
         ? null
@@ -260,37 +260,42 @@ export async function prepareSessionPatchTargets(params: {
         (!ancestors?.length && destination === undefined) ||
         params.outcomes[target.index] !== undefined
       ) {
-        continue;
+        return [];
       }
-      const originalGuard = mutationTargets[target.index]!.commitGuard;
-      try {
-        const read = await prepareSessionPatchSidebarAncestors({
-          cfg: params.cfg,
-          getCurrentConfig: params.getCurrentConfig,
-          key: target.canonicalKey,
-          agentId: target.targetAgentId,
-          ancestors: ancestors ?? [],
-          destination,
-          restoring,
-          assertCallerCurrent: () =>
-            assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
-        });
-        ancestorReads.push(read);
-        mutationTargets[target.index]!.commitGuard = () => {
-          try {
-            read.assertCurrent();
-            return undefined;
-          } catch (error) {
-            return unexpectedPatchError(target.key, error);
-          }
-        };
-      } catch (error) {
-        params.outcomes[target.index] = {
-          ok: false,
-          error: unexpectedPatchError(target.key, error),
-        };
-      }
-    }
+      return [{ target, ancestors: ancestors ?? [], destination }];
+    });
+    await Promise.all(
+      ancestorTasks.map(async ({ target, ancestors, destination }) => {
+        const originalGuard = mutationTargets[target.index]!.commitGuard;
+        try {
+          const read = await prepareSessionPatchSidebarAncestors({
+            cfg: params.cfg,
+            getCurrentConfig: params.getCurrentConfig,
+            key: target.canonicalKey,
+            agentId: target.targetAgentId,
+            ancestors,
+            destination,
+            restoring,
+            assertCallerCurrent: () =>
+              assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
+          });
+          ancestorReads.push(read);
+          mutationTargets[target.index]!.commitGuard = () => {
+            try {
+              read.assertCurrent();
+              return undefined;
+            } catch (error) {
+              return unexpectedPatchError(target.key, error);
+            }
+          };
+        } catch (error) {
+          params.outcomes[target.index] = {
+            ok: false,
+            error: unexpectedPatchError(target.key, error),
+          };
+        }
+      }),
+    );
     return {
       mutationTargets,
       originalCommitGuards,

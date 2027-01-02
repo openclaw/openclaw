@@ -2,7 +2,10 @@ import { ok } from "@openclaw/normalization-core/result";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
-import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
+import {
+  resolveGatewaySessionStoreTargetInWorker,
+  resolveGatewaySessionStoreTargetsInWorker,
+} from "../session-utils-store-worker.js";
 import type { ExecuteSessionPatchMutationsParams } from "./sessions-patch-types.js";
 
 export async function discoverSessionPatchTargets(
@@ -12,27 +15,51 @@ export async function discoverSessionPatchTargets(
     deferredSelfSnooze,
   }: Pick<ExecuteSessionPatchMutationsParams, "targets" | "deferredSelfSnooze">,
 ) {
-  const pointRead: true | undefined = targets.length === 1 ? true : undefined;
-  const prepared = await Promise.all(
-    targets.map(async (input) => {
-      const key = input.key.trim();
-      const requestedAgent = resolveRequestedSessionAgentId(cfg, key, input.agentId);
-      return {
-        input,
-        key,
-        requestedAgent,
-        resolved: requestedAgent.ok
-          ? await resolveGatewaySessionStoreTargetInWorker({
-              cfg,
-              key,
-              agentId: requestedAgent.agentId,
-              pointRead,
-              reuseAdmittedStore: pointRead,
-            })
-          : undefined,
-      };
-    }),
-  );
+  const candidates = targets.map((input) => {
+    const key = input.key.trim();
+    const requestedAgent = resolveRequestedSessionAgentId(cfg, key, input.agentId);
+    return { input, key, requestedAgent };
+  });
+  const validIndexes: number[] = [];
+  const validRequests: Array<{ key: string; agentId?: string }> = [];
+  for (const [index, candidate] of candidates.entries()) {
+    if (candidate.requestedAgent.ok) {
+      validIndexes.push(index);
+      validRequests.push({ key: candidate.key, agentId: candidate.requestedAgent.agentId });
+    }
+  }
+  const resolvedByIndex = new Map<
+    number,
+    Awaited<ReturnType<typeof resolveGatewaySessionStoreTargetInWorker>>
+  >();
+  if (validRequests.length === 1) {
+    const onlyIndex = validIndexes[0]!;
+    const only = validRequests[0]!;
+    resolvedByIndex.set(
+      onlyIndex,
+      await resolveGatewaySessionStoreTargetInWorker({
+        cfg,
+        key: only.key,
+        agentId: only.agentId,
+        pointRead: true,
+        reuseAdmittedStore: true,
+      }),
+    );
+  } else if (validRequests.length > 1) {
+    const batch = await resolveGatewaySessionStoreTargetsInWorker({
+      cfg,
+      targets: validRequests,
+    });
+    for (const [offset, index] of validIndexes.entries()) {
+      resolvedByIndex.set(index, batch[offset]!);
+    }
+  }
+  const prepared = candidates.map((candidate, index) => ({
+    input: candidate.input,
+    key: candidate.key,
+    requestedAgent: candidate.requestedAgent,
+    resolved: resolvedByIndex.get(index),
+  }));
   const logicalTargets = new Set<string>();
   for (const { key, resolved } of prepared) {
     if (!resolved) {

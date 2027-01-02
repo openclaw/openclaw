@@ -583,3 +583,99 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
     }
   });
 });
+
+test("sessions.patchMany batches nested sidebar tree archive by depth and archives subagents in one pass", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const parents = Array.from({ length: 3 }, (_, index) => ({
+      key: `agent:main:tree-parent-${index}`,
+      sessionId: `session-tree-parent-${index}`,
+    }));
+    const children = parents.flatMap((parent, pIdx) =>
+      Array.from({ length: 3 }, (_, cIdx) => ({
+        key: `agent:main:tree-child-${pIdx}-${cIdx}`,
+        sessionId: `session-tree-child-${pIdx}-${cIdx}`,
+        parent,
+      })),
+    );
+    const subagents = parents.map((parent, index) => ({
+      key: `agent:main:subagent:tree-worker-${index}`,
+      sessionId: `session-tree-worker-${index}`,
+      parentKey: parent.key,
+    }));
+    for (const [index, parent] of parents.entries()) {
+      await seedSession(parent.key, parent.sessionId, { updatedAt: index + 1 });
+    }
+    for (const [index, child] of children.entries()) {
+      await seedSession(child.key, child.sessionId, {
+        updatedAt: index + 10,
+        parentSessionKey: child.parent.key,
+        $sidebarParentKey: child.parent.key,
+      });
+    }
+    for (const [index, worker] of subagents.entries()) {
+      await seedSession(worker.key, worker.sessionId, {
+        updatedAt: index + 30,
+        spawnedBy: worker.parentKey,
+      });
+    }
+
+    let commits = 0;
+    using _ = probe.admission(admission, (request, grant, callback) => {
+      callback(request, () => {
+        const granted = grant();
+        if (granted && request.stage === "commit") {
+          commits++;
+        }
+        return granted;
+      });
+    });
+
+    const targets = [
+      ...children.map((child) => ({
+        key: child.key,
+        expectedSessionId: child.sessionId,
+        expectedSidebarParentKey: child.parent.key,
+        expectedSidebarRoot: false,
+        expectedCategory: null,
+        expectedArchived: false,
+        expectedSidebarAncestors: [
+          {
+            key: child.parent.key,
+            agentId: "main",
+            expectedSessionId: child.parent.sessionId,
+            expectedSidebarParentKey: null,
+            expectedSidebarRoot: false,
+            expectedCategory: null,
+          },
+        ],
+      })),
+      ...parents.map((parent) => ({
+        key: parent.key,
+        expectedSessionId: parent.sessionId,
+        expectedSidebarParentKey: null,
+        expectedSidebarRoot: false,
+        expectedCategory: null,
+        expectedArchived: false,
+      })),
+    ];
+
+    const respond = vi.fn();
+    await sessionMutationHandlers["sessions.patchMany"]!({
+      req: { type: "req", id: "archive-tree-batch", method: "sessions.patchMany" },
+      params: { targets, patch: { archived: true } },
+      respond,
+      context: createSessionMutationContext(),
+      client: humanClient(),
+    } as never);
+
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1].outcomes).toEqual(
+      targets.map(({ key }) => ({ ok: true, key })),
+    );
+    expect(commits).toBe(3);
+    for (const item of [...children, ...parents, ...subagents]) {
+      expect(loadSessionEntry(sessionScope(item.key))?.archivedAt).toEqual(expect.any(Number));
+    }
+  });
+});

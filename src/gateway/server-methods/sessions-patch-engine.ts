@@ -123,6 +123,16 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const preparedByIndex = Array.from<PreparedPatchTarget | undefined>({
     length: params.targets.length,
   });
+  const pendingPlacement: Array<{
+    index: number;
+    key: string;
+    canonicalKey: string;
+    requestedAgentId?: string;
+    initialEntry?: SessionEntry;
+    resolved: NonNullable<(typeof discovery.value)[number]["resolved"]>;
+    candidateKeys: readonly string[];
+    fullPatch: SessionsPatchParams;
+  }> = [];
   for (const [index, { input, key, requestedAgent, resolved }] of discovery.value.entries()) {
     const { commitGuard: _commitGuard, ...identity } = input;
     const fullPatch: SessionsPatchParams = { ...params.patch, ...identity };
@@ -168,25 +178,66 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
       outcomes[index] = invalidSessionRequest(expectationError);
       continue;
     }
-    let placementValidation: Awaited<
-      ReturnType<typeof prepareSessionWorkerPlacementPatchValidation>
-    >;
-    try {
-      placementValidation = await prepareSessionWorkerPlacementPatchValidation({
-        agentId: resolved.agentId,
-        cfg,
-        context: params.context,
-        entry: initialEntry,
-        key,
-        patch: fullPatch,
-        sessionKey: canonicalKey,
-        validateModelRuntime: false,
-      });
-    } catch (error) {
-      outcomes[index] = { ok: false, error: unexpectedPatchError(key, error) };
+    pendingPlacement.push({
+      index,
+      key,
+      canonicalKey,
+      requestedAgentId,
+      initialEntry,
+      resolved,
+      candidateKeys,
+      fullPatch,
+    });
+  }
+  if (pendingPlacement.length > 1) {
+    const placementSessionIds = pendingPlacement
+      .filter(
+        ({ fullPatch, initialEntry }) =>
+          (fullPatch.archived === false || "permissionMode" in fullPatch) &&
+          Boolean(initialEntry?.sessionId),
+      )
+      .map(({ initialEntry }) => initialEntry!.sessionId);
+    if (placementSessionIds.length > 0) {
+      await params.context.workerSessionPlacementService
+        ?.getManyAsync?.(placementSessionIds)
+        .catch(() => undefined);
+    }
+  }
+  const placementResults = await Promise.all(
+    pendingPlacement.map(async (item) => {
+      try {
+        const placementValidation = await prepareSessionWorkerPlacementPatchValidation({
+          agentId: item.resolved.agentId,
+          cfg,
+          context: params.context,
+          entry: item.initialEntry,
+          key: item.key,
+          patch: item.fullPatch,
+          sessionKey: item.canonicalKey,
+          validateModelRuntime: false,
+        });
+        return { ok: true as const, item, placementValidation };
+      } catch (error) {
+        return { ok: false as const, item, error };
+      }
+    }),
+  );
+  for (const result of placementResults) {
+    const {
+      index,
+      key,
+      canonicalKey,
+      requestedAgentId,
+      initialEntry,
+      resolved,
+      candidateKeys,
+      fullPatch,
+    } = result.item;
+    if (!result.ok) {
+      outcomes[index] = { ok: false, error: unexpectedPatchError(key, result.error) };
       continue;
     }
-    placementChecks.set(index, placementValidation);
+    placementChecks.set(index, result.placementValidation);
     const preparedTarget: PreparedPatchTarget = {
       archiveActor,
       canonicalKey,
@@ -331,6 +382,19 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   const projectedOutcomes: MutationOutcome[] = [];
                   const archiveReceipts: NonNullable<GroupMutationOperation["archiveReceipts"]> =
                     new Map();
+                  if (
+                    group.length > 1 &&
+                    group.some((target) => typeof target.fullPatch.archived === "boolean")
+                  ) {
+                    const groupSessionIds = entries
+                      .map(({ entry }) => entry.sessionId)
+                      .filter((id): id is string => Boolean(id));
+                    if (groupSessionIds.length > 0) {
+                      await params.context.workerSessionPlacementService
+                        ?.getManyAsync?.(groupSessionIds)
+                        .catch(() => undefined);
+                    }
+                  }
                   for (const target of group) {
                     try {
                       if (params.operatorAuthority) {
