@@ -7,6 +7,7 @@ import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.
 import { readSessionPendingInput } from "../../config/sessions/session-accessor.js";
 import { isPendingInputVisibleToProfile } from "../../config/sessions/session-pending-input-audience.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -28,7 +29,17 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
     "chat.message.get",
     validateChatMessageGetParams,
     async ({ params, respond, context, client, sessionMutationAuthorization, signal }) => {
-      const { sessionKey, messageId, maxChars, sessionId: requestedSessionId } = params;
+      const {
+        sessionKey,
+        messageId,
+        maxChars,
+        expectedReadWindow: requestedReadWindow,
+        sessionId: requestedSessionId,
+      } = params;
+      const expectedReadWindow = requestedReadWindow && {
+        ...requestedReadWindow,
+        source: requestedReadWindow.source,
+      };
       const includePluginSteering = isControlUiClient(client?.connect.client);
       const agentIdOverride = normalizeOptionalString(params.agentId);
       const selection = await prepareChatHistorySessionRead({
@@ -57,7 +68,11 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
             return readCurrentSharing(read) ? consume() : undefined;
           });
         const respondNotFound = () => respond(true, { ok: false, unavailableReason: "not_found" });
-        const respondMessage = (message: unknown, applyModelPolicy = false) => {
+        const respondMessage = (
+          message: unknown,
+          applyModelPolicy = false,
+          readWindow?: TranscriptReadWindow,
+        ) => {
           if (!message) {
             respond(true, { ok: false, unavailableReason: "not_visible" });
             return;
@@ -69,7 +84,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
               : applyModelPolicy
                 ? projectOperatorModelRead(
                     { context, client, agentId: sessionAgentId },
-                    { ok: true, message },
+                    { ok: true, message, ...(readWindow ? { readWindow } : {}) },
                   )
                 : { ok: true, message },
           );
@@ -80,6 +95,12 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
         }
         const effectiveMaxChars = maxChars ?? Math.min(MAX_PAYLOAD_BYTES, 1_000_000);
         if (messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
+          if (expectedReadWindow) {
+            await withCurrentSession(() =>
+              respond(true, { ok: false, unavailableReason: "window_reset" }),
+            );
+            return;
+          }
           if (sessionId !== entry?.sessionId) {
             await withCurrentSession(respondNotFound);
             return;
@@ -131,12 +152,19 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           canonicalKey,
           storePath,
           messageId,
+          expectedReadWindow,
           max: 1,
           maxHistoryBytes: MAX_PAYLOAD_BYTES,
           effectiveMaxChars,
           offset: undefined,
         });
         if (!(await withCurrentSession(() => true))) {
+          return;
+        }
+        if (resolved.windowReset || (expectedReadWindow && !resolved.readWindow)) {
+          await withCurrentSession(() =>
+            respond(true, { ok: false, unavailableReason: "window_reset" }),
+          );
           return;
         }
         if (!resolved.found) {
@@ -173,7 +201,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           const projected = projectedMessage
             ? augmentChatHistoryWithCanvasBlocks([projectedMessage])[0]
             : undefined;
-          respondMessage(projected, true);
+          respondMessage(projected, true, resolved.readWindow);
         });
       } finally {
         selection.release();

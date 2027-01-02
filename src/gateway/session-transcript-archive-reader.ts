@@ -8,6 +8,7 @@ import {
   openSessionArchiveReader,
 } from "../config/sessions/archive-compression.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite-contract.js";
+import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import {
@@ -16,6 +17,7 @@ import {
   type TranscriptAnchorPageOptions,
   type TranscriptRecentReadLimits,
 } from "../sessions/transcript-anchor-page.js";
+import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 import { isPreSessionStartAssistantMessage } from "./chat-display-projection.history.js";
 import { projectTranscriptEntryMessage } from "./session-transcript-entry-message.js";
@@ -197,7 +199,21 @@ export class ArchivedTranscriptReader {
     }
   }
 
-  private async resolveIndexedPath() {
+  private async resolveIndexedPath(expected?: TranscriptReadWindow) {
+    if (expected) {
+      if (!expected.source || expected.anchor || expected.latestResetRawSeq !== null) {
+        return null;
+      }
+      for (const filePath of await this.resolvePaths()) {
+        const prepared = await prepareSessionTranscriptIndex(filePath, this.scope.sessionId, true);
+        if (prepared?.displaySource !== expected.source) {
+          continue;
+        }
+        const index = await readSessionTranscriptIndex(filePath, this.scope.sessionId);
+        return index?.displaySource === expected.source ? { filePath, index } : null;
+      }
+      return null;
+    }
     const first = await this.readableIndexes().next();
     return first.done ? null : first.value;
   }
@@ -311,32 +327,48 @@ export class ArchivedTranscriptReader {
       result: ReadSessionMessageByIdResult,
       id: string,
     ) => Promise<ReadSessionMessageByIdResult>,
+    expectedReadWindow?: TranscriptReadWindow,
   ) {
     const matches = new Map<string, ReadSessionMessageByIdResult>();
-    const resolved = await this.resolveIndexedPath();
-    if (!resolved) {
+    const reset = () =>
+      new Map(messageIds.map((id) => [id, { found: false, oversized: false, windowReset: true }]));
+    try {
+      const resolved = await this.resolveIndexedPath(expectedReadWindow);
+      if (!resolved) {
+        return expectedReadWindow ? reset() : matches;
+      }
+      const { filePath, index } = resolved;
+      const selected: IndexedTranscriptEntry[] = [];
+      for (const id of messageIds) {
+        if (expectedReadWindow) {
+          matches.set(id, { found: false, oversized: false, readWindow: expectedReadWindow });
+        }
+        const entry = index.byId.get(id);
+        if (entry) {
+          selected.push(entry);
+        }
+      }
+      for (let start = 0; start < selected.length; start += EXACT_READ_GROUP_SIZE) {
+        const group = await this.readExactGroup(
+          filePath,
+          index,
+          selected.slice(start, start + EXACT_READ_GROUP_SIZE),
+          historyVisibility,
+        );
+        for (const [id, result] of group) {
+          if (expectedReadWindow) {
+            result.readWindow = expectedReadWindow;
+          }
+          matches.set(id, project ? await project(result, id) : result);
+        }
+      }
       return matches;
-    }
-    const { filePath, index } = resolved;
-    const selected: IndexedTranscriptEntry[] = [];
-    for (const id of messageIds) {
-      const entry = index.byId.get(id);
-      if (entry) {
-        selected.push(entry);
+    } catch (error) {
+      if (expectedReadWindow && isSessionTranscriptProjectionUnavailableError(error)) {
+        return reset();
       }
+      throw error;
     }
-    for (let start = 0; start < selected.length; start += EXACT_READ_GROUP_SIZE) {
-      const group = await this.readExactGroup(
-        filePath,
-        index,
-        selected.slice(start, start + EXACT_READ_GROUP_SIZE),
-        historyVisibility,
-      );
-      for (const [id, result] of group) {
-        matches.set(id, project ? await project(result, id) : result);
-      }
-    }
-    return matches;
   }
 
   private async readExactGroup(

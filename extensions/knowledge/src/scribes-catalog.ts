@@ -446,7 +446,7 @@ const GRANOLA_ATTENTION = {
 const TRUNCATED_RECOVERY_RULE =
   "Incomplete history is not a failed step. Finish the other pending sources before ending. After the skill's targeted limit: 1, maxChars: 64000 retry on an oversized message, continue paging and publish the window with its truncation note. If any history remains incomplete without that retry or after a read failure, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
 
-const EARLIER_WORDINGS: readonly RunWording[] = [
+const UNBATCHED_WORDINGS: readonly RunWording[] = [
   { access: ACCESS_UNPROVISIONED, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN },
@@ -512,10 +512,10 @@ const EARLIER_WORDINGS: readonly RunWording[] = [
   },
 ];
 
-const RUN_WORDINGS: readonly RunWording[] = [
-  ...EARLIER_WORDINGS,
+const EARLIER_WORDINGS: readonly RunWording[] = [
+  ...UNBATCHED_WORDINGS,
   {
-    ...EARLIER_WORDINGS.at(-1)!,
+    ...UNBATCHED_WORDINGS.at(-1)!,
     batch: true,
     work: {
       conversations:
@@ -524,6 +524,18 @@ const RUN_WORDINGS: readonly RunWording[] = [
     counts: {
       conversations:
         "conversations learned, skipped, incomplete and remaining, claims and pages written",
+    },
+  },
+];
+
+const RUN_WORDINGS: readonly RunWording[] = [
+  ...EARLIER_WORDINGS,
+  {
+    ...EARLIER_WORDINGS.at(-1)!,
+    rules: {
+      ...GRANOLA_ATTENTION.rules,
+      conversations:
+        "Incomplete history is not a failed step. Follow every messageCursor to finish a message before moving to nextOffset or publishing lessons. Exhausted retries do not make unread text complete. If any history remains incomplete after the skill's bounded recovery, leave its checkpoint unchanged, finish the other pending sources, and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Otherwise report normal success; unread remaining chats and verified partial progress are not failures. Do not include source identifiers or content.",
     },
   },
 ];
@@ -618,7 +630,10 @@ export function setupPrompt(setup: ScribeSetup) {
       ...(scribe.id === "memory"
         ? []
         : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
-      EARLIER_WORDINGS.at(-1)!.work?.[scribe.id] ?? WORK[scribe.id],
+      WORK[scribe.id] +
+        (scribe.id === "conversations"
+          ? " List selected sources with sessions_list and submit them to knowledge_plan_conversations before reading."
+          : ""),
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",

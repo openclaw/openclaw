@@ -1,13 +1,21 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessage,
   appendTranscriptMessages,
   loadTranscriptEvents,
+  waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import {
   historyPayload,
@@ -18,11 +26,14 @@ import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 
 function withHistory(
   id: string,
-  run: (scope: Awaited<ReturnType<typeof seedHistorySession>>) => Promise<void>,
+  run: (
+    scope: Awaited<ReturnType<typeof seedHistorySession>>,
+    state: OpenClawTestState,
+  ) => Promise<void>,
 ) {
-  return withOpenClawTestState({ scenario: "minimal" }, async () => {
+  return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     await captureRuntimeConfigAsyncReader()();
-    await run(await seedHistorySession(id));
+    await run(await seedHistorySession(id), state);
   });
 }
 
@@ -75,6 +86,107 @@ const oversizedReference = (extra: Record<string, unknown> = {}) =>
   expect.objectContaining({
     __openclaw: expect.objectContaining({ truncated: true, reason: "oversized", ...extra }),
   });
+
+it("binds exact messages to the retained window without rejecting ordinary appends", async () => {
+  await withHistory("exact-window", async (scope, state) => {
+    await appendTranscriptMessage(scope, row("retained", "user", "Original"));
+    const context = await createHistoryReadContext();
+    const history = createHistoryRequest("chat.history", scope.sessionKey, context);
+    const get = createHistoryRequest("chat.message.get", scope.sessionKey, context);
+    const expectedReadWindow = expectDefined((await history({})).readWindow, "retained window");
+    await appendTranscriptMessage(scope, row("later", "user", "Later"));
+    expect(await get({ messageId: "retained", expectedReadWindow })).toMatchObject({
+      ok: true,
+      readWindow: expectedReadWindow,
+      message: { content: "Original" },
+    });
+    expect(await get({ messageId: "later", expectedReadWindow })).toEqual({
+      ok: false,
+      unavailableReason: "not_found",
+    });
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: scope.sessionId },
+      {
+        type: "message",
+        id: "retained",
+        parentId: null,
+        message: { role: "user", content: "Replacement" },
+      },
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    expect(await get({ messageId: "retained", expectedReadWindow })).toEqual({
+      ok: false,
+      unavailableReason: "window_reset",
+    });
+    expect(await get({ messageId: "retained" })).toMatchObject({
+      ok: true,
+      message: { content: "Replacement" },
+    });
+    const replacementWindow = expectDefined(
+      asOptionalRecord((await history({})).readWindow),
+      "replacement window",
+    );
+    expect(
+      await get({
+        messageId: "retained",
+        expectedReadWindow: {
+          ...replacementWindow,
+          anchor: { rawSeq: 999, seq: 1 },
+        },
+      }),
+    ).toEqual({ ok: false, unavailableReason: "window_reset" });
+    await appendTranscriptEvent(scope, {
+      type: "reset",
+      id: "reset",
+      parentId: "retained",
+      reason: "new",
+      timestamp: "2027-01-01T00:00:00.000Z",
+    });
+    expect(await get({ messageId: "retained", expectedReadWindow: replacementWindow })).toEqual({
+      ok: false,
+      unavailableReason: "window_reset",
+    });
+    await replaceTranscriptEvents(scope, [{ type: "session", version: 3, id: scope.sessionId }]);
+    await fs.mkdir(state.sessionsDir(), { recursive: true });
+    const archive = path.join(
+      state.sessionsDir(),
+      `${scope.sessionId}.jsonl.reset.2027-01-01T00-00-00.000Z`,
+    );
+    const archived = (id: string, content: string) =>
+      [
+        { type: "session", version: 3, id: scope.sessionId },
+        { type: "message", id, parentId: null, message: { role: "user", content } },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + "\n";
+    const fullText = "a".repeat(100_000);
+    await fs.writeFile(archive, archived("retained", fullText));
+    const archiveWindow = expectDefined((await history({})).readWindow, "archive window");
+    expect(await get({ messageId: "retained", expectedReadWindow: archiveWindow })).toMatchObject({
+      ok: true,
+      readWindow: archiveWindow,
+      message: { content: fullText },
+    });
+    const newer = path.join(
+      state.sessionsDir(),
+      `${scope.sessionId}.jsonl.reset.2027-01-02T00-00-00.000Z`,
+    );
+    await fs.writeFile(newer, archived("retained", "Other archive"));
+    expect(await get({ messageId: "retained", expectedReadWindow: archiveWindow })).toMatchObject({
+      message: { content: fullText },
+    });
+    await fs.writeFile(newer, archived("other-only", "Other archive"));
+    expect(await get({ messageId: "other-only", expectedReadWindow: archiveWindow })).toEqual({
+      ok: false,
+      unavailableReason: "not_found",
+    });
+    await fs.writeFile(archive, archived("retained", "Replaced archive"));
+    expect(await get({ messageId: "retained", expectedReadWindow: archiveWindow })).toEqual({
+      ok: false,
+      unavailableReason: "window_reset",
+    });
+  });
+});
 
 it("keeps the requested text cap when catching up from a cursor", async () => {
   await withHistory("text-cap", async (scope) => {

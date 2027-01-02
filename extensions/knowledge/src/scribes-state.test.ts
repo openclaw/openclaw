@@ -264,7 +264,7 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("021c698c875b8a592cb8089e408a442e1760726ca4819d476cdf26280c576ef2");
+    expect(digest).toBe("8b8057f269368af667cc32120996888ad74d2dc9c66a78b4b3f1a017274bf1b6");
   });
 
   it("marks earlier clipped-history conversation prompts as outdated", () => {
@@ -273,6 +273,22 @@ describe("scribes catalog", () => {
     const allCurrent = runPrompt(
       scribeSetup("conversations", "ongoing", { scope: "active", since: "all" }, "UTC"),
     );
+    const once = setupPrompt(
+      scribeSetup("conversations", "once", { scope: "active", since: "all" }, "UTC"),
+    );
+    for (const prompt of [allCurrent, once]) {
+      expect(prompt).toContain("messageCursor");
+      expect(prompt).not.toContain("publish the window with its truncation note");
+      expect(prompt).not.toContain("including after a targeted limit");
+    }
+    const exhausted = allCurrent.replace(
+      /Incomplete history is not a failed step\.[\s\S]*$/u,
+      "Incomplete history is not a failed step. Finish the other pending sources before ending. After the skill's targeted limit: 1, maxChars: 64000 retry on an oversized message, continue paging and publish the window with its truncation note. If any history remains incomplete without that retry or after a read failure, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.",
+    );
+    expect(checkRunMessage("conversations", exhausted)).toMatchObject({
+      state: "outdated",
+      current: allCurrent,
+    });
     const allOld = allCurrent.replace(
       /Incomplete history is not a failed step\.[\s\S]*$/u,
       previousRule,

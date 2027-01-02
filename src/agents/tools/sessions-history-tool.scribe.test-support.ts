@@ -5,7 +5,7 @@ export function scribeHistory(
   key: string,
   updatedAt: number,
   gateway: Parameters<typeof historyFixture>[0],
-  { through, sibling }: { through?: number; sibling?: string } = {},
+  { through, sibling, maxBytes }: { through?: number; sibling?: string; maxBytes?: number } = {},
 ) {
   const pending = sibling ? [key, sibling] : [key];
   const work = ConversationScribeWork.fromPrompt(
@@ -38,6 +38,7 @@ export function scribeHistory(
   );
   const { tool } = historyFixture(gateway, {
     agentSessionKey: key,
+    getToolResultMaxBytes: maxBytes === undefined ? undefined : () => maxBytes,
     historyAfter: work.historyAfter.bind(work),
     recoveryExhausted: work.recoveryExhausted.bind(work),
   });
@@ -48,5 +49,5 @@ export function scribeHistory(
     return readHistoryDetails(result);
   };
   const read = async (...args: Parameters<typeof request>) => observe(await request(...args));
-  return { work, read, request, observe };
+  return { work, tool, read, request, observe };
 }

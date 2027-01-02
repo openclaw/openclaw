@@ -20,6 +20,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 
 export type ConversationHistoryPage = {
   total: number;
+  pageLimit?: number;
   olderCursor?: string;
   readWindow?: TranscriptReadWindow;
 };
@@ -34,6 +35,13 @@ export const conversationReadActivity = new WeakMap<
     timestamps?: number[];
     history?: ConversationHistoryPage;
     next?: ConversationHistoryPage;
+    piece?: {
+      snapshot: object;
+      start: number;
+      end: number;
+      total: number;
+      cursor?: string;
+    };
   }
 >();
 

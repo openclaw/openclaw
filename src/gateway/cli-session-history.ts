@@ -576,9 +576,14 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     messageId,
     options,
   ) => {
+    const window = windowFor(options?.expectedReadWindow);
+    if (window.reset) {
+      return { found: false, oversized: false, windowReset: true };
+    }
+    const readWindow = options?.expectedReadWindow ? window.readWindow : undefined;
     const ordinal = index.ordinal(messageId);
-    if (ordinal === undefined) {
-      return { found: false, oversized: false };
+    if (ordinal === undefined || ordinal >= window.count) {
+      return { found: false, oversized: false, ...(readWindow ? { readWindow } : {}) };
     }
     const [message] = await readRange(ordinal, ordinal + 1, options?.maxBytes);
     const precedingMessage =
@@ -593,6 +598,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         oversized: false,
         message,
         seq: ordinal + 1,
+        ...(readWindow ? { readWindow } : {}),
         historyContext: { displaySource: key, precedingMessage },
       },
       readScope,
@@ -671,11 +677,19 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     },
   };
   prepared.readers.readSessionMessageByIdAsync = async (...args) => {
+    if (args[2]?.expectedReadWindow) {
+      return readIndexedMessage(...args);
+    }
     const local = await readers.readSessionMessageByIdAsync(...args);
     return needsImportedMessage(local) ? readIndexedMessage(...args) : local;
   };
   prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
-    const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
+    const results = batch.options.expectedReadWindow
+      ? batch.messageIds.map((): ReadSessionMessageByIdResult => ({
+          found: false,
+          oversized: false,
+        }))
+      : await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
     for (const [offset, local] of results.entries()) {
       if (needsImportedMessage(local)) {
         results[offset] = projectReplyPreview(
@@ -691,7 +705,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
 }
 
 function needsImportedMessage(local: ReadSessionMessageByIdResult) {
-  return !local.found && !local.historyHidden;
+  return !local.found && !local.historyHidden && !local.windowReset;
 }
 
 export async function readChatHistoryMessageFromReaders(
@@ -707,8 +721,28 @@ export async function readChatHistoryMessageFromReaders(
   };
   const options = {
     allowResetArchiveFallback: true,
+    expectedReadWindow: params.expectedReadWindow,
     historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
   };
+  if (params.expectedReadWindow) {
+    let cli: Awaited<ReturnType<typeof prepareCliSessionHistoryReader>> = undefined;
+    try {
+      cli = await prepareCliSessionHistoryReader(params, readers);
+      return cli
+        ? await cli.readIndexedMessage(scope, params.messageId, options)
+        : await readers.readSessionMessageByIdAsync(scope, params.messageId, options);
+    } catch (error) {
+      if (
+        error instanceof SessionTranscriptProjectionUnavailableError &&
+        error.reason === "window-changed"
+      ) {
+        return { found: false, oversized: false, windowReset: true };
+      }
+      throw error;
+    } finally {
+      cli?.dispose();
+    }
+  }
   const local = await readers.readSessionMessageByIdAsync(scope, params.messageId, options);
   if (!needsImportedMessage(local)) {
     return local;
