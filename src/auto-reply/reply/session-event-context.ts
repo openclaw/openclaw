@@ -244,7 +244,6 @@ export function buildSessionEventContext(params: {
     | "sharedRuns"
     | "completedToolCall"
     | "mcpTask"
-    | "mcpTaskImages"
     | "scheduledAutomation"
     | "memoryImport"
     | "recoverScriptWake"
@@ -293,12 +292,7 @@ export function buildSessionEventContext(params: {
       ...(!automation && options.source === "tool_handoff" && options.completedToolCall
         ? { completedToolCall: options.completedToolCall }
         : {}),
-      ...(options.source === "exec" && options.mcpTask
-        ? {
-            mcpTask: options.mcpTask,
-            ...(options.mcpTaskImages ? { mcpTaskImages: options.mcpTaskImages } : {}),
-          }
-        : {}),
+      ...(options.source === "exec" && options.mcpTask ? { mcpTask: options.mcpTask } : {}),
       ...(automation && automation.job.state.runningAtMs !== undefined
         ? {
             jobId: automation.job.id,

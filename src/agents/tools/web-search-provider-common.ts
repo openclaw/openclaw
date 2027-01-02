@@ -52,7 +52,6 @@ export const DEFAULT_SEARCH_COUNT = 5;
 export const MAX_SEARCH_COUNT = 10;
 const SEARCH_CACHE = new Map<string, CacheEntry<Record<string, unknown>>>();
 
-/** @deprecated Search output no longer carries this stamp. Removal: after 2027-01-15. */
 export function externalContentStamp(provider: string): {
   untrusted: true;
   source: "web_search";

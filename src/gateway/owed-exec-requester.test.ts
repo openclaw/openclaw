@@ -1102,40 +1102,6 @@ describe("configured channel owner's saved work after a restart", () => {
       expect(readExecRequestOwners(options ?? {})).toBeUndefined();
     }));
 
-  it.each([
-    {
-      saved: "before the upgrade",
-      notice: `MCP job finished (job-1, 2s):\n<<<EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>\nSource: API\n---\nsee /tmp/remote.png\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>\n/tmp/job-image.png`,
-      facts: {},
-      images: "MCP job finished (job-1, 2s):\n\n/tmp/job-image.png",
-    },
-    {
-      saved: "without images",
-      notice: "MCP job finished (job-1, 2s):\nsee /tmp/remote.png",
-      facts: { mcpTaskImages: "" },
-      images: "",
-    },
-  ])(
-    "scans only a recovered MCP notice's own images when it was saved $saved",
-    ({ notice, facts, images }) =>
-      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-        const { exec, source } = await ownerFixture(stateDir);
-        await owedResults.owe({
-          id: "exec:mcp-job",
-          to: chatRef(exec.target),
-          kind: "exec",
-          text: notice,
-          originFacts: { operatorSource: source, mcpTask: true, ...facts },
-        });
-        using turns = vi.spyOn(wakeOwner, "wakeForOwed").mockReturnValue({
-          withdraw: () => false,
-          settled: new Promise(() => {}),
-        });
-        await scan(exec);
-        expect(turns.mock.calls[0]?.[0].owed.originFacts?.mcpTaskImages).toBe(images);
-      }),
-  );
-
   it("leaves the result owed when the Gateway shuts down first", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec } = await ownerFixture(stateDir);

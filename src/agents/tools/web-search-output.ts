@@ -11,7 +11,17 @@ import {
   formatWebSearchNotConfiguredMessage,
   isMissingCredentialCode,
 } from "../../web-search/runtime-error.js";
-import { MAX_SEARCH_COUNT } from "./web-search-provider-common.js";
+import { externalContentStamp, MAX_SEARCH_COUNT } from "./web-search-provider-common.js";
+
+const WebSearchExternalContentSchema = Type.Object(
+  {
+    untrusted: Type.Literal(true),
+    source: Type.Literal("web_search"),
+    wrapped: Type.Literal(true),
+    provider: Type.String(),
+  },
+  { additionalProperties: false },
+);
 
 const WebSearchResultSchema = Type.Object(
   {
@@ -51,6 +61,7 @@ export const WebSearchOutputSchema = Type.Union([
       count: Type.Number(),
       tookMs: Type.Optional(Type.Number()),
       results: Type.Array(WebSearchResultSchema),
+      externalContent: WebSearchExternalContentSchema,
       cached: Type.Optional(Type.Literal(true)),
       truncated: Type.Optional(Type.Literal(true)),
     },
@@ -64,6 +75,7 @@ export const WebSearchOutputSchema = Type.Union([
       tookMs: Type.Optional(Type.Number()),
       content: Type.String(),
       citations: Type.Optional(Type.Array(WebSearchCitationSchema)),
+      externalContent: WebSearchExternalContentSchema,
       cached: Type.Optional(Type.Literal(true)),
       truncated: Type.Optional(Type.Literal(true)),
     },
@@ -191,16 +203,17 @@ export function normalizeWebSearchOutput(params: {
   if (Object.hasOwn(result, "error")) {
     const rawError = truncateUtf16Safe(
       typeof result.error === "string"
-        ? result.error
+        ? unwrapSearchProse(result.error)
         : (JSON.stringify(result.error) ?? "provider_error"),
       2_000,
     );
-    const rawMessage = typeof result.message === "string" ? result.message : rawError;
+    const rawMessage =
+      typeof result.message === "string" ? unwrapSearchProse(result.message) : rawError;
     const docs = typeof result.docs === "string" ? toHttpUrl(result.docs) : undefined;
-    const detail = boundProse(rawMessage === rawError ? rawError : `${rawError}: ${rawMessage}`, {
-      remaining: 4_000,
-      truncated: false,
-    });
+    const detail = truncateModelText(
+      (rawMessage === rawError ? rawError : `${rawError}: ${rawMessage}`).trim(),
+      4_000,
+    ).text;
     return {
       kind: "error",
       provider,
@@ -286,6 +299,7 @@ export function normalizeWebSearchOutput(params: {
       count: rowsWereReduced ? results.length : (readFiniteNumber(result.count) ?? results.length),
       ...(tookMs !== undefined ? { tookMs } : {}),
       results,
+      externalContent: externalContentStamp(provider),
       ...(cached ? { cached } : {}),
       ...(budget.truncated ? { truncated: true } : {}),
     };
@@ -306,6 +320,7 @@ export function normalizeWebSearchOutput(params: {
       ...(tookMs !== undefined ? { tookMs } : {}),
       content,
       ...(citations !== undefined ? { citations } : {}),
+      externalContent: externalContentStamp(provider),
       ...(cached ? { cached } : {}),
       ...(budget.truncated ? { truncated: true } : {}),
     };

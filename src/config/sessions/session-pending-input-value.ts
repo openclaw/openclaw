@@ -170,16 +170,16 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
     return stored;
   }
   const { kind } = row;
-  const update = asOptionalRecord(JSON.parse(next));
+  const update = JSON.parse(next);
   const originFacts = asOptionalRecord(row.originFacts);
-  const facts = asOptionalRecord(update?.originFacts);
-  if (originFacts && facts?.sharedRuns === true) {
-    originFacts.sharedRuns = true;
-  }
-  if (originFacts?.mcpTask === true && typeof facts?.mcpTaskImages === "string") {
-    originFacts.mcpTaskImages = facts.mcpTaskImages;
-  }
-  return JSON.stringify({ ...update, kind, ...(originFacts ? { originFacts } : {}) });
+  const sharedRuns = asOptionalRecord(update.originFacts)?.sharedRuns === true;
+  return JSON.stringify({
+    ...update,
+    kind,
+    ...(originFacts
+      ? { originFacts: sharedRuns ? { ...originFacts, sharedRuns } : originFacts }
+      : {}),
+  });
 }
 
 export function consumedPendingInputReceipt(
