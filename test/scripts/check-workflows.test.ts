@@ -1904,11 +1904,42 @@ describe("check-workflows", () => {
         expect(select({ id: "skipped-alias" })).toBe(retained);
         expect(
           run(dependencies, language, undefined, undefined, go ? "zizmor" : "actionlint"),
-        ).toMatch(/^private /u);
+        ).toBe(retained);
         expect(select({ language: "script" })).toBe(retained);
         expect(select({ language: "unsupported_script" })).toBe(retained);
-        expect(select({ stages: ["commit"] })).toMatch(/^private /u);
-        expect(select({ files: "^never$" })).toMatch(/^private /u);
+        expect(select({ stages: ["commit"] })).toBe(retained);
+        expect(select({ files: "^never$" })).toBe(retained);
+        const store = new DatabaseSync(path.join(home, "db.db"));
+        try {
+          const prefix = path.join(realpathSync(home), "repo-local");
+          const env = path.join(prefix, "py_env-python3.14");
+          mkdirSync(env, { recursive: true, mode: 0o700 });
+          const add = store.prepare("INSERT INTO repos VALUES (?, ?, ?)");
+          add.run("local", "1", prefix);
+          writeFileSync(path.join(env, ".install_state_v2"), "");
+          const version = { language_version: "python3.14" };
+          expect(select(version)).toBe(retained);
+          chmodSync(env, 0o770);
+          expect(select(version)).toMatch(/^private /u);
+          expect(select({ ...version, files: "^never$" })).toMatch(/^private /u);
+          expect(select({ ...version, stages: ["pre-push"] })).toBe(retained);
+          expect(select({ ...version, id: "skipped-alias" })).toBe(retained);
+          const extra = path.join(realpathSync(home), "repo-local-deps");
+          const deps = ["one", "two"];
+          mkdirSync(path.join(extra, "py_env-python3.14"), { recursive: true, mode: 0o700 });
+          const marker = path.join(extra, "py_env-python3.14", ".install_state_v1");
+          add.run("local:one,two", "1", extra);
+          add.run("local:two,one", "1", realpathSync(caller));
+          writeFileSync(marker, JSON.stringify({ additional_dependencies: deps }));
+          expect(select({ ...version, additional_dependencies: deps })).toBe(retained);
+          expect(select({ ...version, additional_dependencies: deps.toReversed() })).toMatch(
+            /^private /u,
+          );
+          writeFileSync(marker, JSON.stringify({ additional_dependencies: [] }));
+          expect(select({ ...version, additional_dependencies: deps })).toMatch(/^private /u);
+        } finally {
+          store.close();
+        }
         Object.assign(hook, { stages: ["pre-commit"] });
         for (const stages of [[], ["manual"]]) {
           defaultStages = stages;
@@ -2347,6 +2378,13 @@ describe("check-workflows", () => {
           { phase: "stock-prek-private", status: 0, calls: ["version", "venv", "pip", "hook"] },
           { phase: "stock-prek-private-empty", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-private-interrupted", status: 0, calls: ["version", "scan"] },
+          { phase: "stock-prek-config-missing", status: 0, calls: ["version", "scan"] },
+          {
+            phase: "stock-prek-config-readonly",
+            status: 0,
+            calls: ["version", "venv", "pip", "hook"],
+          },
+          { phase: "stock-prek-config-mismatch", status: 1, calls: ["version"] },
           { phase: "stock-prek-private-mismatch", status: 1, calls: ["version", "venv", "pip"] },
           {
             phase: "stock-prek-private-readonly",
@@ -2390,6 +2428,7 @@ describe("check-workflows", () => {
     }
     let search = temp;
     let privateHome: string | undefined;
+    let prekConfig: { home: string; file: string; contents: string } | undefined;
     if (phase === "stock-symlink") {
       const target = path.join(temp, "tools", "current");
       mkdirSync(target, { recursive: true });
@@ -2418,6 +2457,26 @@ describe("check-workflows", () => {
       };
       const repo = settings.repos.find((item) => item.hooks.some((hook) => hook.id === tool))!;
       mkdirSync(cache, { mode: 0o700 });
+      if (phase.startsWith("stock-prek-config-")) {
+        vi.stubEnv("PREK_HOME", path.join(temp, "prek-store"));
+        try {
+          const contents = JSON.stringify({ repos: [repo] });
+          prekConfig = {
+            ...preparePrekConfig(contents, { repo: repo.repo, revision: repo.rev })!,
+            contents,
+          };
+          if (phase.endsWith("-mismatch")) {
+            writeFileSync(prekConfig.file, "changed");
+          } else {
+            rmSync(prekConfig.file);
+            if (phase.endsWith("-readonly")) {
+              chmodSync(path.dirname(prekConfig.file), 0o500);
+            }
+          }
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
       if (phase.startsWith("stock-prek-private")) {
         vi.stubEnv("XDG_CACHE_HOME", cache);
         try {
@@ -2537,13 +2596,24 @@ describe("check-workflows", () => {
           TOOL: tool,
           PRE_COMMIT_HOME: readOnly ? path.join(temp, "pre-commit") : undefined,
           PREK_BINARY: "ignored",
+          PREK_HOME: prekConfig?.home,
           PHASE: phase,
-          PRIVATE_HOME: privateHome,
+          PRIVATE_HOME: privateHome ?? prekConfig?.home,
           VERSION: phase === "old" ? "3.9.20" : phase === "python310" ? "3.10.20" : "3.11.0",
           PIN: phase === "python310" ? "4.6.2" : "4.7.0",
         },
       },
     );
+    if (prekConfig) {
+      chmodSync(path.dirname(prekConfig.file), 0o700);
+      if (phase.endsWith("-readonly")) {
+        expect(existsSync(prekConfig.file)).toBe(false);
+      } else {
+        expect(readFileSync(prekConfig.file, "utf8")).toBe(
+          phase.endsWith("-mismatch") ? "changed" : prekConfig.contents,
+        );
+      }
+    }
     if (privateHome) {
       chmodSync(path.join(temp, ".cache"), 0o700);
       chmodSync(path.join(temp, ".cache", "openclaw"), 0o700);

@@ -1479,9 +1479,21 @@ function writeHookConfig(home: string, bytes: Buffer, mode: "cached" | "temporar
   const dir = mode === "temporary" ? home : hookConfigDirectory(home, bytes);
   const name = hookConfigFile;
   const file = join(dir, name);
-  if (mode === "temporary") {
-    writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
-  } else if (!lstatSync(dir, { throwIfNoEntry: false })) {
+  const directory = lstatSync(dir, { throwIfNoEntry: false });
+  if (
+    mode === "temporary" ||
+    (directory?.isDirectory() &&
+      cachePathAllowed(dir, home) &&
+      !lstatSync(file, { throwIfNoEntry: false }))
+  ) {
+    try {
+      writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      if (mode === "temporary" || !existsSync(file)) {
+        throw error;
+      }
+    }
+  } else if (!directory) {
     const stage = mkdtempSync(join(home, "openclaw-"));
     try {
       writeFileSync(join(stage, name), bytes, { mode: 0o600, flag: "wx" });
@@ -1579,16 +1591,10 @@ export function withConfiguredHook<T>(
     preCommit && process.platform === "win32"
       ? windowsPreCommitConfigFits(process.cwd(), file)
       : onCheckoutDrive(file);
-  const missingConfig =
-    warmed &&
-    warmed.home !== warmed.root &&
-    !lstatSync(join(warmed.home, hookConfigFile), { throwIfNoEntry: false });
-  const file = missingConfig
-    ? null
-    : tryToolInstall(() => {
-        const root = warmed && onCheckoutDrive(warmed.root) ? warmed.root : privateHookHome();
-        return writeHookConfig(root, bytes);
-      });
+  const file = tryToolInstall(() => {
+    const root = warmed && onCheckoutDrive(warmed.root) ? warmed.root : privateHookHome();
+    return writeHookConfig(root, bytes);
+  });
   if (file !== undefined) {
     let home = warmed?.home ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
     if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
@@ -1845,7 +1851,7 @@ function matchesHookRevision(checkout: string, revision: string) {
   );
 }
 
-function indexedCheckout(
+function indexedDirectory(
   db: DatabaseSync,
   root: string,
   repoKey: string,
@@ -1865,6 +1871,21 @@ function indexedCheckout(
   if (dirname(checkout) !== root || !cachePathAllowed(checkout, root, mode)) {
     return undefined;
   }
+  return { checkout, recordedPath: row.path, trusted: false };
+}
+
+function indexedCheckout(
+  db: DatabaseSync,
+  root: string,
+  repoKey: string,
+  revision: string,
+  mode: CacheUse,
+) {
+  const entry = indexedDirectory(db, root, repoKey, revision, mode);
+  if (!entry || entry === "uncloned") {
+    return entry;
+  }
+  const { checkout } = entry;
   const trusted =
     cachePathAllowed(join(root, "db.db"), root) &&
     cachePathAllowed(checkout, root) &&
@@ -1884,7 +1905,7 @@ function indexedCheckout(
       return undefined;
     }
   }
-  return { checkout, trusted, recordedPath: row.path };
+  return { ...entry, trusted };
 }
 
 function hasHookInstallation(dir: string) {
@@ -1908,7 +1929,8 @@ function configuredPreCommitHome(
     let python: string | null | undefined;
     for (const request of hooks) {
       const key = JSON.stringify([request.repo, request.revision]);
-      let base = bases.get(key);
+      const local = request.repo === "local";
+      let base = local ? ("uncloned" as const) : bases.get(key);
       if (!base) {
         base = indexedCheckout(db, root, request.repo, request.revision, "execute");
         if (!base || (mode === "cached" && base === "uncloned")) {
@@ -1927,8 +1949,8 @@ function configuredPreCommitHome(
         bases.set(key, base);
       }
       const { settings } = request;
-      const companion = typeof settings === "function";
-      const effective = !companion
+      const inherited = typeof settings === "function";
+      const effective = !inherited
         ? settings
         : base === "uncloned"
           ? undefined
@@ -1953,11 +1975,15 @@ function configuredPreCommitHome(
         version = python ?? undefined;
       }
       const hook: HookCache = { ...request, dependencies, languageVersion: version };
-      const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
-      if (!row || (mode === "cached" && row === "uncloned")) {
+      const row =
+        local || hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
+      if (!row || (!local && mode === "cached" && row === "uncloned")) {
         return undefined;
       }
       if (row === "uncloned") {
+        if (local) {
+          accessSync(root, constants.W_OK);
+        }
         continue;
       }
       if (row.recordedPath !== row.checkout) {
@@ -1988,9 +2014,10 @@ function configuredPreCommitHome(
         if (!hasHookInstallation(dir)) {
           continue;
         }
-        const ready = companion
-          ? completedHook(dir, root, "execute", dependencies)
-          : readCachedHook(row, root, hook, "execute", check ?? (() => true), [name])?.command;
+        const ready =
+          local || inherited
+            ? completedHook(dir, root, "execute", dependencies)
+            : readCachedHook(row, root, hook, "execute", check ?? (() => true), [name])?.command;
         if (!ready) {
           return undefined;
         }
@@ -2007,7 +2034,8 @@ function configuredPreCommitHome(
 function hookCheckout(db: DatabaseSync, root: string, hook: HookCache, mode: CacheUse) {
   const { repo, revision, dependencies } = hook;
   const repoKey = dependencies?.length ? repo + ":" + dependencies.join(",") : repo;
-  return indexedCheckout(db, root, repoKey, revision, mode);
+  const lookup = repo === "local" ? indexedDirectory : indexedCheckout;
+  return lookup(db, root, repoKey, revision, mode);
 }
 
 function readCachedHook(

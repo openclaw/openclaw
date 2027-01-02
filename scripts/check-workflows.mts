@@ -272,6 +272,8 @@ const stockHooks = {
   },
 };
 
+const PRE_COMMIT_LOCAL_REPO_VERSION = "1";
+
 function workflowPlan(
   { config, source }: ReturnType<typeof readWorkflowConfig>,
   tool: HookCache["tool"],
@@ -282,6 +284,7 @@ function workflowPlan(
   const matches: typeof repos = [];
   const pinned: typeof repos = [];
   const companions: { repo: string; revision: string; hook: z.infer<typeof hookSettings> }[] = [];
+  const locals: ConfiguredHook[] = [];
   let reuseScannerCache = true;
   const selects = (hook: z.infer<typeof hookSettings>) => hook.id === tool || hook.alias === tool;
   const cacheSettings = (hook: z.infer<typeof hookSettings>, language: string) => {
@@ -322,14 +325,22 @@ function workflowPlan(
         return [];
       }
       if (upstream !== pinnedRepo || hook.id !== tool) {
-        if (entry.repo !== "local" && entry.repo !== "meta" && entry.rev) {
-          companions.push({ repo: entry.repo, revision: entry.rev, hook });
-        } else if (
-          entry.repo !== "meta" &&
-          (entry.repo !== "local" ||
-            cacheSettings(hook, hook.language ?? "").requirement === "environment")
-        ) {
-          reuseScannerCache = false;
+        if (entry.repo === "local") {
+          const local = cacheSettings(hook, hook.language ?? "");
+          if (local.requirement === "environment") {
+            locals.push({
+              tool,
+              repo: entry.repo,
+              revision: PRE_COMMIT_LOCAL_REPO_VERSION,
+              settings: local,
+            });
+          }
+        } else if (entry.repo !== "meta") {
+          if (entry.rev) {
+            companions.push({ repo: entry.repo, revision: entry.rev, hook });
+          } else {
+            reuseScannerCache = false;
+          }
         }
       }
       return [i];
@@ -412,7 +423,7 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    caches: reuseScannerCache ? caches : [],
+    caches: reuseScannerCache ? caches.concat(locals) : [],
   };
 }
 

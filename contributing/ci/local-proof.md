@@ -415,7 +415,9 @@ tracking file, the checker tries a private workflow cache. If no cache is
 writable, an installed pre-commit runner or a temporary installation can
 still use a separate writable `PRE_COMMIT_HOME`. A failed verification or
 lint error stops the check. The checker keeps one
-config per distinct hook configuration in the selected store. Running
+config per distinct hook configuration in the selected store. It recreates
+missing config files when it can write to the directory. A different file
+at the same path fails verification and is left untouched. Running
 `prek cache gc` can then preserve the warmed hook for offline checks.
 Workflow names go to prek over standard input so spaces and characters such
 as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
@@ -458,7 +460,10 @@ executable.
 The checker uses each hook's effective language version, including versions
 inherited from the manifest or the top-level `default_language_version`. A
 local Python alias restricted to `pre-push` leaves the shared store usable
-for the `pre-commit` stage.
+for the `pre-commit` stage. Active local hooks share a
+[pre-commit environment](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L194-L197)
+by dependency list and language version. The checker verifies that directory
+before reuse. Pre-commit installs missing environments in the same protected store.
 
 On Windows, the checker asks the installed pre-commit command to write a
 [temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)
