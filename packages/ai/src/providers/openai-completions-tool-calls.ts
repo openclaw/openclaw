@@ -21,21 +21,31 @@ const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
 const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
   "Provider completed tool call with leaked tool-call framing markup in arguments";
 
+const FRAMING_TAG_NAMES = ["arg_key", "arg_value", "tool_call"] as const;
+
 function execCommandContainsFramingFragment(command: string): boolean {
   const withoutTrailingSuffix = command.replace(TRAILING_ARG_VALUE_SUFFIX_RE, "");
-  const closeTags = withoutTrailingSuffix.match(FRAMING_CLOSE_TAG_RE);
-  if (!closeTags) {
-    return withoutTrailingSuffix.includes(FRAMING_DELIMITER);
-  }
-  const firstCloseIndex = withoutTrailingSuffix.search(
-    /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>/,
-  );
-  const firstOpenIndex = withoutTrailingSuffix.search(FRAMING_OPEN_TAG_RE);
-  if (firstOpenIndex === -1 || firstCloseIndex < firstOpenIndex) {
+  if (withoutTrailingSuffix.includes(FRAMING_DELIMITER)) {
     return true;
   }
-  const openCount = (withoutTrailingSuffix.match(FRAMING_OPEN_TAG_RE) ?? []).length;
-  return closeTags.length > openCount;
+  for (const name of FRAMING_TAG_NAMES) {
+    const closeRe = new RegExp(`<\\s*/\\s*${name}\\s*/?>`, "g");
+    const openRe = new RegExp(`<\\s*${name}(?:\\s|>)`, "g");
+    const closeTags = withoutTrailingSuffix.match(closeRe);
+    if (!closeTags) {
+      continue;
+    }
+    const firstCloseIndex = withoutTrailingSuffix.search(new RegExp(`<\\s*/\\s*${name}\\s*/?>`));
+    const firstOpenIndex = withoutTrailingSuffix.search(openRe);
+    if (firstOpenIndex === -1 || firstCloseIndex < firstOpenIndex) {
+      return true;
+    }
+    const openCount = (withoutTrailingSuffix.match(openRe) ?? []).length;
+    if (closeTags.length > openCount) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function assertExecCommandHasNoLeakedFraming(argumentsValue: Record<string, unknown>): void {

@@ -916,6 +916,22 @@ describe("openai-completions chat-completions exec framing guard (issue #238596)
     expect(result.content.some((block) => block.type === "toolCall")).toBe(false);
   });
 
+  it("rejects the bare framing delimiter in an exec command even alongside paired markup", async () => {
+    mockChunksRef.chunks = [
+      makeToolCallChunk(
+        "call_1",
+        "exec",
+        JSON.stringify({ command: `echo <arg_value x>hi${"</arg_value>"} && echo a${"<!=="}b` }),
+      ),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "malformed_tool_call_arguments",
+    });
+  });
+
   it("admits paired literal markup in exec commands (opener precedes closer)", async () => {
     mockChunksRef.chunks = [
       makeToolCallChunk(
