@@ -24,8 +24,7 @@ import {
   type ChatModelPickerTargetGroup,
   modelProviderId,
 } from "./chat-model-picker-options.ts";
-import { ChatModelSearchContext } from "./chat-model-picker-search-view.ts";
-import type { ChatModelSearchRow } from "./chat-model-picker-search.ts";
+import { ChatModelSearchContext, type ChatModelSearchRow } from "./chat-model-picker-search.ts";
 import type { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
 

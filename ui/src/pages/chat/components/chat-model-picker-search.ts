@@ -1,4 +1,10 @@
-import { createSignal, onCleanup, onSettled, type Element as SolidElement } from "solid-js";
+import {
+  createContext,
+  createSignal,
+  onCleanup,
+  onSettled,
+  type Element as SolidElement,
+} from "solid-js";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 
 export type ChatModelSearchRow = {
@@ -87,7 +93,7 @@ export function createChatModelSearch() {
       state.pendingSearchFocus = undefined;
     } else if (state.input?.isConnected) {
       state.pendingSearchFocus = undefined;
-      state.input.focus({ preventScroll: true });
+      focusModelSearch(state.input);
     }
   }
   function reset(closed: boolean) {
@@ -107,8 +113,8 @@ export function createChatModelSearch() {
       reset(false);
       return true;
     },
-    focusInput() {
-      state.input?.focus({ preventScroll: true });
+    get input() {
+      return state.input;
     },
     onSearchKeydown(this: void, event: KeyboardEvent) {
       if (
@@ -175,4 +181,10 @@ export function createChatModelSearch() {
       return state;
     },
   };
+}
+
+export const ChatModelSearchContext = createContext<ChatModelSearchView | null>(null);
+
+export function focusModelSearch(input: HTMLInputElement | undefined) {
+  input?.focus({ preventScroll: true });
 }

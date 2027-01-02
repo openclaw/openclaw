@@ -5,7 +5,7 @@ import { Popover } from "../../../components/solid/popover.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../../lib/reactive/observers.ts";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
-import { ChatModelSearchContext } from "./chat-model-picker-search-view.ts";
+import { ChatModelSearchContext } from "./chat-model-picker-search.ts";
 import type { ModelPickerRowRenderer } from "./chat-model-picker-window.tsx";
 
 function AccountPageSentinel(props: { onVisible: () => void }) {

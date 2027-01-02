@@ -1,5 +1,4 @@
 import {
-  createContext,
   createMemo,
   createProjection,
   createSignal,
@@ -9,14 +8,13 @@ import {
 } from "solid-js";
 import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
-import type {
-  createChatModelSearch,
-  ChatModelSearchCatalog,
-  ChatModelSearchRow,
-  ChatModelSearchView,
+import {
+  focusModelSearch,
+  type createChatModelSearch,
+  type ChatModelSearchCatalog,
+  type ChatModelSearchRow,
+  type ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
-
-export const ChatModelSearchContext = createContext<ChatModelSearchView | null>(null);
 
 const acpProviderTabs = new Map([
   ["acp-copilot", "github-copilot"],
@@ -325,7 +323,7 @@ export function createChatModelSearchView(
               element.focus({ preventScroll: true });
             }
           } else {
-            state.input?.focus({ preventScroll: true });
+            focusModelSearch(state.input);
           }
         });
       }

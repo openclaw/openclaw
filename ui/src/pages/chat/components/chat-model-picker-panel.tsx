@@ -36,12 +36,13 @@ import {
   modelRowKey,
   prepareChatModelPickerPanel,
 } from "./chat-model-picker-options.tsx";
+import { createChatModelSearchView, modelProviderTab } from "./chat-model-picker-search-view.ts";
 import {
   ChatModelSearchContext,
-  createChatModelSearchView,
-  modelProviderTab,
-} from "./chat-model-picker-search-view.ts";
-import type { ChatModelSearchCatalog, createChatModelSearch } from "./chat-model-picker-search.ts";
+  focusModelSearch,
+  type ChatModelSearchCatalog,
+  type createChatModelSearch,
+} from "./chat-model-picker-search.ts";
 import { createModelPickerWindow } from "./chat-model-picker-window.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
 import {
@@ -224,7 +225,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
             type="button"
             class="chat-controls__model-catalog-action"
             onClick={() => {
-              panel.search.focusInput();
+              focusModelSearch(panel.search.input);
               favorites.retry();
             }}
           >
@@ -395,7 +396,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                     disabled: disabled() || favorites.disabled(),
                     onToggle: (event) => {
                       if (event.currentTarget === document.activeElement) {
-                        panel.search.focusInput();
+                        focusModelSearch(panel.search.input);
                       }
                       favorites.toggle(props.entry.value);
                     },
