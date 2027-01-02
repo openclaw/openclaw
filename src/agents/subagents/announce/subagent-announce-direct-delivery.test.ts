@@ -674,14 +674,18 @@ it.each([
   expect(sendTyping).toHaveBeenCalledTimes(count);
   expect(clearTyping).toHaveBeenCalledOnce();
 });
+const visibleChat = "agent:main:dashboard:child-chat";
+const hiddenChild = "agent:main:subagent:child";
 it.each([
-  { requester: "agent-created chat", key: "agent:main:dashboard:child-chat", channel: "webchat" },
-  { requester: "hidden child", key: "agent:main:subagent:child", channel: undefined },
-])(
-  "gives a private completion turn a reply channel only where someone reads: $requester",
-  async ({ key, channel }) => {
-    const fixture = setup("subagent_announce", key);
-    fixture.params.completionTarget = "parent";
+  { key: visibleChat, source: "subagent_announce", target: "parent", channel: "webchat" },
+  { key: visibleChat, source: "subagent_settle", target: undefined, channel: "webchat" },
+  { key: hiddenChild, source: "subagent_announce", target: "parent", channel: undefined },
+  { key: hiddenChild, source: "subagent_settle", target: undefined, channel: undefined },
+] as const)(
+  "gives a completion turn a reply channel only where someone reads: $key from $source",
+  async ({ key, source, target, channel }) => {
+    const fixture = setup(source, key);
+    fixture.params.completionTarget = target;
     fixture.params.requesterIsSubagent = true;
     fixture.params.directOrigin = { channel: "webchat", to: key };
     fixture.dispatchDone.resolve(response());

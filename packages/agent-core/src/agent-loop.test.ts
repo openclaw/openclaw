@@ -35,6 +35,7 @@ import {
 import type { AssistantMessage, Context, Message } from "./llm.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
 import { holdUserInterruption, ToolInterruptedByUser } from "./tool-interruption.js";
+import { appendInterruptedTurnMessage, createFailureMessage } from "./turn-interruption.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -73,6 +74,43 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each([
+    { ending: "reported", text: "Half", kept: true },
+    { ending: "thrown", text: "Half", kept: false },
+    { ending: "thrown", text: "", kept: false },
+  ])("adds guidance only with a saved half answer ($ending, '$text')", async (testCase) => {
+    const { ending, text, kept } = testCase;
+    const reason = Object.assign(new Error("idle"), { modelSilent: true });
+    const partial = makeAssistantMessage(text ? [{ type: "text", text }] : []);
+    const agent: Agent = new Agent({
+      initialState: { model },
+      streamFn: () => {
+        const stream = createAssistantMessageEventStream();
+        stream[Symbol.asyncIterator] = async function* () {
+          yield { type: "start", partial };
+          if (text) {
+            yield { type: "text_delta", contentIndex: 0, delta: text, partial };
+          }
+          agent.abort(reason);
+          if (ending === "thrown") {
+            throw reason;
+          }
+          const error = { ...partial, stopReason: "aborted" as const, errorMessage: "idle" };
+          stream.end(error);
+          yield { type: "error", reason: "aborted", error };
+        };
+        return stream;
+      },
+    });
+    await agent.prompt("answer");
+    expect(agent.state.messages.slice(1)).toMatchObject(
+      kept
+        ? [{ content: [{ type: "text", text: "Half" }] }, { customType: "openclaw:turn-aborted" }]
+        : [{ role: "assistant", content: [{ type: "text", text: "" }] }],
+    );
+    expect(agent.state.messages).toHaveLength(kept ? 3 : 2);
+  });
+
   it.each(["terminal", "text-continuation", "tool", "delivered"])(
     "checks handover only when the loop continues: %s",
     async (kind) => {
@@ -909,6 +947,25 @@ describe("agentLoop tool termination", () => {
     expect(streamCalls).toBe(1);
     expect(messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
     expect(messages.some((message) => message.role === "custom")).toBe(false);
+  });
+
+  it.each([
+    { name: "a silent model", reason: { modelSilent: true }, text: "", noted: false },
+    {
+      name: "a silent model after half an answer",
+      reason: { modelSilent: true },
+      text: "Half",
+      noted: true,
+    },
+    { name: "a stop by the user", reason: new Error("stopped"), text: "", noted: true },
+  ])("adds interrupted-turn guidance after $name: $noted", async ({ reason, text, noted }) => {
+    const message = {
+      ...createFailureMessage(config.model, reason, true),
+      content: [{ type: "text" as const, text }],
+    };
+    const messages: AgentMessage[] = [message];
+    await appendInterruptedTurnMessage(messages, () => {}, AbortSignal.abort(reason));
+    expect(messages.slice(1)).toMatchObject(noted ? [{ customType: "openclaw:turn-aborted" }] : []);
   });
 
   it("does not start prepared parallel tools after the run aborts mid-batch", async () => {

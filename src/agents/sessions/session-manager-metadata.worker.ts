@@ -166,7 +166,11 @@ export function bindSqliteWorkerBackend(
         value: { ...result.value, pendingInputReceipt: result.pendingInputReceipt },
       };
     }
-    const postgresSessionKey = transcriptWriteKeys(resolved.sessionKey, resolved.sessionId);
+    const postgresSessionKey = transcriptWriteKeys(
+      resolved.sessionKey,
+      resolved.sessionId,
+      command.type === "session.metadata.initialize" ? command.input.entry.label : undefined,
+    );
     if (command.type === "session.transcript.appendMessage") {
       const result = runWithMetadataMessageAdmission(context, command.input, (admit) =>
         runOpenClawAgentWriteTransaction<
@@ -231,10 +235,7 @@ export function bindSqliteWorkerBackend(
           options,
           {
             operationLabel: command.type,
-            postgresSessionKey:
-              command.type === "session.metadata.append" && event?.type !== "session"
-                ? postgresSessionKey
-                : undefined,
+            postgresSessionKey,
             diagnosticContext: {
               sessionId: scope.sessionId,
               eventType: event?.type,

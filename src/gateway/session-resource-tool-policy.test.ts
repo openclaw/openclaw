@@ -20,7 +20,8 @@ vi.mock("../agents/harness/registry.js", () => ({
     harness: { resolveSessionRuntimeOwnership: runtimeOwnership },
   }),
 }));
-vi.mock("../plugins/current-plugin-metadata-state.js", () => ({
+vi.mock("../plugins/current-plugin-metadata-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/current-plugin-metadata-state.js")>()),
   getGatewayPluginMetadataSnapshot: () => undefined,
 }));
 
@@ -34,6 +35,7 @@ function fixture(options: {
   config?: OpenClawConfig;
   entry?: Partial<SessionEntry>;
   key?: string;
+  scopes?: string[];
 }) {
   const key = options.key ?? sessionKey;
   const config: OpenClawConfig = options.config ?? {};
@@ -45,7 +47,9 @@ function fixture(options: {
     resolve: (toolName = "browser", assertNativeRuntimeCurrent?: () => void) =>
       resolveSessionResourceToolPolicy({
         config,
-        client,
+        client: options.scopes
+          ? ({ ...client, connect: { ...client.connect, scopes: options.scopes } } as GatewayClient)
+          : client,
         current: {
           agentId: "main",
           canonicalKey: key,
@@ -126,6 +130,32 @@ it.each<PolicyCase>([
     expect(test.resolve(options.tool)).toMatchObject(options.result);
   }
   expect(runtimeOwnership).not.toHaveBeenCalled();
+});
+
+it.each([
+  { who: "another person", limits: { tools: denyBrowser }, allowed: false },
+  {
+    who: "a person with an exception",
+    limits: { tools: denyBrowser, toolsBySender: { "id:reviewer": { allow: ["browser"] } } },
+    allowed: true,
+  },
+  {
+    who: "the owner",
+    limits: { tools: denyBrowser },
+    scopes: ["operator.admin"],
+    allowed: true,
+  },
+])("applies a group's limits to app tools for $who", ({ limits, scopes, allowed }) => {
+  const test = fixture({
+    key: "agent:main:telegram:group:-100123",
+    config: { channels: { telegram: { groups: { "-100123": limits } } } },
+    scopes,
+  });
+  if (allowed) {
+    expect(() => test.resolve()).not.toThrow();
+  } else {
+    expect(() => test.resolve()).toThrow("current tool policy");
+  }
 });
 
 it("requires a live native owner for locked-session MCP App policy", () => {

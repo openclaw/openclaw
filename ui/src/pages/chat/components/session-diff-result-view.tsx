@@ -114,7 +114,14 @@ export function createSessionDiffPanelFrame(
                     ) : null
                   }
                 >
-                  {(view) => <File view={view()} result={result()} />}
+                  {(view, index) => (
+                    <File
+                      view={view()}
+                      result={result()}
+                      scrollRoot={() => viewport ?? null}
+                      eagerSyntax={index() < 2}
+                    />
+                  )}
                 </For>
               </div>
             }
@@ -271,7 +278,14 @@ export function createSessionDiffPanelFrame(
                       ) : null
                     }
                   >
-                    {(view) => <File view={view()} result={result()} />}
+                    {(view, index) => (
+                      <File
+                        view={view()}
+                        result={result()}
+                        scrollRoot={() => readingViewport() ?? null}
+                        eagerSyntax={index() < 2}
+                      />
+                    )}
                   </For>
                 )}
                 {result().truncated === true && (

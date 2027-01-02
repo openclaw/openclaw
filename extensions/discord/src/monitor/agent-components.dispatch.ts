@@ -100,15 +100,10 @@ export async function dispatchDiscordComponentEvent(params: {
       ? `#${channelCtx.displayChannelSlug}`
       : undefined;
   const allowNameMatching = isDangerousNameMatchingEnabled(ctx.discordConfig);
-  const { ownerAllowFrom, groupSystemPrompt, toolPolicy } = buildDiscordInboundAccessContext({
-    cfg: ctx.cfg,
-    accountId,
-    parentId: channelCtx.parentId,
+  const { ownerAllowFrom } = buildDiscordInboundAccessContext({
     channelConfig,
     guildInfo,
     sender,
-    senderName,
-    senderUsername: user.username,
     allowNameMatching,
     isGuild: !isDirectMessage,
   });
@@ -218,7 +213,6 @@ export async function dispatchDiscordComponentEvent(params: {
     },
     message: { body: combinedBody, rawBody: eventText },
     access: {
-      toolPolicy,
       mentions: { canDetectMention: true, wasMentioned: true },
       commands: { authorized: commandAuthorized },
     },
@@ -230,8 +224,9 @@ export async function dispatchDiscordComponentEvent(params: {
       ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
-      GroupPolicyChannel: channelCtx.isThread ? (channelCtx.parentName ?? "") : undefined,
-      GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
+      GroupPolicyChannel: channelCtx.isThread
+        ? (channelCtx.parentName ?? "")
+        : interactionCtx.rawGuildId && channelCtx.channelName,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",
     },

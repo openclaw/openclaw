@@ -166,6 +166,7 @@ export type ReplyOperation = {
   readonly abortFrozen: boolean;
   registerExecutionCleanup(cleanup: () => Promise<void>): () => void;
   retainExecution(): () => void;
+  tryRetainExecution(): (() => void) | undefined;
   registerTerminalProducerFence(fence: () => Promise<boolean>): () => void;
   readonly terminalProducerBlocked: boolean;
   readonly staleExpiryReason?: ReplyOperationStaleReason;
@@ -176,6 +177,8 @@ export type ReplyOperation = {
   captureOwnedSessionIds(): Set<string>;
   recordActivity(): void;
   setPhase(next: ReplyOperationActivePhase): void;
+  readonly backendReadinessHeld: boolean;
+  holdBackendReadiness(): () => void;
   markWaitingForDeferredMaintenance(): void;
   markDeferredMaintenanceWaitEnded(): void;
   markWaitingForGlobalLane(): void;
@@ -465,6 +468,7 @@ export type Mutation = {
   targets: SessionTarget[];
   kind?: SessionMutationKind;
   phase: "queued" | "active" | "released";
+  pendingInputBarrier?: Deferred;
   operations: Set<ReplyOperation>;
   ready: Deferred;
 };
@@ -526,6 +530,8 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** Also true for a person's /followup, which keeps its place in the queue. */
+  writtenByPerson?: boolean;
   sentByChat?: boolean;
   /** The chat still waits for a result of its own, so its last message has not come yet. */
   chatAwaitsResult?: () => boolean;

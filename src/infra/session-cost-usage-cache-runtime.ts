@@ -25,6 +25,7 @@ import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kerne
 import { isSessionCostUsageRefreshRunning } from "./session-cost-usage-cache.sqlite.js";
 import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
 import { isSessionActorUsageRefreshRunning } from "./session-cost-usage-memory.js";
+import type { UsageOverviewSqlIncremental } from "./session-cost-usage-overview-creators.worker.js";
 import {
   compactUsageOverviewFamilies,
   foldUsageOverviewFamilies,
@@ -1035,6 +1036,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
   viewer?: UsageOverviewSqlViewer;
   creatorKeys?: string[];
   includeUntimestamped?: boolean;
+  incremental?: UsageOverviewSqlIncremental;
 }): Promise<UsageOverviewSqlLoad> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -1050,6 +1052,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     ...(params.viewer ? { viewer: params.viewer } : {}),
     ...(params.creatorKeys ? { creatorKeys: params.creatorKeys } : {}),
     ...(params.includeUntimestamped ? { includeUntimestamped: true } : {}),
+    ...(params.incremental ? { incremental: params.incremental } : {}),
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");

@@ -7,6 +7,7 @@ import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -111,7 +112,7 @@ internal fun ChatVoiceNoteRow(
     Text(
       text = formatVoiceNoteDuration(elapsedMs),
       modifier = Modifier.padding(horizontal = 2.dp),
-      style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum"),
+      style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = TABULAR_TEXT_FEATURES),
       color = ClawTheme.colors.textMuted,
       maxLines = 1,
     )

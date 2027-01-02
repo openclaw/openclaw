@@ -177,6 +177,7 @@ export const SessionRowSchema = Type.Object(
     archivedAt: Type.Optional(Type.Number()),
     archivedBy: Type.Optional(SessionCreatedActorSchema),
     archiveReason: Type.Optional(SessionEntryArchiveReasonSchema),
+    archivedWithParent: Type.Optional(Type.Boolean()),
     pinned: Type.Optional(Type.Boolean()),
     sidebarRoot: Type.Optional(Type.Boolean()),
     sidebarParentHidden: Type.Optional(Type.Boolean()),

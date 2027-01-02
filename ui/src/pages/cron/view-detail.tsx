@@ -206,38 +206,42 @@ function DetailHeader(
       <Show
         when={
           props.mode === "job" && !(props.editing && props.phoneLayout)
-            ? props.selectedJob
+            ? props.selectedJob?.id
             : undefined
         }
         keyed
       >
-        {(job) => (
-          <div class="cron-detail-actions">
-            {props.canManage ? <EnabledSwitch {...props} job={job} /> : undefined}
-            {props.editing ? (
-              <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
-            ) : props.canManage ? (
-              <>
-                <Show
-                  when={
-                    canExecuteCronJob(props.gateway, job) &&
-                    (job.enabled || job.payloadSource?.kind !== "scriptCopy")
-                  }
-                >
-                  <button
-                    type="button"
-                    class="btn btn--sm cron-run-now"
-                    data-test-id="cron-run-now"
-                    disabled={props.busy || !props.connected}
-                    onClick={() => props.onRun(job)}
-                  >
-                    <Icon name="play" /> {t("cron.actions.runNow")}
-                  </button>
-                </Show>
-                <JobMenu {...props} job={job} />
-              </>
-            ) : undefined}
-          </div>
+        {(_jobId) => (
+          <Show when={props.selectedJob}>
+            {(job) => (
+              <div class="cron-detail-actions">
+                {props.canManage ? <EnabledSwitch {...props} job={job()} /> : undefined}
+                {props.editing ? (
+                  <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
+                ) : props.canManage ? (
+                  <>
+                    <Show
+                      when={
+                        canExecuteCronJob(props.gateway, job()) &&
+                        (job().enabled || job().payloadSource?.kind !== "scriptCopy")
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="btn btn--sm cron-run-now"
+                        data-test-id="cron-run-now"
+                        disabled={props.busy || !props.connected}
+                        onClick={() => props.onRun(job())}
+                      >
+                        <Icon name="play" /> {t("cron.actions.runNow")}
+                      </button>
+                    </Show>
+                    <JobMenu {...props} job={job()} />
+                  </>
+                ) : undefined}
+              </div>
+            )}
+          </Show>
         )}
       </Show>
     </div>

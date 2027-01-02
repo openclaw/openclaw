@@ -1,6 +1,6 @@
 import { createSignal, onCleanup } from "solid-js";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
-import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
+import { createWizardLogin } from "../../components/wizard-login-state.tsx";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
