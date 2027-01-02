@@ -20,6 +20,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import {
   createSessionTranscriptActiveFactsInserter,
   transcriptDependencyFactsProjectableSql,
@@ -475,7 +476,8 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
               eb.val(claim.needs_rebuild).as("needs_rebuild"),
               eb.val(claim.updated_at).as("updated_at"),
             ])
-            .where("session_id", "=", plan.sessionId),
+            .where("session_id", "=", plan.sessionId)
+            .where((eb) => eb.not(matchesDeletedSessionStateKey(eb.ref("session_key")))),
         )
         .onConflict((conflict) => conflict.column("session_id").doUpdateSet(claim)),
     );

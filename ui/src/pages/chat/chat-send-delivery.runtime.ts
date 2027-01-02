@@ -304,10 +304,22 @@ export async function sendPreparedChatQueueItem(
       }
 
       const recording = recordingTarget(attachments);
+      const firstRecordingSend =
+        recording &&
+        options?.recordingRunId &&
+        prepared.queueMode !== "interrupt" &&
+        !prepared.sendAttempts &&
+        !prepared.offlineTarget &&
+        host.currentSessionId === recording.sessionId &&
+        recording.leaf !== null &&
+        options.expectedLeafEntryId === recording.leaf;
       if (
         recording &&
         (prepared.savedRecording ||
-          (isVisible() && !host.chatLoading && !currentRecordingTarget(host, recording)))
+          (!firstRecordingSend &&
+            isVisible() &&
+            !host.chatLoading &&
+            !currentRecordingTarget(host, recording)))
       ) {
         return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
           ? "failed"
@@ -435,6 +447,7 @@ export async function sendPreparedChatQueueItem(
           (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
             ? { resentOnReconnect: true }
             : {}),
+          ...(firstRecordingSend ? { recordingRunId: options.recordingRunId } : {}),
           settingsPrepared,
           reviewIsCurrent: options?.reviewIsCurrent,
           ...(recording || namesQueuedConversation(sendingItem)

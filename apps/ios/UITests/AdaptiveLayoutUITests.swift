@@ -304,6 +304,30 @@ final class AdaptiveLayoutUITests: XCTestCase {
         self.capture("open-rail-typing", in: app)
     }
 
+    func testOpenDuoPortraitSidebarHeaderSitsBesideTheClock() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--openclaw-initial-destination", "chat",
+            "--openclaw-screenshot-mode",
+            "--openclaw-appearance", "light",
+            "--openclaw-sidebar-visibility", "visible",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let gateway = app.buttons["RootTabs.Sidebar.GatewaySettings"].firstMatch
+        XCTAssertTrue(gateway.waitForExistence(timeout: 30))
+        let window = app.windows.firstMatch.frame
+        try XCTSkipUnless(
+            Self.isDuoSimulator && self.hasExpandedWindow(app) && window.width < window.height,
+            "Needs an open iPhone Duo in portrait")
+        self.capture("open-portrait-sidebar", in: app)
+        XCTAssertLessThan(gateway.frame.maxY, 82, "The header shares the clock's row")
+        XCTAssertGreaterThanOrEqual(gateway.frame.minY, 16, "The header clears the screen edge")
+        XCTAssertTrue(gateway.isHittable)
+    }
+
     func testOfflineChatAdaptsAcrossRotationAndRemembersHiddenSidebar() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

@@ -43,4 +43,32 @@ describe("retained input navigation", () => {
     );
     expect(container.querySelector(".chat-group.user")).toBeNull();
   });
+
+  it("keeps a steer paused by Stop in the queue with Resume", async () => {
+    const historyState = makeChatHost({ currentSessionId: "stopped-session" });
+    applyChatPendingInputs(historyState, {
+      total: 1,
+      items: [
+        {
+          id: "stopped-input",
+          runId: "stopped-run",
+          acceptedAt: 1,
+          state: "queued",
+          queued: true,
+          paused: true,
+          steerNow: { status: "blocked", tools: [] },
+          message: { role: "user", content: "Run this next" },
+        },
+      ],
+    });
+    const container = renderChatView({ historyState, onQueueResume: () => {} });
+    await waitForSolid(() =>
+      expect(container.querySelector(".chat-queue__paused-title")?.textContent).toBe(
+        "Queue paused",
+      ),
+    );
+    expect(container.querySelector(".chat-queue__resume")).not.toBeNull();
+    expect(container.querySelector(".chat-queue__text")?.textContent).toBe("Run this next");
+    expect(container.querySelector(".chat-group.user")).toBeNull();
+  });
 });

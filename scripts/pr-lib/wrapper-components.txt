@@ -2783,6 +2783,7 @@ src/config/sessions/session-transcript-navigation.ts
 src/config/sessions/session-accessor.sqlite-read.ts
 src/config/sessions/session-accessor.sqlite-sharing-acquisition.ts
 src/config/sessions/session-accessor.sqlite-transcript-identity.ts
+src/config/sessions/recording-leaf.ts
 src/config/sessions/session-accessor.sqlite-transcript-parent.ts
 src/config/sessions/session-accessor.sqlite-transcript-state.ts
 src/config/sessions/session-accessor.sqlite-transcript-state.queries.ts

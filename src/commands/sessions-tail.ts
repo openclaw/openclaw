@@ -342,7 +342,7 @@ export async function sessionsTailCommand(
   if (selected.length === 0) {
     if (requestedKey) {
       runtime.error(
-        `Session not found: ${terminalText`${requestedKey}`}. Run ${formatCliCommand("openclaw sessions list --all-agents --json")} to choose a valid key.`,
+        `Session not found: ${terminalText`${requestedKey}`}. Run ${formatCliCommand("openclaw sessions list --all-agents --limit all --status-only --json")} to choose a valid key.`,
       );
       runtime.exit(1);
     } else {

@@ -305,6 +305,9 @@ extension ChatViewModelOutboxTests {
         await settleOutboxFlushes(model)
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
         #expect(await store.loadCommands().map(\.status) == [.failed])
+        try model.retryOutboxMessage(#require(model.outboxStatesByMessageID.keys.first))
+        await transport.state.waitForState { !$0.sentMentions.isEmpty }
+        #expect(await transport.state.sentMentions == [[.init(profileId: "sam", start: 0, end: 4)]])
     }
 
     @Test @MainActor func `an older Gateway leaves a send cut off by closing the app to the user`() async throws {

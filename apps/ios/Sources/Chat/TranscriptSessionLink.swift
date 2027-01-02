@@ -45,14 +45,49 @@ final class TranscriptLinkOpener {
     }
 }
 
+extension GatewayConnectConfig {
+    /// The link the Control UI copies for a chat. It carries no connection credentials.
+    func sessionLink(for session: OpenClawChatSessionEntry, mainKey: String) -> URL? {
+        let parts = session.key.components(separatedBy: ":")
+        let isQualified = parts.count >= 3 && parts[0].lowercased() == "agent"
+        let rest = isQualified ? Array(parts.dropFirst(2)) : parts
+        guard isQualified || parts[0].lowercased() != "agent", !rest.contains(where: \.isEmpty),
+              let agent = (isQualified ? parts[1] : session.agentId)?.trimmedNonEmpty?.lowercased()
+        else { return nil }
+        let name = rest.count == 1 ? rest[0].lowercased() : nil
+        let isMain = name == mainKey.lowercased() || (!isQualified && (name == "main" || name == "global"))
+        let encoded = ([agent] + (isMain ? [] : rest)).compactMap(SessionDashboardScreen.encodedRouteSegment)
+        guard encoded.count == (isMain ? 1 : rest.count + 1) else { return nil }
+        // A lone segment could otherwise read as a short session ID or a reserved name.
+        let literal = !isMain && rest.count == 1 ? ["~key"] : []
+        let face = session.boardFace == "dashboard" ? "dashboard" : "chat"
+        let path = ([face, encoded[0]] + literal + encoded.dropFirst()).joined(separator: "/")
+        var config = self
+        if let controlUiLinkURL { config.url = controlUiLinkURL }
+        guard let page = AuthenticatedControlUI.pageURL(config: config, path: path, queryItems: []),
+              var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.user = nil
+        components.password = nil
+        return components.url
+    }
+}
+
 extension NodeAppModel {
+    func sessionLink(for session: OpenClawChatSessionEntry) -> URL? {
+        self.activeGatewayConnectConfig?.sessionLink(for: session, mainKey: self.sessionLinkMainKey)
+    }
+
+    private var sessionLinkMainKey: String {
+        OpenClawChatSessionRoutingContract.parse(self.chatSessionRoutingContract)?.mainKey ?? "main"
+    }
+
     func transcriptSessionLink(_ url: URL) -> OpenClawChatSessionLink? {
         let page = AuthenticatedControlUI.pageURL(config: self.activeGatewayConnectConfig, path: "", queryItems: [])
         let context = self.chatPresentation.viewModel?.sourceLinkContext ?? page.map {
             OpenClawChatSourceContext(gatewayURL: $0, basePath: $0.path(percentEncoded: true))
         }
-        let mainKey = OpenClawChatSessionRoutingContract.parse(self.chatSessionRoutingContract)?.mainKey ?? "main"
-        return OpenClawChatSessionLink.parse(url, context: context, mainKey: mainKey)
+        return OpenClawChatSessionLink.parse(url, context: context, mainKey: self.sessionLinkMainKey)
     }
 
     func readSentMessage(sessionKey: String, runID: String, authority: UInt64) async -> Data? {
