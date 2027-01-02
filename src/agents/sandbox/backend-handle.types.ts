@@ -88,13 +88,13 @@ export type SandboxBackendHandle = {
       lookupPaths?: readonly string[],
     ) => Promise<SandboxBackendCommandResult>;
     publish?: (
-      params: SandboxSkillCopy & {
-        knownReceipt?: string;
-        checkpoint?: (receipt: string) => Promise<void>;
-      },
-    ) => Promise<"verified" | "occupied" | { created: string }>;
+      params: SandboxSkillCopy & { checkpoint?: () => Promise<void> },
+    ) => Promise<"verified" | "occupied">;
     verify?: (params: SandboxSkillCopy) => Promise<boolean>;
-    retire?: (params: SandboxSkillCopy & { receipt: string }) => Promise<void>;
+    listPublished?: () => Promise<ReadonlyMap<string, string>>;
+    retire?: (
+      params: Pick<SandboxSkillCopy, "destination" | "signal"> & { receipt: string },
+    ) => Promise<void>;
   };
   buildExecSpec(params: {
     command: string;

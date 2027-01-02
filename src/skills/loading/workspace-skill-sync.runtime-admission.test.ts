@@ -1373,8 +1373,8 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   runCommand.mockResolvedValue(installedNodeProbe());
   publish
     .mockRejectedValueOnce(new Error("remote destination has other files"))
-    .mockResolvedValueOnce({ created: "c".repeat(64) });
-  for (const attempt of ["conflicting destination", "missing detached fingerprint"]) {
+    .mockRejectedValueOnce(new Error("lost plugin checkpoint"));
+  for (const attempt of ["conflicting destination", "lost plugin checkpoint"]) {
     expect(await sync(), attempt).toEqual([]);
     expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("remote workspace"), "demo");
     expect(await fs.readFile(helper, "utf8")).toBeTruthy();
@@ -1415,6 +1415,8 @@ describe("registered guests upgrading a released workspace", () => {
   it.skipIf(process.platform === "win32").each([
     ["node", "disable", "ro"],
     ["node", "allowlist", "none"],
+    ["node", "rollback", "ro"],
+    ["python", "rollback", "none"],
     ["python", "disable", "none"],
     ["python", "allowlist", "ro"],
     ["python", "upgrade", "none"],
@@ -1427,17 +1429,24 @@ describe("registered guests upgrading a released workspace", () => {
         const { f } = await packagedModelUsage();
         const { backend, prepare } = prepareUpgrade(f, access, "openshell");
         const receipt = "e".repeat(64) + "-" + "f".repeat(64);
+        const published = new Map<string, string>();
         const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
         if (initial === "relocated") {
           publish.mockResolvedValueOnce("occupied");
         }
         if (initial !== "existing") {
-          publish.mockResolvedValueOnce({ created: receipt });
+          publish.mockImplementationOnce(async ({ destination, checkpoint }) => {
+            await checkpoint!();
+            published.set(destination, receipt);
+            return "verified" as const;
+          });
         }
         const retire = vi
           .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"]>>()
           .mockRejectedValueOnce(new Error("disconnected before removal"))
-          .mockResolvedValue(undefined);
+          .mockImplementation(async ({ destination }) => {
+            published.delete(destination);
+          });
         let node = initial === "node";
         const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
           if (node) {
@@ -1475,6 +1484,8 @@ describe("registered guests upgrading a released workspace", () => {
                     prepare: async () => {},
                     runCommand,
                     publish,
+                    listPublished: async () =>
+                      publicationScope === "original" ? new Map(published) : new Map(),
                     retire,
                     publicationScope,
                   },
@@ -1496,13 +1507,22 @@ describe("registered guests upgrading a released workspace", () => {
           expect(original.destination).not.toBe(publish.mock.calls[0]![0].destination);
         }
         publish.mockClear();
+        if (change === "rollback") {
+          const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+          const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+          expect(manifest.runtime.guestCopies[0]).not.toHaveProperty("receipt");
+          delete manifest.runtime;
+          manifest.destinations = {};
+          await fs.rm(path.dirname(previous!.readPath), { recursive: true });
+          await fs.writeFile(manifestPath, JSON.stringify(manifest));
+        }
         if (change === "upgrade") {
           node = true;
           const current = await turn();
           expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
           expect(current!.readPath).not.toBe(previous!.readPath);
         } else {
-          if (change === "disable") {
+          if (change === "disable" || (change === "rollback" && node)) {
             f.config.skills!.entries = { "model-usage": { enabled: false } };
           } else {
             f.config.skills!.allowBundled = ["elsewhere"];
@@ -1523,12 +1543,12 @@ describe("registered guests upgrading a released workspace", () => {
           };
           await check();
           expect(retire).toHaveBeenCalledOnce();
-          await fs.access(previous!.readPath);
+          if (change !== "rollback") await fs.access(previous!.readPath);
           await check();
           expect(retire).toHaveBeenCalledTimes(2);
           for (const [call] of retire.mock.calls) {
             expect(call).toMatchObject({ destination: original.destination, receipt });
-            expect(call.files).toEqual(original.files);
+            expect(call).not.toHaveProperty("files");
           }
           await check();
           expect(retire).toHaveBeenCalledTimes(2);
@@ -1553,13 +1573,13 @@ describe("registered guests upgrading a released workspace", () => {
           publicationScope: "gateway",
           prepare: async () => {},
           runCommand: vi.fn(),
-          publish: async ({ destination }) => {
-            if (receipts.has(destination)) {
-              return "verified";
-            }
+          listPublished: async () => new Map(receipts),
+          publish: async ({ destination, checkpoint }) => {
+            if (receipts.has(destination)) return "verified";
+            await checkpoint!();
             const created = "a".repeat(64) + "-" + String(receipts.size).repeat(64);
             receipts.set(destination, created);
-            return { created };
+            return "verified";
           },
           retire: async ({ destination, receipt }) => {
             if (destination === blocked) {
@@ -1575,6 +1595,7 @@ describe("registered guests upgrading a released workspace", () => {
                 await fs.writeFile(file, "operator edit", { flag: "wx", mode });
               }
             }
+            receipts.delete(destination);
             retired.push(destination);
           },
         },
@@ -1623,8 +1644,8 @@ describe("registered guests upgrading a released workspace", () => {
       await cleanup("");
       expect(retired).toEqual([]);
       await cleanup("gateway");
-      const order = inFlight ? [first, middle, last] : [first, last, middle];
-      expect(retired).toEqual(inFlight ? order : [first, last]);
+      const order = blocked ? [first, last, middle] : [first, middle, last];
+      expect(retired).toEqual(blocked ? [first, last] : order);
       if (fault === "lost-reply") {
         blocked = undefined;
         await fs.rename(path.dirname(file), saved);
@@ -1636,8 +1657,10 @@ describe("registered guests upgrading a released workspace", () => {
         await fs.readFile(path.join(root, ".openclaw-sync.json"), "utf8"),
       );
       expect(manifest.runtime.guestCopies).toEqual([
-        expect.objectContaining({ destination: middle, receipt: receipts.get(middle!) }),
+        expect.objectContaining({ destination: middle, ...(blocked ? {} : { retired: true }) }),
       ]);
+      expect(manifest.runtime.guestCopies[0]).not.toHaveProperty("receipt");
+      expect([...receipts.keys()]).toEqual(blocked ? [middle] : []);
       await fs.access(path.dirname(file));
       for (const completed of [first, last]) {
         await expect(fs.access(path.join(root, completed!))).rejects.toMatchObject({
@@ -1674,20 +1697,25 @@ describe("registered guests upgrading a released workspace", () => {
       const f = await createFixture();
       const receipt = "e".repeat(64) + "-" + "f".repeat(64);
       const fresh = "a".repeat(64) + "-" + "b".repeat(64);
+      const published = new Map<string, string>();
       const publish = vi
         .fn<PublishSkill>()
         .mockImplementation(async (request) => {
           if (when === "after") {
             return "verified" as const;
           }
-          await request.checkpoint!("c".repeat(64) + "-" + "d".repeat(64));
-          return { created: fresh };
+          await request.checkpoint!();
+          published.set(request.destination, fresh);
+          return "verified" as const;
         })
         .mockImplementationOnce(async (request) => {
-          await request.checkpoint!(receipt);
+          await request.checkpoint!();
+          published.set(request.destination, receipt);
           throw new Error(`lost ${when} guest activation`);
         });
-      const retire = vi.fn();
+      const retire = vi.fn(async ({ destination }: { destination: string }) => {
+        published.delete(destination);
+      });
       const managedRemote = {
         ...guest("guest-activation"),
         skillRuntimeTransport: {
@@ -1695,6 +1723,7 @@ describe("registered guests upgrading a released workspace", () => {
           prepare: async () => {},
           runCommand: vi.fn(),
           publish,
+          listPublished: async () => new Map(published),
           retire,
         },
       };
@@ -1710,9 +1739,9 @@ describe("registered guests upgrading a released workspace", () => {
       const manifest = JSON.parse(
         await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
       );
-      expect(manifest.runtime?.guestCopies).toEqual([
-        expect.objectContaining({ destination, receipt }),
-      ]);
+      expect(manifest.runtime?.guestCopies).toEqual([expect.objectContaining({ destination })]);
+      expect(manifest.runtime.guestCopies[0]).not.toHaveProperty("receipt");
+      expect(published.get(destination)).toBe(receipt);
       const folder = path.join(f.target, "skills", destination);
       const saved = path.join(f.target, "original");
       if (when === "before") {
@@ -1720,7 +1749,8 @@ describe("registered guests upgrading a released workspace", () => {
         await fs.cp(saved, folder, { recursive: true });
       }
       expect(await f.sync()).toHaveLength(1);
-      expect(publish.mock.calls.at(-1)![0]).toMatchObject({ destination, knownReceipt: receipt });
+      expect(publish.mock.calls.at(-1)![0].destination).toBe(destination);
+      expect(published.get(destination)).toBe(when === "before" ? fresh : receipt);
       f.config.skills!.entries = { demo: { enabled: false } };
       expect(await f.sync()).toEqual([]);
       const cleanup = () =>
@@ -1745,16 +1775,18 @@ describe("registered guests upgrading a released workspace", () => {
     },
   );
 
-  it("refuses unscoped publication and checkpoints created receipts before selection", async () => {
+  it("refuses unscoped publication and checkpoints the host before selection", async () => {
     const f = await createFixture();
-    const publish = vi
-      .fn<PublishSkill>()
-      .mockResolvedValue({ created: "a".repeat(64) + "-" + "b".repeat(64) });
+    const publish = vi.fn<PublishSkill>().mockImplementation(async ({ checkpoint }) => {
+      await checkpoint!();
+      return "verified" as const;
+    });
     const transport = {
       publicationScope: "  ",
       prepare: async () => {},
       runCommand: vi.fn(),
       publish,
+      listPublished: vi.fn(async () => new Map<string, string>()),
       retire: vi.fn(),
     };
     f.selection.backend = { ...guest("guest-retry"), skillRuntimeTransport: transport };
@@ -1798,16 +1830,21 @@ describe("registered guests upgrading a released workspace", () => {
       const scopeKey = "guest-upgrade";
       const runtimeId = "remote-helper";
       const receipt = "c".repeat(64) + "-" + "d".repeat(64);
-      const publish = vi
-        .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
-        .mockResolvedValue("verified");
+      const published = new Map<string, string>();
+      const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
       if (owned) {
-        publish.mockResolvedValueOnce({ created: receipt });
+        publish.mockImplementationOnce(async ({ destination, checkpoint }) => {
+          await checkpoint!();
+          published.set(destination, receipt);
+          return "verified" as const;
+        });
       }
       const retireGuest = vi
         .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"]>>()
         .mockRejectedValueOnce(new Error("guest disconnected"))
-        .mockResolvedValue(undefined);
+        .mockImplementation(async ({ destination }) => {
+          published.delete(destination);
+        });
       const backend = {
         ...guest(runtimeId),
         id: "managed",
@@ -1817,6 +1854,7 @@ describe("registered guests upgrading a released workspace", () => {
           prepare: vi.fn(async () => {}),
           runCommand: vi.fn(),
           publish,
+          listPublished: async () => new Map(published),
           retire: retireGuest,
         },
       };
@@ -1886,7 +1924,7 @@ describe("registered guests upgrading a released workspace", () => {
           destination: original.destination,
           receipt,
         });
-        expect(retireGuest.mock.calls[1]![0].files).toEqual(original.files);
+        expect(retireGuest.mock.calls[1]![0]).not.toHaveProperty("files");
       } else {
         expect(retireGuest).not.toHaveBeenCalled();
       }

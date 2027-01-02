@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -62,7 +63,12 @@ import {
   replaceDirectoryContents,
   stageDirectoryContents,
 } from "./mirror.js";
-import { prepareOpenShellSkillPublication } from "./skill-retirement.js";
+import {
+  openShellGuestPublications,
+  prepareOpenShellSkillPublication,
+  type OpenShellGuestSkill,
+  type OpenShellGuestStoreProvider,
+} from "./skill-retirement.js";
 import {
   isOpenShellRemotePathInside,
   openShellPublicationPlan,
@@ -80,6 +86,7 @@ type CreateOpenShellSandboxBackendFactoryParams = {
   config: OpenClawConfig;
   pluginConfig: ResolvedOpenShellPluginConfig;
   getPublicationStore?: () => OpenShellSkillsPublicationStore;
+  getGuestStore?: OpenShellGuestStoreProvider;
 };
 
 type PendingExec = {
@@ -425,6 +432,7 @@ export function createOpenShellSandboxBackendFactory(
       remoteWorkspaceDir: params.pluginConfig.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
       ...(publicationStore === undefined ? {} : { publicationStore }),
+      getGuestStore: params.getGuestStore,
     });
     return impl.asHandle();
   };
@@ -433,6 +441,7 @@ export function createOpenShellSandboxBackendFactory(
 export function createOpenShellSandboxBackendManager(params: {
   pluginConfig: ResolvedOpenShellPluginConfig;
   getPublicationStore?: () => OpenShellSkillsPublicationStore;
+  clearGuestStore?: (runtime: string) => Promise<void>;
 }): SandboxBackendManager {
   return {
     async describeRuntime({ entry, config }) {
@@ -465,6 +474,7 @@ export function createOpenShellSandboxBackendManager(params: {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
       }
       workspaceSeeds.delete(openShellRuntimeIdentityKey(execContext));
+      await params.clearGuestStore?.(openShellSkillsPublicationStoreKey(execContext));
       if (execContext.config.mode === "mirror") {
         try {
           const publicationStore = params.getPublicationStore?.();
@@ -722,6 +732,7 @@ class OpenShellSandboxBackendImpl {
       remoteWorkspaceDir: string;
       remoteAgentWorkspaceDir: string;
       publicationStore?: OpenShellSkillsPublicationStore;
+      getGuestStore?: OpenShellGuestStoreProvider;
     },
   ) {}
 
@@ -790,6 +801,7 @@ class OpenShellSandboxBackendImpl {
           openShellSkillsPublicationStoreKey(this.params.execContext),
           normalizeRemotePath(this.params.remoteWorkspaceDir),
         ]);
+        handle.skillRuntimeTransport.listPublished = () => this.guestPublications().list();
         handle.skillRuntimeTransport.publish = (params) =>
           this.runRuntimeProbeOperation(() => this.syncRemoteSkillAfterSeed(params), params.signal);
         handle.skillRuntimeTransport.verify = (params) =>
@@ -798,10 +810,19 @@ class OpenShellSandboxBackendImpl {
               (await this.syncRemoteSkillAfterSeed({ ...params, verifyOnly: true })) === "verified",
             params.signal,
           );
-        handle.skillRuntimeTransport.retire = (params) =>
+        handle.skillRuntimeTransport.retire = ({ destination, receipt, signal }) =>
           this.runWorkspaceOperation(async () => {
-            await this.syncRemoteSkillAfterSeed(params);
-          }, params.signal);
+            const row = await this.guestPublications().observe(destination);
+            if (!row.value || row.value.receipt !== receipt) return;
+            const result = await this.syncRemoteSkillAfterSeed({
+              destination,
+              signal,
+              retirement: row.value,
+            });
+            if (result === "verified") {
+              await row.replace(undefined);
+            }
+          }, signal);
       }
     }
     this.handle = handle;
@@ -877,19 +898,27 @@ class OpenShellSandboxBackendImpl {
     };
   }
 
-  private async syncRemoteSkillAfterSeed({
-    destination,
-    files: inputFiles,
-    signal,
-    receipt,
-    verifyOnly,
-    checkpoint,
-    knownReceipt,
-  }: Parameters<
-    NonNullable<NonNullable<OpenShellSandboxBackend["skillRuntimeTransport"]>["publish"]>
-  >[0] & { receipt?: string; verifyOnly?: boolean }): Promise<
-    "verified" | "occupied" | { created: string }
-  > {
+  private guestPublications() {
+    const store = this.params.getGuestStore?.(
+      openShellSkillsPublicationStoreKey(this.params.execContext),
+    );
+    if (!store) {
+      throw new Error("OpenShell needs plugin state for managed guest skills.");
+    }
+    return openShellGuestPublications(store, normalizeRemotePath(this.params.remoteWorkspaceDir));
+  }
+
+  private async syncRemoteSkillAfterSeed(
+    params:
+      | (Parameters<
+          NonNullable<NonNullable<OpenShellSandboxBackend["skillRuntimeTransport"]>["publish"]>
+        >[0] & { verifyOnly?: boolean })
+      | { destination: string; signal: AbortSignal; retirement: OpenShellGuestSkill },
+  ): Promise<"verified" | "occupied"> {
+    const { destination, signal } = params;
+    const verifyOnly = "verifyOnly" in params && params.verifyOnly;
+    const retirement = "retirement" in params ? params.retirement : undefined;
+    const checkpoint = "checkpoint" in params ? params.checkpoint : undefined;
     const root = path.posix.join(this.params.remoteWorkspaceDir, "skills");
     const target = path.posix.join(root, destination);
     if (
@@ -903,7 +932,7 @@ class OpenShellSandboxBackendImpl {
     ) {
       throw new Error("OpenShell skill destination escapes the workspace");
     }
-    const run = async (lines: string[]) => {
+    const read = async (lines: string[]) => {
       signal.throwIfAborted();
       const result = await this.runRemoteShellScriptInternal({
         script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\ncd "$1"\nexec /bin/sh -eu -s -- "$5" "$1" "$2"`,
@@ -917,21 +946,30 @@ class OpenShellSandboxBackendImpl {
         stdin: lines.join("\n") + "\n",
         signal,
       });
-      return result.stdout.toString("utf8");
+      return result.stdout;
     };
+    const run = async (lines: string[]) => (await read(lines)).toString("utf8");
+    const files: (OpenShellGuestSkill["files"][number] & { bytes?: Uint8Array })[] =
+      "files" in params
+        ? params.files
+            .map((file) => ({ ...file, sizeBytes: file.bytes.byteLength }))
+            .toSorted((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"))
+        : params.retirement.files;
     if (
-      !inputFiles.some((file) => file.path === "SKILL.md") ||
-      inputFiles.some(
+      !files.some((file) => file.path === "SKILL.md") ||
+      files.some(
         (file) =>
           file.path.split("/").some((part) => !part || part === "." || part === "..") ||
-          createHash("sha256").update(file.bytes).digest("hex") !== file.sha256,
+          !Number.isSafeInteger(file.sizeBytes) ||
+          file.sizeBytes < 0 ||
+          !/^[a-f0-9]{64}$/u.test(file.sha256) ||
+          typeof file.executable !== "boolean" ||
+          (file.bytes !== undefined &&
+            createHash("sha256").update(file.bytes).digest("hex") !== file.sha256),
       )
     ) {
       throw new Error("OpenShell received an invalid skill bundle");
     }
-    const files = inputFiles.toSorted(
-      (a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"),
-    );
     const directories = new Set<string>();
     for (const { path: file } of files) {
       const parts = file.split("/");
@@ -961,7 +999,9 @@ class OpenShellSandboxBackendImpl {
           `  actual=$(sha256sum < ${name}) || exit 1`,
           `  test "\${actual%% *}" = ${shellEscape(file.sha256)} || exit 1`,
           "else",
-          `  compare emit${i} ${name} ${file.bytes.length} || exit 1`,
+          file.bytes
+            ? `  compare emit${i} ${name} ${file.sizeBytes} || exit 1`
+            : `  test "$(stat -c %s ${name})" = ${file.sizeBytes} || exit 1`,
           "fi",
         ];
       }),
@@ -974,7 +1014,7 @@ class OpenShellSandboxBackendImpl {
       'check_root "$@" || exit 1',
     ];
     let compareOnly = verifyOnly;
-    if (receipt === undefined) {
+    if (!retirement) {
       const existing = await run([
         ...verify(),
         'if ! test -e "$1" && ! test -L "$1"; then printf missing; exit 0; fi',
@@ -994,20 +1034,22 @@ class OpenShellSandboxBackendImpl {
         throw new Error("OpenShell did not confirm the remote skill state");
       }
     }
-    const payload = files.map((file, index) => {
-      const bytes = Buffer.from(file.bytes);
-      const text = bytes.toString("utf8");
-      const binary = bytes.includes(0) || !bytes.equals(Buffer.from(text));
-      const content = binary
-        ? Array.from(bytes, (byte) => "\\0" + byte.toString(8).padStart(3, "0")).join("")
-        : text;
-      return {
-        ...file,
-        binary,
-        emit: `emit${index}`,
-        write: `emit${index}() { printf '${binary ? "%b" : "%s"}' ${shellEscape(content)}; }`,
-      };
-    });
+    const payload = retirement
+      ? []
+      : files.map((file, index) => {
+          const bytes = Buffer.from(file.bytes!);
+          const text = bytes.toString("utf8");
+          const binary = bytes.includes(0) || !bytes.equals(Buffer.from(text));
+          const content = binary
+            ? Array.from(bytes, (byte) => "\\0" + byte.toString(8).padStart(3, "0")).join("")
+            : text;
+          return {
+            ...file,
+            binary,
+            emit: `emit${index}`,
+            write: `emit${index}() { printf '${binary ? "%b" : "%s"}' ${shellEscape(content)}; }`,
+          };
+        });
     const compare = (removed = 0) => [
       ...verify(removed),
       ...payload.map((file) => file.write),
@@ -1036,15 +1078,28 @@ class OpenShellSandboxBackendImpl {
       files,
       directories,
       verify: compare,
-      run,
+      read,
     });
-    if (receipt !== undefined) {
-      return publication.retire(receipt);
+    if (retirement) {
+      return publication.retire(retirement.receipt);
     }
     if (!checkpoint) {
       throw new Error("OpenShell requires a durable checkpoint before creating a skill");
     }
-    return publication.publish(
+    const row = await this.guestPublications().observe(destination);
+    const inventory = files.map(({ path, sha256, executable, sizeBytes }) => ({
+      path,
+      sha256,
+      executable,
+      sizeBytes,
+    }));
+    if (row.value && !isDeepStrictEqual(row.value.files, inventory)) {
+      return "occupied";
+    }
+    const known = row.value?.receipt;
+    let reserved = false;
+    const save = async (receipt: string) => row.replace({ receipt, files: inventory });
+    const result = await publication.publish(
       [
         ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
         ...payload.toReversed().flatMap((file) => {
@@ -1053,9 +1108,23 @@ class OpenShellSandboxBackendImpl {
           return file.executable ? [write, `chmod 700 ${name}`] : [write];
         }),
       ],
-      checkpoint,
-      knownReceipt,
+      async (receipt) => {
+        if (!reserved) {
+          await checkpoint();
+          reserved = true;
+        }
+        await save(receipt);
+      },
+      known,
     );
+    if (typeof result === "object") {
+      await save(result.created);
+      return "verified";
+    }
+    if (reserved) {
+      await row.replace(undefined);
+    }
+    return result;
   }
 
   private async prepareRuntimeProbe(lookupPaths: readonly string[], signal?: AbortSignal) {

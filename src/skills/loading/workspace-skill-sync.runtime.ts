@@ -64,7 +64,6 @@ import {
 import {
   generationSlot,
   isSkillRuntimeDestination,
-  isSkillRuntimeReceipt,
   obsoleteSkillDestinations,
   parseSyncedSkillRuntime,
   planSkillRetirement,
@@ -176,12 +175,15 @@ export async function retireWorkspaceSkillGenerations(params: {
         }
         const registeredConsumers = params.registeredConsumers?.map((name) => sha256Hex(name));
         const manifest = parseSyncedSkillsManifest(prepared.manifest);
-        const runtime = manifest?.runtime;
+        const runtime = manifest?.runtime ?? { generations: [] };
         const settledGuestCopies: SyncedGuestCopy[] = [];
         const remote = params.managedRemote;
-        const retireGuest = remote?.skillRuntimeTransport?.retire;
+        const transport = remote?.skillRuntimeTransport;
+        const retireGuest = transport?.retire;
         const owner = guestCopyOwner(remote);
-        if (manifest && runtime?.guestCopies?.length && retireGuest && owner) {
+        if (manifest && retireGuest && transport?.listPublished && owner) {
+          const copies = runtime.guestCopies?.filter((copy) => copy.owner === owner) ?? [];
+          let published: ReadonlyMap<string, string>;
           const defer = (error: unknown) => {
             assertCurrent();
             if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
@@ -193,6 +195,11 @@ export async function retireWorkspaceSkillGenerations(params: {
           };
           let obsolete: Set<string>;
           try {
+            published = await transport.listPublished();
+            assertCurrent();
+            if (!copies.length && !published.size && !params.qualified.length) {
+              return;
+            }
             const next = await planSkillRetirement(
               directory,
               runtime,
@@ -210,48 +217,42 @@ export async function retireWorkspaceSkillGenerations(params: {
             );
             assertCurrent();
             obsolete = obsoleteSkillDestinations(
-              runtime,
-              next ?? { ...runtime, guestCopies: undefined },
+              { ...runtime, guestCopies: copies },
+              { ...(next ?? runtime), guestCopies: undefined },
               manifest.destinations,
+              published.keys(),
             );
           } catch (error) {
             defer(error);
             return;
           }
+          const guards = new Map(
+            copies.filter((copy) => !copy.retired).map((copy) => [copy.destination, copy]),
+          );
           let deferred = false;
-          for (const copy of runtime.guestCopies) {
-            const { destination, revision, receipt } = copy;
-            if (copy.owner !== owner || !obsolete.has(destination) || copy.retired) {
+          for (const destination of new Set([...published.keys(), ...guards.keys()])) {
+            if (!isSkillRuntimeDestination(destination) || !obsolete.has(destination)) {
               continue;
             }
             try {
-              const folder = path.join(directory, destination);
-              const bundle = prepareSkillBundle(await readSkillBundleTree(folder));
               assertCurrent();
-              if (bundle.revision !== revision) {
-                deferred = true;
-                continue;
+              const receipt = published.get(destination);
+              if (receipt !== undefined) {
+                const { signal } = createSkillRuntimeBudget(params.signal);
+                await retireGuest({ destination, receipt, signal });
+                assertCurrent();
+                signal.throwIfAborted();
               }
-              const { signal } = createSkillRuntimeBudget(params.signal);
-              await retireGuest({
-                destination,
-                files: bundle.files,
-                receipt,
-                signal,
-              });
-              assertCurrent();
-              signal.throwIfAborted();
-              settledGuestCopies.push(copy);
+              const guard = guards.get(destination);
+              if (guard) {
+                settledGuestCopies.push(guard);
+              }
             } catch (error) {
               defer(error);
               deferred = true;
             }
           }
-          if (
-            deferred &&
-            !settledGuestCopies.length &&
-            !runtime.guestCopies.some((copy) => copy.retired)
-          ) {
+          if (deferred && !settledGuestCopies.length && !copies.some((copy) => copy.retired)) {
             return;
           }
         }
@@ -1144,19 +1145,12 @@ export async function syncWorkspaceSkills(params: {
           const request = { destination, files: bundle.files, signal };
           const matches = (row: SyncedGuestCopy) =>
             row.owner === owner && row.destination === destination;
-          const known = guestCopies.find(matches);
-          const recordCopy = async (receipt: string) => {
+          const recordCopy = async () => {
             assertCurrent?.();
-            if (!owner || !originalHost || !isSkillRuntimeReceipt(receipt)) {
-              throw new Error("Skill publication requires a scoped guest receipt.");
+            if (!owner || !originalHost) {
+              throw new Error("Skill publication requires a scoped host checkpoint.");
             }
-            const copy = {
-              owner,
-              destination,
-              revision: bundle.revision,
-              receipt,
-              host: originalHost,
-            };
+            const copy = { owner, destination, revision: bundle.revision, host: originalHost };
             const previous = guestCopies.findIndex(matches);
             if (previous < 0) {
               guestCopies.push(copy);
@@ -1169,24 +1163,12 @@ export async function syncWorkspaceSkills(params: {
             });
           };
           const result =
-            verifyOnly || (transport?.retire && !owner)
+            verifyOnly || (transport?.retire && (!owner || !transport.listPublished))
               ? (await transport?.verify?.(request)) === true
                 ? "verified"
                 : "failed"
-              : await publishSelection({
-                  ...request,
-                  knownReceipt:
-                    known?.revision === bundle.revision && !known.retired
-                      ? known.receipt
-                      : undefined,
-                  checkpoint: owner ? recordCopy : undefined,
-                });
+              : await publishSelection({ ...request, checkpoint: owner ? recordCopy : undefined });
           assertCurrent?.();
-          if (typeof result === "object" && result) {
-            await recordCopy(result.created);
-            signal.throwIfAborted();
-            return "verified" as const;
-          }
           signal.throwIfAborted();
           if (result === "failed") {
             return result;

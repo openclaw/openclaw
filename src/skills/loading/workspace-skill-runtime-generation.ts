@@ -11,7 +11,6 @@ import {
 import { shellEscape } from "../../shared/shell-quote.js";
 import {
   decodeSkillLibraryFile,
-  SKILL_LIBRARY_MAX_TREE_ENTRIES,
   prepareSkillBundle,
   readSkillBundleTree,
 } from "../library/bundle.js";
@@ -36,7 +35,6 @@ export type SyncedGuestCopy = {
   owner: string;
   destination: string;
   revision: string;
-  receipt: string;
   host: string;
   retired?: true;
 };
@@ -55,14 +53,6 @@ export type SyncedSkillRuntime = {
 
 export function isSkillRuntimeDestination(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(value);
-}
-
-export function isSkillRuntimeReceipt(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length <= (SKILL_LIBRARY_MAX_TREE_ENTRIES + 4) * 65 - 1 &&
-    /^[a-f0-9]{64}(?:-[a-f0-9]{64})+$/u.test(value)
-  );
 }
 
 function validSelection(row: unknown): row is SyncedSkillSelection & Record<string, unknown> {
@@ -87,7 +77,6 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
           (copy) =>
             !isRecord(copy) ||
             !isSkillRuntimeDestination(copy.destination) ||
-            !isSkillRuntimeReceipt(copy.receipt) ||
             typeof copy.host !== "string" ||
             !/^\d+:\d+:-?\d+$/u.test(copy.host) ||
             (copy.retired !== undefined && copy.retired !== true) ||
@@ -159,8 +148,12 @@ export function obsoleteSkillDestinations(
   runtime: SyncedSkillRuntime,
   retirement: SyncedSkillRuntime,
   destinations: unknown,
+  published: Iterable<string> = [],
 ) {
   const obsolete = skillRuntimeDestinations(runtime);
+  for (const destination of published) {
+    obsolete.add(destination);
+  }
   for (const copy of runtime.guestCopies ?? []) {
     obsolete.add(copy.destination);
   }

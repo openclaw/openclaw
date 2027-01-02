@@ -1,9 +1,63 @@
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { shellEscape } from "openclaw/plugin-sdk/sandbox";
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+export type OpenShellGuestSkill = {
+  receipt: string;
+  files: { path: string; sha256: string; executable: boolean; sizeBytes: number }[];
+};
+
+type GuestStore = Pick<
+  PluginStateKeyedStore<OpenShellGuestSkill, 2>,
+  "observe" | "compareAndApply" | "entries" | "clear"
+>;
+
+export type OpenShellGuestStoreProvider = (runtime: string) => GuestStore;
+
+export function openShellGuestPublications(store: GuestStore, workspace: string) {
+  const prefix = digest(workspace) + ".";
+  return {
+    async list() {
+      const published = new Map<string, string>();
+      for (const { key, value } of await store.entries()) {
+        if (key.startsWith(prefix)) {
+          published.set(key.slice(prefix.length), value.receipt);
+        }
+      }
+      return published;
+    },
+    async observe(destination: string) {
+      const key = prefix + destination;
+      let current = await store.observe(key);
+      return {
+        value: current.value,
+        async replace(next: OpenShellGuestSkill | undefined) {
+          const result = await store.compareAndApply(
+            key,
+            current.comparison,
+            next
+              ? { operation: "update", action: "set", value: next }
+              : { operation: "delete", action: "delete" },
+          );
+          if (result.status === "conflict") {
+            throw new Error("Another publisher changed the OpenShell skill record.");
+          }
+          if (next) {
+            current = await store.observe(key);
+            if (!isDeepStrictEqual(current.value, next)) {
+              throw new Error("OpenShell skill publication lost its checkpoint.");
+            }
+          }
+        },
+      };
+    },
+  };
 }
 
 export function prepareOpenShellSkillPublication({
@@ -12,15 +66,16 @@ export function prepareOpenShellSkillPublication({
   files,
   directories,
   verify,
-  run,
+  read,
 }: {
   runtime: string;
   target: string;
-  files: readonly { path: string; sha256: string; executable: boolean }[];
+  files: OpenShellGuestSkill["files"];
   directories: ReadonlySet<string>;
   verify: (removed: number) => string[];
-  run: (lines: string[]) => Promise<string>;
+  read: (lines: string[]) => Promise<Buffer>;
 }) {
+  const run = async (lines: string[]) => (await read(lines)).toString("utf8");
   const order = [...files.map((file) => file.path), ...Array.from(directories).toReversed()];
   const paths = order.map((name) => shellEscape("./" + name));
   const firstChild = new Map<string, number>();
@@ -106,12 +161,19 @@ export function prepareOpenShellSkillPublication({
       : undefined;
   };
   const retire = async (supplied: string, stagedOnly = false): Promise<"verified" | "occupied"> => {
+    if (
+      !/^[a-f0-9]{64}(?:-[a-f0-9]{64})+$/u.test(supplied) ||
+      ![2, paths.length + 3, paths.length + 4].includes(supplied.split("-").length)
+    ) {
+      throw new Error("OpenShell cannot verify the stored skill receipt.");
+    }
     const id = pendingId(supplied);
     const receipt = id ? supplied.slice(id.length + 1) : supplied;
     const reserved = id && !receipt.includes("-");
     const held = id ? `.publishing-${id}` : `.retiring-${fingerprint(receipt)}`;
     const deleting = held + "-d";
-    const snapshot = await run([
+    const response = await run([
+      ...(stagedOnly ? [] : ["if ! command -v sha256sum >/dev/null; then printf compare:; fi"]),
       ...verify(0),
       ...stamp,
       `held=${held}`,
@@ -126,12 +188,18 @@ export function prepareOpenShellSkillPublication({
       "  exit 0",
       "fi",
       'if test -e "$held" || test -L "$held"; then set -- "$held" "$2" "$3"; printf moved:; fi',
+      'if ! test -e "$1" && ! test -L "$1"; then printf absent; exit 0; fi',
       ...(stagedOnly || reserved
         ? ['if [ "$1" != "$held" ]; then printf occupied; exit 0; fi']
         : []),
       ...(reserved ? [] : ['if ! verify "$@"; then printf occupied; exit 0; fi']),
       'stamp "$@"',
     ]);
+    const compareBytes = response.startsWith("compare:");
+    const snapshot = compareBytes ? response.slice("compare:".length) : response;
+    if (snapshot === "absent") {
+      return "verified";
+    }
     const resuming = snapshot.startsWith("deleting:");
     const moved = resuming || snapshot.startsWith("moved:");
     const state = moved ? snapshot.slice(snapshot.indexOf(":") + 1) : snapshot;
@@ -166,6 +234,39 @@ export function prepareOpenShellSkillPublication({
         : retirementReceipt(state) !== receipt)
     ) {
       return "occupied";
+    }
+    if (compareBytes && removed < files.length) {
+      const remaining = files.slice(removed);
+      const contents = await read([
+        ...verify(removed),
+        ...stamp,
+        ...(moved ? [`set -- ${active} "$2" "$3"`] : []),
+        'verify "$@" || exit 1',
+        'test ! -L "$1" && cd "$1" || exit 1',
+        'actual=$(stamp_here "$@") || exit 1',
+        `test "$actual" = ${shellEscape(state.trimEnd())} || exit 1`,
+        "copy() {",
+        "  if command -v cat >/dev/null; then cat; return; fi",
+        "  while IFS= read -r line; do printf '%s\\n' \"$line\"; done",
+        "  printf '%s' \"$line\"",
+        "}",
+        ...remaining.map((file) => "copy < " + shellEscape("./" + file.path) + " || exit 1"),
+      ]);
+      let offset = 0;
+      for (const file of remaining) {
+        const bytes = contents.subarray(offset, offset + file.sizeBytes);
+        if (
+          bytes.length !== file.sizeBytes ||
+          createHash("sha256").update(bytes).digest("hex") !== file.sha256
+        ) {
+          if (moved) throw retained();
+          return "occupied";
+        }
+        offset += file.sizeBytes;
+      }
+      if (offset !== contents.length) {
+        throw new Error("OpenShell returned an unexpected skill inventory");
+      }
     }
     const retryingUnverifiedStage = reserved && stagedOnly && !resuming;
     const changed = moved && !retryingUnverifiedStage ? "retained" : "occupied";
@@ -226,7 +327,7 @@ export function prepareOpenShellSkillPublication({
     checkpoint: (receipt: string) => Promise<void>,
     knownReceipt?: string,
   ): Promise<"verified" | "occupied" | { created: string }> => {
-    if (knownReceipt && pendingId(knownReceipt)) {
+    if (knownReceipt) {
       await retire(knownReceipt, true);
     }
     const id = randomBytes(32).toString("hex");

@@ -286,7 +286,7 @@ export async function ensureSandboxWorkspaceLayout(
     skillsWorkspaceDir,
     ...syncedSkills,
     ...(startingSkills.size ? { startingSkills: [...startingSkills] } : {}),
-    ...(params.deferRuntimeAdmission && runtimeRequired
+    ...(params.deferRuntimeAdmission && (runtimeRequired || (!containerSkills && !writableSkills))
       ? {
           completeSkillRuntime: async (
             backend: SandboxBackendHandle,
@@ -306,13 +306,23 @@ export async function ensureSandboxWorkspaceLayout(
                 : seeded;
             }
             let qualified: SyncedSkillGeneration[] | undefined;
-            const result = await syncSandboxSkillsToWorkspace({
-              backend,
-              onQualified: (current) => {
-                qualified = current;
-              },
-            });
+            const result = runtimeRequired
+              ? await syncSandboxSkillsToWorkspace({
+                  backend,
+                  onQualified: (current) => {
+                    qualified = current;
+                  },
+                })
+              : syncedSkills;
             assertCurrent?.();
+            if (
+              !qualified &&
+              backend.skillRuntimeTransport?.listPublished &&
+              result.skillUsagePaths &&
+              !result.skillsPending
+            ) {
+              qualified = [];
+            }
             if (lifetime && setupUse && qualified) {
               const current = new Set(result.skillUsagePaths?.map((row) => row.readPath));
               if (advertised?.some((row) => !current.has(row.readPath))) {

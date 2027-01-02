@@ -6,10 +6,12 @@ import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { type SandboxBackendHandle, shellEscape } from "openclaw/plugin-sdk/sandbox";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
 import type { TempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenShellSkillsWorkspacePublication } from "./backend.types.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
@@ -33,6 +35,45 @@ import {
   createOpenShellRuntimeEntryFixture,
   trustedOpenShellRuntimeOutput,
 } from "./openshell.test-support.js";
+import {
+  openShellGuestPublications,
+  type OpenShellGuestSkill,
+  type OpenShellGuestStoreProvider,
+} from "./skill-retirement.js";
+
+let guestState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
+let afterSave: ((receipt: string) => Promise<void>) | undefined;
+
+const getGuestStore: OpenShellGuestStoreProvider = (runtime) => {
+  const store = createPluginStateKeyedStoreV2ForTests<OpenShellGuestSkill>(
+    "openshell",
+    {
+      namespace: "skills-guest-" + runtime,
+      retention: "retained",
+      env: expectDefined(guestState, "guest state").env,
+    },
+    { assertCurrent() {} },
+  );
+  return {
+    entries: store.entries,
+    observe: store.observe,
+    clear: store.clear,
+    async compareAndApply(key, comparison, intent) {
+      const result = await store.compareAndApply(key, comparison, intent);
+      if (result.status === "applied" && intent.action === "set") {
+        await afterSave?.(intent.value.receipt);
+      }
+      return result;
+    },
+  };
+};
+
+async function publishedReceipt(
+  transport: NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>,
+  destination: string,
+) {
+  return expectDefined((await transport.listPublished!()).get(destination), "guest publication");
+}
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -169,8 +210,12 @@ async function createBackend(
     registeredRuntimeIds,
     ...config
   } = params;
+  if (config.mode === "remote" && workspaceAccess !== "rw") {
+    guestState ??= await createOpenClawTestState({ label: "openshell-remote-skills" });
+  }
   const factory = createFactory({
     config: {},
+    getGuestStore,
     pluginConfig: resolveOpenShellPluginConfig(config),
     ...(publicationStore === undefined ? {} : { getPublicationStore: () => publicationStore }),
   });
@@ -322,6 +367,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  await guestState?.cleanup();
+  guestState = undefined;
+  afterSave = undefined;
   createdBackends.splice(0).forEach((backend) => backend.discardPreparedWorkdir?.("/sandbox"));
   vi.unstubAllEnvs();
   await Promise.all(tempWorkspaces.splice(0).map((workspace) => workspace.cleanup()));
@@ -995,13 +1043,16 @@ it.skipIf(process.platform === "win32").each([
     await next.skillRuntimeTransport!.runCommand({ script: 'test -d "$1"' });
     await withExec(next);
     await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    const cleared = vi.fn(async (runtime: string) => getGuestStore(runtime).clear());
     const manager = createManager({
       pluginConfig: resolveOpenShellPluginConfig({ mode: "remote" }),
+      clearGuestStore: cleared,
     });
     await manager.removeRuntime({
       entry: createOpenShellRuntimeEntryFixture(next.runtimeId),
       config: {},
     });
+    expect(cleared).toHaveBeenCalledExactlyOnceWith(JSON.parse(transport.publicationScope!)[0]);
     await withExec(await create());
     expect(await fs.readFile(seed, "utf8")).toBe("original");
   },
@@ -1024,6 +1075,24 @@ const remoteSkillFile = (relativePath: string, contents: string, executable = fa
     executable,
   };
 };
+
+it("keeps a replacement when an earlier publisher tries to clear a saved guest record", async () => {
+  guestState = await createOpenClawTestState({ label: "openshell-guest-conflict" });
+  const open = (root = "/sandbox") =>
+    openShellGuestPublications(getGuestStore("a".repeat(64)), root);
+  const record = {
+    receipt: "a".repeat(64) + "-" + "b".repeat(64),
+    files: [{ path: "SKILL.md", sizeBytes: 8, sha256: "c".repeat(64), executable: false }],
+  };
+  await (await open().observe("helper")).replace(record);
+  const delayed = await open().observe("helper");
+  expect(delayed.value).toEqual(record);
+  expect((await open("/another-workspace").list()).size).toBe(0);
+  const replacement = { ...record, receipt: "d".repeat(64) + "-" + "e".repeat(64) };
+  await (await open().observe("helper")).replace(replacement);
+  await expect(delayed.replace(undefined)).rejects.toThrow(/Another publisher/);
+  expect((await open().list()).get("helper")).toBe(replacement.receipt);
+});
 
 async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
   const signal = new AbortController().signal;
@@ -1049,15 +1118,11 @@ async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
   ];
   const publish = async (destination: string) => {
     const request = { destination, signal, files, checkpoint: async () => {} };
-    const result = await first.transport.publish!(request);
-    if (typeof result !== "object") {
-      throw new Error("Expected an owned helper");
-    }
-    expect(result.created.split("-")).toEqual(
-      Array(6).fill(expect.stringMatching(/^[a-f0-9]{64}$/u)),
-    );
+    await expect(first.transport.publish!(request)).resolves.toBe("verified");
+    const receipt = await publishedReceipt(second.transport, destination);
+    expect(receipt.split("-")).toEqual(Array(6).fill(expect.stringMatching(/^[a-f0-9]{64}$/u)));
     expect(await second.transport.publish!(request)).toBe("verified");
-    return { ...request, receipt: result.created };
+    return { ...request, receipt };
   };
   return { open, first, second, files, guest, publish, root: path.join(guest, "skills") };
 }
@@ -1073,7 +1138,7 @@ it.runIf(process.platform === "linux").each(["complete", "partial", "before chmo
     };
     const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
     let knownReceipt = "";
-    const checkpoint = async (receipt: string) => {
+    afterSave = async (receipt) => {
       knownReceipt = receipt;
       sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
         ssh({
@@ -1085,7 +1150,11 @@ it.runIf(process.platform === "linux").each(["complete", "partial", "before chmo
         }),
       );
     };
-    await expect(first.transport.publish!({ ...request, checkpoint })).rejects.toThrow(/stage/);
+    await expect(
+      first.transport.publish!({ ...request, checkpoint: async () => {} }),
+    ).rejects.toThrow(/stage/);
+    afterSave = undefined;
+    expect(await publishedReceipt(second.transport, request.destination)).toBe(knownReceipt);
     const staged = path.join(root, ".publishing-" + knownReceipt.split("-")[0]);
     expect(await fs.readdir(path.join(staged, "scripts"))).toHaveLength(1);
     await expect(fs.access(path.join(staged, "SKILL.md"))).rejects.toMatchObject({
@@ -1095,12 +1164,9 @@ it.runIf(process.platform === "linux").each(["complete", "partial", "before chmo
     if (state === "partial") {
       await fs.truncate(script, 3);
     }
-    const retry = await second.transport.publish!({
-      ...request,
-      knownReceipt,
-      checkpoint: async () => {},
-    });
-    expect(retry).toHaveProperty("created");
+    await expect(
+      second.transport.publish!({ ...request, checkpoint: async () => {} }),
+    ).resolves.toBe("verified");
     if (state === "complete") {
       await expect(fs.access(staged)).rejects.toMatchObject({ code: "ENOENT" });
     } else {
@@ -1109,9 +1175,10 @@ it.runIf(process.platform === "linux").each(["complete", "partial", "before chmo
         code: "ENOENT",
       });
     }
-    if (typeof retry === "object") {
-      await second.transport.retire!({ ...request, receipt: retry.created });
-    }
+    await second.transport.retire!({
+      ...request,
+      receipt: await publishedReceipt(second.transport, request.destination),
+    });
     expect((await fs.readdir(root)).toSorted()).toEqual(
       state === "complete" ? ["ordinary"] : [path.basename(staged), "ordinary"],
     );
@@ -1138,7 +1205,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     for (const destination of ["dropped", "aborted", "repeat", "edited", "substituted"]) {
       const request = { destination, files, signal };
       let reservation = "";
-      const checkpoint = async (receipt: string) => {
+      afterSave = async (receipt) => {
         expect(receipt.split("-")).toHaveLength(2);
         reservation = receipt;
         sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
@@ -1148,9 +1215,11 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
           throw new Error("lost staging reply");
         });
       };
-      await expect(first.transport.publish!({ ...request, checkpoint })).rejects.toThrow(
-        /could not stage/,
-      );
+      await expect(
+        first.transport.publish!({ ...request, checkpoint: async () => {} }),
+      ).rejects.toThrow(/could not stage/);
+      afterSave = undefined;
+      expect(await publishedReceipt(second.transport, destination)).toBe(reservation);
       await expect(fs.lstat(path.join(root, destination))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -1161,15 +1230,13 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         expect(await fs.readFile(path.join(staged, "SKILL.md"), "utf8")).toBe("approved");
       }
       if (destination === "repeat") {
-        const retried = await second.transport.publish!({
+        await expect(
+          second.transport.publish!({ ...request, checkpoint: async () => {} }),
+        ).resolves.toBe("verified");
+        await second.transport.retire!({
           ...request,
-          knownReceipt: reservation,
-          checkpoint: async () => {},
+          receipt: await publishedReceipt(second.transport, destination),
         });
-        expect(retried).toHaveProperty("created");
-        if (typeof retried === "object") {
-          await second.transport.retire!({ ...request, receipt: retried.created });
-        }
       } else {
         const cleanup = () => second.transport.retire!({ ...request, receipt: reservation });
         if (destination === "edited") {
@@ -1195,7 +1262,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       const target = path.join(root, destination);
       const request = { destination, files, signal };
       let pending = "";
-      const checkpoint = async (receipt: string) => {
+      afterSave = async (receipt) => {
         await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
         if (receipt.split("-").length === 2) {
           return;
@@ -1216,7 +1283,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
           throw new Error("SSH disconnected");
         });
       };
-      const publication = first.transport.publish!({ ...request, checkpoint });
+      const publication = first.transport.publish!({
+        ...request,
+        checkpoint: async () => {},
+      }).finally(() => {
+        afterSave = undefined;
+      });
       if (destination === "dangling") {
         await expect(publication).resolves.toBe("occupied");
         expect(await fs.readlink(target)).toBe("missing");
@@ -1230,13 +1302,14 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       }
       await expect(publication).rejects.toThrow("SSH disconnected");
       expect(pending).not.toBe("");
-      const again = { ...request, knownReceipt: pending, checkpoint: async () => {} };
+      expect(await publishedReceipt(second.transport, destination)).toBe(pending);
+      const again = { ...request, checkpoint: async () => {} };
       if (destination === "retry") {
-        const retried = await second.transport.publish!(again);
-        expect(retried).toHaveProperty("created");
-        if (typeof retried === "object") {
-          await second.transport.retire!({ ...request, receipt: retried.created });
-        }
+        await expect(second.transport.publish!(again)).resolves.toBe("verified");
+        await second.transport.retire!({
+          ...request,
+          receipt: await publishedReceipt(second.transport, destination),
+        });
         continue;
       }
       if (destination === "before") {
@@ -1570,14 +1643,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         winner === "changed" ? "guest copy" : "approved",
       );
     }
-    let interruptedReceipt = "";
-    const interrupted = {
-      ...request,
-      destination: "interrupted",
-      checkpoint: async (receipt: string) => {
-        interruptedReceipt = receipt;
-      },
-    };
+    const interrupted = { ...request, destination: "interrupted" };
     sdkMocks.runSshSandboxCommand
       .mockImplementationOnce(ssh)
       .mockImplementationOnce(ssh)
@@ -1601,9 +1667,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     expect(unpublished).toHaveLength(1);
     const partial = path.join(guest, "skills", unpublished[0]!);
     expect(await fs.readdir(partial)).toEqual([]);
-    await expect(
-      g.publish!({ ...interrupted, knownReceipt: interruptedReceipt }),
-    ).resolves.toHaveProperty("created");
+    await expect(g.publish!(interrupted)).resolves.toBe("verified");
     await expect(fs.lstat(partial)).rejects.toMatchObject({ code: "ENOENT" });
     const replaced = { ...request, destination: "replaced" };
     const replaceAfterEntering = (name: string) =>
@@ -1671,7 +1735,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       destination: "asset",
       files: [...request.files, remoteSkillFile("icon", "\x00\x01'\\\xff")],
     };
-    await expect(g.publish!(binary)).resolves.toHaveProperty("created");
+    await expect(g.publish!(binary)).resolves.toBe("verified");
     expect(await fs.readFile(path.join(guest, "skills/asset/icon"))).toEqual(
       binary.files.at(-1)!.bytes,
     );
@@ -1718,7 +1782,8 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         remoteSkillFile("sample", "one\\two\n\nthree's $PATH\n\n"),
       ],
     };
-    await expect(g.publish!(minimal)).resolves.toHaveProperty("created");
+    await expect(g.publish!(minimal)).resolves.toBe("verified");
+    const owned = await publishedReceipt(g, minimal.destination);
     await expect(g.publish!(minimal)).resolves.toBe("verified");
     await expect(g.verify!(minimal)).resolves.toBe(true);
     const sample = path.join(guest, "skills/minimal/sample");
@@ -1726,6 +1791,19 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     await fs.writeFile(sample, "one\\two\n\nother's $PATH\n\n");
     await expect(g.verify!(minimal)).resolves.toBe(false);
     await expect(g.publish!(minimal)).resolves.toBe("occupied");
+    await f.retire!({ destination: minimal.destination, signal, receipt: owned });
+    expect(await fs.readFile(sample, "utf8")).toContain("other's");
+    const clean = { ...minimal, destination: "minimal-clean" };
+    await expect(g.publish!(clean)).resolves.toBe("verified");
+    await f.retire!({
+      destination: clean.destination,
+      signal,
+      receipt: await publishedReceipt(f, clean.destination),
+    });
+    expect((await g.listPublished!()).has(clean.destination)).toBe(false);
+    await expect(fs.lstat(path.join(guest, "skills", clean.destination))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
 
     await fs.unlink(path.join(tools, "stat"));
     await fs.writeFile(path.join(tools, "stat"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });

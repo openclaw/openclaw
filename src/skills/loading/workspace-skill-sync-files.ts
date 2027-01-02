@@ -34,6 +34,7 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
 } from "../library/bundle.js";
+import { SkillLibraryError } from "../skill-library-error.js";
 import { stageSandboxNode, verifyExistingSandboxNode } from "./sandbox-node-files.js";
 import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
@@ -265,10 +266,7 @@ export async function runSkillsSyncFilesystem(
           if (!guard) {
             continue;
           }
-          if (
-            (await readSyncedSkillHost(folder)) !== settled.host ||
-            prepareSkillBundle(await readSkillBundleTree(folder)).revision !== settled.revision
-          ) {
+          if (!(await matchesSyncedSkillHost(folder, settled))) {
             (retirement.guestCopies ??= []).push(settled);
             continue;
           }
@@ -465,6 +463,16 @@ async function ensureSyncedSkillsDirectory(
 function isBusyRemovalError(error: unknown): boolean {
   const code = removalErrnoCode(error);
   return code === "EBUSY" || code === "ENOTEMPTY";
+}
+
+async function matchesSyncedSkillHost(folder: string, copy: SyncedGuestCopy) {
+  if ((await readSyncedSkillHost(folder)) !== copy.host) return false;
+  try {
+    return prepareSkillBundle(await readSkillBundleTree(folder)).revision === copy.revision;
+  } catch (error) {
+    if (error instanceof SkillLibraryError && error.code === "INVALID_BUNDLE") return false;
+    throw error;
+  }
 }
 
 export async function readSyncedSkillHost(folder: string) {
