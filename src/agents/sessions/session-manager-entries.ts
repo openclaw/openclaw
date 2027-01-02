@@ -194,6 +194,26 @@ export class SessionManagerEntries extends SessionManagerAppend {
     details?: unknown,
     timestamp?: number,
   ): Promise<string> {
+    const quotaHandoffSuspendedAt = asOptionalRecord(details)?.quotaHandoffSuspendedAt;
+    const isQuotaHandoff =
+      typeof quotaHandoffSuspendedAt === "number" &&
+      getOpenClawSystemUpdateKind({
+        role: "custom",
+        customType,
+        details,
+      }) === "runtime-context";
+    if (isQuotaHandoff) {
+      const existing = this.getBranch().find(
+        (branchEntry) =>
+          branchEntry.type === "custom_message" &&
+          branchEntry.customType === customType &&
+          asOptionalRecord(branchEntry.details)?.quotaHandoffSuspendedAt ===
+            quotaHandoffSuspendedAt,
+      );
+      if (existing) {
+        return existing.id;
+      }
+    }
     const entry = this.createCustomMessageEntry(
       { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
       this[sessionManagerCaptureCustomMessageWrite]?.(),
@@ -284,6 +304,10 @@ export class SessionManagerEntries extends SessionManagerAppend {
               ? originalDetails.turnScoped
               : undefined,
           replay: originalDetails?.replay === "append" ? "append" : undefined,
+          quotaHandoffSuspendedAt:
+            typeof originalDetails?.quotaHandoffSuspendedAt === "number"
+              ? originalDetails.quotaHandoffSuspendedAt
+              : undefined,
         }
       : isRuntimeContextCarrier(input)
         ? {

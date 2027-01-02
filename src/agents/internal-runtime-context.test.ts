@@ -174,4 +174,59 @@ describe("resolvePendingRuntimeContextReplay", () => {
       expect(result.pendingContextMessages).toEqual([fallbackContext, ordinaryContext]);
     },
   );
+
+  it("does not treat a quota handoff briefing as the turn runtime-context carrier", () => {
+    const original = { ...message("user", "Continue"), idempotencyKey: "quota:user" };
+    const briefing = {
+      role: "custom",
+      customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+      content: "[SYSTEM HANDOFF]",
+      details: {
+        kind: "runtime-context",
+        turnScoped: false,
+        replay: "append",
+        quotaHandoffSuspendedAt: 123,
+      },
+    };
+    const ordinaryCarrier = {
+      role: "custom",
+      customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+      content: "Current runtime facts",
+      details: { kind: "runtime-context", turnScoped: true },
+    };
+
+    const result = resolvePendingRuntimeContextReplay({
+      messages: [original, briefing],
+      pendingContextMessages: [ordinaryCarrier],
+      persistedUserIdempotencyKey: original.idempotencyKey,
+    });
+
+    expect(result.replayPersistedCarrier).toBe(false);
+    expect(result.pendingContextMessages).toEqual([ordinaryCarrier]);
+  });
+
+  it("handles scalar details on legacy runtime-context rows", () => {
+    const original = { ...message("user", "Continue"), idempotencyKey: "legacy:user" };
+    const legacy = {
+      role: "custom",
+      customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
+      content: "Legacy context",
+      details: "redacted",
+    };
+    const replacement = {
+      role: "custom",
+      customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+      content: "Replacement",
+      details: { kind: "runtime-context", turnScoped: true },
+    };
+
+    const result = resolvePendingRuntimeContextReplay({
+      messages: [original, legacy],
+      pendingContextMessages: [replacement],
+      persistedUserIdempotencyKey: original.idempotencyKey,
+    });
+
+    expect(result.replayPersistedCarrier).toBe(true);
+    expect(result.pendingContextMessages).toEqual([]);
+  });
 });

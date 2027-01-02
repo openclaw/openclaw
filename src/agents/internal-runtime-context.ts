@@ -407,12 +407,24 @@ export function isOpenClawRuntimeContextCustomMessage(message: unknown): boolean
   );
 }
 
+function readMessageDetails(message: unknown): Record<string, unknown> | undefined {
+  if (typeof message !== "object" || message === null) {
+    return undefined;
+  }
+  const details: unknown = Reflect.get(message, "details");
+  return typeof details === "object" && details !== null && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : undefined;
+}
+
+function isQuotaHandoffMessage(message: unknown): boolean {
+  return typeof readMessageDetails(message)?.quotaHandoffSuspendedAt === "number";
+}
+
 function isAdditiveRuntimeContextMessage(message: unknown): boolean {
   return (
     isOpenClawRuntimeContextCustomMessage(message) &&
-    typeof message === "object" &&
-    message !== null &&
-    Reflect.get(Reflect.get(message, "details") ?? {}, "replay") === "append"
+    readMessageDetails(message)?.replay === "append"
   );
 }
 
@@ -452,7 +464,8 @@ export function resolvePendingRuntimeContextReplay<T>(params: {
     if (!message || typeof message !== "object" || Reflect.get(message, "role") !== "custom") {
       break;
     }
-    replayPersistedCarrier ||= isOpenClawRuntimeContextCustomMessage(message);
+    replayPersistedCarrier ||=
+      isOpenClawRuntimeContextCustomMessage(message) && !isQuotaHandoffMessage(message);
   }
   return {
     persistedUserIndex,

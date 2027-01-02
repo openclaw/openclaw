@@ -159,7 +159,7 @@ function createFixture() {
           settingsManager: SettingsManager.inMemory(),
         },
         boundary: {},
-        sessionManager: { getSessionTarget: () => undefined },
+        sessionManager: SessionManager.inMemory(),
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         transcriptPolicy: {},
         transport: {},
@@ -1109,7 +1109,9 @@ INSTRUCTIONS:
     expect.objectContaining({ spawnedBy: fixture.input.attempt.sessionKey }),
   );
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
-    role: "user",
+    role: "custom",
+    customType: "openclaw.system-update",
+    display: false,
     content: expected,
   });
 });
@@ -1129,7 +1131,8 @@ it("awaits descriptive worker rows before publishing the recovery briefing", asy
   rows.resolve(fixture.summaries);
   await preparation;
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
-    role: "user",
+    role: "custom",
+    customType: "openclaw.system-update",
     content: expect.stringContaining("Subagent child-session (orchestrator): done"),
   });
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
@@ -1390,12 +1393,15 @@ it.each([
   { limit: 50, windowed: undefined },
 ])("reports whether a history limit of $limit left turns out", async ({ limit, windowed }) => {
   const { input, agent, messages, assertActive } = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
   messages.splice(
     0,
     messages.length,
     { role: "user", content: "first", timestamp: 1 },
     createAssistantOutput(model),
     { role: "user", content: "second", timestamp: 3 },
+    createAssistantOutput(model),
+    { role: "user", content: "third", timestamp: 5 },
   );
   Object.assign(input.attempt, {
     sessionKey: "agent:main:telegram:direct:reader",

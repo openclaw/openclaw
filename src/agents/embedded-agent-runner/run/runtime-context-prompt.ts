@@ -37,6 +37,7 @@ export type RuntimeContextCustomMessage = {
         kind: "prompt-update" | "runtime-context";
         turnScoped: boolean;
         replay?: "append";
+        quotaHandoffSuspendedAt?: number;
         fragments?: never;
         dataRanges?: RuntimeContextDataRange[];
       };
