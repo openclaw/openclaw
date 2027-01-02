@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BUILTIN_THEME_IDS } from "../packages/gateway-protocol/src/theme-ids.ts";
-import { THEME_TYPEFACES } from "../ui/src/app/typography.ts";
+import { resolveTypefaces } from "../ui/src/app/typography.ts";
 import {
   readThemeBlocks,
   resolveColor,
@@ -94,7 +94,7 @@ const entries = BUILTIN_THEME_IDS.map((theme) => {
 const swiftTypeface = (id: string) =>
   `.${id.replace(/-(\w)/gu, (_, letter: string) => letter.toUpperCase())}`;
 const typefaces = BUILTIN_THEME_IDS.map((theme) => {
-  const { ui, chat } = THEME_TYPEFACES[theme];
+  const { ui, chat } = resolveTypefaces(theme);
   return `        "${theme}": (ui: ${swiftTypeface(ui)}, chat: ${swiftTypeface(chat)}),`;
 });
 

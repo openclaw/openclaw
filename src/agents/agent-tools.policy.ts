@@ -2,6 +2,8 @@ import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
+import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
 import {
@@ -17,6 +19,7 @@ import { rememberBoundedKey } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
+import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -478,6 +481,23 @@ export function resolveGroupToolPolicy(params: {
   if (groupIds.length === 0) {
     return undefined;
   }
+  const channelDefault =
+    plugin && !params.accountId?.trim()
+      ? resolveChannelDefaultAccountId({ plugin, cfg: params.config })
+      : accountId;
+  const policyAccountId =
+    resolveChannelAccountEntry(
+      params.config.channels?.[channel]?.accounts,
+      channelDefault,
+      channel,
+    ) &&
+    !isChannelAccountExplicitlyDisabled({
+      cfg: params.config,
+      channel,
+      accountId: channelDefault,
+    })
+      ? channelDefault
+      : accountId;
   for (const groupId of groupIds) {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
@@ -485,7 +505,7 @@ export function resolveGroupToolPolicy(params: {
       groupParentId: params.groupParentId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
-      accountId,
+      accountId: policyAccountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,
       senderAliases: params.senderAliases,
@@ -504,7 +524,7 @@ export function resolveGroupToolPolicy(params: {
     messageProvider: channel,
     groupId: groupIds[0],
     groupIdCandidates: groupIds.slice(1),
-    accountId,
+    accountId: policyAccountId,
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,
     senderAliases: params.senderAliases,

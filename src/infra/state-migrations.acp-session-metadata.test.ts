@@ -7,11 +7,15 @@ import {
   selectAcpSessionRow,
 } from "../acp/runtime/session-meta-keys.js";
 import { writeAcpSessionMetaForMigration } from "../acp/runtime/session-meta.js";
+import { seedDeferredPluginSessionSource } from "../commands/doctor-session-sqlite.deferred-plugin.test-support.js";
+import { runDoctorSessionSqlite } from "../commands/doctor-session-sqlite.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { migrateLegacyAcpSessionMetadata } from "./state-migrations.acp-session-metadata.js";
@@ -137,3 +141,30 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
       expect(fs.existsSync(path.join(path.dirname(storePath), `${sessionId}.jsonl`))).toBe(false);
     }),
 );
+
+it("skips the import receipt of a removed agent but refuses a configured agent without its database", () =>
+  withOpenClawTestState({ label: "acp-removed-agent" }, async (state) => {
+    const { cfg, storePath, scope } = await seedDeferredPluginSessionSource(state, "default");
+    await runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: "import" });
+    await closeOpenClawAgentDatabasesAsync();
+    const receipts = () =>
+      openOpenClawStateDatabase({ env: state.env })
+        .db.prepare(
+          "SELECT * FROM migration_sources WHERE migration_kind = 'deferred-plugin-session-import'",
+        )
+        .all();
+    const before = receipts();
+    expect(before).toHaveLength(1);
+    fs.unlinkSync(resolveSqliteTargetFromSessionStorePath(storePath, scope).path);
+    fs.rmSync(path.dirname(storePath), { recursive: true });
+    const run = (agentId: string) =>
+      migrateLegacyAcpSessionMetadata({
+        cfg: { agents: { ownership: "explicit", entries: { [agentId]: {} } } },
+        env: state.env,
+        pluginSessionStoreAgentIds: [],
+        legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
+      });
+    await expect(run("main")).rejects.toThrow("The imported session database is missing");
+    await expect(run("other")).resolves.toEqual({ changes: [], warnings: [] });
+    expect(receipts()).toEqual(before);
+  }));

@@ -154,6 +154,7 @@ class ConnectionManager internal constructor(
           add(MODEL_SELECTION_POLICY_CLIENT_CAPABILITY)
           add("presence-deltas")
           add("session-scoped-stream-deltas")
+          add("session-row-deltas")
           add("health-summary")
           add("question-form-message")
           add("session-event-field-refs")
