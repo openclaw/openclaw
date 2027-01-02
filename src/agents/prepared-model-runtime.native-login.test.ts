@@ -127,7 +127,7 @@ function fixture(
   return { recheck, readAuth, publish, retirement };
 }
 
-async function tick(recheck: () => void | Promise<void>) {
+async function tick(recheck: () => void | Promise<void | false>) {
   await vi.advanceTimersByTimeAsync(60_000);
   void recheck();
   await vi.advanceTimersByTimeAsync(0);
@@ -165,6 +165,88 @@ it("publishes native login recovery on forced admission recheck without waiting 
   expect(readAuth().authModes).toEqual({ shared: "api_key" });
   expect(readAuth().credentials).toEqual({ shared: sharedCredential });
   expect(readAuth().authStore.profiles).toEqual(sharedProfiles);
+});
+
+it("shares a signed-out provider capture across sequential subagent recovery attempts", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  const captures = new WeakSet<object>();
+  const status = vi.fn();
+  native.probe.mockImplementation(async ({ config }) => {
+    if (config && !captures.has(config)) {
+      captures.add(config);
+      status();
+    }
+    return undefined;
+  });
+  await recheck({ force: true });
+  await recheck({ force: true });
+  expect(status).toHaveBeenCalledOnce();
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+});
+
+it("refreshes a config-scoped native probe for an explicit switch inside the TTL", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  const cached = new WeakMap<object, typeof nativeLogin | undefined>();
+  let signedIn = true;
+  native.probe.mockImplementation(async ({ config }) => {
+    if (!config) {
+      throw new Error("Missing provider configuration");
+    }
+    if (!cached.has(config)) {
+      cached.set(config, signedIn ? nativeLogin : undefined);
+    }
+    return cached.get(config);
+  });
+  await tick(recheck);
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
+  signedIn = false;
+  await recheck();
+  expect(native.probe).toHaveBeenCalledOnce();
+  await recheck({ reason: "account-switch" });
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+  await recheck({ force: true });
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+  expect(readAuth().credentials?.[native.id]).toBeUndefined();
+  signedIn = true;
+  await recheck({ reason: "account-switch" });
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
+});
+
+it("clears an earlier login when the native provider throws on forced refresh", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  native.probe.mockResolvedValueOnce(nativeLogin);
+  await tick(recheck);
+  native.probe.mockRejectedValueOnce(new Error("native provider unavailable"));
+  await recheck({ reason: "account-switch" });
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+});
+
+it("reports a failed forced check even when the last successful login remains cached", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth, publish } = fixture(resources);
+  native.probe.mockResolvedValueOnce(nativeLogin);
+  await tick(recheck);
+  publish.mockImplementationOnce(() => {
+    throw new Error("failed to publish refreshed credentials");
+  });
+  expect(await recheck({ reason: "account-switch" })).toBe(false);
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
+});
+
+it("coalesces explicit switches behind an older discovery probe", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  const discovery = createDeferredCore<typeof nativeLogin>();
+  native.probe.mockImplementationOnce(() => discovery.promise);
+  await tick(recheck);
+  const switches = [recheck({ reason: "account-switch" }), recheck({ reason: "account-switch" })];
+  discovery.resolve(nativeLogin);
+  await Promise.all(switches);
+  expect(native.probe).toHaveBeenCalledTimes(2);
+  expect(readAuth().authModes[native.id]).toBeUndefined();
 });
 
 it("publishes a login whose check outlives the triggering read's plugin scope", async () => {

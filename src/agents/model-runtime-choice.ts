@@ -4,14 +4,20 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import {
   CLAUDE_CLI_SETUP_GUIDANCE,
   resolveModelRuntimeRoute,
 } from "../shared/model-runtime-route.js";
+import { resolveSkillRuntimeConfig } from "../skills/loading/runtime-config.js";
+import { resolveSkillKey } from "../skills/skill-key.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { CLAUDE_CLI_PROFILE_ID } from "./auth-profiles/profile-ids.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveBundledCliBackendForNativeProfile } from "./cli-runner/cli-backend-auth-policy.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { FailoverError, isTimeoutFailover, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
 import { normalizeProviderFailoverReason } from "./failover/signal.js";
@@ -365,6 +371,80 @@ export async function prepareModelChoice(params: {
   );
 }
 
+async function skillMayChangeClaudeLogin(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  workspaceDir?: string;
+  sessionEntry?: Pick<
+    SessionEntry,
+    "skillsSnapshot" | "skillLibrarySelections" | "worktree" | "spawnedCwd" | "projectId"
+  >;
+}) {
+  const unset = new Set(
+    ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"].filter(
+      (key) => resolveEnvironmentValue(process.env, key) === undefined,
+    ),
+  );
+  if (unset.size === 0) {
+    return false;
+  }
+  const changesHome = (raw?: string) => {
+    const key = raw?.trim() ?? "";
+    return unset.has(process.platform === "win32" ? key.toUpperCase() : key);
+  };
+  const keyedSkills = new Set<string>();
+  for (const [key, skill] of Object.entries(
+    resolveSkillRuntimeConfig(params.cfg)?.skills?.entries ?? {},
+  )) {
+    if (skill.enabled === false) {
+      continue;
+    }
+    if (Object.entries(skill.env ?? {}).some(([name, value]) => value && changesHome(name))) {
+      return true;
+    }
+    if (skill.apiKey) {
+      keyedSkills.add(key);
+    }
+  }
+  if (!keyedSkills.size) {
+    return false;
+  }
+  const snapshot: SkillSnapshot | undefined = params.sessionEntry?.skillsSnapshot;
+  if (
+    snapshot?.skills.some(
+      (skill) => keyedSkills.has(skill.skillKey ?? skill.name) && changesHome(skill.primaryEnv),
+    )
+  ) {
+    return true;
+  }
+  try {
+    const { prepareWorkspaceSkillEntries } =
+      await import("../skills/loading/workspace-skill-loader.js");
+    const { resolveSessionSkillExecutionWorkspace } =
+      await import("../skills/loading/workspace-skill-roots.js");
+    const { resolveAgentWorkspaceDir } = await import("./agent-scope-config.js");
+    const { entries } = await prepareWorkspaceSkillEntries(
+      params.workspaceDir ?? resolveAgentWorkspaceDir(params.cfg, params.agentId),
+      {
+        config: params.cfg,
+        agentId: params.agentId,
+        watch: false,
+        librarySelections:
+          params.sessionEntry?.skillLibrarySelections ?? snapshot?.librarySelections,
+        ...resolveSessionSkillExecutionWorkspace(
+          params.sessionEntry,
+          snapshot?.skillRoots?.executionWorkspaceDir,
+        ),
+      },
+    );
+    return entries.some(
+      (entry) => keyedSkills.has(resolveSkillKey(entry)) && changesHome(entry.metadata?.primaryEnv),
+    );
+  } catch {
+    return true;
+  }
+}
+
 export async function preparePublishedModelRuntimeChoice(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -384,6 +464,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
     | "authProfileOverrideCompactionCount"
     | "providerOverride"
     | "modelProvider"
+    | "skillsSnapshot"
+    | "skillLibrarySelections"
+    | "worktree"
+    | "spawnedCwd"
+    | "projectId"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string; retryable?: true }
@@ -405,6 +490,10 @@ export async function preparePublishedModelRuntimeChoice(params: {
     agentId: params.agentId,
     workspaceDir: params.workspaceDir,
   };
+  const required = params.requiredAuthProfileId;
+  const native = required && resolveBundledCliBackendForNativeProfile(required);
+  const requestedNative =
+    native && (!params.runtimeId || params.runtimeId === native) ? native : undefined;
   const acquireOwner = async (allowReplacementRetry = true) => {
     const published = params.prepareNativeCatalog
       ? await params.prepareNativeCatalog(() =>
@@ -417,7 +506,9 @@ export async function preparePublishedModelRuntimeChoice(params: {
     if (!published) {
       return undefined;
     }
-    await published.recheckNativeLogin?.();
+    const recheck = requestedNative
+      ? await published.recheckNativeLogin?.({ reason: "account-switch" })
+      : await published.recheckNativeLogin?.();
     let nativeCatalog: ModelCatalogSnapshot | undefined;
     const nativeOwner = published.pluginRegistry?.agentHarnesses.find(({ harness }) =>
       isNativeModelProviderOwner(harness, params.provider),
@@ -486,7 +577,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         );
       }
     }
-    return { published, nativeCatalog, nativeOwner, nativeLoadAttempted };
+    return { published, nativeCatalog, nativeOwner, nativeLoadAttempted, recheck };
   };
   const unavailableSubject = `${params.runtimeId ? `Runtime "${params.runtimeId}"` : "A runtime"} is not available for ${params.provider}/${params.model}`;
   const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
@@ -504,6 +595,50 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!authStore) {
     return { kind: "unavailable", message: unavailable };
   }
+  const nativeProfileRefusal = async (runtimeId?: string) => {
+    if (required === CLAUDE_CLI_PROFILE_ID && runtimeId !== native) {
+      return {
+        kind: "unavailable",
+        message: `Profile "${required}" is retired for API keys. Save the key under a different profile ID or choose the claude-cli runtime for native sign-in.`,
+      } as const;
+    }
+    if (!native || runtimeId !== native) {
+      return undefined;
+    }
+    if (required === CLAUDE_CLI_PROFILE_ID && (await skillMayChangeClaudeLogin(params))) {
+      return {
+        kind: "unavailable",
+        message:
+          "A skill may change the Claude CLI sign-in. Choose another account or ask the Gateway operator to align Claude's credential directories.",
+      } as const;
+    }
+    const mode = owner.authModes?.[native];
+    if (
+      acquired.recheck !== false &&
+      typeof mode === "object" &&
+      mode?.source === "native" &&
+      mode.loginConfirmed === true
+    ) {
+      return undefined;
+    }
+    return {
+      kind: "unavailable",
+      message: `Could not confirm the ${native} sign-in. Sign in on the Gateway host and retry, or choose another account.`,
+    } as const;
+  };
+  const matchesRequiredAccount = (
+    evaluation: ModelAuthAvailabilityEvaluation,
+    runtimeId?: string,
+  ) => {
+    if (!native || runtimeId !== native) {
+      return !required || evaluation.selectedProfileId === required;
+    }
+    return (
+      (evaluation.selectedProfileId === undefined || evaluation.selectedProfileId === required) &&
+      evaluation.runtimeAuth?.id === native &&
+      evaluation.availability === true
+    );
+  };
   const decisionParams = (candidate: typeof owner, store: AuthProfileStore) => ({
     cfg: candidate.config,
     agentId: candidate.agentId ?? params.agentId,
@@ -587,18 +722,22 @@ export async function preparePublishedModelRuntimeChoice(params: {
     const requestedEntry = { provider: params.provider, id: params.model, name: params.model };
     const materializationRuntime =
       params.runtimeId ??
+      (requestedNative
+        ? (params.preferredRuntimeId ?? configuredRuntime(requestedEntry))
+        : undefined) ??
       (params.useConfiguredRuntime ? configuredRuntime(requestedEntry) : undefined) ??
       (params.preferredRuntimeId &&
       decisions
-        .runtimeChoices(requestedEntry, [requestedEntry])
+        .runtimeChoices(requestedEntry, [requestedEntry], requestedNative)
         ?.includes(params.preferredRuntimeId)
         ? params.preferredRuntimeId
         : undefined);
+    const refusal = await nativeProfileRefusal(materializationRuntime);
+    if (refusal) {
+      return refusal;
+    }
     const selectedAuth = decisions.evaluateEntry(requestedEntry, undefined, materializationRuntime);
-    if (
-      params.requiredAuthProfileId &&
-      selectedAuth.selectedProfileId !== params.requiredAuthProfileId
-    ) {
+    if (!matchesRequiredAccount(selectedAuth, materializationRuntime)) {
       return { kind: "unavailable", message: incompatibleAccount };
     }
     const authProfileMode = resolveProviderModelMaterializationAuthMode(
@@ -686,9 +825,12 @@ export async function preparePublishedModelRuntimeChoice(params: {
     return variants.length ? variants : [row];
   };
   const entryVariants = variantsOf(decisions.snapshot, entry);
-  const choices = decisions.runtimeChoices(entry, entryVariants);
+  const choices = decisions.runtimeChoices(entry, entryVariants, requestedNative);
   const runtimeId =
     params.runtimeId ??
+    (requestedNative
+      ? (params.preferredRuntimeId ?? configuredRuntime(entry, entryVariants))
+      : undefined) ??
     (params.useConfiguredRuntime ? configuredRuntime(entry, entryVariants) : undefined) ??
     (params.preferredRuntimeId && choices?.includes(params.preferredRuntimeId)
       ? params.preferredRuntimeId
@@ -721,6 +863,10 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!supportsChat(decisions.snapshot, entry)) {
     return { kind: "unavailable", message: MODEL_CHAT_UNSUPPORTED_TEXT };
   }
+  const refusal = await nativeProfileRefusal(runtimeId);
+  if (refusal) {
+    return refusal;
+  }
   if (!runtimeId || !choices?.includes(runtimeId)) {
     const requestedRuntimeId = params.runtimeId ?? params.preferredRuntimeId;
     const evaluation = decisions.evaluateNative(
@@ -737,10 +883,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const validate = () => {
     if (decisions.isCurrent()) {
       const evaluation = decisions.evaluateNative(entry, host, runtimeId);
-      if (
-        params.requiredAuthProfileId &&
-        evaluation.selectedProfileId !== params.requiredAuthProfileId
-      ) {
+      if (!matchesRequiredAccount(evaluation, runtimeId)) {
         return incompatibleAccount;
       }
       return evaluation.availability === true ? undefined : unavailable;

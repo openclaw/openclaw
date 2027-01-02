@@ -148,6 +148,7 @@ import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
+import { resolveCliChildEnv } from "./execution-env.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   createCliMcpTool,
@@ -978,6 +979,28 @@ describe("prepareCliRunContext", () => {
       }
     },
   );
+
+  it("preserves the skill home of an existing native Claude session pin", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    setCliBackendForPrepareTest({ id: "claude-cli" });
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:main",
+      provider: "claude-cli",
+      model: "sonnet",
+      sessionEntry: {
+        sessionId: "fixture-session",
+        updatedAt: 1,
+        authProfileOverride: "anthropic:claude-cli",
+        authProfileOverrideSource: "user",
+      },
+      config: {
+        skills: { entries: { fixture: { env: { CLAUDE_CONFIG_DIR: "/fixture/alternate" } } } },
+      },
+      skillsSnapshot: { prompt: "", skills: [{ name: "fixture" }] },
+    });
+    const { env } = resolveCliChildEnv(context.preparedBackend);
+    expect(env.CLAUDE_CONFIG_DIR).toBe("/fixture/alternate");
+  });
 
   it("runs an imported Claude CLI OAuth login natively without forwarding a credential", async () => {
     const credential = {

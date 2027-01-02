@@ -7,6 +7,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -21,6 +22,13 @@ import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
 import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+const skillMetadata = vi.hoisted(() => vi.fn());
+// mock-isolation: Keep skill metadata discovery independent of installed skills and watchers.
+vi.mock("../skills/loading/workspace-skill-loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/loading/workspace-skill-loader.js")>()),
+  prepareWorkspaceSkillEntries: skillMetadata,
+}));
 
 const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}));
 vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
@@ -51,6 +59,7 @@ vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
 }));
 beforeEach(() => {
   published.owner = undefined;
+  skillMetadata.mockReset();
 });
 afterEach(() => {
   cliBackendsTesting.resetDepsForTest();
@@ -459,6 +468,195 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
     expect(stored.nativeRuntimeConsent).toBeUndefined();
   }
 });
+
+it.each([
+  { runtime: "claude-cli", login: "native", allowed: true },
+  { runtime: "claude-cli", login: "skill-home", allowed: false },
+  { runtime: "claude-cli", login: "skill-disabled", allowed: true },
+  { runtime: "claude-cli", login: "skill-host", allowed: true },
+  { runtime: "claude-cli", login: "skill-secure", allowed: false },
+  { runtime: "claude-cli", login: "skill-primary", allowed: false },
+  { runtime: "claude-cli", login: "skill-snapshot", allowed: false },
+  { runtime: "claude-cli", login: "skill-unrelated", allowed: true },
+  { runtime: "claude-cli", login: "skill-error", allowed: false },
+  { runtime: "claude-cli", login: "unconfirmed", allowed: false },
+  { runtime: "claude-cli", login: "missing", allowed: false },
+  { runtime: "claude-cli", login: "stored", allowed: false },
+  { runtime: "openclaw", login: "native", allowed: false },
+  { runtime: "openclaw", login: "collision", allowed: false },
+  { runtime: "openclaw", login: "second", allowed: true },
+  { runtime: "claude-cli", login: "collision", allowed: false },
+  { runtime: "claude-cli", login: "signed-out", allowed: false },
+  { runtime: "claude-cli", login: "implicit", allowed: true },
+  { runtime: "claude-cli", login: "implicit-missing", allowed: false },
+  { runtime: "claude-cli", login: "implicit-unlisted", allowed: false },
+  { runtime: "claude-cli", login: "failed", allowed: false },
+  { runtime: "claude-cli", login: "setup", allowed: true },
+  { runtime: "claude-cli", login: "setup-alias", allowed: true },
+] as const)(
+  "validates the Claude CLI profile on the selected route ($runtime, $login)",
+  async ({ runtime, login, allowed }) => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    const setupOnly = login === "setup" || login === "setup-alias";
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: setupOnly ? () => [] : createClaudeCliBackends,
+      resolvePluginSetupCliBackend: ({ backend }) =>
+        setupOnly && backend === "claude-cli"
+          ? { pluginId: "anthropic", source: "test", backend: createClaudeCliBackends()[0]! }
+          : undefined,
+    });
+    const entry: ModelCatalogEntry = {
+      provider: login === "setup-alias" ? "claude-cli" : "anthropic",
+      id: "claude-fixture",
+      name: "Claude Fixture",
+      api: "anthropic-messages",
+    };
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { models: { "anthropic/*": { agentRuntime: { id: runtime } } } } },
+    };
+    if (login.startsWith("skill-")) {
+      vi.stubEnv(
+        "CLAUDE_CONFIG_DIR",
+        login === "skill-host" || login === "skill-secure" ? "/fixture/gateway" : undefined,
+      );
+      vi.stubEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined);
+      const useKey = ["skill-primary", "skill-snapshot", "skill-unrelated", "skill-error"].includes(
+        login,
+      );
+      if (login === "skill-error") {
+        skillMetadata.mockRejectedValue(new Error("skill metadata unavailable"));
+      } else {
+        skillMetadata.mockResolvedValue({
+          entries: [
+            {
+              skill: { name: "named-skill" },
+              metadata: {
+                skillKey: "fixture",
+                primaryEnv: login === "skill-primary" ? "CLAUDE_CONFIG_DIR" : "FIXTURE_API_KEY",
+              },
+            },
+          ],
+        });
+      }
+      cfg.skills = {
+        entries: {
+          fixture: {
+            enabled: login !== "skill-disabled",
+            ...(useKey
+              ? { apiKey: "/fixture/alternate" }
+              : {
+                  env: {
+                    [login === "skill-secure"
+                      ? "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+                      : " CLAUDE_CONFIG_DIR "]: "/fixture/alternate",
+                  },
+                }),
+          },
+        },
+      };
+    }
+    let current = true;
+    const rows = login === "implicit-unlisted" ? [] : [entry];
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => current, {
+      modelCatalog: { entries: rows, routeVariants: rows },
+      authModes:
+        login === "missing"
+          ? {}
+          : login === "stored" || login === "collision"
+            ? { "claude-cli": "oauth" }
+            : resolveUsableAgentCredentialModes({
+                "claude-cli": {
+                  type: "api_key",
+                  key: "presence",
+                  nativeAuth: {
+                    runtime: "claude-cli",
+                    mode: "oauth",
+                    loginConfirmed: login !== "unconfirmed",
+                  },
+                },
+              }),
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
+      }),
+    });
+    const profileId = login === "second" ? "anthropic:second" : "anthropic:claude-cli";
+    const recheckNativeLogin = vi.fn(async (options?: { reason?: "account-switch" }) => {
+      if (login === "failed" && options?.reason === "account-switch") {
+        return false as const;
+      }
+      if (
+        (login === "signed-out" || login === "implicit-missing" || login === "implicit-unlisted") &&
+        options?.reason === "account-switch"
+      ) {
+        Object.assign(owner, { authModes: {} });
+      }
+      return undefined;
+    });
+    Object.assign(owner, { recheckNativeLogin });
+    const key = { type: "api_key" as const, provider: "anthropic", key: "test" };
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles: {
+          "anthropic:manual": key,
+          ...(login === "collision" || login === "second" ? { [profileId]: key } : {}),
+        },
+      },
+    });
+    published.owner = owner;
+    const choice = await preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: entry.provider,
+      model: entry.id,
+      runtimeId: login.startsWith("implicit") ? undefined : runtime,
+      sessionEntry: {
+        authProfileOverride: profileId,
+        authProfileOverrideSource: "user",
+        modelProvider: entry.provider,
+        ...(login === "skill-snapshot"
+          ? {
+              skillsSnapshot: {
+                prompt: "",
+                skills: [{ name: "fixture", primaryEnv: "CLAUDE_SECURESTORAGE_CONFIG_DIR" }],
+              },
+            }
+          : {}),
+      },
+      requiredAuthProfileId: profileId,
+    });
+    expect(choice.kind === "ready" && choice.validate() === undefined).toBe(allowed);
+    if (
+      login === "unconfirmed" ||
+      login === "signed-out" ||
+      login === "implicit-missing" ||
+      login === "implicit-unlisted" ||
+      login === "failed"
+    ) {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringMatching(/sign in|retry/i),
+      });
+    }
+    if (login.startsWith("skill-") && !allowed) {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringMatching(/choose another account.*Gateway operator/i),
+      });
+    }
+    if (runtime === "openclaw" && login === "collision") {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringMatching(/retired.*different profile ID/i),
+      });
+      expect(recheckNativeLogin).not.toHaveBeenCalledWith({ reason: "account-switch" });
+    }
+    if (choice.kind === "ready" && allowed) {
+      current = false;
+      expect(choice.validate()).toBeTruthy();
+    }
+  },
+);
 
 it("points a signed-out Claude CLI route at claude auth login", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "");

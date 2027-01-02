@@ -57,6 +57,7 @@ async function prepareClaudeCliAuth({
         nativeAuth: {
           runtime: CLAUDE_CLI_BACKEND_ID,
           mode: "oauth" as const,
+          loginConfirmed: result.status === "available",
           display: {
             kind,
             ...(plan ? { plan: plan[0]!.toUpperCase() + plan.slice(1) } : {}),

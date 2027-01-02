@@ -26,7 +26,10 @@ import { resolveExternalCliAuthScopeFromConfig } from "./auth-profiles/external-
 import { materializePreparedPersonalAuthProfile } from "./auth-profiles/personal-profiles.js";
 import { resolveAuthStoreReadOnlyValidUntil } from "./auth-profiles/read-only-availability.js";
 import { hasRejectedSetupSignIn } from "./auth-profiles/usage-state.js";
-import { listCliRuntimeModelBackendBindings } from "./cli-backends.js";
+import {
+  listCliRuntimeModelBackendBindings,
+  resolveCliRuntimeModelBackendBinding,
+} from "./cli-backends.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { buildAgentHarnessSupportContext } from "./harness/support.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
@@ -728,7 +731,19 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     runtimeChoices(
       entry: ModelCatalogEntry,
       variants: readonly ModelCatalogEntry[] = [entry],
+      requestedCliRuntime?: string,
     ): string[] | undefined {
+      const resolveRequestedBinding = () =>
+        resolveCliRuntimeModelBackendBinding({
+          provider: entry.provider,
+          runtime: requestedCliRuntime,
+          config: params.cfg,
+        });
+      const requestedBinding = requestedCliRuntime
+        ? params.pluginRegistry
+          ? withPluginRuntimeRegistryScope(params.pluginRegistry, resolveRequestedBinding)
+          : resolveRequestedBinding()
+        : undefined;
       const initial = evaluateEntry(entry, variants);
       const selected = resolveCatalogDecisionRuntime({
         cfg: params.cfg,
@@ -740,6 +755,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       });
       const candidates = new Set([
         selected?.id ?? "openclaw",
+        ...(requestedBinding ? [requestedBinding.runtime] : []),
         "openclaw",
         ...(params.pluginRegistry?.agentHarnesses.map(({ harness }) => harness.id) ?? []),
         ...variants.flatMap((variant) => (variant.nativeRuntime ? [variant.nativeRuntime] : [])),
@@ -789,6 +805,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         }
         if (
           runtimeId !== "openclaw" &&
+          runtimeId !== requestedBinding?.runtime &&
           !cliRuntimeBindings.some(
             (binding) =>
               binding.runtime === runtimeId &&
