@@ -174,6 +174,8 @@ describe("openclaw id unlink", () => {
     ["unlink_preview", { accountUnlinkUrl: "" }],
     ["unlink_preview", { accountUnlinkUrl: "   " }],
     ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/" }],
+    ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/?unlink=" }],
+    ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/?unlink=%20" }],
     ["unlink_preview", { accountUnlinkUrl: "http://claws.example.test/?unlink=example" }],
     ["unlink", null],
     ["unlink", {}],

@@ -84,7 +84,7 @@ function isAccountUnlinkUrl(value: unknown): value is string {
   }
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.searchParams.has("unlink");
+    return url.protocol === "https:" && (url.searchParams.get("unlink") ?? "").trim().length > 0;
   } catch {
     return false;
   }
