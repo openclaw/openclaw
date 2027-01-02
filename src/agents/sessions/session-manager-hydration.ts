@@ -72,6 +72,7 @@ export type TranscriptRewriteSuffix = {
   appendParentId?: string | null;
   parentId: string | null;
   omitted: ReadonlyMap<string, SessionEntry>;
+  labels: ReadonlyMap<string, { label?: string; timestamp: string }>;
 };
 
 export class SessionManagerHydration extends SessionManagerCore {
@@ -95,11 +96,38 @@ export class SessionManagerHydration extends SessionManagerCore {
       manager: this,
       signal: captureSessionManagerWriteAssertion(this)?.signal,
     });
+    const read = async (
+      request: Extract<SessionTranscriptMaintenanceRead, { operation: "rewrite" }>,
+    ) => {
+      const page: SessionTranscriptMaintenanceFacts = await reader
+        .readMaintenance(request)
+        .catch((error: unknown) => {
+          const cold = isColdSessionTranscript(error, target);
+          if (!cold && !isRebuildingSessionTranscript(error, target)) {
+            throw error;
+          }
+          throw new TranscriptRewriteReadPending(
+            this,
+            cold ? "cold" : "projection",
+            () => {
+              assertCurrent();
+              reader.assertCurrent();
+            },
+            error,
+          );
+        });
+      assertCurrent();
+      reader.assertCurrent();
+      assertTranscriptRewriteVersion(version, page.version);
+      return page;
+    };
     const order = new Set<string>();
     const opaqueParents = new Map<string, string>();
     const keptTargets = new Map<string, string>();
     const requested = new Set<string>();
     const omitted = new Map<string, SessionEntry>();
+    const labelTargets = new Set<string>();
+    let fromSeq = Infinity;
     let appendParentId: string | null | undefined;
     let parentId: string | null = null;
     let previous: string | undefined;
@@ -128,27 +156,8 @@ export class SessionManagerHydration extends SessionManagerCore {
           return [kept];
         }),
       };
-      const page: SessionTranscriptMaintenanceFacts = await reader
-        .readMaintenance(request)
-        .catch((error: unknown) => {
-          const cold = isColdSessionTranscript(error, target);
-          if (!cold && !isRebuildingSessionTranscript(error, target)) {
-            throw error;
-          }
-          throw new TranscriptRewriteReadPending(
-            this,
-            cold ? "cold" : "projection",
-            () => {
-              assertCurrent();
-              reader.assertCurrent();
-            },
-            error,
-          );
-        });
-      assertCurrent();
-      reader.assertCurrent();
-      const { rewrite }: SessionTranscriptMaintenanceFacts = page;
-      assertTranscriptRewriteVersion(version, page.version);
+      const page = await read(request);
+      const { rewrite } = page;
       if (
         rewrite?.order[0] !== entryId ||
         (previous !== undefined && rewrite.parentId !== previous)
@@ -183,6 +192,14 @@ export class SessionManagerHydration extends SessionManagerCore {
             opaqueParents.set(id, opaqueParents.get(previous) ?? previous);
           }
         }
+        const source = omitted.get(id) ?? this.byId.get(id);
+        if (source?.type === "label") {
+          labelTargets.add(source.targetId);
+          if (page.seq === undefined) {
+            throw new Error("Missing transcript rewrite page sequence");
+          }
+          fromSeq = Math.min(fromSeq, page.seq);
+        }
         order.add(id);
         previous = id;
       }
@@ -203,7 +220,21 @@ export class SessionManagerHydration extends SessionManagerCore {
         keptTargets.set(id, parent);
       }
     }
-    return { order, parentId, omitted, appendParentId, keptTargets };
+    const labels = labelTargets.size
+      ? (await read({ operation: "rewrite", version, labelTargets: [...labelTargets], fromSeq }))
+          .labels
+      : [];
+    if (labels?.length !== labelTargets.size) {
+      throw new Error("Incomplete transcript rewrite labels");
+    }
+    return {
+      order,
+      parentId,
+      omitted,
+      appendParentId,
+      keptTargets,
+      labels: new Map(labels.map((entry) => [entry.targetId, entry])),
+    };
   }
 
   async [sessionManagerReadPersistedCompaction](entryId: string, signal?: AbortSignal) {

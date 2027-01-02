@@ -399,6 +399,69 @@ it("resolves an indexed stale selection after an imported reset", () =>
     ).toEqual([["kept", "selected"]]);
   }));
 
+it("finds a bookmark clear across a gap in the transcript identity index", () =>
+  withSessionState("rewrite-label-gap", async ({ scope }) => {
+    const bookmark = {
+      type: "label",
+      id: "bookmark",
+      parentId: "item",
+      targetId: "item",
+      label: "old",
+    };
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      messageEvent("item", null, makeUserMessage("item", 1)),
+      bookmark,
+      { type: "label", id: "cleared", parentId: "bookmark", targetId: "item" },
+      messageEvent("other", "cleared", makeUserMessage("other", 2)),
+      ...Array.from({ length: 130 }, (_, index) => ({
+        type: "label",
+        id: `note-${index}`,
+        parentId: index ? `note-${index - 1}` : "other",
+        targetId: "other",
+        label: "x".repeat(2048),
+      })),
+      {
+        type: "leaf",
+        id: "cursor",
+        parentId: "note-129",
+        targetId: "bookmark",
+        appendParentId: "bookmark",
+      },
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const removed = executeSqliteQuerySync(
+      database.db,
+      getSessionKysely(database.db)
+        .deleteFrom("transcript_event_identities")
+        .where("session_id", "=", scope.sessionId)
+        .where("event_id", "=", "cleared")
+        .returning("seq"),
+    );
+    expect(removed.rows).toEqual([{ seq: 3 }]);
+    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
+    assert(version);
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      const current = readSessionTranscriptMaintenance(database, scope, {
+        operation: "rewrite",
+        version,
+        labelTargets: ["item"],
+        fromSeq: 2,
+      });
+      expect(current.labels).toMatchObject([{ targetId: "item", label: undefined }]);
+      expect(reads.rowCounts.transcript).toBeGreaterThan(0);
+      expect(reads.counts.transcript).toBeLessThan(24);
+      expect(reads.textBytes.transcript).toBeLessThan(64 * 1024);
+    } finally {
+      reads.restore();
+    }
+  }));
+
 it.each([true, false])("ignores a targetless kept marker during rewrite (indexed: %s)", (indexed) =>
   withSessionState("rewrite-kept-malformed", async ({ scope }) => {
     await replaceTranscriptEvents(scope, [

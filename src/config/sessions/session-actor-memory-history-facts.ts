@@ -66,6 +66,7 @@ import {
   REWRITE_PAGE_ROWS,
   selectTranscriptMaintenanceSuffix,
   assertTranscriptRewriteVersion,
+  selectRewriteLabels,
   selectTranscriptRewritePage,
   resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
@@ -310,6 +311,19 @@ function maintenance(
   if (request.operation === "rewrite") {
     const version = window.hot.transcript.version;
     assertTranscriptRewriteVersion(request.version, version);
+    if ("labelTargets" in request) {
+      const { fromSeq } = request;
+      function* newestFirst() {
+        for (let i = window.events.length - 1; i >= 0; i--) {
+          const row = window.events[i]!;
+          if (row.rawSeq < fromSeq) {
+            break;
+          }
+          yield row.event;
+        }
+      }
+      return { kind, version, labels: selectRewriteLabels(request.labelTargets, newestFirst) };
+    }
     const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
     const selected = tree.hasInvalidLeafControl
       ? []
@@ -320,8 +334,11 @@ function maintenance(
     if (start < 0) {
       throw new Error("Transcript rewrite entry is not on the selected path");
     }
-    const { rewrite, omitted } = selectTranscriptRewritePage(
-      selected.slice(start, start + REWRITE_PAGE_ROWS + 1),
+    const { rewrite, omitted, seq } = selectTranscriptRewritePage(
+      selected.slice(start, start + REWRITE_PAGE_ROWS + 1).map((node) => ({
+        ...node,
+        seq: window.events[node.index]!.rawSeq,
+      })),
       request.retainedIds,
       selected[start - 1]?.id ?? null,
       ({ index }) => Buffer.byteLength(window.events[index]!.eventJson) + 1,
@@ -333,6 +350,7 @@ function maintenance(
     return {
       kind,
       version,
+      seq,
       appendParentId: tree.appendParentId,
       rewrite: { ...rewrite, keptTargets },
       events,

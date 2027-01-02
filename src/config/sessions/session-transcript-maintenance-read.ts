@@ -59,6 +59,7 @@ import {
   REWRITE_PAGE_ROWS,
   selectTranscriptMaintenanceSuffix,
   assertTranscriptRewriteVersion,
+  selectRewriteLabels,
   selectTranscriptRewritePage,
   resolveRewriteKeptTargets,
 } from "./session-transcript-maintenance-suffix.js";
@@ -83,7 +84,60 @@ import {
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-type RewriteRequest = Extract<SessionTranscriptMaintenanceRead, { operation: "rewrite" }>;
+type RewriteRequest = Extract<
+  SessionTranscriptMaintenanceRead,
+  { operation: "rewrite"; entryId: string }
+>;
+
+function* readRewriteLabels(
+  projection: CurrentTranscriptProjection,
+  fromSeq: number,
+  remaining: ReadonlySet<string>,
+) {
+  const {
+    database,
+    resolved: { sessionId },
+    state,
+  } = projection;
+  // Older imports can have gaps in the identity index. Skip known non-labels,
+  // then check navigation before decoding a payload from the remaining rows.
+  const labels = selectTranscriptNavigationRows(database, sessionId)
+    .select("seq")
+    .where("seq", ">=", fromSeq)
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("transcript_event_identities as identity")
+            .select("identity.seq")
+            .whereRef("identity.session_id", "=", "transcript_events.session_id")
+            .whereRef("identity.seq", "=", "transcript_events.seq")
+            .where("identity.event_type", "not in", ["label", ""]),
+        ),
+      ),
+    )
+    .clearOrderBy()
+    .orderBy("seq", "desc")
+    .limit(REWRITE_PAGE_ROWS);
+  let through = state.indexedSeq;
+  for (;;) {
+    const { rows } = executeSqliteQuerySync(database.db, labels.where("seq", "<=", through));
+    for (const row of rows) {
+      const entry = asOptionalRecord(JSON.parse(row.event_json));
+      if (
+        entry?.type === "label" &&
+        typeof entry.targetId === "string" &&
+        remaining.has(entry.targetId)
+      ) {
+        yield readTranscriptReportEvent(database, sessionId, row.seq);
+      }
+      through = row.seq - 1;
+    }
+    if (rows.length < REWRITE_PAGE_ROWS) {
+      return;
+    }
+  }
+}
 
 function readLocalBranchPage(
   projection: CurrentTranscriptProjection,
@@ -434,7 +488,16 @@ export function readSessionTranscriptMaintenance(
           );
         }
         assertTranscriptRewriteVersion(request.version, version);
-        const { rewrite, omitted } = readRewritePage(projection, request);
+        if ("labelTargets" in request) {
+          return {
+            kind: "transcript-maintenance" as const,
+            version,
+            labels: selectRewriteLabels(request.labelTargets, (remaining) =>
+              readRewriteLabels(projection, request.fromSeq, remaining),
+            ),
+          };
+        }
+        const { rewrite, omitted, seq } = readRewritePage(projection, request);
         const events = [
           ...readTranscriptReportEvents(
             database,
@@ -450,6 +513,7 @@ export function readSessionTranscriptMaintenance(
         return {
           kind: "transcript-maintenance" as const,
           version,
+          seq,
           rewrite: { ...rewrite, keptTargets },
           events,
         };

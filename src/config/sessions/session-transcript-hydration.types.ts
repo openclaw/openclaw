@@ -40,6 +40,12 @@ export type SessionTranscriptMaintenanceRead =
   | {
       operation: "rewrite";
       version: SessionTranscriptContextVersion;
+      labelTargets: readonly string[];
+      fromSeq: number;
+    }
+  | {
+      operation: "rewrite";
+      version: SessionTranscriptContextVersion;
       entryId: string;
       pendingLeafId?: string;
       branchWindow?: readonly number[];
@@ -70,6 +76,7 @@ export type SessionTranscriptMaintenanceFacts = {
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];
   events?: TranscriptEvent[];
+  labels?: { targetId: string; label?: string; timestamp: string }[];
   rewrite?: {
     keptTargets: [string, string][];
     order: string[];

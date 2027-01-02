@@ -86,6 +86,7 @@ import type {
   SessionLeafControl,
   AppendPersistenceOptions,
   FileEntry,
+  LabelEntry,
   SessionEntry,
 } from "./session-manager-types.js";
 import type {
@@ -615,9 +616,13 @@ export class SessionManager extends SessionManagerBranching {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
         }
+        const lastLabel = new Map<string, LabelEntry>();
         for (const entry of entries) {
           entry.appendMode = "side";
           const original = sources.get(entry.id);
+          if (entry.type === "label" && original?.type === "label") {
+            lastLabel.set(original.targetId, entry);
+          }
           if (
             (entry.type === "compaction" || entry.type === "reset") &&
             (original?.type === "compaction" || original?.type === "reset") &&
@@ -647,6 +652,14 @@ export class SessionManager extends SessionManagerBranching {
           if (entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE) {
             Object.assign(entry, { supersedesEntryId: original?.id });
           }
+        }
+        // Keep every branch anchor. The last replayed change must preserve the
+        // current bookmark, even if a later clear or rename lives off this path.
+        for (const [targetId, copy] of lastLabel) {
+          const latest = suffix?.labels.get(targetId);
+          copy.label = suffix ? latest?.label : this.labelsById.get(targetId);
+          copy.timestamp =
+            (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ?? copy.timestamp;
         }
         // Bounded replay needs the staged index until the leaf is selected. Rebuilding
         // would hide labels with clipped targets before retainRewriteWindow can bridge them.
