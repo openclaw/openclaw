@@ -44,9 +44,10 @@ import {
 } from "./host-private-capabilities.js";
 import {
   buildAgentHarnessUserInputAnswers,
-  buildAskUserAnswers,
+  buildPendingQuestionAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
+  questionReplyGuidance,
   type RunAgentHarnessGatewayQuestionParams,
 } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
@@ -270,7 +271,7 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
   sourceRecorder?: UserTurnTranscriptRecorder;
   caller: ReplyToolAuthorityOverlay;
   assertSourceCurrent: () => void;
-  onAnswerProcessed?: () => void;
+  onAnswerProcessed?: (retryGuidance?: string) => void;
 }): Promise<boolean | "requester-mismatch"> {
   const state = params.sessionKey ? pendingAgentQuestions.get(params.sessionKey.trim()) : undefined;
   if (!state || state.resolving) {
@@ -364,7 +365,7 @@ export async function claimPreparedPendingAgentQuestionAnswer(
 async function claimQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
   options: {
-    onAnswerProcessed?: () => void;
+    onAnswerProcessed?: (retryGuidance?: string) => void;
     assertPreparedCurrent?: () => Promise<void>;
     onSourcePersistenceFailed?: () => void;
   } = {},
@@ -440,8 +441,7 @@ async function claimQuestionAnswer(
       return consumed;
     }
     state.answerAuthority?.admitTranscriptAnswer?.(sourceRecorder);
-    const buildAnswers = state.isAskUser ? buildAskUserAnswers : buildAgentHarnessUserInputAnswers;
-    const parsed = buildAnswers(state.questions, params.text);
+    const parsed = buildPendingQuestionAnswers(state.questions, params.text, state.isAskUser);
     const answers = buildAgentQuestionAnswers(parsed);
     const resolutionId = randomBytes(16).toString("hex");
     try {
@@ -466,7 +466,7 @@ async function claimQuestionAnswer(
           rejection.code === "INVALID_REQUEST" &&
           rejection.reason === "QUESTION_INVALID_ANSWER"
         ) {
-          options.onAnswerProcessed?.();
+          options.onAnswerProcessed?.(questionReplyGuidance(state.questions));
         }
         throw error;
       }

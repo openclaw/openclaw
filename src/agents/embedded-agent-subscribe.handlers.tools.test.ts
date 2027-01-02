@@ -275,8 +275,8 @@ describe("handleToolExecutionStart read path checks", () => {
           {
             type: "text",
             text: [
-              "- Staging (Recommended): Safer default",
-              "- Production",
+              "1. Staging (Recommended) - Safer default",
+              "2. Production",
               "",
               "Reply with the number, the option text, or your own answer.",
             ].join("\n"),
@@ -436,7 +436,7 @@ describe("handleToolExecutionStart read path checks", () => {
           options: [{ label: "EU" }, { label: "US" }],
         },
       ],
-      hint: "Reply by number or question id. Use a declared option where choices are fixed.",
+      hint: "Use a declared option where choices are fixed. Reply with one line per question, such as:\nQuestion 1: 1\nQuestion 2: 1",
     },
     {
       name: "multi-select",
