@@ -175,7 +175,10 @@ export function projectCronSessionEntry(
   if (
     current ? current.sessionId !== (initial?.sessionId ?? next.sessionId) : initial !== undefined
   ) {
-    throw createSessionWorkStartChangedError(operation.sessionKey);
+    throw createSessionWorkStartChangedError(
+      operation.sessionKey,
+      !current ? "session removed" : initial ? "session replaced" : "session created",
+    );
   }
   const merged =
     current && initial
@@ -337,7 +340,7 @@ export function reduceSessionEntryPatch(
         throw new Error("This shell invocation was already admitted; it was not repeated.");
       }
       const notice =
-        !previous || isDeepStrictEqual(previous.notice, operation.notice)
+        !previous || JSON.stringify(previous.notice) === JSON.stringify(operation.notice)
           ? operation.notice
           : undefined;
       const pendingCall = callIdDigest === undefined ? call : { key: call.key, callIdDigest };
@@ -381,7 +384,7 @@ export function reduceSessionEntryPatch(
           ? existingEntry.cronRunContinuation?.lifecycleRevision !== continuation.lifecycleRevision
           : !operation.create
       ) {
-        throw createSessionWorkStartChangedError(sessionKey);
+        throw createSessionWorkStartChangedError(sessionKey, "cron run state changed");
       }
       if (
         existingEntry &&
@@ -395,7 +398,7 @@ export function reduceSessionEntryPatch(
         ) {
           return null;
         }
-        throw createSessionWorkStartChangedError(sessionKey);
+        throw createSessionWorkStartChangedError(sessionKey, "cron run state changed");
       }
       return {
         ...existingEntry,

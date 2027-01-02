@@ -4,6 +4,7 @@ import type {
 } from "../../packages/media-understanding-common/src/types.js";
 import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
+import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { DmScope, ReplyToMode } from "../config/types.base.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { GatewayUiCommandTarget } from "../gateway/ui-command-target.types.js";
@@ -68,6 +69,7 @@ export type SupplementalContextFacts = {
     senderAllowed?: boolean;
     isExternal?: boolean;
     isQuote?: boolean;
+    structuredContext?: ChannelStructuredContextEntry[];
   };
   forwarded?: {
     from?: string;
@@ -143,6 +145,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ReplyToBody?: string;
   ReplyToQuoteText?: string;
   ReplyToSender?: string;
+  ReplyToStructuredContext?: ChannelStructuredContextEntry[];
+  ExternalReply?: ExternalReplyReference;
   ReplyChain?: Array<{
     messageId?: string;
     threadId?: string;
@@ -223,6 +227,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ConversationLabel?: string;
   GroupSubject?: string;
   GroupChannel?: string;
+  GroupPolicyChannel?: string;
   GroupSpace?: string;
   MemberRoleIds?: string[];
   GroupMembers?: string;
@@ -315,7 +320,9 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
   CommandTurn?: CommandTurnContext;
 };
 
-export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey>;
+export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
+  TypedInChatWindow?: true;
+};
 
 export type FinalizedRuntimeMsgContext = Omit<
   RuntimeMsgContext,
@@ -380,7 +387,7 @@ export function applyTemplate(str: string | undefined, ctx: TemplateContext) {
     if (key === "ConversationAvatar") {
       return "";
     }
-    const value = ctx[key as keyof TemplateContext];
+    const value = Object.hasOwn(ctx, key) ? ctx[key as keyof TemplateContext] : undefined;
     return formatTemplateValue(value);
   });
 }

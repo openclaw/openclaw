@@ -20,9 +20,14 @@ export function formatIsoDate(date: Date, timeZone: "local" | "utc" = "local"): 
 }
 
 export function createDefaultUsageDateRange(date = new Date()) {
-  const start = new Date(date);
-  start.setDate(start.getDate() - 29);
-  return { startDate: formatIsoDate(start), endDate: formatIsoDate(date) };
+  return usageCalendarRange(date, 30, "local");
+}
+
+export function usageCalendarRange(date: Date, days: number, timeZone: "local" | "utc") {
+  const endDate = formatIsoDate(date, timeZone);
+  const start = new Date(endDate + "T00:00:00Z");
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  return { startDate: formatIsoDate(start, "utc"), endDate };
 }
 
 function dateBoundaryMs(date: string, timeZone: "local" | "utc", dayOffset: 0 | 1): number {

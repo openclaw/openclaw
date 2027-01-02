@@ -1,7 +1,10 @@
+import { acceptLaterSave } from "../config/sessions/storage-wait.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
 import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import {
@@ -9,7 +12,10 @@ import {
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { settlesWithin } from "../shared/settle-within.js";
+
+const log = createSubsystemLogger("gateway/chat-abort");
 
 export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
   if (entry) {
@@ -127,6 +133,21 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
   }
   if (!persistence && entry.adapter.projectSessionTerminalPending === true) {
     throw new Error("Session cancellation has no terminal persistence owner");
+  }
+}
+
+export async function waitForUserStopPersistence(
+  target: RpcSourceRef | Promise<unknown>,
+): Promise<void> {
+  try {
+    await ("adapter" in target ? waitForChatAbortTerminalPersistence(target) : target);
+  } catch (error) {
+    const signal = getGatewayRestartDrainSignal();
+    const saved = runOutsideAsyncWorkScope(() => acceptLaterSave(error, signal));
+    if (!saved) {
+      throw error;
+    }
+    void saved.catch((failure: unknown) => log.warn("Delayed stop was not saved", { failure }));
   }
 }
 

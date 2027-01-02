@@ -16,6 +16,7 @@ import {
 import { signDevicePayload as signDevicePayloadWithKey } from "../infra/device-identity.js";
 import { stopMockedProxylineHandles } from "../infra/net/proxy/proxyline.test-support.js";
 import { captureEnv } from "../test-utils/env.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import type { GatewayClientOptions } from "./client.js";
 import {
   createAuthFailureMessage,
@@ -167,6 +168,7 @@ type GatewayClientModule = typeof import("./client.js");
 type GatewayClientInstance = InstanceType<GatewayClientModule["GatewayClient"]>;
 
 let GatewayClient: GatewayClientModule["GatewayClient"];
+let helloSentSuppliedTokenAlone: (hello: object) => boolean;
 let isGatewayConnectAssemblyError: GatewayClientModule["isGatewayConnectAssemblyError"];
 
 const defaultIdentity = createClientTestIdentity("fixture-client-device");
@@ -178,6 +180,8 @@ function createClient(options: GatewayClientOptions): GatewayClientInstance {
 async function loadGatewayClientModule() {
   vi.resetModules();
   ({ GatewayClient, isGatewayConnectAssemblyError } = await import("./client.js"));
+  ({ helloSentSuppliedTokenAlone } =
+    await import("../../packages/gateway-client/src/hello-auth-evidence.js"));
 }
 
 function getLatestWs(): MockWebSocket {
@@ -261,10 +265,7 @@ beforeEach(() => {
   logErrorMock.mockClear();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("GatewayClient security checks", () => {
   const envSnapshot = captureEnv([
@@ -761,6 +762,33 @@ describe("GatewayClient connect auth payload", () => {
   function connectRequestFrom(ws: MockWebSocket) {
     return parseConnectRequest(ws);
   }
+
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  it.each([
+    [GATEWAY_CLIENT_MODES.CLI, traceparent, traceparent],
+    [GATEWAY_CLIENT_MODES.CLI, "x".repeat(129), undefined],
+    [GATEWAY_CLIENT_MODES.BACKEND, traceparent, undefined],
+  ] as const)(
+    "sends valid TRACEPARENT only on CLI RPC frames (%s, %s)",
+    async (mode, value, expected) => {
+      const onHelloOk = vi.fn();
+      const client = createClient({ mode, env: { TRACEPARENT: value }, onHelloOk });
+      try {
+        const { ws, connect } = await startClientAndConnect({ client });
+        expect(connect).not.toHaveProperty("traceparent");
+        emitHelloOk(ws, connect.id);
+        await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+        const request = client.request("health");
+        const frame = JSON.parse(ws.sent.at(-1) ?? "null");
+        ws.receive({ type: "res", id: frame.id, ok: true, payload: {} });
+        await request;
+        expect(frame.method).toBe("health");
+        expect(frame.traceparent).toBe(expected);
+      } finally {
+        client.stop();
+      }
+    },
+  );
 
   async function advanceToNextReconnect(): Promise<MockWebSocket> {
     const previousCount = wsInstances.length;
@@ -1544,24 +1572,31 @@ describe("GatewayClient connect auth payload", () => {
   });
 
   it.each([
-    { label: "default scopes", password: "shared-password", scopes: undefined, token: undefined }, // pragma: allowlist secret
     {
-      label: "normalized credentials",
-      password: " shared-password ",
-      scopes: ["operator.read"],
-      token: "  ",
+      label: "password with default scopes",
+      credentials: { password: "shared-password" },
+      scopes: undefined,
     }, // pragma: allowlist secret
+    {
+      label: "normalized password",
+      credentials: { password: " shared-password ", token: "  " },
+      scopes: ["operator.read"],
+    }, // pragma: allowlist secret
+    {
+      label: "explicit device token",
+      credentials: { deviceToken: " explicit-device-token " },
+      scopes: ["operator.read"],
+    },
   ])(
-    "connects read-only password auth without reading unused device credentials ($label)",
-    async ({ password, scopes, token }) => {
+    "connects read-only without reading unused device credentials ($label)",
+    async ({ credentials, scopes }) => {
       loadDeviceAuthTokenReadOnlyMock.mockImplementation(() => {
         throw new Error("SQLite source did not stabilize for read-only inspection");
       });
       const onHello = vi.fn();
       const onConnectError = vi.fn();
       const client = createClientWithIdentity("device-1", () => {}, {
-        password,
-        token,
+        ...credentials,
         sharedStateMode: "read-only",
         scopes,
         onHelloOk: onHello,
@@ -1576,11 +1611,14 @@ describe("GatewayClient connect auth payload", () => {
         expect(onConnectError).not.toHaveBeenCalled();
         const connect = connectRequestFrom(ws);
         expect(connect.params).toMatchObject({
-          auth: { password: "shared-password" }, // pragma: allowlist secret
           scopes: scopes ?? ["operator.admin"],
           device: { id: "device-1", signature: expect.any(String), nonce: "nonce-1" },
         });
-        expect(connect.params?.auth).toEqual({ password: "shared-password" }); // pragma: allowlist secret
+        expect(connect.params?.auth).toEqual(
+          "deviceToken" in credentials
+            ? { deviceToken: "explicit-device-token" }
+            : { password: "shared-password" },
+        );
         expect(loadDeviceAuthTokenReadOnlyMock).not.toHaveBeenCalled();
         ws.receive({
           type: "res",
@@ -1608,7 +1646,16 @@ describe("GatewayClient connect auth payload", () => {
   it.each([
     { label: "shared token", options: { token: "shared-token" } },
     { label: "bootstrap token", options: { bootstrapToken: "bootstrap-token" } },
-    { label: "explicit device token", options: { deviceToken: "device-token" } },
+    { label: "password and device token", options: { deviceToken: "device-token" } },
+    { label: "blank device token", options: { password: undefined, deviceToken: "  " } },
+    {
+      label: "shared and device tokens",
+      options: { password: undefined, token: "shared-token", deviceToken: "device-token" },
+    },
+    {
+      label: "writable device token",
+      options: { password: undefined, deviceToken: "device-token", sharedStateMode: undefined },
+    },
     { label: "bootstrap preference", options: { preferBootstrapToken: true } },
     { label: "approval runtime token", options: { approvalRuntimeToken: "approval-token" } },
     {
@@ -1645,6 +1692,33 @@ describe("GatewayClient connect auth payload", () => {
     }
   });
 
+  it("does not retry a rejected read-only device token with saved credentials", async () => {
+    loadDeviceAuthTokenReadOnlyMock.mockReturnValue({
+      token: "stored-device-token",
+      scopes: ["operator.admin"],
+    });
+    const onReconnectPaused = vi.fn();
+    const client = createClientWithIdentity("device-1", () => {}, {
+      sharedStateMode: "read-only",
+      deviceToken: "explicit-device-token",
+      scopes: ["operator.read"],
+      onReconnectPaused,
+    });
+    const { ws, connect } = await startClientAndConnect({ client });
+    expect(connectFrameFrom(ws)).toEqual({ deviceToken: "explicit-device-token" });
+    await expectNoReconnectAfterConnectFailure({
+      client,
+      firstWs: ws,
+      connectId: connect.id,
+      failureDetails: { code: "AUTH_DEVICE_TOKEN_MISMATCH" },
+    });
+    expect(onReconnectPaused).toHaveBeenCalledWith(
+      expect.objectContaining({ detailCode: "AUTH_DEVICE_TOKEN_MISMATCH" }),
+    );
+    expect(loadDeviceAuthTokenReadOnlyMock).not.toHaveBeenCalled();
+    expect(clearDeviceAuthTokenMock).not.toHaveBeenCalled();
+  });
+
   it("keeps explicit shared auth ahead of origin-scoped auth across reconnects", async () => {
     loadOriginDeviceTokenMock.mockReturnValue({ token: "origin-token" });
     const onReconnectPaused = vi.fn();
@@ -1674,23 +1748,47 @@ describe("GatewayClient connect auth payload", () => {
 
   it.each([
     {
-      label: "existing token",
+      label: "existing token on a narrower connection",
       stored: { token: "stored-origin-token", scopes: ["operator.admin", "operator.read"] },
       token: "stored-origin-token",
+      method: "token",
+      connectionScopes: ["operator.read"],
       scopes: ["operator.admin", "operator.read"],
     },
     {
-      label: "new token",
-      stored: undefined,
+      label: "existing token on a broader shared-token connection",
+      stored: { token: "stored-origin-token", scopes: ["operator.read"] },
+      token: "stored-origin-token",
+      method: "token",
+      connectionScopes: ["operator.admin"],
+      scopes: ["operator.read", "operator.admin"],
+    },
+    {
+      label: "existing token on a connection that may carry identity scopes",
+      stored: { token: "stored-origin-token", scopes: ["operator.read"] },
+      token: "stored-origin-token",
+      method: "trusted-proxy",
+      connectionScopes: ["operator.read", "operator.admin"],
+      scopes: ["operator.read"],
+    },
+    {
+      label: "replaced token",
+      stored: { token: "stored-origin-token", scopes: ["operator.admin"] },
       token: "issued-origin-token",
+      method: "token",
+      connectionScopes: ["operator.read"],
       scopes: ["operator.read"],
     },
   ])(
     "stores hello authorization in the bound origin for $label",
-    async ({ stored, token, scopes }) => {
-      loadOriginDeviceTokenMock.mockReturnValue(stored);
+    async ({ stored, token, method, connectionScopes, scopes }) => {
+      loadOriginDeviceTokenMock.mockImplementation(({ onSnapshot }) => {
+        onSnapshot({ expectedToken: stored.token });
+        return stored;
+      });
       const client = createClientWithIdentity("device-1", () => {}, {
         deviceAuthScope: "wss://one.example/rpc",
+        ...(method === "token" ? { token: "explicit-token" } : {}),
       });
       const { ws, connect } = await startClientAndConnect({ client });
       ws.receive({
@@ -1699,7 +1797,7 @@ describe("GatewayClient connect auth payload", () => {
         ok: true,
         payload: {
           type: "hello-ok",
-          auth: { role: "operator", scopes: ["operator.read"], deviceToken: token },
+          auth: { method, role: "operator", scopes: connectionScopes, deviceToken: token },
         },
       });
       await waitForFast(() => {
@@ -1710,7 +1808,7 @@ describe("GatewayClient connect auth payload", () => {
           token,
           scopes,
           env: undefined,
-          expectedToken: stored?.token ?? null,
+          expectedToken: stored.token,
         });
       });
       expect(storeDeviceAuthTokenMock).not.toHaveBeenCalled();
@@ -2101,7 +2199,8 @@ describe("GatewayClient connect auth payload", () => {
       token: "stored-device-token",
       scopes: ["operator.read"],
     });
-    const client = createClient({ url: "ws://127.0.0.1:18789", token: "shared-token" });
+    const onHelloOk = vi.fn();
+    const client = createClient({ url: "ws://127.0.0.1:18789", token: "shared-token", onHelloOk });
     const { ws: firstWs, connect } = await startClientAndConnect({ client });
     expect(connect.params?.auth?.token).toBe("shared-token");
     expect(connect.params?.auth?.deviceToken).toBeUndefined();
@@ -2115,6 +2214,22 @@ describe("GatewayClient connect auth payload", () => {
       deviceToken: "stored-device-token",
     });
     expect(connectScopesFrom(getLatestWs())).toEqual(["operator.read"]);
+    emitHelloOk(getLatestWs(), connectRequestFrom(getLatestWs()).id);
+    await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+    expect(onHelloOk.mock.calls[0]).toHaveLength(1);
+    expect(helloSentSuppliedTokenAlone(onHelloOk.mock.calls[0]?.[0])).toBe(false);
+    client.stop();
+  });
+
+  it("reports a sign-in that sent the supplied token alone", async () => {
+    loadDeviceAuthTokenMock.mockReturnValue({ token: "stored-device-token" });
+    const onHelloOk = vi.fn();
+    const client = createClient({ url: "ws://127.0.0.1:18789", token: "shared-token", onHelloOk });
+    const { ws, connect } = await startClientAndConnect({ client });
+    emitHelloOk(ws, connect.id);
+    await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+    expect(onHelloOk.mock.calls[0]).toHaveLength(1);
+    expect(helloSentSuppliedTokenAlone(onHelloOk.mock.calls[0]?.[0])).toBe(true);
     client.stop();
   });
 

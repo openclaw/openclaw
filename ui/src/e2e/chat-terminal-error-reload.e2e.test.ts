@@ -212,7 +212,18 @@ suite.define(() => {
             origin: new URL(suite.server.baseUrl).origin,
           });
           const copyAndCheck = async () => {
-            await copyText.click();
+            expect(await copyText.count()).toBe(0);
+            expect((await failure.locator(".chat-run-failure__title").textContent())?.trim()).toBe(
+              "Couldn’t finish this reply",
+            );
+            expect(
+              (await failure.locator(".chat-run-failure__description").textContent())?.trim(),
+            ).toBe(summary);
+            await page
+              .locator(".chat-group.user")
+              .getByText("Summarize the project status.", { exact: true })
+              .hover();
+            await page.getByRole("button", { name: "Copy as markdown", exact: true }).click();
             await expect
               .poll(() => page.evaluate(() => navigator.clipboard.readText()))
               .toBe("Summarize the project status.");

@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
   isNativeAppUiClient,
@@ -17,10 +18,12 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isLongOperationRequest } from "../../../../packages/gateway-protocol/src/long-operation-receipts.js";
 import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
+  createDiagnosticTraceContext,
   parseDiagnosticTraceparent,
   runWithDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
@@ -46,6 +49,13 @@ import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
+import {
+  browserSessionQueueEffect,
+  isAuthenticatedBrowserOperator,
+  isBrowserSessionStop,
+  isGitHubPublicationReadMethod,
+} from "../../session-method-policy.js";
+import { SessionMutationFactsUnavailableError } from "../../session-sharing-incognito.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
 import { workerCapacityErrorShape } from "../../worker-overload-error.js";
 import {
@@ -54,6 +64,7 @@ import {
   logWs,
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
+import type { GatewayFrameWriteObserver } from "../connection-transport.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -63,7 +74,11 @@ import {
 import type { GatewayWsClient } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 import { createGatewayRpcDiagnostics } from "./request-diagnostics.js";
-import { GatewayRequestStartTimeoutError, scheduleGatewayRequestStart } from "./request-start.js";
+import {
+  createBrowserStopOrder,
+  GatewayRequestStartTimeoutError,
+  scheduleGatewayRequestStart,
+} from "./request-start.js";
 
 const MAX_UNAUTHORIZED_ROLE_FAILURES = 10;
 
@@ -97,6 +112,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     setCloseCause,
     logGateway,
   } = params.handler;
+  let orderBrowserStop: ReturnType<typeof createBrowserStopOrder> | undefined;
   let unauthorizedRoleFailures = 0;
   let deviceCredentialMutationBarrier: Promise<void> | undefined;
 
@@ -162,17 +178,20 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (closeInvalidatedClient(client, req.method, isCommittedGrantCurrent)) {
       return;
     }
-    if (sendResponse === send && client.internal?.openclawIdPrincipal) {
+    const wireRequest = sendResponse === send;
+    if (wireRequest && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
     const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
     const requestTrace = upstreamTrace
       ? createChildDiagnosticTraceContext(upstreamTrace)
-      : undefined;
+      : wireRequest
+        ? undefined
+        : createDiagnosticTraceContext();
     const createDiagnostics = () =>
       createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
         clientKind: client.connect.client.id,
-        source: sendResponse === send ? "wire" : "internal",
+        source: wireRequest ? "wire" : "internal",
         params: req.params,
       });
     const inRequestTrace = <T>(run: () => T): T =>
@@ -357,6 +376,18 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       });
       deviceCredentialMutationBarrier = barrier;
     }
+    const browserStart =
+      client.connect.role === "operator" &&
+      (isAuthenticatedBrowserOperator(client) ||
+        browserSessionQueueEffect(req.method, asOptionalRecord(req.params)) === "messages")
+        ? (orderBrowserStop ??= createBrowserStopOrder())(
+            frameBytes,
+            req,
+            isBrowserSessionStop(req.method, req.params, client),
+            context.getRuntimeConfig,
+            context.resolveGatewayContext,
+          )
+        : undefined;
     let handlerStarted = false;
     const responseOutcome = (failure: ErrorShape) => {
       if (
@@ -380,6 +411,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         initialPayload?: unknown,
         initialError?: ErrorShape,
         meta?: Record<string, unknown>,
+        observeWrite?: GatewayFrameWriteObserver,
       ) => {
         let ok = initialOk;
         let payload = initialPayload;
@@ -403,7 +435,13 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           let responseOk = ok;
           let responseError = error;
-          let sendResult = sendResponse({ type: "res", id: req.id, ok, payload, error });
+          const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
+          let sendResult =
+            observeWrite && ok && wireRequest && clients.has(client)
+              ? send(frame, observeWrite)
+              : !observeWrite && ok && wireRequest && req.method === "sessions.messages.subscribe"
+                ? send(frame, undefined, req.method)
+                : sendResponse(frame);
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
@@ -419,7 +457,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           diagnostics?.response(
             sendResult.kind === "sent" ? (responseOk ? "ok" : "error") : "unavailable",
             sendResult.kind === "sent" ? sendResult.bytes : undefined,
-            { payload, params: req.params },
+            { payload, params: req.params, errorCode: responseError?.code },
           );
           let logMeta = meta;
           if (
@@ -544,6 +582,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
               connId,
               settled.promise,
               context.requestEntryLifetime?.signal,
+              browserStart,
             );
             if (!start) {
               respond(
@@ -585,6 +624,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 context,
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
+                onSessionQueueClearApplied: browserStart?.onQueueClearApplied,
+                onSessionLabelCommitted: browserStart?.onLabelCommitted,
+                onSessionMessageSubscriptionApplied: browserStart?.onMessageSubscriptionApplied,
+                takeSessionInterventionDecision: browserStart?.takeSessionInterventionDecision,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
                 prepareDispatchCurrent:
                   req.method === "gateway.suspend.prepare" && waitForConnectWork
@@ -599,6 +642,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
+                  if (
+                    client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) &&
+                    isLongOperationRequest(req.method, req.params)
+                  ) {
+                    respond(true, { status: "accepted" });
+                  }
                 },
                 ...(signal ? { signal } : {}),
               },
@@ -633,7 +682,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     }
                   : startTimedOut
                     ? { retryable: true, details: { reason: "request-start-timeout" } }
-                    : undefined),
+                    : err instanceof SessionMutationFactsUnavailableError &&
+                        isGitHubPublicationReadMethod(req.method)
+                      ? { retryable: err.retryable }
+                      : undefined),
               }),
           );
         } finally {
@@ -669,6 +721,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           clientAuthority.release();
         } finally {
+          browserStart?.release?.();
           mutationCompletion?.resolve();
         }
       }

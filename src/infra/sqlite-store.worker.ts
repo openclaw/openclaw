@@ -1,6 +1,7 @@
+import { getPriority, setPriority } from "node:os";
 import { isPromise } from "node:util/types";
 import { deserialize, serialize } from "node:v8";
-import { parentPort } from "node:worker_threads";
+import { parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
 import { routeLogsToStderr, setConsoleTimestampPrefix } from "../logging/console.js";
@@ -16,6 +17,7 @@ import {
 } from "./database-engine/context.js";
 import { captureSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { bindPostgresPool, postgresPoolWorkerFailure } from "./postgres-sync/pool-state.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import {
   isSharedWorkerHostIsolate,
   type HostedWorkerEndpoint,
@@ -104,6 +106,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     | undefined;
   type StagedInput = {
+    postgresTrace?: SqliteWorkerRequest["postgresTrace"];
     requestId: number;
     actor: number;
     receiver: ReturnType<typeof createSqliteWorkerTransferReceiver>;
@@ -194,7 +197,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         ? continuation.timing
         : undefined);
     if (timing && timing.received === undefined) {
-      timing.received = performance.now();
+      timing.received = readProcessTimeMs();
       if (timing.posted !== undefined) {
         const overlap = sqliteWalCheckpointOverlapMs(timing.posted, timing.received);
         if (overlap !== undefined) {
@@ -203,6 +206,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
+    const postgresTrace =
+      request.postgresTrace ??
+      (request.type === "execute-frame" ? pendingInput?.postgresTrace : undefined);
+    if (transactions && postgresTrace) {
+      transactions.postgres = { trace: postgresTrace, batch: { statements: [], dropped: 0 } };
+    }
     let loadedModules = false;
     let reply: SqliteWorkerReply;
     let walCheckpoint: SqliteWorkerWalCheckpoint | undefined;
@@ -260,7 +269,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         transferredInput = request.transferredInput,
       ) => {
         if (timing) {
-          timing.inputReady = performance.now();
+          timing.inputReady = readProcessTimeMs();
         }
         const actor = actors.get(request.actor);
         if (!actor) {
@@ -366,14 +375,14 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                   assertSqliteWorkerDatabaseIdentity(operationAdmission.context);
                 }
                 if (timing) {
-                  timing.executeStarted = performance.now();
+                  timing.executeStarted = readProcessTimeMs();
                 }
                 const result = runInActorContext(request.actor, () => ({
                   // SAFETY: The typed host command is serialized once; framing validates complete reconstruction.
                   result: backend.execute(typedCommand),
                 })).result;
                 if (timing) {
-                  timing.executeFinished = performance.now();
+                  timing.executeFinished = readProcessTimeMs();
                 }
                 return result;
               };
@@ -436,6 +445,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           throw new Error("SQLite worker received unexpected command staging");
         }
         const input: StagedInput = {
+          postgresTrace,
           requestId: request.id,
           actor: request.actor,
           timing,
@@ -488,11 +498,11 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         let retained = false;
         try {
           if (timing) {
-            timing.backendLoadStarted = performance.now();
+            timing.backendLoadStarted = readProcessTimeMs();
           }
           const module = await loadBackendModule(request.moduleUrl, request.sourceLoaderUrl);
           if (timing) {
-            timing.backendLoadFinished = performance.now();
+            timing.backendLoadFinished = readProcessTimeMs();
           }
           loadedModules = true;
           const factoryName = request.existingIdentity
@@ -510,14 +520,14 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
             if (request.openAdmission) {
               try {
                 if (timing) {
-                  timing.openGrantStarted = performance.now();
+                  timing.openGrantStarted = readProcessTimeMs();
                 }
                 requestSqliteWorkerOperationAdmission({
                   stage: "open",
                   facts: request.openAdmission === "input" ? input : undefined,
                 });
                 if (timing) {
-                  timing.openGrantFinished = performance.now();
+                  timing.openGrantFinished = readProcessTimeMs();
                 }
               } catch (error) {
                 openNotEntered = true;
@@ -529,7 +539,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 assertSqliteWorkerDatabaseIdentity(operationAdmission.context);
               }
               if (timing) {
-                timing.factoryStarted = performance.now();
+                timing.factoryStarted = readProcessTimeMs();
               }
               return factory(input, {
                 databasePath: request.databasePath,
@@ -540,7 +550,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
             return bridge ? bridge.run(open) : open();
           });
           if (timing) {
-            timing.factoryFinished = performance.now();
+            timing.factoryFinished = readProcessTimeMs();
           }
           assertSqliteWorkerBackend(backend);
           actors.set(request.actor, {
@@ -581,7 +591,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
       const serialized = serialize(value);
       if (timing && !inputNext && request.type !== "result-next") {
-        timing.serialized = performance.now();
+        timing.serialized = readProcessTimeMs();
       }
       if (serialized.byteLength > SQLITE_WORKER_MAX_RESULT_BYTES) {
         if (!completeResult) {
@@ -665,10 +675,32 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       nativeCleanupFailure = undefined;
     }
     if (timing) {
-      timing.replied = performance.now();
+      timing.replied = readProcessTimeMs();
+      if (transactions?.postgresTiming) {
+        reply.postgresTiming = transactions.postgresTiming;
+      }
+      if (transactions?.count) {
+        timing.admissionWaitMs = transactions.admissionWaitMs;
+        timing.lockWaitMs = transactions.lockWaitMs;
+        timing.commitMs = transactions.commitMs;
+        timing.nativeCommitMs = transactions.nativeCommitMs;
+        if (transactions.lockHolderOperation) {
+          reply.lockHolderOperation = transactions.lockHolderOperation;
+        }
+      }
+      const walCheckpointMs =
+        timing.received === undefined
+          ? undefined
+          : sqliteWalCheckpointOverlapMs(timing.received, timing.replied);
+      if (walCheckpointMs !== undefined) {
+        timing.walCheckpointMs = walCheckpointMs;
+      }
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;
+    if (transactions?.postgres?.used) {
+      reply.postgresStatements = transactions.postgres.batch;
+    }
     if (reply.ok) {
       if (complete && !reply.cleanupFailure && !nativeRuntimeAdmissionSent) {
         const admission = captureSqliteNativeRuntimeAdmission();
@@ -702,5 +734,10 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
 }
 
 if (!isSharedWorkerHostIsolate()) {
+  if (isRecord(workerData) && workerData.lowerPostgresWriterPriority === true) {
+    try {
+      setPriority(0, Math.min(19, getPriority(0) + 2));
+    } catch {}
+  }
   startHostedWorker();
 }

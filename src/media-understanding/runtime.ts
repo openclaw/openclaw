@@ -2,6 +2,7 @@ import path from "node:path";
 import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
+import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import {
   findDecisionReason,
   normalizeDecisionReason,
@@ -33,8 +34,9 @@ import {
   resolveMaxBytes,
   resolveMediaRuntimeTimeoutMs,
   resolveModelEntries,
+  resolveScopeDecision,
 } from "./resolve.js";
-import type { MediaRequestOverrides } from "./runner.entries.js";
+import { trimOutput, type MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
   createMediaAttachmentCache,
@@ -185,7 +187,9 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
+  let providerRegistry = execution?.providerRegistry;
+  const resolveProviderRegistry = () =>
+    (providerRegistry ??= buildProviderRegistry(undefined, cfg));
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -194,6 +198,44 @@ async function runFileInScope(
   });
 
   try {
+    const [attachment] = attachments;
+    if (
+      params.capability === "image" &&
+      attachment?.path &&
+      !attachment.mime &&
+      !path.extname(attachment.path) &&
+      resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
+    ) {
+      const entries = resolveModelEntries({
+        cfg,
+        capability: "image",
+        config,
+        providerRegistry: resolveProviderRegistry(),
+      });
+      const maxBytes = entries.length
+        ? Math.max(
+            ...entries.map(({ entry }) =>
+              resolveMaxBytes({ cfg, capability: "image", config, entry }),
+            ),
+          )
+        : resolveMaxBytes({ cfg, capability: "image", config, entry: {} });
+      try {
+        const media = await cache.getBuffer({
+          attachmentIndex: attachment.index,
+          maxBytes,
+          timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
+          signal: execution?.signal,
+        });
+        if (media.classification.class === "image") {
+          attachment.mime = media.mime;
+        }
+      } catch (error) {
+        execution?.signal.throwIfAborted();
+        if (!isMediaUnderstandingSkipError(error)) {
+          throw error;
+        }
+      }
+    }
     const result = await runCapability({
       capability: params.capability,
       cfg,
@@ -203,7 +245,7 @@ async function runFileInScope(
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(agentDir ? { agentDir } : {}),
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      providerRegistry,
+      providerRegistry: resolveProviderRegistry,
       config,
       activeModel: params.activeModel,
       request: { ...request, timeoutMs: params.timeoutMs },
@@ -253,7 +295,9 @@ function resolvePinnedImageEntry(
     providerRegistry,
     modelOverride,
   });
-  return selected?.entry;
+  return selected?.configuredModelIndex === undefined
+    ? selected?.entry
+    : cfg.tools?.media?.models?.[selected.configuredModelIndex];
 }
 
 export async function prepareImageDescriptionInput(
@@ -327,7 +371,7 @@ export async function describePreparedImageWithModel(
   if ((params.image.originalByteLength ?? params.image.buffer.length) > maxBytes) {
     throw maxBytesError({ attachmentIndex: 0, maxBytes });
   }
-  const { timeoutMs, prompt } = resolveEntryRunOptions({
+  const { maxChars, timeoutMs, prompt } = resolveEntryRunOptions({
     capability: "image",
     cfg: params.cfg,
     entry: entry ?? {},
@@ -355,7 +399,7 @@ export async function describePreparedImageWithModel(
     params.resolveModelRequest,
   );
   assertMediaExecutionCurrent(execution);
-  return await describeImage({
+  const result = await describeImage({
     requestEndpoint,
     profile: entry?.profile,
     preferredProfile: entry?.preferredProfile,
@@ -373,6 +417,7 @@ export async function describePreparedImageWithModel(
     agentDir,
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
+  return { ...result, text: trimOutput(result.text, maxChars) };
 }
 
 export async function describeImageFileWithModel(params: DescribeImageFileWithModelParams) {

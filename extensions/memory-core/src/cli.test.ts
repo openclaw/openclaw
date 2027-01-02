@@ -35,7 +35,6 @@ import {
 const getMemorySearchManager = vi.hoisted(() => vi.fn());
 const forgetMemoryEntries = vi.hoisted(() => vi.fn());
 const getRuntimeConfig = vi.hoisted(() => vi.fn(() => ({})));
-const resolveDefaultAgentId = vi.hoisted(() => vi.fn(() => "main"));
 const resolveCommandSecretRefsViaGateway = vi.hoisted(() =>
   vi.fn(async ({ config }: { config: unknown }) => ({
     resolvedConfig: config,
@@ -50,10 +49,10 @@ async function expectPathMissing(targetPath: string): Promise<void> {
 async function seedCliBackfillTranscript(
   sessionId: string,
   days: string[],
+  agentId = "main",
   metadata: Partial<Parameters<typeof upsertSessionEntry>[0]["entry"]> = {},
 ): Promise<void> {
   setRuntimeConfigSnapshot(getRuntimeConfig());
-  const agentId = "main";
   const sessionsDir = resolveTestSessionTranscriptsDirForAgent(agentId);
   const storePath = path.join(sessionsDir, "sessions.json");
   const sessionKey = `agent:${agentId}:cli-session-backfill:${sessionId}`;
@@ -83,10 +82,6 @@ vi.mock("./memory/index.js", () => ({ getMemorySearchManager }));
 vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-cli", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-runtime-cli")>()),
   resolveCommandSecretRefsViaGateway,
-}));
-vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-runtime-core")>()),
-  resolveDefaultAgentId,
 }));
 vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>()),
@@ -120,7 +115,6 @@ beforeEach(() => {
   getMemorySearchManager.mockReset();
   forgetMemoryEntries.mockReset();
   getRuntimeConfig.mockReset().mockReturnValue({});
-  resolveDefaultAgentId.mockReset().mockReturnValue("main");
   resolveCommandSecretRefsViaGateway.mockReset().mockImplementation(async ({ config }) => ({
     resolvedConfig: config,
     diagnostics: [] as string[],
@@ -208,6 +202,13 @@ async function run(args: string[] | string, hostOptions?: Parameters<typeof regi
 
 const configuredAgents = {
   agents: { ownership: "explicit" as const, entries: { main: {}, ops: {} } },
+};
+const systemAgentFleet = {
+  agents: {
+    ownership: "explicit" as const,
+    defaults: { systemAgent: { agentId: "ops" } },
+    entries: { alpha: {}, ops: {} },
+  },
 };
 
 function indexConfig(workspace: string, search: Record<string, unknown> = {}): OpenClawConfig {
@@ -367,9 +368,13 @@ it("forwards repeated forget selectors and reports quoted lines and curated writ
     dryRun: true,
   });
   expect(jsonValue(json)).toEqual(report);
+  getRuntimeConfig.mockReturnValue(systemAgentFleet);
   forgetMemoryEntries.mockResolvedValueOnce(report);
   const logs = spyRuntimeLogs(defaultRuntime);
-  await run("forget --session session-one --agent ops --dry-run");
+  await run("forget --session session-one --dry-run");
+  expect(forgetMemoryEntries).toHaveBeenLastCalledWith(
+    expect.objectContaining({ cfg: systemAgentFleet, agentId: "ops" }),
+  );
   const output = loggedOutput(logs);
   expect(output).toContain("Source transcripts retained: 2");
   expect(output).toContain(
@@ -401,44 +406,52 @@ it("drains admitted session backfill in one apply command with search disabled",
   await useRealManager();
   getRuntimeConfig.mockReturnValue({
     ...indexConfig(workspaceDir, { enabled: false }),
+    agents: {
+      ...systemAgentFleet.agents,
+      entries: { ...systemAgentFleet.agents.entries, ops: { workspace: workspaceDir } },
+    },
     ...memoryCoreConfig({
       memoryPolicy: { excludeSessions: { channels: ["discord"] } },
     }),
   });
-  await seedCliBackfillTranscript("drain", ["2026-01-01", "2026-01-02", "2026-01-03"]);
-  await seedCliBackfillTranscript("excluded", ["2026-01-04"], {
+  await seedCliBackfillTranscript("drain", ["2026-01-01", "2026-01-02", "2026-01-03"], "ops");
+  await seedCliBackfillTranscript("excluded", ["2026-01-04"], "ops", {
     delivery: normalizeSessionDeliveryState({
       context: { channel: "discord", to: "channel:admission-fixture" },
       origin: { provider: "discord", to: "channel:admission-fixture" },
     }),
   });
   const applyJson = spyRuntimeJson(defaultRuntime);
-  await run("session-backfill --agent main --limit-days 1 --apply --json");
+  await run("session-backfill --limit-days 1 --apply --json");
   const legacyCounters = { rem: false, writtenDiaryEntries: 0, replacedDiaryEntries: 0 };
   expect(jsonValue(applyJson)).toMatchObject({
     ...legacyCounters,
+    agentId: "ops",
     batchCount: 3,
     candidateCount: 3,
     batches: [{ candidates: 1 }, { candidates: 1 }, { candidates: 1 }],
   });
   applyJson.mockClear();
-  await run("session-backfill --agent main --limit-days 1 --json");
+  await run("session-backfill --agent ops --limit-days 1 --json");
   expect(jsonValue(applyJson)).toMatchObject({
     ...legacyCounters,
     candidateCount: 0,
   });
 });
 
-it("rejects local session rollback with archive input", async () => {
-  const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
-  const json = spyRuntimeJson(defaultRuntime);
-  await expect(
-    runMemorySessionBackfill({ rollback: true, archiveFiles: ["archive.jsonl"], json: true }),
-  ).rejects.toThrow(
-    "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
-  );
-  expect(json).not.toHaveBeenCalled();
-});
+it.each([{ archiveFiles: ["archive.jsonl"] }, { from: "" }, { to: "" }])(
+  "rejects local session rollback with input %j",
+  async (input) => {
+    const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
+    const json = spyRuntimeJson(defaultRuntime);
+    await expect(
+      runMemorySessionBackfill({ rollback: true, ...input, json: true }),
+    ).rejects.toThrow(
+      "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
+    );
+    expect(json).not.toHaveBeenCalled();
+  },
+);
 
 it("allows local session rollback with an empty archive list and a limit", async () => {
   const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
@@ -465,7 +478,7 @@ it("rejects invalid memory numeric options before acquisition", async () => {
 
 async function createWorkspace() {
   const workspaceDir = path.join(workspaceFixtureRoot, `case-${workspaceCaseId++}`);
-  await fs.mkdir(path.join(workspaceDir, "memory", ".dreams"), { recursive: true });
+  await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
   return workspaceDir;
 }
 
@@ -631,9 +644,14 @@ it.each([false, true])(
 );
 
 it("fans JSON status out to every keyed agent entry", async () => {
-  const agentIds = ["main", ...Array.from({ length: 21 }, (_, index) => `agent-${index + 1}`)];
+  const agentIds = [
+    "alpha",
+    "ops",
+    ...Array.from({ length: 20 }, (_, index) => `agent-${index + 1}`),
+  ];
   getRuntimeConfig.mockReturnValue({
     agents: {
+      ...systemAgentFleet.agents,
       entries: Object.fromEntries(agentIds.map((agentId) => [agentId, {}])),
     },
   });
@@ -716,6 +734,61 @@ it.each(["missing-directory", "sessions", "unsupported"] as const)(
         expectLogged(log, "Memory index updated (main): 1 file indexed.");
       }
     }
+  },
+);
+
+it.each([
+  ["index", "rejected"],
+  ["index", "fulfilled"],
+  ["status --index", "rejected"],
+] as const)(
+  "stops interrupted %s after sync %s without starting the next agent or reporting success",
+  async (command, settlement) => {
+    getRuntimeConfig.mockReturnValue(configuredAgents);
+    const controller = new AbortController();
+    const close = vi.fn(async () => {});
+    const postSyncWork: string[] = [];
+    const visit = (phase: string) => {
+      if (controller.signal.aborted) {
+        postSyncWork.push(phase);
+      }
+    };
+    getMemorySearchManager.mockImplementation(async ({ signal }: { signal?: AbortSignal }) => ({
+      manager: {
+        status: () => {
+          visit("status");
+          return memoryStatus({ files: 1 });
+        },
+        probeVectorAvailability: async () => {
+          visit("vector probe");
+          return true;
+        },
+        probeEmbeddingAvailability: async () => ({ ok: true }),
+        sync: async () => {
+          controller.abort();
+          if (settlement === "rejected") {
+            signal?.throwIfAborted();
+          }
+        },
+        close,
+      },
+    }));
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    const owner = await import("openclaw/plugin-sdk/cli-state-owner");
+    const runWithOwner = owner.runWithLocalStateOwner;
+    vi.spyOn(owner, "runWithLocalStateOwner").mockImplementationOnce((options) =>
+      runWithOwner({
+        ...options,
+        runLocal: (scope) => options.runLocal({ ...scope, signal: controller.signal }),
+      }),
+    );
+    await run(command);
+    expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(postSyncWork).toEqual([]);
+    expectNotLogged(log, "Memory index updated");
+    expectNotLogged(error, "Memory index failed");
   },
 );
 
@@ -898,7 +971,33 @@ it("propagates forget failures without a success report", async () => {
   expect(writeJson).not.toHaveBeenCalled();
 });
 
+it("reports that Gateway search keeps working during a folder rebuild", async () => {
+  mockStatus(
+    {
+      workspaceDir: undefined,
+      custom: {
+        indexIdentity: {
+          status: "mismatched",
+          reason: "index scope changed",
+          code: "scope",
+          owner: "configuration",
+          scopeOnly: true,
+        },
+      },
+    },
+    {
+      probeVectorAvailability: vi.fn(async () => true),
+      probeEmbeddingAvailability: vi.fn(async () => ({ ok: true })),
+    },
+  );
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run("status --deep");
+  expectLogged(log, "the Gateway searches notes already indexed in the current folders");
+  expectNotLogged(log, "paused until memory is rebuilt");
+});
+
 it("qualifies json search results when the index remains stale", async () => {
+  getRuntimeConfig.mockReturnValue(systemAgentFleet);
   const reason = "index was built for model old-embed, expected new-embed";
   mockStatus(
     {
@@ -910,12 +1009,15 @@ it("qualifies json search results when the index remains stale", async () => {
     { search: vi.fn(async () => []) },
   );
   const writeJson = spyRuntimeJson(defaultRuntime);
-  await run(["search", "hidden codeword", "--agent", "main", "--json"]);
+  await run(["search", "hidden codeword", "--json"]);
+  expect(getMemorySearchManager).toHaveBeenCalledWith(
+    expect.objectContaining({ cfg: systemAgentFleet, agentId: "ops" }),
+  );
   expect(jsonValue(writeJson)).toEqual({
     results: [],
     stale: true,
     warning: `Memory index is stale: ${reason} (owner: configuration, code: model). Search results may be incomplete.`,
     action:
-      "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+      "Run: openclaw memory status --index --agent ops. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
   });
 });

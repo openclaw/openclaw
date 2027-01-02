@@ -3,11 +3,14 @@ import { once } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
@@ -15,6 +18,7 @@ import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { runExecProcess } from "../bash-tools.exec-runtime.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js";
 import { registerSandboxBackend } from "./backend.js";
 import type {
   CreateSandboxBackendParams,
@@ -40,6 +44,10 @@ vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: ()
 vi.mock("../exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
+
+const reservationHolderUrl = resolveRuntimeWorkerUrl(
+  agentProcessTestEntrypoints.sandboxReservationHolder,
+);
 
 const state = useSandboxRegistryState("sandbox-reservation-", () => {
   disposeBackend?.();
@@ -186,15 +194,10 @@ async function holdReservationInChild() {
     agentId: "test",
     workspaceDir,
   });
+  const execPath = process.versions.bun ? "node" : process.execPath;
   const child = spawn(
-    process.versions.bun ? "node" : process.execPath,
-    [
-      "--import",
-      "./scripts/tsx.mjs",
-      fileURLToPath(new URL("./runtime-reservation-holder.test-support.ts", import.meta.url)),
-      scopeKey,
-      workspaceDir,
-    ],
+    execPath,
+    [...resolveRuntimeWorkerArgv(reservationHolderUrl, execPath), scopeKey, workspaceDir],
     {
       env: {
         ...process.env,
@@ -237,10 +240,16 @@ describe("durable sandbox runtime generations", () => {
     const blocked = createDeferred();
     const otherRemoval = createDeferred();
     let removals = 0;
+    let deferring = true;
+    let refusals = 0;
     probe.command(stateWorker, async (command, executeOptions, scope) => {
       const result = await scope.execute(command, executeOptions);
       if (command.type === "sandboxRegistry.acquireLock" && result === false) {
-        blocked.resolve();
+        if (!deferring) {
+          blocked.resolve();
+        } else if (++refusals > 1) {
+          throw new Error("Optional retirement retried another process's lock");
+        }
       }
       if (command.type === "sandboxRegistry.beginRemoval" && ++removals === 2) {
         otherRemoval.resolve();
@@ -256,6 +265,14 @@ describe("durable sandbox runtime generations", () => {
       }
       return fsync(fd);
     });
+    const held = await readRegistryEntry("held-runtime");
+    expect(held).not.toBeNull();
+    const status = await registry.withSandboxRegistryEntryLock(held!, async () => "acquired", {
+      onBusy: () => "deferred",
+    });
+    expect(status).toBe("deferred");
+    expect(refusals).toBe(1);
+    deferring = false;
     const pruning = pruneImmediately();
     let removing: Promise<void> | undefined;
     try {

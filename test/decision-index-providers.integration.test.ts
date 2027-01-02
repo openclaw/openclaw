@@ -37,11 +37,11 @@ const cases = [
   {
     plugin: nace,
     provider: "nace",
-    model: "drex-max-v2",
-    served: "drex-max-v2",
+    model: "drex-max-v2.5",
+    served: "drex-max-v2.5",
     url: "https://console.nace.ai/v1/decisions",
     format: "openai",
-    maxScore: 255,
+    maxScore: 10,
     maxQuestions: 400,
   },
   {

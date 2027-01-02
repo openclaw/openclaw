@@ -1,4 +1,5 @@
 import { ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -87,6 +88,35 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     },
   );
 
+  it.runIf(transport === "native" && !process.versions.bun).for([false, true])(
+    "stops a command whose input is never ready (relay=%s)",
+    async (relay, { onTestFinished }) => {
+      if (relay) {
+        process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      }
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const marker = path.join(tempDirs.make("openclaw-input-never-ready-"), "started");
+      const requested = Promise.withResolvers<void>();
+      const starting = supervisor.spawn({
+        mode: "child",
+        runId: "input-never-ready",
+        argv: ["/bin/sh", "-c", 'read -r line; : > "$0"', marker],
+        exactEnv: true,
+        input: () => {
+          requested.resolve();
+          return new Promise<string>(() => {});
+        },
+      });
+      await requested.promise;
+      supervisor.cancel("input-never-ready", "manual-cancel");
+      const run = await starting;
+      expect(await run.wait()).toMatchObject({ reason: "manual-cancel" });
+      await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+
   it.runIf(transport === "native" && !process.versions.bun).for([
     { relay: false, partial: false },
     { relay: false, partial: true },
@@ -104,13 +134,17 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       onTestFinished(() => supervisor.shutdown());
       const starting = supervisor.spawn({
         mode: "child",
-        argv: [
-          "/bin/sh",
-          "-c",
-          partial ? "dd bs=1 count=1 2>/dev/null" : 'exec 0<&-; echo "$$" > "$1"; exec sleep 60',
-          "fixture",
-          marker,
-        ],
+        argv: partial
+          ? ["/bin/sh", "-c", "dd bs=1 count=1 2>/dev/null"]
+          : [
+              process.execPath,
+              "-e",
+              `const fs = require("node:fs");
+               fs.closeSync(0);
+               fs.writeFileSync(process.argv[1], String(process.pid));
+               setTimeout(() => {}, 60_000);`,
+              marker,
+            ],
         exactEnv: relay ? undefined : true,
         env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
         input: "x".repeat(1024 * 1024),

@@ -20,7 +20,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons["chat-context-sheet-close"].waitForExistence(timeout: 5))
     }
 
-    func testSavedChatMenuOffersArchiveInsteadOfDelete() throws {
+    func testArchivingViewedChatReturnsToSessions() throws {
         self.continueAfterFailure = true
         for appearance in ["light", "dark"] {
             self.launchApp(
@@ -37,7 +37,36 @@ extension OpenClawSnapshotUITests {
             self.attachScreenshot(named: "chat-actions-" + appearance)
             XCTAssertTrue(app.buttons["Archive"].exists)
             XCTAssertFalse(app.buttons["Delete…"].exists)
+            app.buttons["Archive"].tap()
+            XCTAssertTrue(app.buttons["Sessions.NewChat"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.textViews["chat-message-input"].exists)
+            self.attachScreenshot(named: "archived-chat-sessions-" + appearance)
         }
+    }
+
+    func testArchivingViewedChatFromSidebarReturnsToSessions() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "sidebar-archive"),
+            initialSidebarVisible: true,
+            additionalArguments: [
+                "--openclaw-chat-switch-fixture", "--openclaw-chat-session", "agent:main:launch-plan",
+            ])
+        let app = try XCTUnwrap(self.app)
+        let row = app.buttons["Launch plan"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 1)
+        let archive = app.buttons["Archive"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        archive.tap()
+        XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 5))
+        let hide = app.buttons["RootTabs.Sidebar.Hide"].firstMatch
+        XCTAssertTrue(hide.isHittable, "Archiving a row leaves the sidebar open")
+        hide.tap()
+        let showsSessions = app.buttons["Sessions.NewChat"].waitForExistence(timeout: 5)
+        self.attachScreenshot(named: "archived-sidebar-sessions")
+        XCTAssertTrue(showsSessions)
+        XCTAssertFalse(app.textViews["chat-message-input"].exists)
+        XCTAssertTrue(app.buttons["SessionDashboard.Session.agent:main:launch-plan"].waitForNonExistence(timeout: 5))
     }
 
     func testReopeningAgentProfileWhileCatalogRepliesAreHeld() async throws {

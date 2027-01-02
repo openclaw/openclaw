@@ -15,11 +15,13 @@ import {
   storageTargetForComposer,
   storageTargetForGateway,
 } from "../../lib/chat/outbox-store.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { syncChatSending } from "./chat-send-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
@@ -90,6 +92,8 @@ it.each(["retained", "recreated"] as const)(
       unsubscribe();
     }
     const target = pane === "recreated" ? reopen(host) : host;
+    const sibling = makeChatHost({ client: target.client, sessionKey: "agent:main:other" });
+    onTestFinished(chatOutboxOwner(sibling).subscribe(sibling));
     const recoveryReady = vi.spyOn(host.client!, "recoveryScopeReady", "get");
     target.connectionEpoch += 1;
     target.connected = true;
@@ -97,7 +101,12 @@ it.each(["retained", "recreated"] as const)(
       { text: "Synthetic retained input", sendState: "waiting-reconnect" },
     ]);
     recoveryReady.mockReturnValue(false);
+    const queued = target.chatQueue;
+    target.hello!.auth.recoveryScope = target.client!.recoveryScope;
+    syncChatSending(target);
+    syncChatSending(sibling);
     await resumeStoredChatOutboxes(target);
+    expect(target.chatQueue).toBe(queued);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     recoveryReady.mockReturnValue(true);
     await resumeStoredChatOutboxes(target);
@@ -238,10 +247,7 @@ it("retries a volatile recorded target using its live owner hint", async () => {
     requestHandlers: {
       "chat.send": (params: unknown) => {
         if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "First attempt rejected",
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "First attempt rejected");
         }
         return {
           status: "ok",

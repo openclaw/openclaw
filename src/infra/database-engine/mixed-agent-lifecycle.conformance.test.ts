@@ -8,6 +8,7 @@ import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { appendExpectedSessionTranscriptTurn } from "../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { purgeDeletedAgentSessionEntries } from "../../config/sessions/session-agent-purge.js";
 import { createNativeBindingFixture } from "../../config/sessions/session-native-binding.test-support.js";
 import { assertPluginStatePublicationSettled } from "../../plugin-state/plugin-state-publication.js";
@@ -32,6 +33,7 @@ import { withEngineStoreAdmission } from "./admission-scope.js";
 import {
   mixedAgentConnection,
   mixedAgentPairs,
+  traceWrites,
   useMixedAgentPair,
 } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
@@ -79,6 +81,55 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         await fixture.harness.dispose?.();
       }
     };
+
+    it("attributes session writes to the agent store even without statement capture", async () => {
+      await captureRuntimeConfigAsyncReader()();
+      const scope = { agentId: "traced", env: env(), sessionKey: "agent:traced:main" };
+      const writes = await traceWrites(async (sample) => {
+        const write = (updatedAt: number) =>
+          upsertSessionEntryCore(scope, { sessionId: "traced-session", updatedAt });
+        await write(1);
+        sample();
+        await write(2);
+        await appendExpectedSessionTranscriptTurn(scope, {
+          expectedSessionId: "traced-session",
+          sessionFile: "synthetic-session.jsonl",
+          messages: [{ message: { role: "user", content: "test" }, shouldAppend: () => true }],
+        });
+      });
+      expect(writes.map(({ request }) => request)).toEqual([
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
+        "session.turn.prepare",
+        "session.turn.commit",
+      ]);
+      expect(writes.every(({ owner }) => owner?.engine === agentEngine)).toBe(true);
+      expect(writes[0]?.postgres).toBeUndefined();
+      if (agentEngine === "postgres") {
+        for (const { request, timing, owner } of writes) {
+          expect(Object.keys(timing ?? {}).filter((key) => key.startsWith("postgres"))).toEqual([]);
+          if (request === "session.turn.prepare") {
+            expect(owner?.postgresTiming?.lockWaitMs).toBeUndefined();
+            continue;
+          }
+          expect(owner?.postgresTiming).toMatchObject({
+            lockWaitMs: expect.any(Number),
+            statementMs: expect.any(Number),
+            commitMs: expect.any(Number),
+          });
+        }
+        for (const { postgres } of writes.slice(1)) {
+          expect(postgres?.statements).toContainEqual(
+            expect.objectContaining({
+              store: "agent",
+              namespace: expect.stringMatching(/_agent_[0-9a-f]{16}$/),
+            }),
+          );
+        }
+      } else {
+        expect(writes.every(({ postgres }) => !postgres)).toBe(true);
+      }
+    });
 
     it("records agent leases in the selected shared owner and releases them on close", () => {
       inAdmission(() => {
@@ -151,7 +202,32 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
         expect(fixture.readEntry()).toEqual(entry);
         expect(fixture.readBinding()).toMatchObject(binding!);
         interception.mockRestore();
-        await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
+        const writes = await traceWrites(async (sample) => {
+          sample();
+          await expect(fixture.remove()).resolves.toMatchObject({ deleted: true });
+        });
+        const deletion = writes.find(({ request }) => request === "session.nativeBindings.delete");
+        expect(deletion?.owner?.engine).toBe(agentEngine);
+        if (stateEngine === "postgres") {
+          expect(deletion?.postgres?.statements.some(({ store }) => store === "state")).toBe(true);
+        }
+        if (stateEngine === "sqlite" || agentEngine === "sqlite") {
+          expect(deletion?.timing).toMatchObject({
+            admissionWaitMs: expect.any(Number),
+            lockWaitMs: expect.any(Number),
+            commitMs: expect.any(Number),
+            nativeCommitMs: expect.any(Number),
+          });
+        }
+        if (stateEngine === "postgres" || agentEngine === "postgres") {
+          expect(deletion?.owner?.postgresTiming).toMatchObject({
+            lockWaitMs: expect.any(Number),
+            statementMs: expect.any(Number),
+            commitMs: expect.any(Number),
+          });
+        } else {
+          expect(deletion?.owner?.postgresTiming).toBeUndefined();
+        }
         expect(fixture.readEntry()).toBeUndefined();
         expect(fixture.readBinding()).toBeUndefined();
       });
@@ -294,7 +370,14 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               }
             });
             try {
-              await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
+              const writes = await traceWrites(async () => {
+                await expect(fixture.remove()).rejects.toMatchObject({ code: "outcome-unknown" });
+              });
+              const deletion = writes.find(
+                ({ request }) => request === "session.nativeBindings.delete",
+              );
+              expect(deletion?.owner).toEqual({ engine: agentEngine, failed: true });
+              expect(deletion?.postgres).toBeUndefined();
               assert(stopped, "worker loss must occur at the requested real commit grant");
               await stopped;
               expect(fixture.readEntry()).toEqual(entry);

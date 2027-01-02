@@ -292,7 +292,12 @@ export function resolveToolBlockId(
   return resolveToolUseId(block) ?? resolveMessageToolUseId(message);
 }
 
-export function readPendingSendStatus(message: unknown): {
+export function readPendingSendStatus(
+  message: unknown,
+  presentation?: "footer",
+): {
+  reconciling?: true | "admission";
+  savedRecording?: ChatQueueItem["savedRecording"];
   error?: string;
   id: string;
   state:
@@ -323,6 +328,14 @@ export function readPendingSendStatus(message: unknown): {
   return {
     id,
     state,
+    ...(presentation === "footer" &&
+    (metadata.reconciling === true || metadata.reconciling === "admission")
+      ? { reconciling: metadata.reconciling }
+      : {}),
+    ...(state === "failed" &&
+    (metadata.savedRecording === "send" || metadata.savedRecording === "local")
+      ? { savedRecording: metadata.savedRecording }
+      : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -351,7 +364,9 @@ export function sanitizeStreamText(text: string): string {
   return stripped.trim().length > 0 ? stripped : "";
 }
 
-export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unknown> | null {
+export function queuedSendThreadMessage(item: ChatQueueItem) {
+  const state =
+    item.admissionPending && item.sendState === "sending" ? "submitting" : item.sendState;
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -360,12 +375,18 @@ export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unk
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
+    waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {
       id: item.id,
-      state: item.sendState,
+      state,
       error: item.sendError,
+      savedRecording: item.savedRecording,
+      reconciling:
+        (item.sendAttempts ?? 0) > 0 &&
+        (state === "waiting-reconnect" || state === "submitting") &&
+        (item.admissionPending ? "admission" : true),
     },
   });
 }

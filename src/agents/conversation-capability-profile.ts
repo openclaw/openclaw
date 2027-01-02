@@ -13,7 +13,11 @@ import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "./requester-origin.js";
-import { isInternalOwnerRequester, resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import {
+  isInternalOwnerRequester,
+  isOwnerWebChatTurn,
+  resolveRequesterToolPolicies,
+} from "./requester-tool-policy.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
@@ -103,6 +107,7 @@ export type ConversationCapabilityProfileParams = {
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
+  scheduledOwnerSender?: ScheduledToolPolicyContext["ownerSender"];
 };
 
 export function resolveConversationQuestionInputMode(
@@ -141,12 +146,14 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
   const requesterPolicies = resolveRequesterToolPolicies({
     ...params,
     subagentSessionKey,
+    scheduledOwnerSender: params.scheduledOwnerSender ?? params.scheduledToolPolicy?.ownerSender,
     agentId: effective.agentId,
     messageProvider: callerContext.local
       ? (messageProvider ?? params.messageChannel)
       : callerContext.channel,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
     senderPolicyMode: params.scheduledToolPolicy || isOwnerInternalSession ? "never" : "always",
+    requesterIsOwner: isOwnerWebChatTurn(params),
     groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
     requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     conversationPolicy: pickSandboxToolPolicy(params.conversationToolPolicy),
@@ -225,6 +232,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     inheritedToolPolicyForSpawn,
     delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
+    inheritedToolPolicyScope: requesterPolicies.inheritedToolPolicyScope,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
     runtimeToolPolicyForInheritance,

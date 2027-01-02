@@ -1,5 +1,11 @@
 import { setImmediate as yieldImmediate } from "node:timers/promises";
+import { createPluginReloadTurnFixture } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { describe, expect, it, vi } from "vitest";
+import {
+  buildEmptyToolTelemetry,
+  createProjector,
+  registerCodexEventProjectorTestLifecycle,
+} from "./event-projector.test-harness.js";
 import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
@@ -25,6 +31,68 @@ const finalReply = (text: string) => ({
   toolAuthored: true as const,
   sourceReplyFinal: true,
 });
+describe("passive reload at native response boundaries", () => {
+  it.each(
+    [
+      "delivered",
+      "yield",
+      "collector",
+      "authored-read",
+      "authored-async",
+      "authored-terminal",
+    ].flatMap((kind) => [false, true].map((reverse) => ({ kind, reverse }))),
+  )("keeps terminal precedence for $kind, reversed=$reverse", async ({ kind, reverse }) => {
+    await using reload = createPluginReloadTurnFixture();
+    await using harness = createTerminalReleaseHarness({
+      ...reload.callbacks,
+      yieldDetected: kind === "yield",
+    });
+    const authored = kind.startsWith("authored");
+    const terminal =
+      kind === "yield"
+        ? terminalYieldResult(true)
+        : dynamicToolResult(kind === "collector" ? "structured_output" : "reply", {
+            success: true,
+            terminate: true,
+            ...(kind === "delivered" ? { finalSourceReplyDelivered: true } : {}),
+            ...(authored ? { toolAuthoredSourceReply: finalReply("Final reply.") } : {}),
+          });
+    const sibling = dynamicToolResult("read", {
+      success: true,
+      terminate: kind === "authored-terminal",
+      asyncStarted: kind === "authored-async",
+    });
+    const results = reverse ? [terminal, sibling] : [sibling, terminal];
+    for (const { call } of results) {
+      await harness.notifyRawItem(
+        rawCall(call.callId, call.tool, CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE),
+      );
+      harness.pendingOpenClawDynamicToolCompletionIds.add(call.callId);
+    }
+    await harness.finishResponse();
+    expect(await reload.reserve()).toEqual({ pending: true, retained: 0, calls: 1 });
+    for (const [index, result] of results.entries()) {
+      harness.pendingOpenClawDynamicToolCompletionIds.delete(result.call.callId);
+      harness.controller.recordDynamicToolResult(result);
+      harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+      await yieldImmediate();
+      if (index === 0) {
+        expect(reload.continuesAfterAttempt()).toBe(false);
+        expect(harness.request).not.toHaveBeenCalled();
+      }
+    }
+    expect(reload.continuesAfterAttempt()).toBe(
+      kind === "authored-read" || kind === "authored-async",
+    );
+    if (kind === "collector") {
+      expect(harness.request).not.toHaveBeenCalled();
+      expect(harness.state.completed).toBe(false);
+    }
+    harness.completeTurn();
+    await yieldImmediate();
+  });
+});
+
 describe("buildCodexLifecycleTerminalMeta", () => {
   it("marks sessions_yield as a paused parent continuation", () => {
     expect(
@@ -59,6 +127,69 @@ describe("buildCodexLifecycleTerminalMeta", () => {
       stopReason: "stop",
     });
   });
+});
+
+describe("nested yield settlement", () => {
+  registerCodexEventProjectorTestLifecycle();
+
+  it.each([
+    [0, false],
+    [0, true],
+    [1, false],
+    [1, true],
+  ] as const)(
+    "preserves the accepted yield at position %i beside a failed yield (reversed results: %s)",
+    async (accepted, reverse) => {
+      const projector = await createProjector();
+      const telemetry = buildEmptyToolTelemetry();
+      await using harness = createTerminalReleaseHarness({
+        projector,
+        telemetry,
+        yieldDetected: true,
+      });
+      await harness.notifyRawItem({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "cell",
+        input: "await Promise.all([tools.sessions_yield({}), tools.sessions_yield({})])",
+      });
+      await harness.finishResponse();
+      const calls = [0, 1].map((index) => ({
+        threadId: scope.threadId,
+        turnId: scope.turnId,
+        tool: "sessions_yield",
+        callId: `exec-1111111${index}-2222-4333-8444-555555555555`,
+        arguments: {},
+      }));
+      for (const call of calls) {
+        harness.pendingOpenClawDynamicToolCompletionIds.add(call.callId);
+        projector.recordDynamicToolCall(call);
+      }
+      const results = reverse ? calls.toReversed() : calls;
+      for (const call of results) {
+        const success = call === calls[accepted];
+        const response = { success, terminate: success, contentItems: [] };
+        projector.recordDynamicToolResult({ ...call, ...response });
+        harness.pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
+        harness.controller.recordDynamicToolResult({ call, response, durationMs: 1 });
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+      }
+      expect(harness.resolveCompletion).toHaveBeenCalledOnce();
+      const result = projector.buildResult(telemetry, { yieldDetected: true });
+      expect(result.terminal).toMatchObject({ kind: "ok" });
+      expect(
+        result.messagesSnapshot.filter((message) => message.role === "toolResult"),
+      ).toMatchObject([
+        ...results.map((call) => ({ toolCallId: call.callId, isError: call !== calls[accepted] })),
+        {
+          toolCallId: "cell",
+          details: { status: "interrupted", reason: "sessions_yield" },
+          __openclaw: { toolOutput: { outcome: "unknown" } },
+        },
+      ]);
+    },
+  );
 });
 
 describe("Codex terminal dynamic-tool release", () => {
@@ -141,7 +272,9 @@ describe("Codex terminal dynamic-tool release", () => {
       drainBeforeCancel: vi.fn(),
     } as never;
     const interrupt = vi.spyOn(runtime, "interruptTurn");
-    const controller = createCodexAttemptLifecycleController(resources as never, runtime);
+    const controller = createCodexAttemptLifecycleController(resources as never, runtime, () =>
+      Promise.resolve(),
+    );
     try {
       route.armTurn();
       await route.bindTurn("turn-1");
@@ -303,6 +436,27 @@ describe("Codex terminal dynamic-tool release", () => {
         expect.anything(),
       );
       expect(harness.request).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([[["structured_output"]], [["structured_output", "read"]]] as const)(
+    "leaves the turn running after a recorded structured_output in %j",
+    async (callIds) => {
+      await using harness = createTerminalReleaseHarness();
+      await harness.observeResponse([...callIds]);
+      for (const callId of callIds) {
+        harness.controller.recordDynamicToolResult(
+          dynamicToolResult(callId, {
+            success: true,
+            ...(callId === "structured_output" ? { terminate: true } : {}),
+          }),
+        );
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+      }
+
+      expect(harness.request).not.toHaveBeenCalled();
+      expect(harness.state.completed).toBe(false);
     },
   );
 

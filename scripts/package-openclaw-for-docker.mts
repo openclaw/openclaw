@@ -695,14 +695,19 @@ async function normalizeOpenClawTarballModes(
   const stageDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-package-modes-"));
   try {
     await runPackageTar("extract", tarballPath, stageDir);
-    const { materializeMissingBundledDependencies } =
+    const { materializeMissingBundledDependencies, trimBundledDevelopmentFiles } =
       await import("./lib/package-bundled-links.mts");
+    const packedRoot = path.join(stageDir, "package");
     const repaired = await materializeMissingBundledDependencies(
       sourceDir,
-      path.join(stageDir, "package"),
+      packedRoot,
       resolveTimeoutMs("OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS", DEFAULT_PACKAGE_PACK_TIMEOUT_MS),
       bundleOwners,
     );
+    if (normalizeModes && repaired) {
+      // npm repair can restore development files removed from the original pack stage.
+      await trimBundledDevelopmentFiles(packedRoot);
+    }
     if (!normalizeModes && !repaired) {
       return;
     }
@@ -844,6 +849,11 @@ export async function packOpenClawPackageForDocker(
     "package-plugin-assets.mts",
     ["preparePackagedPluginAssets"],
   );
+  const sourceSandboxRuntime = await loadSourcePackageLifecycle(
+    sourcePath,
+    "package-sandbox-runtime.mts",
+    ["preparePackagedSandboxRuntime"],
+  );
   const sourceWorkerBundlePrepareLifecycle = packageOptions.prepareWorkerBundle
     ? null
     : await loadSourcePackageLifecycle(sourcePath, "package-worker-bundle.mts", [
@@ -881,6 +891,7 @@ export async function packOpenClawPackageForDocker(
   try {
     await prepareWorkerBundle(sourcePath);
     await sourcePluginAssets?.preparePackagedPluginAssets(sourcePath);
+    await sourceSandboxRuntime?.preparePackagedSandboxRuntime(sourcePath);
     console.error("==> Writing OpenClaw package inventory");
     await writePackageInventoryForDocker(sourcePath, packageOptions.runImpl ?? run);
 
@@ -1036,6 +1047,11 @@ export async function packOpenClawPackageForDocker(
           bundledPluginOwners,
         );
       }
+    }
+    if (packageOptions.pnpmPack) {
+      // pnpm bypasses npm staging and can restage dependencies during repair.
+      const { compressCoreTarball } = await import("./lib/compress-core-tarball.mjs");
+      compressCoreTarball(tarball, path.basename(tarball));
     }
     if (packageOptions.packJsonPath) {
       packReceiptDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-npm-pack-receipt-"));

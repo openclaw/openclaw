@@ -387,7 +387,7 @@ it("reads a replacement database's committed WAL after the original closed clean
   replacement.exec(`
       PRAGMA journal_mode=WAL;
       PRAGMA wal_autocheckpoint=0;
-      PRAGMA user_version=${supportedVersions.state + 1};
+      PRAGMA user_version=${supportedVersions.state + 2};
     `);
   expect(fs.statSync(`${statePath}-wal`).size).toBeGreaterThan(0);
 
@@ -397,7 +397,7 @@ it("reads a replacement database's committed WAL after the original closed clean
       expect.objectContaining({
         kind: "state",
         path: statePath,
-        foundVersion: supportedVersions.state + 1,
+        foundVersion: supportedVersions.state + 2,
         supportedVersion: supportedVersions.state,
       }),
     ],

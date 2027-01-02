@@ -9,6 +9,7 @@ import {
   isSqliteWorkerError,
 } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   OpenClawStateLeaseAcquisitionError,
   OpenClawStateLeaseError,
@@ -22,13 +23,14 @@ const log = createSubsystemLogger("state/lease");
 export async function acquireOpenClawStateLease(params: {
   label: string;
   waitMs: number;
+  onHeld?: (elapsedMs: number) => void;
   signal?: AbortSignal;
   assertCurrent(): void;
   prepare?(this: void): void;
   acquire(assertCurrent: () => void, signal?: AbortSignal): Promise<OpenClawStateLeaseAcquisition>;
   acquired(expiresAt: number): void;
 }): Promise<void> {
-  const startedAt = performance.now();
+  const startedAt = monotonicNow();
   let deadline = startedAt + params.waitMs;
   let preparation = params.prepare;
   let attempt = 0;
@@ -41,7 +43,7 @@ export async function acquireOpenClawStateLease(params: {
       {
         kind: "aborted",
         reason: "caller-signal",
-        elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        elapsedMs: Math.max(0, Math.round(monotonicNow() - startedAt)),
       },
       params.signal?.reason,
     );
@@ -65,7 +67,7 @@ export async function acquireOpenClawStateLease(params: {
           const prepare = preparation;
           preparation = undefined;
           prepare();
-          deadline = performance.now() + params.waitMs;
+          deadline = monotonicNow() + params.waitMs;
         }
         acquiring = true;
         outcome = await params.acquire(assertCurrent, cancellation?.signal);
@@ -105,7 +107,7 @@ export async function acquireOpenClawStateLease(params: {
           error instanceof OpenClawStateLeaseError ? error.cause : (foreignLockCause ?? error);
         if (isSqliteLockError(failure)) {
           assertCurrent();
-          const remainingMs = deadline - performance.now();
+          const remainingMs = deadline - monotonicNow();
           if (acquiring && remainingMs > 0) {
             if (!waitReported) {
               log.warn(`Waiting for ${params.label} after SQLite lock contention.`);
@@ -118,7 +120,7 @@ export async function acquireOpenClawStateLease(params: {
               throw sleepError;
             }
             assertCurrent();
-            if (performance.now() < deadline) {
+            if (monotonicNow() < deadline) {
               continue;
             }
           }
@@ -138,7 +140,7 @@ export async function acquireOpenClawStateLease(params: {
         return;
       }
       assertCurrent();
-      const now = performance.now();
+      const now = monotonicNow();
       if (now >= deadline) {
         throw new OpenClawStateLeaseAcquisitionError(params.label, outcome);
       }
@@ -152,6 +154,7 @@ export async function acquireOpenClawStateLease(params: {
           `Waiting for ${params.label} held by ${outcome.holder.owner}; current lease ${expiry}.`,
         );
       }
+      params.onHeld?.(now - startedAt);
       attempt += 1;
       try {
         await sleepWithAbort(

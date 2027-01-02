@@ -16,7 +16,10 @@ export type PaneSessionHandoff = {
   composerFallbacks?: Record<string, ChatComposerMemoryFallback>;
   draft: string;
   mentions?: readonly HumanMention[];
+  focus?: boolean;
+  keepComposer?: boolean;
   send?: boolean;
+  dictate?: boolean;
 };
 
 export type PendingPaneSessionHandoff = {

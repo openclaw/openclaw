@@ -12,11 +12,11 @@ Call a model, resolve model-selection policy, and resolve provider auth without 
 
 ## Requester-admitted model catalog
 
-Feature-detect `api.runtime.capabilities?.includes("requester-model-catalog-v1")` before using the
-requester-bound `runtimeContext.models?.list()` reader. Command registrations
-opt in with `runtimeCapabilities: ["models"]`; tool factories receive the reader
-in their version-2 context. Older hosts, unauthorized commands, and invocations
-without a requester session leave it `undefined`.
+Check `api.runtime.capabilities?.includes("requester-model-catalog-v1")` before
+using `runtimeContext.models?.list()`. Command registrations opt in with
+`runtimeCapabilities: ["models"]`; tool factories receive the reader in their
+version-2 context. It is `undefined` on older hosts, for unauthorized commands,
+and without a requester session.
 
 ```typescript
 api.registerCommand({
@@ -45,38 +45,32 @@ boolean/`"auto"` fast toggle, not service tiers or `"ultrafast"`; absence makes
 no claim.
 
 Hosts advertising `requester-model-family-v1` add an optional `family`: the
-model developer, named by that developer's provider ID, such as `anthropic`,
-`openai`, or `google`. It is the same across routes, so
-`anthropic/claude-opus-5-5`, `github-copilot/claude-opus-5.5`, and
-`clawrouter/anthropic/claude-opus-5-5` all report `anthropic`. Compare it only
-for equality. Absence means the family is unknown, not that two models differ.
-Do not infer families from model names. See
+model developer's provider ID, such as `anthropic`, `openai`, or `google`. It is
+the same across routes, so `anthropic/claude-opus-5-5` and
+`github-copilot/claude-opus-5.5` both report `anthropic`. Compare it only for
+equality. Absence means the family is unknown, not that two models differ. Do not
+infer families from model names. See
 [model family](/plugins/manifest/models#model-family).
 
-The catalog matches session-scoped `models.list` without needing a Gateway
-client. It includes only prepared, available, manually selectable models. It is
-not a health check, and a pending catalog does not prove availability. The
-reader does not trigger discovery or auth refresh, accept model, session, or
-agent selectors, return credentials, or expose `apiKeySupported`. It cannot
-change a model or authorize a later inference request.
+The catalog matches session-scoped `models.list`. It includes only available,
+manually selectable models. It is not a health check, returns no credentials, and
+does not trigger discovery. It cannot change a model or authorize a later
+inference request.
 
 Use the reader only within its command or tool invocation. `list()` can reject
 when config, the catalog, or the saved session changes during the read; retry
-once in the same invocation. It returns `pending` when no catalog is published
-yet. Show a second rejection as temporarily unavailable instead of retrying in a
-loop. Session reset, requester revocation, plugin unload, and invocation
-completion invalidate the reader. Treat `revision` as an equality token only.
+once. Show a second rejection as temporarily unavailable. It returns `pending`
+when no catalog is published yet. Compare `revision` only for equality.
 
 ## Protected model egress for standalone commands
 
 `withConfiguredModelEgress` from `openclaw/plugin-sdk/secret-egress-runtime`
-runs a standalone command for an official plugin with a destination-bound
-credential sentinel instead of the real key. It resolves the provider's
-configured API-key SecretRef, including file-backed keys, and allows only the
-provider's HTTPS endpoint on port 443. It supports OpenAI-compatible Responses
-and Completions routes. OAuth, auth-profile references, custom request headers,
-and custom transports are unsupported. This is a private host binding for
-official plugins, not a third-party plugin API.
+runs a standalone command for an official plugin with a stand-in credential
+instead of the real key. It resolves the provider's configured API-key SecretRef,
+including file-backed keys, and allows only the provider's HTTPS endpoint on
+port 443. It supports OpenAI-compatible Responses and Completions routes. OAuth,
+auth-profile references, custom request headers, and custom transports are
+unsupported. This is a private API for official plugins.
 
 ```typescript
 const { withConfiguredModelEgress } = await import("openclaw/plugin-sdk/secret-egress-runtime");
@@ -90,19 +84,17 @@ await withConfiguredModelEgress({ config, provider, model, signal }, async (egre
 The callback receives `sentinel`, `baseUrl`, `model`, `allowedHosts`, `hostEnv`,
 and the public `caBundle` contents. Supply `onOutput(text, stream)` to receive
 live output with credentials redacted; pass the callback's `onOutputChunk` to
-the command runner. The caller must honor cancellation and finish its bridge and
-remote process before the callback settles. Cancellation revokes proxy access
-immediately; when the callback ends, the proxy stops and its private CA
-directory is removed. The Gateway's persistent egress proxy is not required.
-Import the module only in the command execution path.
+the command runner. Honor cancellation, and finish your bridge and remote process
+before the callback settles. Cancellation revokes access immediately. Import the
+module only in the command execution path.
+
+<a id="prepared-completion-sdk-compatibility" />
 
 ## Prepared simple completions
 
-The `openclaw/plugin-sdk/simple-completion-runtime` helpers support preparing a
-model once and completing with it repeatedly. The host keeps the result's
-resources alive, so there is nothing to dispose. Preparation loads only the
-provider and inference plugins, not the agent's memory or context-engine
-plugins.
+Prefer `api.runtime.llm.complete` for new plugin code. The
+`openclaw/plugin-sdk/simple-completion-runtime` helpers prepare a model once and
+complete with it repeatedly. There is nothing to dispose.
 
 ```typescript
 const result = await prepareSimpleCompletionModelForAgent({ cfg, agentId });
@@ -118,40 +110,40 @@ const response = await completeWithPreparedSimpleCompletionModel({
 });
 ```
 
-Preparation accepts an optional `signal`. Results stay usable until the host
-shuts down, which waits for running completions first. A result from a closed
-host cannot start another completion; prepare again.
+Preparation accepts an optional `signal`. A result from a closed host cannot
+start another completion; prepare again.
+
+The executor accepts optional `options.headers` and `options.sessionId`. Caller
+headers take precedence over model headers. HTTPS OpenCode endpoints get an
+`x-opencode-session` header: the model or caller header if set, otherwise `sessionId`,
+otherwise a fresh value per completion. The executor adds no retries.
 
 ## Low-level completions
 
 `resolveApiKeyForProfile` from `openclaw/plugin-sdk/agent-runtime` returns a
-non-enumerable `readCurrentCredential` capability for personal accounts and for
-persisted shared or agent profiles using `chatgpt-token-sharing`. Keep it with
-the resolved token and call it synchronously right before dispatch. Validate the
-returned credential against the selected profile and expected identity; if it is
-absent, do not dispatch. Reconnecting a personal account invalidates old
-capabilities; an OAuth refresh returns the new credential. Other profiles return
-`null`.
+non-enumerable `readCurrentCredential` for personal accounts and for profiles
+using `chatgpt-token-sharing`. Keep it with the resolved token and call it
+synchronously right before dispatch. Check the returned credential against the
+selected profile and expected identity; if it is absent, do not dispatch.
+Reconnecting a personal account invalidates it. Other profiles return `null`.
 
 The `complete` and `completeSimple` helpers from `openclaw/plugin-sdk/llm` accept
 an optional fourth `assertCurrent` callback, called right before provider
 dispatch. A thrown error or an aborted `options.signal` prevents dispatch.
 
-The `resolveOpenAIModelReasoningEfforts`, `resolveOpenAIReasoningEffortMap`, and
-`resolveOpenAIReasoningEffortMapping` helpers from the same SDK subpath read the
-OpenAI model's effort capabilities and configured native mappings.
+`resolveOpenAIModelReasoningEfforts`, `resolveOpenAIReasoningEffortMap`, and
+`resolveOpenAIReasoningEffortMapping` from the same subpath read an OpenAI model's
+supported efforts and configured mappings.
 
 Native harnesses can use `selectSupportedReasoningEffort` from
-`openclaw/plugin-sdk/agent-harness-attempt-runtime` with their validated effort order and
-supported efforts. It keeps a supported request, otherwise chooses the next
-higher supported effort, or the highest available one.
+`openclaw/plugin-sdk/agent-harness-attempt-runtime` with their effort order and
+supported efforts. It keeps a supported request, otherwise chooses the next higher supported effort, or the highest available one.
 
 ## Model namespaces
 
 <AccordionGroup>
   <Accordion title="api.runtime.llm">
-    Run a host-owned text completion without importing provider internals or
-    duplicating OpenClaw model/auth/base URL preparation.
+    Run a text completion with OpenClaw's model, auth, and base URL handling.
 
     ```typescript
     const result = await api.runtime.llm.complete({
@@ -169,10 +161,9 @@ higher supported effort, or the highest available one.
     new call from a completed action is refused.
 
     Set `useUtilityModel: true` to use the agent's utility model (the configured
-    one, or the provider's automatic utility model). If utility routing is
-    disabled or unavailable, the primary model is used. It does not require
-    `allowModelOverride`, but completion allowlists apply. Do not combine it with
-    `model`. It does not add retries.
+    one, or the provider's automatic utility model). If none is available, the
+    primary model is used. It does not require `allowModelOverride`, but completion
+    allowlists apply. Do not combine it with `model`.
 
     Direct-provider completions handle credential failures like agent turns and
     try the next eligible auth profile, each at most once. `model@profile` pins
@@ -225,10 +216,8 @@ higher supported effort, or the highest available one.
     [isolated-completion contract](/plugins/sdk-agent-harness/registration#isolated-completion).
 
     `outputSchema` is a best-effort constraint on the final output, forwarded
-    only when its JSON encoding fits within 1 KiB. Do not mutate it after the
-    call. Codex passes it to transports that support structured output and falls
-    back to a prompt-level constraint if the transport rejects the schema; other
-    runtimes may ignore it. Always parse and validate the result.
+    only when its JSON encoding fits within 1 KiB. Some runtimes ignore it. Always
+    parse and validate the result.
 
     Completion errors carry a stable `code` for authorization, invalid isolated
     input, unsupported or unavailable runtimes, aborts, timeouts, rejected
@@ -238,8 +227,7 @@ higher supported effort, or the highest available one.
     inference ran. Retry from a fresh plugin operation after the reload; it is
     not a provider failure.
 
-    Provider orchestration can also acquire the configured local-service
-    lifecycle before issuing an HTTP request:
+    To send your own HTTP request to a configured local service, start it first:
 
     ```typescript
     const lease = await api.runtime.llm.acquireLocalService(
@@ -259,13 +247,13 @@ higher supported effort, or the highest available one.
 
     The host reads process configuration from
     `models.providers.<providerId>.localService`; callers cannot supply a
-    command, arguments, environment, or lifecycle policy. The host handles
-    startup, readiness checks, aborts, and idle shutdown.
+    command, arguments, or environment. The host handles startup, readiness
+    checks, and idle shutdown. Cancel with `signal`, and
+    consume the request before releasing the lease.
 
     The optional target callback `onReadinessWait(waiting)` reports `true` when
     the host starts waiting for readiness and `false` when it stops, including on
-    failure. Cancel with `signal`, and consume the request before releasing the
-    lease.
+    failure.
 
     Pass the exact configured provider ID and the resolved request base URL. Do
     not replace aliases with an adapter ID: aliases can point at different local
@@ -336,22 +324,3 @@ higher supported effort, or the highest available one.
 
   </Accordion>
 </AccordionGroup>
-
-## Prepared completion SDK compatibility
-
-Prefer `api.runtime.llm.complete` for new plugin code. Existing callers of
-`openclaw/plugin-sdk/simple-completion-runtime` can continue to prepare a model
-with `prepareSimpleCompletionModelForAgent` and execute it with
-`completeWithPreparedSimpleCompletionModel`.
-
-The executor accepts optional `options.headers` and `options.sessionId`. For
-HTTPS OpenCode endpoints, each standalone completion gets a fresh
-`x-opencode-session` routing header unless the model or caller sets one (any
-casing). Caller headers take precedence over model headers. A supplied
-`sessionId` keeps its provider session and cache behavior and is used as the
-OpenCode routing header unless a header overrides it. The executor adds no
-retries.
-
-Prepared results have no release method; the Gateway or CLI host keeps them
-until shutdown, and standalone callers keep them for the process lifetime. A
-closed host rejects new preparation and execution.

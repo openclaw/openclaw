@@ -12,11 +12,11 @@ export async function evaluateNaceDecision(
   context.signal.throwIfAborted();
   if (
     context.model.provider !== "nace" ||
-    context.model.id !== "drex-max-v2" ||
+    context.model.id !== "drex-max-v2.5" ||
     context.model.api !== undefined ||
     (batch.state.type !== "text" && batch.state.type !== "json") ||
     Object.values(batch.questions).some(
-      (question) => question.type === "score" && question.criteria.length > 255,
+      (question) => question.type === "score" && question.criteria.length > 10,
     )
   ) {
     return { status: "unavailable", reason: "unsupported-input" };

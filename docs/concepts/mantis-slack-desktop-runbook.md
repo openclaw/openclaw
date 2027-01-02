@@ -1,5 +1,5 @@
 ---
-summary: "Operator runbook for Mantis Slack desktop QA: GitHub dispatch, local CLI, warm VNC leases, hydrate modes, timing interpretation, artifacts, and failure handling."
+summary: "Run Slack QA on a Linux desktop with Mantis, from GitHub or locally, and read the results."
 read_when:
   - Running Mantis Slack desktop QA from GitHub or locally
   - Debugging slow Mantis Slack desktop runs
@@ -8,45 +8,26 @@ read_when:
 title: "Mantis Slack desktop runbook"
 ---
 
-[Mantis](/concepts/mantis) Slack desktop QA is the real-UI lane for Slack-class
-bugs that need a Linux desktop, VNC rescue, Slack Web, a real OpenClaw gateway,
-screenshots, videos, and a PR evidence comment. Use it when unit tests or the
-headless Slack live lane cannot prove the bug.
+Use this [Mantis](/concepts/mantis) test for Slack bugs that need a real desktop,
+Slack Web, and a running Gateway. It posts screenshots and video on the pull request.
+Use it when unit tests or the ordinary Slack live test cannot show the bug.
 
 ## Terms
 
-- **Mantis** - the OpenClaw system that runs these scenarios and publishes visual
-  CI evidence and a PR comment.
-- **Crabbox** - the `openclaw/crabbox` service that supplies warmed Linux
-  machines, leases, and VNC access.
-- **Convex** - the credential broker that leases QA Slack credentials to a run,
-  so a workflow needs only the Convex broker secret and never a raw Slack token.
-- **Warm lease** - a Crabbox lease that is still alive from an earlier run. A
-  warm lease can keep a logged-in browser profile, a pnpm cache, and a prepared
-  source checkout.
+- **Crabbox**: the `openclaw/crabbox` service that supplies Linux machines with VNC.
+- **Convex**: the service that lends Slack test credentials to a run.
+- **Warm lease**: a machine kept from an earlier run. It can already have a signed-in
+  browser and a prepared checkout.
 
 ## Storage model
 
-Mantis uses three storage layers:
+Results go to `.artifacts/qa-e2e/mantis/...`. Use a different `--output-dir` for each
+run at the same time; reusing one replaces the earlier results.
 
-- **Provider image** - owned by Crabbox, stored in the cloud provider account.
-  Holds machine capabilities (Chrome/Chromium, ffmpeg, scrot,
-  Node/corepack/pnpm, native build tools) and empty cache directories.
-- **Warm lease state** - owned by the current operator session. Can hold a
-  logged-in browser profile, `/var/cache/crabbox/pnpm`, and a prepared source
-  checkout while the lease is alive.
-- **Mantis artifacts** - owned by the OpenClaw run. Live under
-  `.artifacts/qa-e2e/mantis/...`. GitHub Actions uploads them and the Mantis
-  GitHub App comments inline evidence on the PR.
-
-Never bake secrets, browser cookies, Slack login state, repository checkouts,
-`node_modules`, or `dist/` into a provider image.
-
-Reusing `--output-dir` replaces the current run's evidence while preserving unrelated
-diagnostics and unselected approval checkpoints. Each run determines its verdict from
-its own staged incoming artifacts. Concurrent runs sharing fixed output paths can
-interleave files and summaries. Concurrent runs must use separate output directories
-when they need coherent per-run bundles.
+<Warning>
+Never put secrets, browser cookies, Slack sign-ins, checkouts, `node_modules`, or `dist/`
+into a machine image.
+</Warning>
 
 ## GitHub dispatch
 
@@ -63,8 +44,7 @@ gh workflow run mantis-slack-desktop-smoke.yml \
   -f hydrate_mode=source
 ```
 
-`candidate_ref` is restricted because the workflow uses live credentials: it
-must resolve to current `main` ancestry, a release tag, or an open PR head in
+`candidate_ref` must be on `main`, a release tag, or the head of an open PR in
 `openclaw/openclaw`.
 
 The workflow produces:
@@ -76,11 +56,9 @@ The workflow produces:
 - `mantis-slack-desktop-smoke-summary.json`, `mantis-slack-desktop-smoke-report.md`
 - remote logs: `slack-desktop-command.log`, `openclaw-gateway.log`, `chrome.log`, `ffmpeg.log`
 
-The PR comment is updated in place via the hidden `<!-- mantis-slack-desktop-smoke -->` marker.
-
 ## Local CLI
 
-Cold source proof:
+Run on a new machine:
 
 ```bash
 pnpm openclaw qa mantis slack-desktop-smoke \
@@ -96,7 +74,7 @@ pnpm openclaw qa mantis slack-desktop-smoke \
   --hydrate-mode source
 ```
 
-Keep the VM for VNC rescue:
+Keep the machine so that you can open it with VNC:
 
 ```bash
 pnpm openclaw qa mantis slack-desktop-smoke \
@@ -127,7 +105,7 @@ pnpm openclaw qa mantis slack-desktop-smoke \
 Use `--hydrate-mode prehydrated` only when the reused remote workspace already
 has `node_modules` and a built `dist/`. Mantis refuses to run otherwise.
 
-Prove native Slack approval UI:
+Test the Slack approval buttons:
 
 ```bash
 pnpm openclaw qa mantis slack-desktop-smoke \
@@ -139,82 +117,50 @@ pnpm openclaw qa mantis slack-desktop-smoke \
   --hydrate-mode source
 ```
 
-`--approval-checkpoints` is mutually exclusive with `--gateway-setup`. It runs
-the opt-in `slack-approval-exec-native` and `slack-approval-plugin-native`
-scenarios unless you pass an explicit approval-checkpoint `--scenario`. Other
-Slack scenarios are rejected before the VM starts. The Slack QA runner writes
-each checkpoint JSON file from the real Slack API message it observed, then
-the remote watcher renders that message into
-`approval-checkpoints/<scenario>-pending.png` and
-`approval-checkpoints/<scenario>-resolved.png`. The run fails if any
-checkpoint JSON, message evidence, ack JSON, or rendered screenshot is missing
-or empty.
+You cannot use `--approval-checkpoints` with `--gateway-setup`. It runs
+`slack-approval-exec-native` and `slack-approval-plugin-native` unless you name one with
+`--scenario`, and saves `approval-checkpoints/<scenario>-pending.png` and
+`approval-checkpoints/<scenario>-resolved.png`.
 
-Cold GitHub Actions leases have no Slack Web cookies, so their browser capture
-can land on the Slack sign-in screen. For approval-checkpoint proof, trust the
-rendered checkpoint images and Slack QA artifacts rather than
-`slack-desktop-smoke.png`. Only use a kept warm lease with a manually
-logged-in Slack Web profile when the browser screenshot itself must show
-Slack Web.
+New machines are not signed in to Slack Web, so `slack-desktop-smoke.png` can show the
+sign-in page. Use the approval images as evidence instead. To show Slack Web itself,
+sign in on a kept machine.
 
 ## Hydrate modes
 
-| Mode          | Use when                                  | Remote behavior                                                                       | Tradeoff                                                 |
-| ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `source`      | Normal PR proof, cold machines, CI        | Runs `pnpm install --frozen-lockfile --prefer-offline` and `pnpm build` inside the VM | Slowest, strongest source-checkout proof                 |
-| `prehydrated` | You intentionally prepared a reused lease | Requires existing `node_modules` and `dist/`; skips install/build                     | Fast, but only valid for operator-controlled warm leases |
-
-GitHub Actions always prepares the candidate checkout before the VM run. Its
-pnpm store is cached by OS, Node version, and lockfile. The VM `source` run
-also reuses `/var/cache/crabbox/pnpm` when present.
+| Mode          | Use when                          | What it does                                                                      |
+| ------------- | --------------------------------- | --------------------------------------------------------------------------------- |
+| `source`      | Normal PR checks and new machines | Runs `pnpm install --frozen-lockfile --prefer-offline` and `pnpm build`. Slowest. |
+| `prehydrated` | You prepared the kept machine     | Uses the existing `node_modules` and `dist/`. Fast.                               |
 
 ## Timing interpretation
 
 `mantis-slack-desktop-smoke-report.md` includes phase timings:
 
-- `crabbox.warmup` - cloud provider boot, desktop/browser readiness, SSH.
-- `crabbox.inspect` - lease metadata lookup.
-- `credentials.prepare` - Convex credential lease acquisition.
-- `crabbox.remote_run` - sync, browser launch, OpenClaw install/build or
-  hydrate validation, gateway startup, screenshot, and video capture.
-- `artifacts.copy` - rsync back from the VM.
+| Phase                 | What it covers                               | If it is slow                                            |
+| --------------------- | -------------------------------------------- | -------------------------------------------------------- |
+| `crabbox.warmup`      | Starting the machine                         | Use a better Crabbox image.                              |
+| `crabbox.inspect`     | Looking up the machine                       | -                                                        |
+| `credentials.prepare` | Getting Slack credentials                    | -                                                        |
+| `crabbox.remote_run`  | Install, build, Gateway start, and recording | Use a kept machine. In `prehydrated`, check it is ready. |
+| `artifacts.copy`      | Copying results back                         | Check the video size.                                    |
 
-`crabbox.remote_run` can show `accepted` when Crabbox returns a non-zero
-remote status but Mantis copied metadata proving either the OpenClaw gateway
-setup completed or the Slack QA command itself exited successfully. Treat
-`accepted` as pass-with-explanation, not a failed scenario.
-
-If a run is slow:
-
-- Warmup dominates: prebake or promote a better Crabbox provider image.
-- `remote_run` dominates in `source`: use a warm lease, improve pnpm store
-  reuse, or move machine prerequisites into the provider image.
-- `remote_run` dominates in `prehydrated`: the remote workspace was not
-  actually ready, or gateway/browser/Slack setup is slow.
-- Artifact copy dominates: inspect video size and artifact directory contents.
+`crabbox.remote_run` with status `accepted` means that the test passed even though the
+remote command returned an error code.
 
 ## Evidence checklist
 
-A good PR comment shows:
+A good PR comment shows the scenario, the candidate SHA, pass or fail, links to the run
+and its files, and a screenshot that shows the behavior.
 
-- scenario id and candidate SHA
-- GitHub Actions run URL and artifact URL
-- inline approval-checkpoint screenshot, or a Slack Web screenshot from a
-  logged-in warm lease
-- inline animated preview when available
-- full MP4 and trimmed MP4 links
-- pass/fail status and the report's timing summary
-
-Do not commit screenshots or videos into the repository. Keep them in GitHub
-Actions artifacts or the PR comment.
+Do not commit screenshots or videos to the repository.
 
 ## Failure handling
 
-If the workflow fails before the VM run, inspect the Actions job first.
-Typical causes: untrusted `candidate_ref`, missing environment secrets, or a
-candidate install/build failure.
+If the workflow fails before the machine starts, check the Actions job. The cause is
+usually a `candidate_ref` that is not allowed, a missing secret, or a failed build.
 
-If the VM run fails but screenshots were copied back, inspect:
+If the run fails later, read:
 
 ```bash
 cat mantis-slack-desktop-smoke-report.md
@@ -225,15 +171,14 @@ cat chrome.log
 cat ffmpeg.log
 ```
 
-If the run kept the lease, open VNC with the report's `crabbox vnc ...`
-command, then stop the lease when done:
+If you kept the machine, open it with the `crabbox vnc ...` command in the report. Stop
+it when you finish:
 
 ```bash
 crabbox stop --provider aws <cbx_id-or-slug>
 ```
 
-If Slack login expired, repair it in VNC on a kept lease and rerun with
-`--lease-id`. Do not bake that browser profile into a provider image.
+If the Slack sign-in expired, sign in again through VNC, then run with `--lease-id`.
 
 ## Related
 

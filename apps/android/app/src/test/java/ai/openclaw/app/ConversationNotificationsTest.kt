@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.chatTerminalPayload
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
@@ -8,9 +9,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Parcel
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,7 +158,7 @@ class ConversationNotificationsTest {
     val intent = conversationNotificationLaunchIntent(context, target)
     val forged = Intent(intent).putExtra("ai.openclaw.app.extra.CONVERSATION_RUN_ID", "forged-run")
 
-    assertEquals(target, parseConversationNotificationTrampolineIntent(intent))
+    assertEquals(target, parseConversationNotificationTrampolineIntent(intent)?.target)
     assertNull(parseConversationNotificationTrampolineIntent(forged))
     assertEquals(
       null,
@@ -186,7 +189,7 @@ class ConversationNotificationsTest {
     val forwarded = requireNotNull(shadowOf(activity).nextStartedActivity)
 
     assertEquals(MainActivity::class.java.name, forwarded.component?.className)
-    assertEquals(target, parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
+    assertEquals(ConversationNotificationLaunch(target), parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
     assertNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
     assertTrue(activity.isFinishing)
     controller.destroy()
@@ -195,10 +198,10 @@ class ConversationNotificationsTest {
   @Test
   fun trustedMainActivityHandoffIsExactAndOneShot() {
     val store = ConversationNotificationLaunchStore()
-    val launchToken = store.put(target)
+    val launchToken = store.put(ConversationNotificationLaunch(target))
     val intent = conversationNotificationMainIntent(context, launchToken)
 
-    assertEquals(target, parseConversationNotificationLaunchIntent(intent, store::take))
+    assertEquals(target, parseConversationNotificationLaunchIntent(intent, store::take)?.target)
     assertNull(parseConversationNotificationLaunchIntent(intent, store::take))
     assertNull(
       parseConversationNotificationLaunchIntent(
@@ -217,6 +220,43 @@ class ConversationNotificationsTest {
   }
 
   @Test
+  fun backgroundRepliesNameLauncherShortcutsForTheirOwnChats() =
+    runBlocking {
+      shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      val prefs = SecurePrefs(context, context.getSharedPreferences("shortcut-test", Context.MODE_PRIVATE))
+      val runtime = NodeRuntime(context, prefs, initialForeground = false, initialReconnectSuppressed = true)
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      val chat = runtime.chat
+      val shortcuts = context.getSystemService(ShortcutManager::class.java)
+      val trip = "agent:main:travel"
+      val garden = "agent:main:garden"
+      val sessions = """{"sessions":[{"key":"$trip","label":"Trip plans","displayName":"Travel"},{"key":"$garden","displayName":"Garden"}]}"""
+
+      fun reply(
+        key: String,
+        run: String,
+      ): String {
+        chat.handleGatewayEvent("chat", chatTerminalPayload(key, run, seq = 1, assistantText = "Done"))
+        val id = ConversationNotificationTarget(gateway.endpoint.stableId, "main", key, run).shortcutId
+        val shortcut = shortcuts.dynamicShortcuts.single { it.id == id }
+        return shortcut.shortLabel.toString()
+      }
+
+      try {
+        gateway.respond = { if (it.method == "sessions.list") sessions else null }
+        gateway.connect()
+        chat.refreshSessions()
+        gateway.await { chat.sessions.value.any { it.key == trip } }
+        assertEquals("Trip plans", reply(trip, "one"))
+        assertEquals("Garden", reply(garden, "two"))
+        runtime.switchChatSession("agent:other:main", "other")
+        assertEquals("Trip plans", reply(trip, "three"))
+      } finally {
+        gateway.close()
+      }
+    }
+
+  @Test
   fun assistantReplyBuildsPrivateConversationNotificationWithRemoteInput() {
     val notification = postAssistantReply(target, "The task is complete.")
     val action = notification.actions.single()
@@ -226,7 +266,16 @@ class ConversationNotificationsTest {
     assertEquals(target.shortcutId, notification.shortcutId)
     assertNotNull(notification.publicVersion)
     assertEquals(Notification.VISIBILITY_PUBLIC, notification.publicVersion.visibility)
+    assertEquals(
+      "New message",
+      notification.publicVersion.extras
+        .getCharSequence(Notification.EXTRA_TEXT)
+        .toString(),
+    )
+    assertTrue(notification.publicVersion.actions.isNullOrEmpty())
     assertEquals(1, notification.actions.size)
+    assertEquals(R.drawable.ic_notification, notification.smallIcon.resId)
+    assertEquals(R.drawable.ic_notification, notification.publicVersion.smallIcon.resId)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
   }
@@ -254,7 +303,7 @@ class ConversationNotificationsTest {
       assertFalse(ConversationReplyNotifier(context).completeReply(oldReply, "Continue", outcome) { true })
       assertEquals("Newer assistant reply", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
       assertTrue(ConversationReplyNotifier(context).completeReply(newReply, "Continue", ConversationNotificationReplyOutcome.Admitted) { true })
-      assertEquals("Reply queued", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+      assertEquals("Reply queued. You: Continue", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
   }
 
@@ -274,7 +323,7 @@ class ConversationNotificationsTest {
 
       val currentReply = replyFrom(newer)
       assertTrue(ConversationReplyNotifier(context).completeReply(currentReply, "Continue", ConversationNotificationReplyOutcome.Admitted) { true })
-      assertEquals("Reply queued", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+      assertEquals("Reply queued. You: Continue", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
   }
 
@@ -296,7 +345,7 @@ class ConversationNotificationsTest {
     assertEquals(target, reply.target)
     assertTrue(ConversationReplyNotifier(context).completeReply(reply, "Continue", ConversationNotificationReplyOutcome.Admitted) { true })
     assertEquals(notification.contentIntent, currentNotification().contentIntent)
-    assertEquals("Reply queued", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals("Reply queued. You: Continue", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
   }
 
   @Test
@@ -332,7 +381,7 @@ class ConversationNotificationsTest {
 
     val notification = currentNotification()
     assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
-    assertEquals("Reply status is unknown. Open the conversation before sending again.", notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals("Reply status unknown. Check the chat before sending again.", notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     assertTrue(
       notification.extras
         .getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -341,7 +390,7 @@ class ConversationNotificationsTest {
     )
     assertEquals(original.contentIntent, notification.contentIntent)
     assertEquals(
-      "Open conversation",
+      "Open chat",
       notification.actions
         .single()
         .title
@@ -394,7 +443,7 @@ class ConversationNotificationsTest {
     assertEquals("Synthetic reply", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     assertTrue(ConversationReplyNotifier(context).completeReply(reply, "Continue", ConversationNotificationReplyOutcome.Admitted) { true })
-    assertEquals("Reply queued", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals("Reply queued. You: Continue", currentNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString())
   }
 
   @Test
@@ -407,7 +456,7 @@ class ConversationNotificationsTest {
       assertTrue(ConversationReplyNotifier(context).completeReply(reply, "Keep this submitted reply", outcome) { true })
       val notification = currentNotification()
       assertEquals(
-        "Open conversation",
+        "Open chat",
         notification.actions
           .single()
           .title
@@ -437,20 +486,48 @@ class ConversationNotificationsTest {
   }
 
   @Test
-  fun sendFailureNotificationKeepsRemoteInputForRetry() {
-    val reply = replyFrom(postAssistantReply(target, "Synthetic reply"))
-    assertTrue(ConversationReplyNotifier(context).completeReply(reply, "Retry this reply", ConversationNotificationReplyOutcome.NotAdmitted) { true })
-    val notification = currentNotification()
-    val action = notification.actions.single()
+  fun rejectedReplyMovesIntoItsChatOnceWithoutDismissingANewerAlert() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    for (replacedByNewerAlert in listOf(false, true)) {
+      val reply = replyFrom(postAssistantReply(target, "Synthetic reply"))
+      assertTrue(ConversationReplyNotifier(context).completeReply(reply, "Put the checklist first.", ConversationNotificationReplyOutcome.NotAdmitted) { true })
+      val rejected = currentNotification()
+      val action = rejected.actions.single()
 
-    assertEquals(Notification.CATEGORY_MESSAGE, notification.category)
-    assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
-    assertEquals(1, notification.actions.size)
-    assertEquals("Reply", action.title.toString())
-    assertEquals(1, action.remoteInputs.size)
-    val notice = "Could not queue message for later delivery."
-    assertEquals(notice, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
-    assertEquals("$notice\n\nRetry this reply", notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+      assertEquals("Reply not sent. You: Put the checklist first.", rejected.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+      assertEquals("Edit reply", action.title.toString())
+      assertEquals(rejected.contentIntent, action.actionIntent)
+      assertTrue(shadowOf(action.actionIntent).flags and PendingIntent.FLAG_ONE_SHOT != 0)
+      assertFalse(
+        rejected.publicVersion.extras
+          .toString()
+          .contains("checklist"),
+      )
+      if (replacedByNewerAlert) postAssistantReply(target.copy(runId = "run-43"), "Newer assistant reply")
+
+      val trampoline = Robolectric.buildActivity(ConversationNotificationLaunchActivity::class.java, shadowOf(action.actionIntent).savedIntent).create()
+      val forwarded = requireNotNull(shadowOf(trampoline.get()).nextStartedActivity)
+
+      assertFalse(forwarded.extras.toString().contains("checklist"))
+      assertEquals(
+        ConversationNotificationLaunch(target, "Put the checklist first."),
+        parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take),
+      )
+      assertEquals(replacedByNewerAlert, notificationManager().activeNotifications.any { it.tag == target.notificationTag })
+      trampoline.destroy()
+    }
+  }
+
+  @Test
+  fun removingAnAccountRetiresItsAlertsAndTheirReplies() {
+    val other = target.copy(gatewayStableId = "other-gateway")
+    val reply = replyFrom(postAssistantReply(target, "Synthetic reply"))
+    postAssistantReply(other, "Reply from another Gateway")
+
+    ConversationReplyNotifier(context).retireGateway(target.gatewayStableId)
+
+    assertEquals(listOf(other.notificationTag), notificationManager().activeNotifications.map { it.tag })
+    assertFalse(ConversationReplyNotifier(context).completeReply(reply, "Continue", ConversationNotificationReplyOutcome.NotAdmitted) { true })
   }
 
   private fun postAssistantReply(

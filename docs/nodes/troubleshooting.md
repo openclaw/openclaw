@@ -10,10 +10,9 @@ Use this page when a node is visible in status but node tools fail.
 
 ## Node goes offline after SSH logout (Linux)
 
-On Linux, `openclaw node install` creates a **user-level** systemd service. The
-`systemd --user` instance is torn down when your last login session ends, so the
-node service stops the moment you log out — even though it looked healthy
-(`enabled` + `running`) while you were connected.
+On Linux, `openclaw node install` creates a **user-level** systemd service. Without
+lingering, it stops when your last login session ends, even though it looked
+healthy while you were connected.
 
 Check lingering:
 
@@ -35,9 +34,8 @@ openclaw node restart
 openclaw nodes status
 ```
 
-`openclaw node install` warns with this recovery command when lingering is
-disabled. Don't run a user-level and a system-level service for the same node;
-the installer does not detect this, so fully remove one before switching.
+Don't run a user-level and a system-level service for the same node. The installer does
+not detect this, so fully remove one before switching.
 
 ## Command ladder
 
@@ -64,54 +62,41 @@ Healthy signals:
 - `nodes describe` includes the capability you're calling.
 - Exec approvals show the expected mode/allowlist.
 
-If `system.run.prepare` fails before a command starts, check the **node host's local file log**
-for `node host system.run.prepare failed`; it includes the stack trace that the
-Gateway response omits. Review and redact local logs before sharing; see
-[logging](/gateway/logging#file-based-logger).
+If `system.run.prepare` fails before a command starts, look in the **node host's local
+log** for `node host system.run.prepare failed`, which includes the stack trace. Redact
+logs before sharing; see [logging](/gateway/logging#where-logs-live).
 
-If startup preparation disables container session hosting that you enabled, check the node host's
-local stderr for `node host worker hosting disabled: ...` and follow the reported
-engine or context recovery guidance. The macOS app forwards worker stderr to its
-logger under subsystem `ai.openclaw`, category `node-host-worker`; see
-[macOS logging](/platforms/mac/logging) for capture options. After fixing the cause,
-restart the node host. Explicitly disabled hosting produces no such diagnostic.
+If container session hosting is disabled at startup, look in the node host's stderr for
+`node host worker hosting disabled: ...` and follow the guidance there. On the macOS app,
+use subsystem `ai.openclaw`, category `node-host-worker`; see
+[macOS logging](/platforms/mac/logging). Fix the cause, then restart the node host.
 
-After a node-host restart, session capacity stays occupied until worker cleanup
-is verified. If the node logs
-`lost its cleanup anchor without recorded lineage completion`, it keeps that
-slot reserved: stop any remaining worker processes and check the node-host
-logs; another restart alone does not release it. Other free slots remain
-available. On Windows, slots of a node host that exited before confirming
-cleanup also stay reserved across restarts. See the [database compatibility contract](/reference/database-schemas/versioning)
-before downgrading a node with active workers.
+If session capacity stays occupied, check the node log:
 
-If idle-worker cleanup fails, the node logs `Idle worker cleanup failed`, keeps
-the slot reserved, and retries every two minutes. Check the node host and, for
-container-isolated workers, its container engine.
+- `lost its cleanup anchor without recorded lineage completion`: stop any remaining
+  worker processes and check the node-host logs. Another restart alone does not free
+  the slot. On Windows, slots can also stay reserved if the node host exited before cleanup
+  finished.
+- `Idle worker cleanup failed`: the node retries every two minutes. Check the node host
+  and, for containers, its container engine.
+
+See the [database compatibility contract](/reference/database-schemas/versioning) before
+downgrading a node with active workers.
 
 ## Node runtime version differs from the CLI
 
-A packaged headless node can run a newer private runtime than the globally
-installed CLI. Use `openclaw nodes status --json` to check the connected node's
-version; `openclaw --version` reports the CLI version. For delayed updates,
-opt-outs, fallback, and migration or repair deferrals, see
+A packaged headless node updates itself, so it can be newer than the global CLI. Run
+`openclaw nodes status --json` for the node's version; `openclaw --version` reports the
+CLI version. See
 [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
 
-If an apparently idle node keeps deferring an update, check its installed
-plugins. A plugin without an idle-work callback cannot confirm that its
-background work has finished, so the node keeps running. Update the plugin, or
-finish its work before updating and restarting the node manually.
+If an idle node keeps deferring an update, one of its plugins may be unable to report
+that its background work is finished. Update the plugin, or finish its work and then
+update and restart the node manually.
 
 ## Foreground requirements
 
 `camera.*` and `screen.*` are foreground-only on iOS/Android nodes.
-
-Quick check and fix:
-
-```bash
-openclaw nodes describe --node <idOrNameOrIp>
-openclaw logs --follow
-```
 
 If you see `NODE_BACKGROUND_UNAVAILABLE`, bring the node app to the foreground and retry.
 
@@ -127,19 +112,16 @@ If you see `NODE_BACKGROUND_UNAVAILABLE`, bring the node app to the foreground a
 
 ## Pairing versus approvals
 
-Four separate approval and policy gates control whether a node command succeeds:
+Four separate gates control whether a node command succeeds:
 
 1. **Device pairing**: can this node connect to the gateway?
 2. **Node command surface approval**: has the declared command been approved through `openclaw nodes pending` and `openclaw nodes approve <nodeRequestId>`?
 3. **Gateway node command policy**: is the RPC command ID allowed by `gateway.nodes.commands.allow` / `gateway.nodes.commands.deny` and platform defaults?
 4. **Exec approvals**: can this node run a specific shell command locally?
 
-The device and surface request IDs are distinct. An unapproved surface exposes
-no commands; during a pending expansion, previously approved commands keep
-working while they remain declared and pass Gateway policy. For
-`system.run`, shell allowlist and ask policy live in the node's exec approvals
-(`openclaw approvals get --node ...`), not the pairing record. Platform permissions
-and foreground requirements still apply.
+The device and surface request IDs are different. For `system.run`, the shell allowlist
+and ask policy live in the node's exec approvals, not the pairing record. Platform
+permissions and foreground requirements still apply.
 
 Quick checks:
 
@@ -151,16 +133,13 @@ openclaw approvals get --node <idOrNameOrIp>
 openclaw approvals allowlist add --node <idOrNameOrIp> "/usr/bin/uname"
 ```
 
-- Pairing missing: approve the current device request with `openclaw devices approve <deviceRequestId>`, then restart or rerun a node paused on `PAIRING_REQUIRED`. The reconnect creates the separate surface request.
-- Node paired and connected with an initial empty command list: inspect `openclaw nodes pending` and approve its distinct `<nodeRequestId>` with `openclaw nodes approve <nodeRequestId>`.
-- `nodes describe` missing a command: check the gateway node command policy and whether the node actually declared that command on connect.
-- Surface approved but `system.run` fails: check Gateway policy, then exec approvals/allowlist on that node.
+- Pairing missing: approve the device with `openclaw devices approve <deviceRequestId>`, then restart a node paused on `PAIRING_REQUIRED`.
+- Node connected with an empty command list: find its request in `openclaw nodes pending` and approve it with `openclaw nodes approve <nodeRequestId>`.
+- `nodes describe` missing a command: check the Gateway node command policy and whether the node declared that command.
+- `system.run` fails after surface approval: check Gateway policy, then the exec approvals and allowlist on that node.
+- Approval mismatch: the command, cwd, or session changed after approval. Request approval again.
 
-SSH-verified and bootstrap enrollment can approve the first surface automatically.
-Trusted-network device approval does not. Later command, capability, or permission
-expansion still needs surface approval.
-
-For approval-backed `host=node` runs, changing the command, cwd, or session after approval makes the Gateway reject the run as an approval mismatch.
+See [Pairing and status](/nodes/pairing-and-status) for the full approval flow.
 
 ## Common node error codes
 
@@ -179,22 +158,16 @@ For approval-backed `host=node` runs, changing the command, cwd, or session afte
 
 ## Fast recovery loop
 
-```bash
-openclaw nodes status
-openclaw nodes describe --node <idOrNameOrIp>
-openclaw approvals get --node <idOrNameOrIp>
-openclaw logs --follow
-```
+Run the [node checks above](#command-ladder) again.
 
 If still stuck:
 
-- Re-approve device pairing.
-- Restart or rerun a node paused for manual pairing, then approve its pending surface request with `openclaw nodes pending` / `openclaw nodes approve <nodeRequestId>`.
+- Re-approve device pairing, then the node's command surface.
 - Re-open the node app (foreground).
 - Re-grant OS permissions.
-- Recreate/adjust the exec approval policy.
+- Recreate or adjust the exec approval policy.
 
-For computer control, also verify that the node-local Computer Control toggle is enabled, its pairing update is approved, a vision-capable agent exposes the `computer` tool, and `screen.snapshot` succeeds with Screen Recording permission. A `gateway.nodes.commands.deny` entry always overrides a platform default or `gateway.nodes.commands.allow`.
+For computer control, also check that Computer Control is enabled on the node, its pairing update is approved, the agent has a vision-capable model and the `computer` tool, and `screen.snapshot` succeeds. A `gateway.nodes.commands.deny` entry always wins.
 
 ## Related
 

@@ -9,7 +9,7 @@ import {
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 import { listMemoryEntryOrigins, type MemoryEntryOrigin } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";

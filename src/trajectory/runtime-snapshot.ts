@@ -1,4 +1,4 @@
-import { hash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES,
@@ -8,12 +8,20 @@ import type { TrajectoryEvent } from "./types.js";
 
 export const TRAJECTORY_SNAPSHOT_FRAGMENT = "model.snapshot.fragment";
 
-type SerializedEvent = { event: TrajectoryEvent; line: string };
+type SerializedEvent = { event: TrajectoryEvent; line: string; lineBytes: number };
+
+export function encodeTrajectorySnapshotMessages(snapshot: unknown[]) {
+  return snapshot.map((value) => {
+    const json = JSON.stringify(value) ?? "null";
+    return { value, json, bytes: Buffer.byteLength(json) };
+  });
+}
 
 export function fragmentTrajectorySnapshot(
   event: TrajectoryEvent,
   originalBytes: number,
   maxCaptureBytes: number,
+  encodedMessages?: ReturnType<typeof encodeTrajectorySnapshotMessages>,
 ): SerializedEvent[] | undefined {
   const captureLimit = Math.min(maxCaptureBytes, TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES);
   const snapshot = event.data?.messagesSnapshot;
@@ -28,10 +36,7 @@ export function fragmentTrajectorySnapshot(
     return undefined;
   }
   const id = randomUUID();
-  const messages = snapshot.map((value) => {
-    const json = JSON.stringify(value) ?? "null";
-    return { value, json, bytes: Buffer.byteLength(json) };
-  });
+  const messages = encodedMessages ?? encodeTrajectorySnapshotMessages(snapshot);
   let integrityToken = "0".repeat(64);
   const fragment = (chunk: unknown[], index: number, count: number): TrajectoryEvent => ({
     ...event,
@@ -48,7 +53,7 @@ export function fragmentTrajectorySnapshot(
       messagesSnapshot: chunk,
     },
   });
-  const groups: (typeof messages)[] = [];
+  const groups: Array<{ messages: typeof messages; bytes: number }> = [];
   let group: typeof messages = [];
   let groupBytes = 0;
   const overhead = Buffer.byteLength(
@@ -62,14 +67,14 @@ export function fragmentTrajectorySnapshot(
       overhead + groupBytes + (group.length ? 1 : 0) + message.bytes >
       TRAJECTORY_RUNTIME_EVENT_MAX_BYTES
     ) {
-      groups.push(group);
+      groups.push({ messages: group, bytes: groupBytes });
       group = [];
       groupBytes = 0;
     }
     groupBytes += (group.length ? 1 : 0) + message.bytes;
     group.push(message);
   }
-  groups.push(group);
+  groups.push({ messages: group, bytes: groupBytes });
   const data = { ...event.data };
   delete data.messagesSnapshot;
   const parent: TrajectoryEvent = {
@@ -88,10 +93,7 @@ export function fragmentTrajectorySnapshot(
   };
   const sizes = groups.map(
     (chunk, index) =>
-      Buffer.byteLength(JSON.stringify(fragment([], index, groups.length))) +
-      chunk.reduce((sum, message) => sum + message.bytes, 0) +
-      chunk.length -
-      1,
+      Buffer.byteLength(JSON.stringify(fragment([], index, groups.length))) + chunk.bytes,
   );
   sizes.push(Buffer.byteLength(JSON.stringify(parent)));
   if (
@@ -100,11 +102,17 @@ export function fragmentTrajectorySnapshot(
   ) {
     return undefined;
   }
-  integrityToken = hash("sha256", `[${messages.map(({ json }) => json).join(",")}]`);
+  const digest = createHash("sha256");
+  let hashDelimiter = "[";
+  for (const { json } of messages) {
+    digest.update(hashDelimiter).update(json);
+    hashDelimiter = ",";
+  }
+  integrityToken = digest.update("]").digest("hex");
   parent.data!.messagesSnapshotFragments = { id, count: groups.length, integrityToken };
-  const records = groups.map((chunk, index) => {
+  const records = groups.map(({ messages: groupMessages }, index) => {
     const entry = fragment(
-      chunk.map(({ value }) => value),
+      groupMessages.map(({ value }) => value),
       index,
       groups.length,
     );
@@ -112,12 +120,16 @@ export function fragmentTrajectorySnapshot(
       ...entry,
       data: { ...entry.data, messagesSnapshot: undefined },
     });
-    return {
-      event: entry,
-      line: `${header.slice(0, -2)},"messagesSnapshot":[${chunk.map(({ json }) => json).join(",")}]}}`,
-    };
+    const parts = [header.slice(0, -2), ',"messagesSnapshot":['];
+    let delimiter = "";
+    for (const { json } of groupMessages) {
+      parts.push(delimiter, json);
+      delimiter = ",";
+    }
+    parts.push("]}}");
+    return { event: entry, line: parts.join(""), lineBytes: sizes[index]! };
   });
-  records.push({ event: parent, line: JSON.stringify(parent) });
+  records.push({ event: parent, line: JSON.stringify(parent), lineBytes: sizes.at(-1)! });
   return records;
 }
 

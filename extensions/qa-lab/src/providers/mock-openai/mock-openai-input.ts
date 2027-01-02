@@ -8,6 +8,7 @@ import {
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
   parseJsonObjectBody,
+  progressExecCommand,
   QA_TELEGRAM_PREPARED_DELIVERY_RE,
   QA_CHANNEL_COMPLETION_CHECK,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
@@ -318,9 +319,16 @@ export function extractMockSubagentContext(input: ResponsesInputItem[]) {
     return undefined;
   }
   const { current, history } = splitMockConversationContext(turn.text);
+  // The task is authored text between the internal preamble and kickoff.
+  const unwrapped = current
+    .replace(
+      /^(?:\[\[OPENCLAW_INTERNAL_CONTEXT_(?:BEGIN|END)\]\]|<<<(?:BEGIN|END)_OPENCLAW_INTERNAL_CONTEXT>>>)$/gm,
+      "",
+    )
+    .trimEnd();
   const task =
     /\[Subagent Context\] You are running as a subagent\b[\s\S]*?\[Subagent Task\]\s+([\s\S]*?)\s+Begin\. Execute the assigned task to completion\.$/.exec(
-      current,
+      unwrapped,
     )?.[1];
   if (!task) {
     return undefined;
@@ -614,7 +622,7 @@ function extractAllInputTexts(input: ResponsesInputItem[]) {
     .join("\n");
 }
 
-function isPreparedMediaCompletionCheck(input: ResponsesInputItem[]) {
+function isChannelFixtureCompletionCheck(input: ResponsesInputItem[]) {
   const final = input.at(-2);
   const output = input.at(-3);
   const call = input.at(-4);
@@ -625,22 +633,41 @@ function isPreparedMediaCompletionCheck(input: ResponsesInputItem[]) {
     output.is_error ||
     output.isError ||
     call?.type !== "function_call" ||
-    call.name !== "read" ||
     !call.call_id ||
     call.call_id !== output.call_id ||
-    typeof call.arguments !== "string" ||
-    parseJsonObjectBody(call.arguments)?.path !== "QA_KICKOFF_TASK.md"
+    typeof call.arguments !== "string"
   ) {
     return false;
   }
   const prompt = splitMockConversationContext(extractLastUserText(input.slice(0, -4))).current;
+  const args = parseJsonObjectBody(call.arguments);
+  const text = extractInputText(final.content, "output_text");
+  if (call.name === "exec") {
+    const commentary = input.at(-5);
+    const suffix = /^SLACK-QA-COMMENTARY-DONE-([A-F0-9]{8})$/u.exec(text)?.[1];
+    if (!suffix || commentary?.role !== "assistant" || commentary.phase !== "commentary") {
+      return false;
+    }
+    const marker = `SLACK-QA-COMMENTARY-${suffix}`;
+    const command = progressExecCommand(suffix);
+    return (
+      extractInputText(commentary.content, "output_text") === marker &&
+      args?.command === command &&
+      output.output === `SLACK-QA-OUTPUT-${suffix}` &&
+      prompt.split("\n").at(-1) ===
+        `First say ${marker} as commentary. Then use exec exactly once to run: ${command}. After the tool completes, reply with only ${text}.`
+    );
+  }
+  if (call.name !== "read" || args?.path !== "QA_KICKOFF_TASK.md") {
+    return false;
+  }
   const match = QA_TELEGRAM_PREPARED_DELIVERY_RE.exec(prompt);
   const fixture = match?.[1] && parseJsonObjectBody(match[1]);
   return Boolean(
     fixture &&
     typeof fixture.mediaPath === "string" &&
     typeof fixture.text === "string" &&
-    fixture.text === `${extractInputText(final.content, "output_text")}\n\n[[reply_to_current]]`,
+    fixture.text === `${text}\n\n[[reply_to_current]]`,
   );
 }
 
@@ -665,7 +692,7 @@ export function classifyMockOpenAiRequest(
   if (
     last?.role === "user" &&
     extractInputText(last.content) === QA_CHANNEL_COMPLETION_CHECK &&
-    isPreparedMediaCompletionCheck(input)
+    isChannelFixtureCompletionCheck(input)
   ) {
     return "fixture-completion-check";
   }

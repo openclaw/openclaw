@@ -122,8 +122,15 @@ export function crabboxWarmImageCaptureStatus(record: { operation?: WarmImageOpe
   };
 }
 
-export const CRABBOX_WARM_IMAGE_WAIT_HINT =
-  "The capture may still be preparing its source or waiting for provider readiness. Inspect openclaw crabbox warm-images --json and allow the owning capture to settle.";
+export function crabboxWarmImageWaitHint(
+  capture: { stale: boolean; leaseId?: string },
+  allocations: WarmProfileRecord["allocations"],
+): string {
+  if (capture.stale && capture.leaseId && !Object.hasOwn(allocations, capture.leaseId)) {
+    return "The capture may still be running, but this profile has no allocation for its source lease. Run openclaw crabbox warm-images --json. Check the owning Gateway and compare the lease ID and start time with the Crabbox catalog.";
+  }
+  return "The capture may still be preparing its source or waiting for provider readiness. Inspect openclaw crabbox warm-images --json and allow the owning capture to settle.";
+}
 
 export function crabboxWarmImageRecoveryHint(selector: string, checkpointIds?: string[]): string {
   return `${checkpointIds?.length ? `Candidate checkpoints: ${checkpointIds.join(", ")}. ` : ""}Stop the owning Gateway and capture processes, confirm any worker being recovered is stopped, and resolve any untracked checkpoint in the Crabbox catalog before running: openclaw crabbox warm-images --recover ${selector} --acknowledge-provider-cleanup. Then restart the Gateway; the next eligible worker can capture again.`;

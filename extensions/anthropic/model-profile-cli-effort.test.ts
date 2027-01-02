@@ -85,6 +85,19 @@ describe.each([
   ["anthropic", true],
   ["claude-cli", false],
 ] as const)("%s through Claude CLI (resume=%s)", (provider, useResume) => {
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "passes %s effort without disabling adaptive thinking",
+    async (model) => {
+      const catalog = useResume ? [] : [{ provider, id: model, name: model, reasoning: true }];
+      const level = resolveThinkingDefault({ ...policy, cfg: {}, provider, model, catalog });
+      assert(level === "medium");
+      const { effort, env } = await prepareCli(model, level, { useResume });
+      expect(effort).toEqual(["--effort", "medium"]);
+      expect(env).not.toHaveProperty("MAX_THINKING_TOKENS");
+      expect(env).not.toHaveProperty("CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING");
+    },
+  );
+
   it.each([
     ["claude-opus-5", "high", "16384"],
     ["claude-sonnet-5", "high", "16384"],

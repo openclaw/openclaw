@@ -14,6 +14,11 @@ describe("provider model id normalization", () => {
     expect(normalizeGooglePreviewModelId("gemini-4-argon")).toBe("gemini-4-argon");
   });
 
+  it("routes the temporary Gemini 4 Helium id to Gemini Helium", () => {
+    expect(normalizeGooglePreviewModelId("gemini-4-helium")).toBe("gemini-helium");
+    expect(normalizeGooglePreviewModelId("google/gemini-4-helium")).toBe("google/gemini-helium");
+  });
+
   it("does not rewrite already-current Gemini replacement ids", () => {
     expect(normalizeGooglePreviewModelId("gemini-3.1-pro-preview")).toBe("gemini-3.1-pro-preview");
     expect(normalizeGooglePreviewModelId("gemini-2.5-flash")).toBe("gemini-2.5-flash");

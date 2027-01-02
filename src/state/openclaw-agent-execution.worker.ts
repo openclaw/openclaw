@@ -2,8 +2,9 @@ import type { Transferable } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
+import { withNewTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { sqlPublicationAnchor } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -195,6 +196,7 @@ function openAgentDatabaseBackend(
   };
   const withPreparation = <T>(preparation: RequestPreparation | undefined, run: () => T): T => {
     startup = preparation;
+    const execute = () => withNewTranscriptStorage(preparation?.transcriptStorage ?? "v1", run);
     try {
       return preparation?.deletion
         ? withAgentDeletionWorkerCleanup(
@@ -207,9 +209,9 @@ function openAgentDatabaseBackend(
               shared: openShared,
               assertFileCurrent: assertFileIdentity,
             },
-            run,
+            execute,
           )
-        : run();
+        : execute();
     } finally {
       startup = undefined;
     }
@@ -219,7 +221,10 @@ function openAgentDatabaseBackend(
       expectDefined(shared, "Agent execution shared-state owner").db,
       input.agentId,
     ) !== "absent";
-  function* openClaimedWriterSteps(refreshSchema = false): Generator<
+  function* openClaimedWriterSteps(
+    refreshSchema = false,
+    transactionAdmissionFollows = false,
+  ): Generator<
     {
       lease: ReturnType<typeof prepareOpenClawAgentDatabaseWorkerLease>;
       observer: OpenClawAgentDatabaseRegistrationObserver;
@@ -307,18 +312,22 @@ function openAgentDatabaseBackend(
     if (refreshSchema && !validation) {
       validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
     }
-    requestSqliteWorkerOperationAdmission({
-      stage: "prepare",
-      facts: {
-        identity,
-        validation,
-        ...(startup?.startupJournal ? { agentDeletionJournalPresent: readDeletionJournal() } : {}),
-      },
-    });
+    if (!transactionAdmissionFollows || validation !== undefined) {
+      requestSqliteWorkerOperationAdmission({
+        stage: "prepare",
+        facts: {
+          identity,
+          validation,
+          ...(startup?.startupJournal
+            ? { agentDeletionJournalPresent: readDeletionJournal() }
+            : {}),
+        },
+      });
+    }
     return database;
   }
-  const openClaimedWriter = (refreshSchema = false) => {
-    const steps = openClaimedWriterSteps(refreshSchema);
+  const openClaimedWriter = (refreshSchema = false, transactionAdmissionFollows = false) => {
+    const steps = openClaimedWriterSteps(refreshSchema, transactionAdmissionFollows);
     let step = steps.next();
     while (!step.done) {
       try {
@@ -357,12 +366,12 @@ function openAgentDatabaseBackend(
       startup = undefined;
     }
   };
-  const openWriter = (refreshSchema = false) =>
+  const openWriter = (refreshSchema = false, transactionAdmissionFollows = false) =>
     input.creationClaim
       ? withAgentCreationClaimWitness(input.creationClaim, admitOpen, () =>
-          openClaimedWriter(refreshSchema),
+          openClaimedWriter(refreshSchema, transactionAdmissionFollows),
         )
-      : openClaimedWriter(refreshSchema);
+      : openClaimedWriter(refreshSchema, transactionAdmissionFollows);
   const admit = (
     stage: "prepare" | "transaction" | "commit",
     publication?: unknown,
@@ -395,8 +404,9 @@ function openAgentDatabaseBackend(
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
+    postgresSessionKey?: string | readonly string[],
   ): T => {
-    const opened = openWriter();
+    const opened = openWriter(false, !singleStatement);
     if (!singleStatement) {
       admit("transaction");
     }
@@ -408,7 +418,7 @@ function openAgentDatabaseBackend(
         return write(current);
       },
       options,
-      { operationLabel, diagnosticContext, singleStatement },
+      { operationLabel, diagnosticContext, singleStatement, postgresSessionKey },
     );
   };
   const maintenance = createAgentDatabaseMaintenanceOwner({
@@ -422,6 +432,7 @@ function openAgentDatabaseBackend(
     keyof RegisteredAgentWorkerOperations
   >(createAgentWorkerOperationLoaders(maintenance.operations));
   const context: AgentWorkerOperationContext = {
+    postgresWriter: input.postgresWriter,
     open: openWriter,
     options,
     admit,
@@ -544,6 +555,7 @@ function openAgentDatabaseBackend(
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
         return Promise.all([
           preparing,
+          registry.prepare("session.entries.replace"),
           voice
             ? import("../config/sessions/session-turn.worker.js").then((turn) =>
                 turn.prepareVoiceTranscriptCommit(),
@@ -591,8 +603,10 @@ function openAgentDatabaseBackend(
             currentSqliteWorkerOperationAdmission.getStore(),
             "Startup preparation admission",
           );
-          return withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
-            prepareStartupWriter(preparation),
+          return withNewTranscriptStorage(preparation.transcriptStorage, () =>
+            withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
+              prepareStartupWriter(preparation),
+            ),
           );
         }
       }
@@ -655,11 +669,17 @@ function openAgentDatabaseBackend(
         if (!shared.db.isOpen || shared.db.isTransaction) {
           throw new Error("Agent database command left its shared-state participant unsettled");
         }
+        if (input.postgresWriter !== undefined && isPostgresSqlConnection(shared.db)) {
+          shared.db.releaseIdleTransport();
+        }
       }
       if (database) {
         assertTransactionUsable(database.db);
         if (!identity || !database.db.isOpen || database.db.isTransaction) {
           throw new Error("Agent database command left an unsettled native connection");
+        }
+        if (isPostgresSqlConnection(database.db)) {
+          database.db.releaseIdleTransport();
         }
       }
     },

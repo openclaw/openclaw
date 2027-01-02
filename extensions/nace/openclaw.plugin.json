@@ -4,6 +4,9 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://www.nace.ai/",
+  "privacyPolicyUrl": "https://www.nace.ai/policies/privacy-policy",
+  "termsOfServiceUrl": "https://www.nace.ai/policies/terms-of-service",
   "activation": {
     "onStartup": false
   },
@@ -60,8 +63,8 @@
         "baseUrl": "https://console.nace.ai/v1",
         "models": [
           {
-            "id": "drex-max-v2",
-            "name": "Drex Max v2",
+            "id": "drex-max-v2.5",
+            "name": "Drex Max v2.5",
             "input": [
               "text"
             ],
@@ -87,7 +90,7 @@
                     "probabilities": "categorical",
                     "abstention": false,
                     "minOptions": 2,
-                    "maxOptions": 255
+                    "maxOptions": 10
                   }
                 },
                 "confidence": "provider-specific",
@@ -110,9 +113,9 @@
       {
         "provider": "nace",
         "model": "drex-max-v1.1",
-        "reason": "Nace retired Drex Max v1.1 on 2026-11-25. Use nace/drex-max-v2.",
+        "reason": "Nace retired Drex Max v1.1 on 2026-11-25. Use nace/drex-max-v2.5.",
         "retirement": {
-          "replacedBy": "drex-max-v2"
+          "replacedBy": "drex-max-v2.5"
         }
       }
     ]

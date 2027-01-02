@@ -204,6 +204,12 @@ describe("CI changed Node test plan", () => {
       "test/scripts/check-deadcode-exports.test.ts",
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+    ...[
+      ".github/actions/prepare-posix-git-owner/action.yml",
+      ".github/actions/prepare-posix-git-owner/owner.mts",
+      ".github/actions/prepare-posix-git-owner/stage.sh",
+      "test/scripts/fixtures/posix-git-owner.sh",
+    ].map((input) => [input, "test/scripts/bounded-git-bootstrap.test.ts"]),
   ])("selects the tooling reader when %s changes", (input, reader) => {
     const cwd = createSourceFixture("changed-tooling-reader-", { [input]: "", [reader]: "" });
     expect(resolveChangedNodeTestTargets([input], { cwd, selectionMode: "aggressive" })).toEqual([
@@ -236,6 +242,34 @@ describe("CI changed Node test plan", () => {
     });
     expectFiles(createChangedNodeTestShards([input], { cwd }), [reader]);
     expect(resolvePolicyTestTargets([`${input}.unrelated`], { cwd })).not.toContain(reader);
+  });
+
+  it.each([
+    {
+      input: "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts", "src/agents/cli-output-reasoning.test.ts"],
+    },
+    {
+      input: "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts"],
+    },
+  ])("keeps the parser fixture readers when $input changes", ({ input, readers }) => {
+    const cwd = createSourceFixture("changed-parser-fixture-", {
+      "test/fixtures/cli/claude-2.1-thinking-progress.jsonl": "{}\n",
+      "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl": "{}\n",
+      "src/agents/cli-output-jsonl.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/cli-output-reasoning.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/unrelated.test.ts": 'import "node:fs"; export {};\n',
+    });
+    expectFiles(
+      createChangedNodeTestShards([input], {
+        cwd,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+      readers,
+    );
   });
 
   it.each([
@@ -284,8 +318,8 @@ describe("CI changed Node test plan", () => {
 
   it.each([
     {
-      source: "scripts/check-lint-disables.mts",
-      targets: ["test/scripts/check-lint-disables.test.ts"],
+      source: "scripts/check-test-timeout-race-ratchet.mts",
+      targets: ["test/scripts/check-test-timeout-race-ratchet.test.ts"],
       areas: ["scripts", "src/scripts", "test/scripts"],
     },
     {
@@ -326,12 +360,13 @@ describe("CI changed Node test plan", () => {
     {
       source: "src/channels/message-access/operator-authority.test-support.ts",
       targets: [
+        "src/agents/command/delivery.resend.integration.test.ts",
         "src/agents/command/delivery.restart-final.integration.test.ts",
         "src/agents/command/delivery.settle-reset.integration.test.ts",
         "src/auto-reply/reply/commands-acp.owner.test.ts",
+        "src/auto-reply/reply/commands-fork.authorization.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
-        "src/gateway/cron-stream-source-authority.test.ts",
         "src/gateway/operator-run-recovery.channel.test.ts",
         "src/gateway/operator-run-recovery.start-grant.test.ts",
         "src/gateway/operator-run-recovery.test.ts",

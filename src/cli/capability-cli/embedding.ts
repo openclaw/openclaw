@@ -3,6 +3,7 @@ import type { Command } from "commander";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { collectOption } from "../program/helpers.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
 import type { CapabilityEnvelope } from "./result-types.js";
@@ -12,6 +13,7 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
     .command("embedding")
     .description("Embedding providers")
     .option("--agent <id>", "Agent whose model and auth state should be used");
+  applyParentDefaultHelpAction(embeddingCommand.helpCommand(true));
 
   embeddingCommand
     .command("create")
@@ -116,7 +118,8 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
       const { listRegisteredMemoryEmbeddingProviderAdapters } =
         await import("../../plugins/memory-embedding-provider-runtime.js");
       const resolvedMemory = resolveMemorySearchConfig(cfg, agentId);
-      const selectedProvider = resolvedMemory?.provider;
+      const selectedProvider =
+        resolvedMemory?.provider === "none" ? undefined : resolvedMemory?.provider;
       const providers = new Map(
         listRegisteredMemoryEmbeddingProviderAdapters().map((provider) => [
           provider.id,

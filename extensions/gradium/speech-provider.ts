@@ -112,6 +112,7 @@ async function synthesizeGradium(
       ),
     },
     timeoutMs,
+    signal: req.signal,
     requireHttps: true,
     policy: { hostnameAllowlist: [GRADIUM_API_HOSTNAME] },
     auditContext: "gradium.tts",

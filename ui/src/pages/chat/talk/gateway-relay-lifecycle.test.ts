@@ -31,6 +31,29 @@ function lifecycle(sessionId: string, type: "session.ready" | "session.closed") 
 describe("Gateway relay lifecycle callbacks", () => {
   installGatewayRelayTestFixture();
 
+  it.each([false, true])(
+    "completes a remotely ended relay with lifecycle metadata: %s",
+    async (withLifecycle) => {
+      const onTalkEvent = vi.fn();
+      const client = createClient();
+      const transport = await createTransport({ client, callbacks: { onTalkEvent } });
+      await startTransport(transport);
+      emitTalkEvent({
+        relaySessionId: "relay-1",
+        type: "close",
+        reason: "completed",
+        ...(withLifecycle ? { talkEvent: lifecycle("relay-1", "session.closed") } : {}),
+      });
+      expect(onTalkEvent).toHaveBeenCalledExactlyOnceWith({
+        type: "session.closed",
+        outcome: "completed",
+      });
+      await transport.stop();
+      expect(requestCallsFor(client, "talk.session.close")).toHaveLength(0);
+      expect(listeners.size).toBe(0);
+    },
+  );
+
   it.each([
     ["ready", "session.ready"],
     ["close", "session.closed"],
@@ -42,6 +65,7 @@ describe("Gateway relay lifecycle callbacks", () => {
     const event = {
       relaySessionId: "relay-other",
       type,
+      ...(type === "close" ? { reason: "error" } : {}),
       talkEvent: lifecycle("relay-other", lifecycleType),
     };
     emitTalkEvent(event);
@@ -62,13 +86,14 @@ describe("Gateway relay lifecycle callbacks", () => {
       const { stream, track } = audioFixture();
       getUserMedia.mockResolvedValue(stream);
       const throwingCallback = vi.fn();
+      const onTalkEvent = callbackKind === "talk event" ? throwingCallback : vi.fn();
       const client = createClient();
       const transport = await createTransport({
         client,
-        callbacks:
-          callbackKind === "talk event"
-            ? { onTalkEvent: throwingCallback }
-            : { onStatus: throwingCallback },
+        callbacks: {
+          onTalkEvent,
+          onStatus: callbackKind === "status" ? throwingCallback : undefined,
+        },
       });
 
       await startTransport(transport);
@@ -87,6 +112,7 @@ describe("Gateway relay lifecycle callbacks", () => {
         }),
       ).toThrow("consumer failed");
 
+      expect(onTalkEvent).toHaveBeenCalledExactlyOnceWith({ type: "session.closed" });
       expect(track.stop).toHaveBeenCalledOnce();
       expect(processors.at(-1)?.disconnect).toHaveBeenCalledOnce();
       expect(listeners.size).toBe(0);

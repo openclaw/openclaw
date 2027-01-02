@@ -66,6 +66,7 @@ export function createTerminalPanel(
   let viewport: HTMLDivElement | undefined;
   let sessionPicker: ReturnType<typeof createTerminalSessionPicker> | undefined;
   let terminalPanelUploadController: TerminalPanelUpload;
+  let closing: AbortController | undefined;
   function draftFor(tab: TerminalPanelSessionTab) {
     return (tab.stagedInput ??= { text: "", attachments: [] });
   }
@@ -388,17 +389,32 @@ export function createTerminalPanel(
           event.key === "End");
       terminalSessions.switchTo(id, !navigating);
     },
-    async closeHostedTab(id: string): Promise<void> {
+    async closeHostedTab(id: string, gateway = ""): Promise<void> {
       const tab = terminalSessions.state.tabs.find((entry) => entry.id === id);
       const client = element.client;
-      if (element.mobile && tab?.status === "live" && !tab.agentOwned) {
+      if (
+        tab &&
+        (tab.status === "live" || (tab.status === "connecting" && !tab.pendingOpen)) &&
+        (element.toolbar !== undefined || (element.mobile && !tab.agentOwned))
+      ) {
         let confirmed: boolean;
+        const name = tab.folderName ?? tab.shellName ?? i18n.t("terminal.title");
+        const request = new AbortController();
+        closing = request;
         try {
           confirmed = await showConfirmDialog({
-            title: i18n.t("terminal.closeSessionTitle"),
-            message: i18n.t("terminal.closeSessionMessage"),
+            title: element.toolbar
+              ? i18n.t("terminal.closeNamedTitle", { name })
+              : i18n.t("terminal.closeSessionTitle"),
+            message: !element.toolbar
+              ? i18n.t("terminal.closeSessionMessage")
+              : gateway
+                ? i18n.t("terminal.closeNamedMessageOn", { gateway })
+                : i18n.t("terminal.closeNamedMessage"),
             confirmLabel: i18n.t("common.close"),
             danger: true,
+            compact: element.toolbar !== undefined,
+            signal: request.signal,
           });
         } catch (error) {
           if (
@@ -409,6 +425,10 @@ export function createTerminalPanel(
             terminalSessions.setError(formatUiError(error));
           }
           return;
+        } finally {
+          if (closing === request) {
+            closing = undefined;
+          }
         }
         if (
           !confirmed ||
@@ -480,6 +500,8 @@ export function createTerminalPanel(
         fullscreen: element.fullscreen,
         hosted: element.embedded && element.tabsInHeader,
         mobile: element.mobile,
+        toolbar: element.toolbar,
+        onReconnect: (): void => element.onReconnect?.(),
         activeTab,
         draft: activeTab ? draftFor(activeTab).text : "",
         attachments: activeTab ? draftFor(activeTab).attachments : [],
@@ -557,7 +579,14 @@ export function createTerminalPanel(
         },
         onSelect: (id: string, event?: MouseEvent | KeyboardEvent): void =>
           owner.selectHostedTab(id, event),
-        onClose: (id: string): Promise<void> => owner.closeHostedTab(id),
+        onClose: (id: string, gateway?: string): Promise<void> => owner.closeHostedTab(id, gateway),
+        onCancelClose: (): boolean => {
+          if (!closing || closing.signal.aborted) {
+            return false;
+          }
+          closing.abort();
+          return true;
+        },
         onNew: (): void => {
           sessionPicker?.onDismiss(false);
           void terminalSessions.openSession();

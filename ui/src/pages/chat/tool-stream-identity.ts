@@ -9,8 +9,6 @@ import {
 } from "../../../../src/chat/tool-content.js";
 import type { ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
-import { readPreparedActivity } from "../../lib/chat/prepared-activity.ts";
-import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import type { LiveToolStreamState } from "./tool-stream-contract.ts";
 
 type ToolMessageRef = {
@@ -120,30 +118,4 @@ export function resolveMatchingLiveToolIdentity(
       liveRef.id === ref.id && (!ref.runId || !liveRef.runId || liveRef.runId === ref.runId),
   );
   return matches.length === 1 ? matches[0]?.identity : undefined;
-}
-
-export function persistedCurrentToolStreamIds(
-  messages: unknown[],
-  state: LiveToolStreamState,
-): Set<string> {
-  const liveToolRefs = resolveLiveToolStreamRefs(state);
-  const matchedToolIds = new Set<string>();
-  if (liveToolRefs.length === 0) {
-    return matchedToolIds;
-  }
-  for (let index = lastUserMessageIndex(messages) + 1; index < messages.length; index++) {
-    const message = messages[index];
-    const settledCalls = new Set(
-      readPreparedActivity(message)
-        .filter((item) => item.phase === "end" && !item.unpairedCall)
-        .map((item) => item.toolCallId ?? item.itemId),
-    );
-    for (const ref of extractToolMessageRefs(message, settledCalls)) {
-      const identity = resolveMatchingLiveToolIdentity(ref, liveToolRefs);
-      if (identity) {
-        matchedToolIds.add(identity);
-      }
-    }
-  }
-  return matchedToolIds;
 }
