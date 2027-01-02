@@ -303,8 +303,9 @@ it("repairs an archive plugin's dangling host link without its original archive"
 it.each([
   [undefined, undefined, "openclaw doctor --fix"],
   [undefined, "default", "openclaw doctor --fix"],
-  [undefined, "work", "openclaw doctor --fix"],
+  [undefined, "work", "env OPENCLAW_PROFILE=work openclaw doctor --fix"],
   ["work", "work", "openclaw --profile work doctor --fix"],
+  ["work", undefined, "openclaw --profile work doctor --fix"],
   ["default", "default", "openclaw --profile default doctor --fix"],
   ["default", "work", "openclaw --profile default doctor --fix"],
 ] as const)(
@@ -331,6 +332,31 @@ it.each([
     );
   },
 );
+
+it("keeps the environment-selected profile on PowerShell replay", async () => {
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  cliProfile.selected = undefined;
+  const { stateDir, packageDir } = makePlugin();
+  await writeInstallRecords(stateDir, {
+    email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+  });
+  const baseParams = doctorParams(stateDir, false);
+  await maybeRepairPluginOpenClawHostLinks({
+    ...baseParams,
+    env: {
+      ...baseParams.env,
+      OPENCLAW_PROFILE: "work",
+      OPENCLAW_CONTAINER_HINT: undefined,
+    },
+  });
+  platform.mockRestore();
+  expect(note).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "Repair with & { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE='work'; openclaw doctor --fix } finally { $env:OPENCLAW_PROFILE=$previous } } to relink",
+    ),
+    "Plugin registry",
+  );
+});
 
 it("names the container in the plugin host links repair note", async () => {
   cliProfile.selected = undefined;

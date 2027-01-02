@@ -2,7 +2,9 @@ import path from "node:path";
 import { coerceErrorMessage as formatPackageReadFailure } from "@openclaw/normalization-core/error-coercion";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
@@ -116,6 +118,27 @@ export async function listPluginOpenClawHostLinkIssues(
   };
 }
 
+function resolveHostLinkRepairCommand(env: NodeJS.ProcessEnv): string {
+  const selected = getSelectedCliProfile();
+  if (selected) {
+    return formatRecoveryCommand("openclaw doctor --fix", {
+      ...env,
+      OPENCLAW_PROFILE: selected,
+    });
+  }
+  const command = formatRecoveryCommand("openclaw doctor --fix", {
+    ...env,
+    OPENCLAW_PROFILE: undefined,
+  });
+  const inheritedProfile = normalizeProfileName(env.OPENCLAW_PROFILE);
+  if (!inheritedProfile || command !== "openclaw doctor --fix") {
+    return command;
+  }
+  return process.platform === "win32"
+    ? `& { $previous=$env:OPENCLAW_PROFILE; try { $env:OPENCLAW_PROFILE=${quotePowerShellArg(inheritedProfile)}; ${command} } finally { $env:OPENCLAW_PROFILE=$previous } }`
+    : `env OPENCLAW_PROFILE=${quoteCliArg(inheritedProfile)} ${command}`;
+}
+
 export async function maybeRepairPluginOpenClawHostLinks(
   params: PluginHostLinkDoctorParams,
 ): Promise<boolean> {
@@ -131,7 +154,7 @@ export async function maybeRepairPluginOpenClawHostLinks(
           [
             `${label} need repair:`,
             ...issues.map((issue) => `- ${issue.packageName}: ${issue.reason}`),
-            `Repair with ${formatRecoveryCommand("openclaw doctor --fix", { ...(params.env ?? process.env), OPENCLAW_PROFILE: getSelectedCliProfile() })} to relink ${packages} plugin packages.`,
+            `Repair with ${resolveHostLinkRepairCommand(params.env ?? process.env)} to relink ${packages} plugin packages.`,
           ].join("\n"),
           "Plugin registry",
         );
