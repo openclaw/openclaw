@@ -21,6 +21,24 @@ it("ignores a draft model map that is not a record", () => {
   ).toEqual([]);
 });
 
+it("only offers a configured discovery-only model while the selected account lists it", () => {
+  const beta = "xai/grok-5-beta";
+  const stable = { provider: "xai", id: "grok-4.7", name: "Grok 4.7" };
+  const listed = { ...stable, id: "grok-5-beta", listingValidUntil: Date.now() + 60_000 };
+  const config = {
+    agents: { defaults: { models: { [beta]: { alias: "early" }, "custom/local": {} } } },
+  };
+  for (const catalog of [undefined, [], [stable], [{ ...listed, listingValidUntil: Date.now() }]]) {
+    const options = createAgentModelOptions(config, catalog);
+    expect(options.options.map(({ value }) => value)).not.toContain(beta);
+    expect(options.options).toContainEqual(expect.objectContaining({ value: "custom/local" }));
+    expect(options.withCurrent(beta)[0]).toMatchObject({ value: beta, disabled: true });
+  }
+  const options = createAgentModelOptions(config, [stable, listed]);
+  expect(options.options.find(({ value }) => value === beta)).toMatchObject({ value: beta });
+  expect(options.options.find(({ value }) => value === beta)?.disabled).not.toBe(true);
+});
+
 it("keeps known unavailable choices visible but disabled", () => {
   const config = { agents: { defaults: { models: { "fixture/blocked": {} } } } };
   const options = createAgentModelOptions(config, [

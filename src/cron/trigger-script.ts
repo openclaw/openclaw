@@ -45,7 +45,7 @@ import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import { isOwnerAccessMissing, operatorRefusalText } from "../gateway/operator-refusal.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
@@ -61,6 +61,7 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
+import { CronHostRefusalError } from "./host-refusal.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
@@ -540,11 +541,13 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         runSessionKey: runtime.context.sessionKey,
         toolsAllow: request.toolsAllow,
       });
+      const { result: minted } = scheduledExecution;
+      if (minted.status === "fail" && isOwnerAccessMissing(new Error(minted.error))) {
+        throw new CronHostRefusalError(minted.error);
+      }
       if (
-        scheduledExecution.result.status === "ready" &&
-        scheduledExecution.result.facts.resources.sandbox.basis.some(
-          (basis) => basis !== "agent-config",
-        )
+        minted.status === "ready" &&
+        minted.facts.resources.sandbox.basis.some((basis) => basis !== "agent-config")
       ) {
         scheduledExecution.release();
         throw new TypeError(
@@ -652,7 +655,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
-      if (isOperatorAuthorityUnavailable(error)) {
+      if (isOperatorAuthorityUnavailable(error) || error instanceof CronHostRefusalError) {
         throw error;
       }
       const refusal = cronCreatorChannelRefusal(error);

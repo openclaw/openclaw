@@ -17,8 +17,10 @@ import {
   buildQualifiedChatModelValue,
   chatModelKey,
   formatCatalogChatModelDisplayFromLookup,
+  hasCurrentModelListing,
   normalizeChatModelProviderId,
   normalizeChatModelOverrideValue,
+  requiresModelListing,
   resolvePreferredServerChatModelValue,
 } from "./model-ref.ts";
 
@@ -297,7 +299,9 @@ export function prepareChatModelSelectCatalog(catalog: ModelCatalogEntry[]) {
     catalog.filter((entry) => entry.available !== false).map(chatModelKey),
   );
   const pickerCatalog = catalog.filter(
-    (entry) => entry.available !== false || !availableKeys.has(chatModelKey(entry)),
+    (entry) =>
+      hasCurrentModelListing(entry) &&
+      (entry.available !== false || !availableKeys.has(chatModelKey(entry))),
   );
   const displayLookup = buildCatalogDisplayLookup(pickerCatalog);
   return { displayLookup, options: buildChatModelOptions(pickerCatalog, displayLookup) };
@@ -329,7 +333,11 @@ export function resolveChatModelSelectState(
   state: ChatModelSelectStateInput,
   { displayLookup, options } = prepareChatModelSelectCatalog(state.chatModelCatalog),
 ) {
-  const { currentOverride, defaultModel } = resolveChatModelSelectValues(state, options);
+  const values = resolveChatModelSelectValues(state, options);
+  const pickerValue = (value: string) =>
+    requiresModelListing(value) && !options.some((option) => option.value === value) ? "" : value;
+  const currentOverride = pickerValue(values.currentOverride);
+  const defaultModel = pickerValue(values.defaultModel);
   const defaultLabel = formatCatalogChatModelDisplayFromLookup(defaultModel, displayLookup);
 
   return {

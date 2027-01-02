@@ -46,6 +46,14 @@ const remoteSkill = (owner = "alice", slug = "repo", displayName = "Repo") => ({
 });
 
 describe("unified skill discovery", () => {
+  it("keeps an install failure separate from the inventory retry", () => {
+    const props = createProps({ surface: "discovery", error: "Install failed" });
+    props.state.skillsAgentId = "main";
+    const container = document.createElement("div");
+    renderSkills(props, container);
+    expect(container.querySelector('[role="alert"]')?.textContent?.trim()).toBe("Install failed");
+  });
+
   it("keeps discovery results when opening a skill, but adopts a changed search result", async () => {
     const summary = vi.fn(() => "Original summary");
     const row = remoteSkill();
