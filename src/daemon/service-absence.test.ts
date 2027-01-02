@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import type { ExecResult } from "./exec-file.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
@@ -7,6 +8,7 @@ import { readGatewayServiceState, resolveGatewayService, type GatewayService } f
 import { createMockGatewayService, mockSystemAccountHome } from "./service.test-helpers.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { readSystemdServiceRuntime } from "./systemd-runtime.js";
+import { areSystemdServicePathsAbsent } from "./systemd-scope.js";
 
 const serviceEnv = (scenario: string) => ({
   HOME: `/openclaw-service-proof/${scenario}`,
@@ -47,6 +49,105 @@ async function missingUserBus(stdout: string) {
 
 beforeEach(mockSystemAccountHome);
 afterEach(() => vi.restoreAllMocks());
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.skipIf(!process.geteuid)(
+  "distinguishes a lone container marker from a systemd manager or unit",
+  async () => {
+    const root = tempDirs.make("systemd-marker-");
+    await fs.writeFile(`${root}/container`, "docker\n");
+    const directory = await fs.stat(root);
+    const readdir = fs.readdir;
+    missingFiles();
+    const env = { ...serviceEnv("container"), DBUS_SESSION_BUS_ADDRESS: undefined };
+    const absent = () => resolveGatewayService().isAbsent?.({ env });
+    let installed = false;
+    vi.mocked(fs.readdir).mockImplementation((...args: Parameters<typeof fs.readdir>) => {
+      if (args[0] !== "/run/systemd") {
+        return Promise.resolve([]);
+      }
+      args[0] = root;
+      return readdir(...args);
+    });
+    vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
+      if (
+        file === "/run/systemd" ||
+        (installed && file === "/etc/systemd/system/openclaw-gateway.service")
+      ) {
+        return directory;
+      }
+      throw missing();
+    });
+
+    expect(await absent()).toBe(true);
+    for (const XDG_RUNTIME_DIR of [" /mnt/user-runtime", " "]) {
+      expect(await areSystemdServicePathsAbsent({ ...env, XDG_RUNTIME_DIR })).toBe(false);
+    }
+    expect(await areSystemdServicePathsAbsent({ ...env, XDG_RUNTIME_DIR: "/run " })).toBe(true);
+    installed = true;
+    expect(await absent()).toBe(false);
+    installed = false;
+    await fs.rename(`${root}/container`, `${root}/other`);
+    expect(await absent()).toBe(false);
+    await fs.rename(`${root}/other`, `${root}/container`);
+    await fs.mkdir(`${root}/system`);
+    expect(await absent()).toBe(false);
+    await fs.unlink(`${root}/container`);
+    await fs.rename(`${root}/system`, `${root}/container`);
+    expect(await absent()).toBe(false);
+  },
+);
+
+it
+  .skipIf(!process.geteuid)
+  .each([
+    "default runtime",
+    "XDG runtime",
+    "lookup error",
+    "system",
+    "trimmed runtime",
+    "trimmed private",
+  ] as const)(
+  "does not infer manager absence from a container marker with a %s transport",
+  async (kind) => {
+    const root = tempDirs.make("systemd-bus-");
+    await fs.writeFile(`${root}/container`, "docker\n");
+    const directory = await fs.stat(root);
+    const bus = await fs.stat(`${root}/container`);
+    const readdir = fs.readdir;
+    vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) => {
+      args[0] = root;
+      return readdir(...args);
+    });
+    const env = { ...serviceEnv("bus"), DBUS_SESSION_BUS_ADDRESS: undefined };
+    const runtimeBus = `${env.XDG_RUNTIME_DIR}/bus`;
+    const busPath = {
+      "default runtime": `/run/user/${process.geteuid?.()}/bus`,
+      "XDG runtime": runtimeBus,
+      "lookup error": runtimeBus,
+      system: "/run/dbus/system_bus_socket",
+      "trimmed runtime": runtimeBus,
+      "trimmed private": `${env.XDG_RUNTIME_DIR}/systemd`,
+    }[kind];
+    if (kind.startsWith("trimmed")) {
+      env.XDG_RUNTIME_DIR += " ";
+    }
+    vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
+      if (file === "/run/systemd") {
+        return directory;
+      }
+      if (file !== busPath) {
+        throw missing();
+      }
+      if (kind === "lookup error") {
+        throw Object.assign(new Error("unreadable bus"), { code: "EACCES" });
+      }
+      return bus;
+    });
+
+    expect(await areSystemdServicePathsAbsent(env)).toBe(false);
+  },
+);
 
 it.each([
   { scope: "user", manager: "missing-tools" },

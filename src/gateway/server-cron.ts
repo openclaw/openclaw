@@ -18,6 +18,7 @@ import {
   tryResolveCronJobEffectiveAgentId,
 } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
+import { resolveCronReportDestination } from "../cron/delivery-preview.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata, cronScriptFailureOutcome } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
@@ -528,6 +529,15 @@ export function buildGatewayCronService(params: {
     runSessionEvent: (request) => runGatewayCronSessionEvent(request, resolveCronTarget, storePath),
     resolveOriginDeliveryContext: (opts) =>
       resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
+    resolveReportDestination: (job, plan) => {
+      const cfg = getRuntimeConfig();
+      return resolveCronReportDestination({
+        cfg,
+        job,
+        plan,
+        defaultAgentId: tryResolveAmbientOwnerAgentId(cfg),
+      });
+    },
     runSchedulerOwned,
     ...sessionEventDeps,
     ...createGatewayCronAgentDeps({

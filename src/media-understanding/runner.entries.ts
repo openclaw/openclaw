@@ -488,11 +488,6 @@ export async function runProviderEntry(params: {
       `Video attachment ${params.attachmentIndex + 1} base64 payload ${estimatedBase64Bytes} exceeds ${maxBase64Bytes}`,
     );
   }
-  const auth = await resolveProviderExecutionAuth({
-    ...params,
-    providerId,
-    provider,
-  });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
     config: await resolveSectionRequest(),
@@ -509,6 +504,12 @@ export async function runProviderEntry(params: {
       providerRegistry: params.providerRegistry,
     }) ||
     entry.model;
+  const auth = await resolveProviderExecutionAuth({
+    ...params,
+    providerId,
+    provider,
+    modelId: model,
+  });
   const result = await executeProviderRequest(
     providerId,
     auth,

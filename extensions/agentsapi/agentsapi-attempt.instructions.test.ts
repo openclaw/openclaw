@@ -123,7 +123,7 @@ vi.mock("./agentsapi-files.js", async () => {
   };
 });
 
-// mock-isolation: instruction fixtures stub message projection; agentsapi-messages.test.ts owns it.
+// mock-isolation: instruction fixtures stub message projection; agentsapi-session.test.ts owns it.
 vi.mock("./agentsapi-messages.js", () => ({
   AgentsApiMessageProjection: class {
     reply = {};

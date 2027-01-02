@@ -8,6 +8,7 @@ import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { registerSandboxBackend, type SandboxBackendHandle } from "./sandbox/backend.js";
+import { isSandboxContainerInUse } from "./sandbox/container-usage.js";
 import { createConfig as createCustodyConfig } from "./sandbox/context-custody.test-support.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./sandbox/context.js";
 import { isSandboxProvisioningError } from "./sandbox/provisioning-error.js";
@@ -175,6 +176,170 @@ describe("resolveSandboxContext", () => {
       expect(mounts).toHaveLength(workspaceAccess === "rw" ? 3 : 2);
     },
   );
+
+  it.each([
+    ["docker", undefined, undefined],
+    ["docker", "openclaw-sandbox:trixie-slim", undefined],
+    ["docker", "openclaw-sandbox-common:trixie-slim", undefined],
+    ["docker", "openclaw-sandbox-common:trixie-slim", "custom-sandbox:task"],
+    ["docker", "custom-sandbox:task", "openclaw-sandbox:trixie-slim"],
+    ["docker", "openclaw-sandbox:trixie-slim", "custom-sandbox:task"],
+    ["podman", "openclaw-sandbox:trixie-slim", undefined],
+    ["podman", undefined, "openclaw-sandbox:trixie-slim"],
+    ["podman", "custom-sandbox:task", "openclaw-sandbox-common:trixie-slim"],
+    ["podman", "openclaw-sandbox-common:custom", undefined],
+    ["podman", "custom-sandbox:task", undefined],
+  ] as const)(
+    "qualifies helpers on the effective %s image (global=%s, agent=%s)",
+    async (backend, globalImage, agentImage) => {
+      syncSkillsToWorkspaceMock.mockClear();
+      const workspaceDir = await createSandboxFixtureDir("image-policy");
+      const config = sandboxConfig(backend, {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        docker: globalImage ? { image: globalImage } : {},
+      });
+      config.agents!.entries = {
+        main: { sandbox: agentImage ? { docker: { image: agentImage } } : {} },
+      };
+      using _ = backendFixture(backend, async () =>
+        createBackend({ id: backend, runtimeId: "image-policy", runtimeLabel: "Image policy" }),
+      );
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:image-policy",
+        workspaceDir,
+      });
+      try {
+        expect(context?.backendId).toBe(backend);
+        expect(context?.docker.image).toBe(
+          agentImage ?? globalImage ?? "openclaw-sandbox:trixie-slim",
+        );
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
+        for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
+          expect(options.sandboxRuntime).toMatchObject({
+            contextKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
+            guestSkillsDir: expect.stringMatching(/\/skills$/u),
+          });
+        }
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
+  it.each(["docker", "podman"])(
+    "qualifies %s helpers on the protected mount for read-only /agent",
+    async (backend) => {
+      syncSkillsToWorkspaceMock.mockClear();
+      const workspaceDir = await createSandboxFixtureDir("protected-skills");
+      const config = sandboxConfig(backend, {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        workspaceAccess: "ro",
+        docker: { workdir: "/agent" },
+      });
+      using _ = backendFixture(backend, async () =>
+        createBackend({
+          id: backend,
+          runtimeId: "protected-skills",
+          runtimeLabel: "Protected skills",
+        }),
+      );
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:protected-skills",
+        workspaceDir,
+      });
+      try {
+        expect(context?.backendId).toBe(backend);
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalled();
+        for (const [options] of syncSkillsToWorkspaceMock.mock.calls) {
+          expect(options.sandboxRuntime?.guestSkillsDir).toBe("/openclaw/skills");
+        }
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
+  it.each([
+    { configured: undefined, expected: ["/opt/global/bin"] },
+    { configured: [" /opt/agent/bin ", "/opt/agent/bin"], expected: ["/opt/agent/bin"] },
+    { configured: [], expected: [] },
+  ])(
+    "applies agent exec PATH settings to helper qualification ($configured)",
+    async ({ configured, expected }) => {
+      const workspaceDir = await createSandboxFixtureDir("skill-path");
+      const backend = createBackend({ id: "docker", runtimeId: "paths", runtimeLabel: "Paths" });
+      using _ = backendFixture("docker", async () => backend);
+      const config = sandboxConfig("docker", {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+      });
+      config.tools = { exec: { pathPrepend: ["/opt/global/bin"] } };
+      config.agents!.entries = { main: { tools: { exec: { pathPrepend: configured } } } };
+      syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
+        sandboxRuntime?.onSelection("qualify");
+        return [];
+      });
+      const context = await resolveSandboxContext(workspaceRequest(config, workspaceDir));
+      try {
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalledTimes(2);
+        const runtime = syncSkillsToWorkspaceMock.mock.calls[1]![0].sandboxRuntime;
+        expect(runtime?.backend).toBe(context?.backend);
+        expect(runtime?.pathPrepend?.filter((dir) => dir.startsWith("/opt/"))).toEqual(expected);
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
+  it("rechecks managed SSH skills on the selected target before advertising them", async () => {
+    const workspaceDir = await createSandboxFixtureDir("ssh-skills");
+    const backend = createBackend({ id: "ssh", runtimeId: "remote", runtimeLabel: "SSH" });
+    let scope = "";
+    using _ = backendFixture("ssh", async ({ scopeKey }) => {
+      scope = scopeKey;
+      return backend;
+    });
+    const contexts: string[] = [];
+    for (const [target, workspaceRoot, bin] of [
+      ["a.example", "/remote", "/opt/node-a"],
+      ["a.example", "/remote", "/opt/node-b"],
+      ["b.example", "/remote", "/opt/node-b"],
+      ["a.example", "/other", "/opt/node-b"],
+    ] as const) {
+      const config = sandboxConfig("ssh", {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+        workspaceAccess: "rw",
+        ssh: { target, workspaceRoot },
+        docker: { env: { PATH: bin } },
+      });
+      syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
+        sandboxRuntime?.onSelection("qualify");
+        return [];
+      });
+      const context = await resolveSandboxContext({
+        config,
+        sessionKey: "agent:main:ssh-skills",
+        workspaceDir,
+      });
+      try {
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalledTimes(2);
+        const before = syncSkillsToWorkspaceMock.mock.calls[0]![0];
+        const after = syncSkillsToWorkspaceMock.mock.calls[1]![0];
+        expect(before.readOnlyTarget).toBe(false);
+        expect(before.sandboxRuntime?.backend).toBeUndefined();
+        expect(after.sandboxRuntime?.backend).toBe(context?.backend);
+        expect(after.sandboxRuntime?.contextKey).toBe(before.sandboxRuntime?.contextKey);
+        expect(isSandboxContainerInUse(scope)).toBe(true);
+        contexts.push(after.sandboxRuntime!.contextKey);
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+      expect(isSandboxContainerInUse(scope)).toBe(false);
+    }
+    expect(contexts[0]).toBe(contexts[1]);
+    expect(new Set(contexts).size).toBe(3);
+  });
 
   it("bypasses the selected main session in global scope", async () => {
     const cfg: OpenClawConfig = {
@@ -481,6 +646,7 @@ describe("resolveSandboxContext", () => {
     if (!result) {
       throw new Error("expected sandbox workspace resolution");
     }
+    expect(result.backendId).toBe("docker");
     expect(typeof result.workspaceDir).toBe("string");
     const [syncOptions] = syncSkillsToWorkspaceMock.mock.calls[0] ?? [];
     expect(syncOptions).toMatchObject({

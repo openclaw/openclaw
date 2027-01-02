@@ -588,9 +588,9 @@ describe("terminal fallback diagnostics", () => {
       );
     });
   });
-  it("preserves an idle-breaker result without reporting fallback success or trying another model", async () => {
+  it("preserves a terminal timeout result without reporting fallback success or trying another model", async () => {
     await withStopDiagnostics(async (capture) => {
-      const terminalResult = { modelFallbackStopReason: "idle_timeout_circuit_breaker" };
+      const terminalResult = { modelFallbackStopReason: "agent_run_terminal_timeout" };
       const run = vi
         .fn()
         .mockRejectedValueOnce(new FailoverError("fixture failure", { reason: "format" }))
@@ -599,7 +599,7 @@ describe("terminal fallback diagnostics", () => {
         ...fallbackOptions,
         fallbacksOverride: ["fixture-next/fixture-model", "fixture-last/fixture-model"],
         run,
-        classifyResult: () => ({ stopReason: "idle_timeout_circuit_breaker" }),
+        classifyResult: () => ({ stopReason: "agent_run_terminal_timeout" }),
       });
       expect(run).toHaveBeenCalledTimes(2);
       expect(result.result).toBe(terminalResult);
@@ -613,7 +613,7 @@ describe("terminal fallback diagnostics", () => {
       expect(records[0]?.attributes?.decision).toBe("candidate_failed");
       expect(records[1]?.attributes).toMatchObject({
         event: "model_fallback_chain_stopped",
-        reason: "idle_timeout_circuit_breaker",
+        reason: "agent_run_terminal_timeout",
         candidateProvider: "fixture-next",
         candidateModel: "fixture-model",
       });

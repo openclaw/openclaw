@@ -359,12 +359,13 @@ suite.define(() => {
         );
         await edited.locator(".chat-queue__edit-cancel").click();
         await expect.poll(() => left.locator(".chat-queue__edit-input").count()).toBe(0);
-        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
         const first = (await gateway.getRequests("chat.send"))[1]!;
         expect(first.params).toMatchObject({
           message: attachment.text,
           sessionKey: "agent:main:main",
           idempotencyKey: attachment.sendRunId,
+          queueMode: "followup",
           attachments: [
             {
               fileName: "split.txt",
@@ -373,17 +374,16 @@ suite.define(() => {
             },
           ],
         });
-        await expectRequestCountStable(gateway, "chat.send", 2);
-        await gateway.emitChatFinal({
-          runId: String(requireRecord(first.params).idempotencyKey),
-          text: "Original attachment completed.",
-        });
-        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
         const second = (await gateway.getRequests("chat.send"))[2]!;
         expect(second.params).toMatchObject({
           message: tail.text,
           sessionKey: "agent:main:main",
           idempotencyKey: tail.sendRunId,
+          queueMode: "followup",
+        });
+        await gateway.emitChatFinal({
+          runId: String(requireRecord(first.params).idempotencyKey),
+          text: "Original attachment completed.",
         });
         await gateway.emitChatFinal({
           runId: String(requireRecord(second.params).idempotencyKey),

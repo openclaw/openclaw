@@ -216,12 +216,14 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      const automation =
-        params.sessionPrincipal &&
-        continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
+      const entry = params.sessionPrincipal
+        ? await readSessionEntryReadOnlyInWorker(params, assertCurrent)
+        : undefined;
+      const automation = continuesAutomationStart(entry);
       const facts = {
         kind: "person",
         operation: params.operation ?? (automation ? "automation-chat" : undefined),
+        scopeLimit: automation ? entry?.$creatorSession?.scopeLimit : undefined,
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;
