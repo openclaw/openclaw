@@ -16,7 +16,6 @@ import {
 const log = createSubsystemLogger("agents/session-maintenance");
 const scheduledTurns = new WeakSet<object>();
 
-/** Saves the notes a compaction left due after this turn, even when it was stopped or failed. */
 export function scheduleOwedNotes(
   { agentId, agentDir }: { agentId: string; agentDir: string },
   attempt: EmbeddedRunAttemptParams,

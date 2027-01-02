@@ -615,6 +615,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.windowedHistory === true ||
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
+                savesNotesAfterTurn: !attempt.sessionForkRequest && !attempt.oneShotCliRun,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 turnSignal: attempt.abortSignal,
                 savesNotes: () =>

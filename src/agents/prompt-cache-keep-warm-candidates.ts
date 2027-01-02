@@ -49,7 +49,6 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
   applicationAttempted?: true;
   /** The memory notes for the history it replaces are not saved yet. */
   notesDue?: true;
-  /** Its session row holds it, so releasing it clears the row. */
   stored?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */

@@ -170,7 +170,6 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         scope: MetadataTarget;
         event: Omit<SessionMessageEntry, "message"> | string;
         initialModel?: ModelChangeEntry;
-        /** Written to the session row in the append's own transaction. */
         idleSummary?: SessionIdleSummary;
         message?: {
           messageJson: string;

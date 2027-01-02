@@ -41,7 +41,6 @@ export function deriveMemoryFlushId(params: {
 }
 
 export async function prepareMemoryFlushSession(params: {
-  /** Read this history instead of the chat's current one. */
   history?: SessionManager;
   admission?: UserTurnTranscriptAdmissionReceipt;
   source: SessionTranscriptRuntimeTarget & { agentId: string; sessionKey: string };

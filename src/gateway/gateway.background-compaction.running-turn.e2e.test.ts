@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
+import { agentCommand } from "../agents/agent-command.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
@@ -30,6 +31,7 @@ const {
   stored,
   compactions,
   send,
+  fill,
   until,
   settled,
   start,
@@ -516,7 +518,12 @@ describe("shared memory gateway", () => {
         { size: ABOVE_TRIGGER + 1_000 },
         { size: 5_000, ...(end === "stopped" ? { before: stop } : { refuse: true }) },
       ]);
-      await chat.client.request("agent.wait", { runId, timeoutMs: 90_000 }, { timeoutMs: 95_000 });
+      const ended = await chat.client.request<{ status: string }>(
+        "agent.wait",
+        { runId, timeoutMs: 90_000 },
+        { timeoutMs: 95_000 },
+      );
+      expect(["ok", "pending"]).not.toContain(ended.status);
       await until(() => expect(compactions(key)).toBe(1));
       await until(() => expect(count("notes")).toBe(1));
       expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
@@ -539,6 +546,55 @@ describe("shared memory gateway", () => {
     await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
     expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
     expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
+  }, 180_000);
+
+  it.each(["saved", "given up"] as const)(
+    "asks for no notes again when they were %s before a long turn compacted",
+    async (before) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-${before.replace(" ", "-")}`;
+      fx.summaries = "fail";
+      fx.notes = before === "saved" ? "write" : "fail";
+      await fill(key, ABOVE_EARLY_MARK);
+      await until(() => expect(stored(key)?.memoryFlush).toBeDefined());
+      await waitForSessionMaintenance(key);
+      for (let attempt = 1; attempt < 3 && before === "given up"; attempt += 1) {
+        await send(key, "Next question", ABOVE_EARLY_MARK);
+        await waitForSessionMaintenance(key);
+      }
+      expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" });
+      const asked = notesBodies.length;
+      fx.summaries = "write";
+      fx.notes = "write";
+      toolSteps.push({ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 });
+      await send(key, "Long task", 5_000);
+      expect(compactions(key)).toBe(1);
+      await sleep(3_000);
+      await waitForSessionMaintenance(key);
+      expect(notesBodies).toHaveLength(asked);
+      expect(stored(key)?.idleSummary).toBeUndefined();
+    },
+    180_000,
+  );
+
+  it("saves the notes before a one-off command answers, because nothing runs after it", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-one-off";
+    fx.summaries = "write";
+    await send(key, "First question", 1_000);
+    await send(key, "Second question", 1_000);
+    await waitForSessionMaintenance(key);
+    requests.length = 0;
+    toolSteps.push({ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 });
+    fx.measured = 5_000;
+    await agentCommand(
+      { message: "Long task", sessionKey: key, deliver: false, oneShotCliRun: true },
+      { log: () => {}, error: () => {}, exit: () => {} } as never,
+    );
+    expect(compactions(key)).toBe(1);
+    expect(count("notes")).toBe(1);
+    expect(requests.at(-1)).toBe("answer");
+    expect(stored(key)?.idleSummary).toBeUndefined();
   }, 180_000);
 
   it("saves notes once after a long turn that ends before the trigger", async () => {

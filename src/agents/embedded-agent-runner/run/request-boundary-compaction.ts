@@ -171,9 +171,9 @@ export function createRequestBoundaryCompaction(params: {
   shortenedHistory?: boolean;
   /** No later turn reads this history, so a summary is worth its wait only when the request needs it. */
   discardsHistory?: boolean;
+  savesNotesAfterTurn?: boolean;
   timeoutMs: number;
   turnSignal?: AbortSignal;
-  /** Whether this chat saves memory notes. */
   savesNotes?: () => boolean;
   /** Summarizes a cold return that has no prepared summary, without this model. */
   createLateSummaryWriter?: () => Promise<UtilityCheckpointWriter | undefined>;
@@ -452,11 +452,17 @@ export function createRequestBoundaryCompaction(params: {
       if (idle ? !idle.notesDue : !replaced && !params.beforeBoundaryCompaction) {
         return undefined;
       }
-      const source = params.discardsHistory
-        ? undefined
-        : (idle?.source ?? replaced ?? (await readLastReplyAnchor()));
+      const source =
+        params.savesNotesAfterTurn === false
+          ? undefined
+          : (idle?.source ?? replaced ?? (await readLastReplyAnchor()));
       if (!source) {
         await runBoundaryMemoryCheckpoint();
+        return undefined;
+      }
+      const { areMemoryNotesSettled } =
+        await import("../../../auto-reply/reply/memory-flush-cycle.js");
+      if (await areMemoryNotesSettled({ ...source, abortSignal: requestOptions.signal })) {
         return undefined;
       }
       const endedAt = Date.now();
