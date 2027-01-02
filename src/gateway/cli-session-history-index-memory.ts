@@ -175,9 +175,10 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   rows(start: number, end: number) {
     return this.order
       .slice(Math.max(0, start), Math.max(0, end))
-      .map(({ id, local_seq, metadata, ordinal, bytes }) => ({
+      .map(({ id, local_seq, message_id, metadata, ordinal, bytes }) => ({
         id,
         local_seq,
+        message_id,
         metadata,
         ordinal,
         bytes,

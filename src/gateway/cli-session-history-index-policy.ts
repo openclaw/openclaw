@@ -512,7 +512,7 @@ export type CliHistoryIndex = {
   rows: (
     start: number,
     end: number,
-  ) => Pick<HistoryRow, "id" | "local_seq" | "metadata" | "ordinal" | "bytes">[];
+  ) => Pick<HistoryRow, "id" | "local_seq" | "message_id" | "metadata" | "ordinal" | "bytes">[];
   message: (id: number) => unknown;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;

@@ -14,6 +14,7 @@ const cursorSchema = z.object({
   sessionId: z.string().min(1).max(1024),
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
+  through: z.string().min(1).max(1024).optional(),
   direction: z.enum(["older", "newer"]),
 });
 const encodedCursorSchema = z.union([
@@ -96,6 +97,7 @@ export function resolveChatHistoryPageCursors(
     encodeChatHistoryPageCursor({
       sessionId: anchor.sessionId,
       source: anchor.source,
+      ...(direction === "older" ? anchor.older : {}),
       ...(anchor.historical ? { historical: true } : {}),
       messageId,
       direction,

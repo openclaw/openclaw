@@ -64,6 +64,7 @@ export type ChatHistoryPageCursor = {
   sessionId: string;
   source: string;
   messageId: string;
+  through?: string;
   direction: "older" | "newer";
 };
 
@@ -76,6 +77,7 @@ export type ChatHistoryPageAnchor = Pick<
   hasNewer: boolean;
   oldestMessageId?: string;
   newestMessageId?: string;
+  older?: Pick<ChatHistoryPageCursor, "source" | "through">;
   messageSequences?: Record<string, number>;
 };
 

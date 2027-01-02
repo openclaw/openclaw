@@ -543,7 +543,7 @@ export class CliSessionHistoryIndex {
       this.database,
       this.db
         .selectFrom("messages")
-        .select(["id", "local_seq", "metadata", "ordinal", "bytes"])
+        .select(["id", "local_seq", "message_id", "metadata", "ordinal", "bytes"])
         .where("ordinal", ">=", start)
         .where("ordinal", "<", end)
         .orderBy("ordinal"),

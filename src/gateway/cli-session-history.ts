@@ -62,6 +62,9 @@ export type CliHistoryReaders = SessionTranscriptPageReader & {
 };
 type Readers = CliHistoryReaders;
 type CachedIndex = {
+  readers: number;
+  retired?: boolean;
+  prefixDigests: Map<string, string>;
   database?: EngineConnection;
   key: string;
   index: CliHistoryIndex;
@@ -83,7 +86,10 @@ function retire(identity: string): void {
   }
   indexes.delete(identity);
   cached.release();
-  cached.index.close();
+  cached.retired = true;
+  if (!cached.readers) {
+    cached.index.close();
+  }
 }
 
 function nativeAnswerCoverage() {
@@ -373,6 +379,8 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         !indexes.has(identity)
       ) {
         cached = {
+          readers: 0,
+          prefixDigests: new Map(),
           database: revision?.database,
           key,
           index,
@@ -397,7 +405,16 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
           retire(oldest);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = {
+          key,
+          index,
+          readWindow,
+          displaySource,
+          leafEventId,
+          readers: 0,
+          prefixDigests: new Map(),
+          release: () => {},
+        };
       }
     } catch (error) {
       index.close();
@@ -414,7 +431,31 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     indexes.set(identity, cached);
   }
   const index = cached.index;
-  const indexCursorSource = createTranscriptDisplaySource([key]);
+  const prefixDigest = (throughMessageId: string | undefined) => {
+    if (!throughMessageId) {
+      return undefined;
+    }
+    const known = cached.prefixDigests.get(throughMessageId);
+    const ordinal = known ? undefined : index.ordinal(throughMessageId);
+    if (ordinal === undefined) {
+      return known;
+    }
+    const hash = createHash("sha256");
+    for (const row of index.rows(0, ordinal + 1)) {
+      hash.update(`${row.message_id}\n`);
+    }
+    const digest = hash.digest("base64url");
+    cached.prefixDigests.set(throughMessageId, digest);
+    return digest;
+  };
+  const { pageCursor } = params;
+  const heldPrefix = pageCursor?.direction === "older" && prefixDigest(pageCursor.through);
+  const displayKey =
+    heldPrefix && createTranscriptDisplaySource([heldPrefix]) === pageCursor?.source
+      ? heldPrefix
+      : key;
+  const indexCursorSource = createTranscriptDisplaySource([displayKey]);
+  cached.readers++;
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);
@@ -500,7 +541,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       totalMessages: index.count,
       activeLeafEntryId: cached.leafEventId,
       transcriptSource: "active" as const,
-      displaySource: key,
+      displaySource: displayKey,
       readWindow: { source: key, latestResetRawSeq: null },
     };
   };
@@ -526,7 +567,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         oversized: false,
         message,
         seq: ordinal + 1,
-        historyContext: { displaySource: key, precedingMessage },
+        historyContext: { displaySource: displayKey, precedingMessage },
       },
       readScope,
       messageId,
@@ -537,12 +578,23 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   const prepared = {
     readIndexedMessage,
     dispose: () => {
-      if (!cached.database) {
+      cached.readers--;
+      if (!cached.database || (cached.retired && !cached.readers)) {
         index.close();
       }
     },
     sequence,
     applyPagination(historyPage: ChatHistoryPage) {
+      const { anchor } = historyPage;
+      if (anchor && !canonicalAnchorPage) {
+        const through =
+          pageCursor?.direction === "older" ? pageCursor.through : anchor.newestMessageId;
+        const digest = prefixDigest(through);
+        anchor.source = createTranscriptDisplaySource([key]);
+        anchor.older = digest
+          ? { source: createTranscriptDisplaySource([digest]), through }
+          : undefined;
+      }
       const pagination = historyPage.pagination ?? historyPage.anchor;
       if (pagination) {
         pagination.messageSequences = Object.fromEntries(
@@ -584,7 +636,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
           found: true,
           offset: range.offset,
           hasOverreadContext: range.hasOverreadContext,
-          displaySource: key,
+          displaySource: displayKey,
         };
       },
     },
