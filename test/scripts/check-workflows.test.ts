@@ -2346,6 +2346,7 @@ describe("check-workflows", () => {
           { phase: "stock-prek-empty", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-private", status: 0, calls: ["version", "venv", "pip", "hook"] },
           { phase: "stock-prek-private-empty", status: 0, calls: ["version", "scan"] },
+          { phase: "stock-prek-private-interrupted", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-private-mismatch", status: 1, calls: ["version", "venv", "pip"] },
           {
             phase: "stock-prek-private-readonly",
@@ -2423,7 +2424,7 @@ describe("check-workflows", () => {
           const location = withConfiguredHook(
             JSON.stringify({ repos: [repo] }),
             undefined,
-            (location) => location,
+            (entry) => entry,
           );
           privateHome = location.home;
           if (phase === "stock-prek-private-readonly") {
@@ -2449,6 +2450,9 @@ describe("check-workflows", () => {
             writeFileSync(path.join(checkout, ".git/HEAD"), repo.rev + "\n");
             writeFileSync(path.join(checkout, ".pre-commit-hooks.yaml"), stringify([{ id: tool }]));
             writeCommand(temp, "git", ['/bin/cat "$4/.git/HEAD"']);
+            if (phase === "stock-prek-private-interrupted") {
+              chmodSync(checkout, 0o500);
+            }
             index
               .prepare("INSERT INTO repos VALUES (?, ?, ?)")
               .run(repo.repo, phase === "stock-prek-stale" ? "older" : repo.rev, checkout);
@@ -2544,6 +2548,9 @@ describe("check-workflows", () => {
       chmodSync(path.join(temp, ".cache"), 0o700);
       chmodSync(path.join(temp, ".cache", "openclaw"), 0o700);
       chmodSync(privateHome, 0o700);
+      if (phase === "stock-prek-private-interrupted") {
+        chmodSync(path.join(privateHome, "repo-actionlint"), 0o700);
+      }
     }
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);

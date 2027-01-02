@@ -1558,16 +1558,14 @@ export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
   }
   const root = tryToolInstall(privateHookHome);
   if (!root) {
-    return;
+    return undefined;
   }
   const dir = hookConfigDirectory(root, Buffer.from(contents));
   if (!existsSync(join(dir, "db.db")) || !cachePathAllowed(dir, root)) {
-    return;
+    return undefined;
   }
   const home = configuredPreCommitHome(plan, dir);
-  if (home) {
-    return { home, root };
-  }
+  return home ? { home, root } : undefined;
 }
 
 export function withConfiguredHook<T>(
@@ -1705,7 +1703,11 @@ function withHookIndex<T>(
       if ("code" in error && error.code === "ENOENT") {
         return undefined;
       }
-      if ("errcode" in error || unreadableCacheEntry(error)) {
+      if (
+        "errcode" in error ||
+        unreadableCacheEntry(error) ||
+        ("code" in error && error.code === "EROFS")
+      ) {
         console.warn(`[check-workflows] Ignoring unreadable pre-commit cache for ${hook.tool}.`);
         return undefined;
       }
@@ -1980,6 +1982,7 @@ function configuredPreCommitHome(
       if (!environment) {
         continue;
       }
+      let installed = false;
       for (const name of environmentNames(row.checkout, environment)) {
         const dir = join(row.checkout, name);
         if (!hasHookInstallation(dir)) {
@@ -1991,6 +1994,10 @@ function configuredPreCommitHome(
         if (!ready) {
           return undefined;
         }
+        installed = true;
+      }
+      if (!installed && mode === "cached") {
+        accessSync(row.checkout, constants.W_OK);
       }
     }
     return root;
