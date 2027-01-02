@@ -24,7 +24,7 @@ export function ChatContextBreakdown(
       {(result) => (
         <>
           <div class={["chat-context", { "chat-context--popover": props.popover }]}>
-            <Show when={!result().loading || result().report} fallback={props.loadingFallback}>
+            <Show when={!result().loading || result().loaded} fallback={props.loadingFallback}>
               <Show
                 when={result().report}
                 fallback={
