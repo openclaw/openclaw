@@ -240,6 +240,31 @@ function substituteRequest(params: {
   return { target, headers: output, substituted };
 }
 
+const DENIED_CA_FINGERPRINT256 =
+  "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B";
+
+/**
+ * Deduplicate trusted CA certificates by DER SHA-256 fingerprint so identical
+ * certificates with different PEM line wrapping (e.g. 64-col vs 72-col) never
+ * appear twice in trust-bundle.pem (#235588).
+ */
+export function buildTrustedCertificates(
+  caPem: string,
+  extraCertificates: readonly string[],
+): string[] {
+  const seenFingerprints = new Set<string>([DENIED_CA_FINGERPRINT256]);
+  const trusted: string[] = [];
+  for (const pem of [caPem, ...extraCertificates]) {
+    const fingerprint = new X509Certificate(pem).fingerprint256;
+    if (seenFingerprints.has(fingerprint)) {
+      continue;
+    }
+    seenFingerprints.add(fingerprint);
+    trusted.push(pem);
+  }
+  return trusted;
+}
+
 export async function startSecretEgressProxyServer(params: {
   caDir: string;
   allowedHosts?: readonly string[];
@@ -249,14 +274,10 @@ export async function startSecretEgressProxyServer(params: {
 }): Promise<SecretEgressProxyHandle> {
   const certificates = await createSecretEgressCertificates(params.caDir);
   const { caPem } = certificates;
-  const trustedCertificates = [
-    caPem,
-    ...[...new Set([...getCACertificates("bundled"), ...getCACertificates("default")])].filter(
-      (pem) =>
-        new X509Certificate(pem).fingerprint256 !==
-        "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
-    ),
-  ];
+  const trustedCertificates = buildTrustedCertificates(caPem, [
+    ...getCACertificates("bundled"),
+    ...getCACertificates("default"),
+  ]);
   const trustBundlePath = path.join(params.caDir, "trust-bundle.pem");
   fs.writeFileSync(trustBundlePath, trustedCertificates.join("\n"), { mode: 0o644 });
   const upstreamTlsOptions = {
