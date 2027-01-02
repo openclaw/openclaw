@@ -749,7 +749,6 @@ export async function prepareEmbeddedAttemptHistory(
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
-    beforePrompt: scheduledNoticePrompt(attempt.runId),
     contextEngine: activeContextEngine,
     agentId: sessionAgentId,
     messages: activeSession.messages,
@@ -776,6 +775,7 @@ export async function prepareEmbeddedAttemptHistory(
     ...(activeContextEngine
       ? {
           abortSignal: input.runAbortController.signal,
+          beforePrompt: scheduledNoticePrompt(attempt.runId, input.runAbortController.signal),
           runtimeContext: buildAfterTurnRuntimeContext({
             attempt,
             workspaceDir: effectiveWorkspace,

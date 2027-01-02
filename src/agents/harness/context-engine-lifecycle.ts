@@ -299,11 +299,8 @@ async function assembleHarnessContextEngineWithinSourceScope(
     tokenBudget,
   };
   const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
-  const assemble = async () => {
-    if (params.prompt !== undefined && params.beforePrompt) {
-      await params.beforePrompt();
-    }
-    return assembleContextEngine(
+  const assemble = () =>
+    assembleContextEngine(
       contextEngine,
       {
         sessionId: params.sessionId,
@@ -321,8 +318,8 @@ async function assembleHarnessContextEngineWithinSourceScope(
         ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
       },
       params.abortSignal,
+      params.beforePrompt,
     );
-  };
   const result =
     contextEngine.info.id === "legacy"
       ? await assemble()

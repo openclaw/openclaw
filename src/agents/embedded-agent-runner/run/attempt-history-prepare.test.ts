@@ -21,6 +21,7 @@ import { boundContextEngineAssembly } from "../../../context-engine/bounded-cont
 import { LegacyContextEngine } from "../../../context-engine/legacy.js";
 import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import {
   freezeJsonSnapshot,
   isDeeplyFrozenPlainData,
@@ -1331,6 +1332,26 @@ async function checkRetryHistory(requested: boolean) {
   expect(runtimeContext).not.toHaveProperty("rewriteTranscriptEntries");
 }
 it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
+
+it("stops before the first prompt reader when the runner cancels a scheduled handoff", async () => {
+  const { input, controller, assertActive } = retryFixture();
+  input.attempt.runId = "scheduled";
+  input.attempt.prompt = "Import finished";
+  input.attempt.abortSignal = new AbortController().signal;
+  const assemble = vi.fn<ContextEngine["assemble"]>();
+  input.activeContextEngine = createContextEngine({ assemble });
+  const reason = new Error("runner closed");
+  const preparation = withScheduledNoticePrompt(
+    input.attempt.runId,
+    async (_, signal) => {
+      controller.abort(reason);
+      signal?.throwIfAborted();
+    },
+    () => prepareEmbeddedAttemptHistory(input, assertActive),
+  );
+  await expect(preparation).rejects.toBe(reason);
+  expect(assemble).not.toHaveBeenCalled();
+});
 
 it("cancels a pending history summary when the runner stops before the caller", async () => {
   const { input, controller, assertActive } = retryFixture();

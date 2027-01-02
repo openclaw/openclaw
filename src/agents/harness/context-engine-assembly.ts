@@ -9,11 +9,17 @@ export async function assembleContextEngine(
   engine: ContextEngine,
   input: Parameters<ContextEngine["assemble"]>[0],
   abortSignal?: AbortSignal,
+  beforePrompt?: () => Promise<void>,
 ) {
   abortSignal?.throwIfAborted();
+  if (input.prompt !== undefined && beforePrompt) {
+    await beforePrompt();
+  }
   const llm = input.runtimeContext?.llm;
   if (!llm || engine.info.id === "legacy") {
-    return engine.assemble(input);
+    const result = await engine.assemble(input);
+    abortSignal?.throwIfAborted();
+    return result;
   }
   const watchdog = getGatewayToolCallerIdentity()?.watchdogAttempt;
   const lifetime = new AbortController();
