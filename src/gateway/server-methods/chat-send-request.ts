@@ -117,6 +117,7 @@ export type NormalizedChatSendRequest = {
   unnamedRequestIdentity?: string;
   mentions?: HumanMention[];
   humanAddressed?: true;
+  notifyOnlyProfileIds?: readonly string[];
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;

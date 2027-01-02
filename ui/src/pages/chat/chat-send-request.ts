@@ -5,11 +5,13 @@ import type {
   ChatSendIntent,
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { CHAT_SEND_MENTIONS_NOTIFY_ONLY } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError, toGatewayErrorInfo } from "../../api/gateway-connect-errors.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isUiGlobalSessionKey,
@@ -61,6 +63,7 @@ export async function requestChatSend(
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
+    mentionsNotifyOnly?: boolean;
     attachments?: ChatAttachment[];
     runId: string;
     sessionKey?: string;
@@ -160,6 +163,11 @@ export async function requestChatSend(
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),
+        ...(params.mentions?.length &&
+        params.mentionsNotifyOnly &&
+        isGatewayCapabilityAdvertised(state, CHAT_SEND_MENTIONS_NOTIFY_ONLY)
+          ? { mentionsNotifyOnly: true }
+          : {}),
         ...(params.useTalkSettings ? { useTalkSettings: true } : {}),
         ...(params.intent ? { intent: params.intent } : {}),
         deliver: false,

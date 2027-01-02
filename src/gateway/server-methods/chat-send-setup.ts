@@ -1,6 +1,8 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
 import { readChatSendSessionAdoption } from "../chat-send-session-adoption.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
@@ -167,13 +169,14 @@ async function attemptChatSendAdmission(
     adoption.target = { sessionKey, agentId };
   }
   let request: NormalizedChatSendRequest = normalizedRequest.value;
-  if (request.mentions) {
+  const admitMentions = async (notifyOnly = false) => {
     const mentions = await context.mentionInbox?.validateRecipientsAsync(
       client,
       loadedSession.value.entry
         ? { sessionKey: loadedSession.value.sessionKey, agentId: loadedSession.value.agentId }
         : { agentId: loadedSession.value.agentId },
-      request.mentions.map((mention) => mention.profileId),
+      request.mentions?.map((mention) => mention.profileId) ?? [],
+      notifyOnly,
     );
     if (!mentions?.ok) {
       respond(
@@ -185,6 +188,12 @@ async function attemptChatSendAdmission(
             "Human mentions are unavailable; reconnect and retry.",
           ),
       );
+      return false;
+    }
+    return true;
+  };
+  if (request.mentions) {
+    if (!(await admitMentions())) {
       return undefined;
     }
     if (
@@ -214,6 +223,9 @@ async function attemptChatSendAdmission(
   if (!shouldAdmit) {
     return undefined;
   }
+  if (request.mentions && request.p.mentionsNotifyOnly && !(await admitMentions(true))) {
+    return undefined;
+  }
   let session: PreparedChatSendSession;
   try {
     session = await qualifyChatSendSession(loadedSession.value, releaseSessionStorage);
@@ -221,8 +233,28 @@ async function attemptChatSendAdmission(
     respondChatSendAdmissionError(error, respond);
     return undefined;
   }
+  if (request.mentions) {
+    const { agentId, storeKey, storePath } = session.sessionTarget;
+    const { members } = await readSessionMembersInWorker({
+      agentId,
+      sessionKey: storeKey,
+      storePath,
+    });
+    const memberIds = members.map((member) => member.identityId);
+    request = {
+      ...request,
+      notifyOnlyProfileIds: request.mentions
+        .filter(
+          ({ profileId, access }) =>
+            request.p.mentionsNotifyOnly ||
+            (!access && readSessionMemberProfile(profileId, memberIds).present),
+        )
+        .map((mention) => mention.profileId),
+    };
+  }
   const nativeRestriction = await prepareChatSendNativeRuntimeRestriction({
     ...preparation,
+    request,
     session,
   });
   if (nativeRestriction) {
@@ -233,6 +265,7 @@ async function attemptChatSendAdmission(
   const admitted = await admitChatSend(
     {
       ...preparation,
+      request,
       session,
       sessionCreate: options?.sessionCreate,
       onAdmissionOwned,

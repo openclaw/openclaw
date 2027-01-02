@@ -241,7 +241,8 @@ export function settleQueuedChatSendFailure(
       refreshChatBranches(host),
     ]);
   }
-  report(error, !unsaved && !restoreCommand);
+  const refusedMention = options?.mentionsNotifyOnly && queued.mentions?.length;
+  report(error, !unsaved && !restoreCommand && !refusedMention);
   return "failed";
 }
 

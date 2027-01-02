@@ -158,6 +158,8 @@ In a normal Control UI chat, type `@`, search by name or verified GitHub handle,
 
 With some roles, the creator or an administrator can also mention people who are not in the session yet. Sending the mention adds them. This applies to roles with `sessions.others: "invited"`, or `"view"` and `"suggest"` roles with `sessions.maxInvitedAccess`. It does not give broader permissions. See [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
+A message the Control UI sends later, for example after you were offline, only notifies. If someone you mentioned can't open the session by then, the message stays **Not sent**. Mention them in a new message to add them.
+
 If you remove a member, or change their access from send to read, the work they started in that session stops. Its child agents and commands stop too, and partial replies are kept. The session shows, for example, "Stopped 1 run started by Carol: their access to this session changed." Making a session a draft does not stop a running reply.
 
 If the notification fails, you are told that the message was posted. The person is still added.

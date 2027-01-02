@@ -325,6 +325,7 @@ export async function retryChatDelivery(
         }
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: host.sessionKey,
+          mentionsNotifyOnly: true,
           userInitiated,
           canDispatch,
           reviewIsCurrent,
@@ -362,6 +363,7 @@ export async function retryChatDelivery(
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {
         routingSessionKey: host.sessionKey,
+        mentionsNotifyOnly: true,
         userInitiated,
         canDispatch,
         reviewIsCurrent,
