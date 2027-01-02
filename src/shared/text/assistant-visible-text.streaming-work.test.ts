@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import * as markdown from "../../../packages/markdown-core/src/ir.js";
 import type * as CodeRegions from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import type * as MarkdownParser from "../../../packages/markdown-core/src/reasoning-tag-parser.js";
 import { userFacingTextFilters } from "../../agents/embedded-agent-helpers/sanitize-user-facing-text.js";
@@ -8,9 +9,14 @@ import {
   sanitizeAssistantVisibleStreamText,
 } from "../../agents/embedded-agent-utils.js";
 import { assistantVisibleTextFilters } from "./assistant-visible-text.js";
-import { canReuseMarkdownOwnership, findCodeOwnership } from "./code-regions.js";
+import {
+  canReuseMarkdownOwnership,
+  canReuseMarkdownOwnershipForAppend,
+  createCodeRegionResolver,
+  findCodeOwnership,
+} from "./code-regions.js";
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
-import { createTextProjection } from "./text-projection.js";
+import { createTextProjection, duplicateParagraphTextFilter } from "./text-projection.js";
 
 const settledProse =
   "The guard rejects the call when values differ.\nIt keeps the settled prefix.\n".repeat(128);
@@ -150,15 +156,372 @@ vi.mock("../../../packages/markdown-core/src/markdown-code-regions.js", async (i
   const actual = await importOriginal<typeof CodeRegions>();
   return {
     ...actual,
-    findMarkdownCodeRegions(text: string) {
-      markdownOwnershipWork.scannedCharacters += text.length;
-      return actual.findMarkdownCodeRegions(text);
+    findMarkdownCodeRegions(...args: Parameters<typeof actual.findMarkdownCodeRegions>) {
+      markdownOwnershipWork.scannedCharacters += args[0].length;
+      return actual.findMarkdownCodeRegions(...args);
     },
     findMarkdownCodeSpans(text: string) {
       markdownOwnershipWork.scannedCharacters += text.length;
       return actual.findMarkdownCodeSpans(text);
     },
   };
+});
+
+it.each([16, 64])("skips list parsing for %i pairs of fenced examples", (count) => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const examples = Array.from(
+    { length: count },
+    (_, i) => ` - Example ${i}\n\n- Example ${i}`,
+  ).join("\n\n");
+  const filter = duplicateParagraphTextFilter;
+  const fence = `~~~text\n${examples}\n~~~`;
+  for (const prefix of ["", "Ready.\n\nReady.\n\n"]) {
+    const source = prefix + fence + "\n\nDone.\n\nDone.";
+    const expected = (prefix ? "Ready.\n\n" : "") + fence + "\n\nDone.";
+    const before = markdownOwnershipWork.scannedCharacters;
+    expect(filter.transform(source)).toBe(expected);
+    expect(streamChunks(source, 4, createTextProjection([filter])).delivered).toBe(expected);
+    expect(parse).not.toHaveBeenCalled();
+    expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 16);
+  }
+});
+
+it.each([
+  ["~~~text\nlog\n~~~\n\n", "- Section", "  "],
+  ["", "~~~text\nlog\n~~~\n2. Section", "   "],
+  ["", "### Example\n\n    log\n2. Section", "   "],
+])("reuses list comparisons after literal blocks %#", (prefix, heading, indent) => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const before = markdownOwnershipWork.scannedCharacters;
+  const sections = Array.from({ length: 32 }, (_, i) => `${heading} ${i}\n\n${indent}- Test`);
+  const source = prefix + sections.map((section) => `${section}\n\n${indent} - Test`).join("\n\n");
+  const distinct = prefix + sections.map((section) => `${section}\n\n- Test`).join("\n\n");
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  const other = createTextProjection([duplicateParagraphTextFilter]);
+  const result = streamChunks(source, 4, stream, (_, end) => {
+    if (other.source.length < distinct.length) {
+      other.append(distinct.slice(other.source.length, end));
+    }
+  });
+  expect(result.delivered).toBe(prefix + sections.join("\n\n"));
+  expect(other.text).toBe(distinct);
+  const length = source.length + distinct.length;
+  const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
+  expect(parsed).toBeLessThan(length * 8);
+  expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(length * 16);
+});
+
+it("skips repeated list parsing while a preview or block stream buffers whitespace", () => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const label = "x".repeat(4096);
+  const first = `- Build\n\n  - ${label}`;
+  const source = `${first}\n\n   - ${label}`;
+  const stream = createAssistantVisibleStreamText("final_answer");
+  expect(stream.append(source).text).toBe(first);
+  expect(parse).toHaveBeenCalled();
+  parse.mockClear();
+  const block = createAssistantVisibleStreamText("final_answer", {
+    preserveTrailingWhitespace: true,
+  });
+  expect(block.replace(source).text).toBe(first);
+  expect(parse).toHaveBeenCalled();
+  parse.mockClear();
+  for (let i = 0; i < 64; i++) {
+    expect(stream.append("")).toEqual({ text: first, delta: "" });
+    expect(block.append("\u00a0")).toEqual({ text: first, delta: "" });
+  }
+  expect(stream.append(" ")).toEqual({ text: first, delta: "" });
+  expect(parse.mock.calls).toHaveLength(0);
+  expect(stream.append("again").text).toBe(source + " again");
+  expect(block.append("again").text).toBe(source + "\u00a0".repeat(64) + "again");
+});
+
+it("resolves image references across ordered lists in bounded Markdown work", () => {
+  const sections = Array.from(
+    { length: 32 },
+    (_, i) => `### Example ${i}\n\n    log\n2. Build\n\n   - ![label \`a  b\`][id]`,
+  );
+  const definition = "\n\n[id]: /image";
+  const source = sections.map((s) => s + "\n\n    - ![label `a b`][id]").join("\n\n") + definition;
+  const before = markdownOwnershipWork.scannedCharacters;
+  expect(duplicateParagraphTextFilter.transform(source)).toBe(sections.join("\n\n") + definition);
+  expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 3);
+});
+
+it("releases buffered block whitespace when a nested marker starts indented code", () => {
+  const block = createAssistantVisibleStreamText("final_answer", {
+    preserveTrailingWhitespace: true,
+  });
+  const prefix = "    log\n\nA\n\n- 1)";
+  expect(block.append("    log\n\nA\n\nA\n\n- 1)").text).toBe(prefix);
+  expect(block.append("\t\t\t")).toEqual({ text: prefix, delta: "" });
+  const delta = "\t\t\t\u00a0";
+  expect(block.append("\u00a0")).toEqual({ text: prefix + delta, delta });
+});
+
+it.each([["abcd"], ["word. "], ["word", ".", " "], ["\n", "Next word."]])(
+  "bounds Markdown work as prose grows after images in ordered lists %#",
+  (...chunks) => {
+    const prefix = "    log\n2. Build\n\nProse.\n\n    log2\n\n~~~text\n\nEcho\n\nEcho\n\n~~~\n\n";
+    const streams = ["![label `a b`](/image)", "![label `a b`][id]"].flatMap((image) =>
+      [false, true].map((duplicate) => {
+        const stream = createTextProjection([duplicateParagraphTextFilter]);
+        const first = prefix + (duplicate ? "Ready.\n\n" : "") + image + "\n\nNext ";
+        const source = duplicate ? first.replace("Ready.", "Ready.\n\nReady.") : first;
+        expect(stream.append(source).text).toBe(duplicate ? first.trimEnd() : first);
+        return { stream, first, duplicate };
+      }),
+    );
+    const before = markdownOwnershipWork.scannedCharacters;
+    using replace = vi.spyOn(RegExp.prototype, Symbol.replace);
+    let tail = "";
+    for (let i = 0; i < 64; i++) {
+      for (const chunk of chunks) {
+        tail += chunk;
+        for (const { stream, first, duplicate } of streams) {
+          const expected = duplicate ? (first + tail).trimEnd() : first + tail;
+          const delta = expected.slice(stream.text.length);
+          expect(stream.append(chunk)).toEqual({ text: expected, delta });
+        }
+      }
+    }
+    expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+    expect(replace.mock.calls.some(([value]) => value.includes("2. Build"))).toBe(false);
+  },
+);
+
+it("keeps settled fenced code out of shared resolver scans for adjacent prose", () => {
+  const resolve = createCodeRegionResolver();
+  const fence = "```text\n" + "const line = 1234567890;\n".repeat(400) + "```";
+  let tail = "Next";
+  expect(resolve(`${fence}\n${tail}`)).toEqual([{ start: 0, end: fence.length, block: true }]);
+  const before = markdownOwnershipWork.scannedCharacters;
+  let expectedTailCharacters = 0;
+  for (let i = 0; i < 64; i++) {
+    tail += " word";
+    expectedTailCharacters += tail.length;
+    expect(resolve(`${fence}\n${tail}`)).toEqual([{ start: 0, end: fence.length, block: true }]);
+  }
+  expect(markdownOwnershipWork.scannedCharacters - before).toBe(expectedTailCharacters);
+});
+
+it("keeps settled prose and code out of shared resolver scans for growing blocks", () => {
+  const paragraph = "Lead `code` " + "prose ".repeat(1600).trimEnd();
+  const indented = "    " + "const line = 1234567890;\n    ".repeat(400) + "done";
+  const shapes: Array<{
+    prefix: string;
+    sep: string;
+    start: string;
+    regions: (fullLength: number) => Array<{ start: number; end: number; block: boolean }>;
+  }> = [
+    ...["- Assemble", "1. Assemble", "> Quoted", "# Heading"].map((start) => ({
+      prefix: paragraph,
+      sep: "\n",
+      start,
+      regions: () => [{ start: 5, end: 11, block: false }],
+    })),
+    {
+      prefix: paragraph,
+      sep: "\n",
+      start: "~~~text",
+      regions: (fullLength) => [
+        { start: 5, end: 11, block: false },
+        { start: paragraph.length + 1, end: fullLength, block: true },
+      ],
+    },
+    {
+      prefix: paragraph,
+      sep: "\n\n",
+      start: "    const x = 1;",
+      regions: (fullLength) => [
+        { start: 5, end: 11, block: false },
+        { start: paragraph.length + 2, end: fullLength, block: true },
+      ],
+    },
+    ...["1. Assemble", "2027 report"].map((start) => ({
+      prefix: indented,
+      sep: "\n",
+      start,
+      regions: () => [{ start: 0, end: indented.length, block: true }],
+    })),
+  ];
+
+  for (const shape of shapes) {
+    const resolve = createCodeRegionResolver();
+    let tail = shape.start;
+    let source = `${shape.prefix}${shape.sep}${tail}`;
+    expect(resolve(source)).toEqual(shape.regions(source.length));
+    const before = markdownOwnershipWork.scannedCharacters;
+    let expectedTailCharacters = 0;
+    for (let i = 0; i < 64; i++) {
+      tail += " word";
+      expectedTailCharacters += tail.length;
+      source = `${shape.prefix}${shape.sep}${tail}`;
+      expect(resolve(source)).toEqual(shape.regions(source.length));
+    }
+    expect(markdownOwnershipWork.scannedCharacters - before).toBe(expectedTailCharacters);
+    expect(resolve(source)).toEqual(findCodeOwnership(source).regions);
+  }
+
+  for (const sequence of [
+    ["    log\n2. Build\n\n   - A\n1.", "]", "\n\n    log\n2. Next\n\n   - A", "\n\n    - A"],
+    ["    log\n2. Build\n\n   - A\n---", "]", "\n\n    log\n2. Next\n\n   - A", "\n\n    - A"],
+  ]) {
+    const resolve = createCodeRegionResolver();
+    let source = "";
+    for (const chunk of sequence) {
+      source += chunk;
+      expect(resolve(source)).toEqual(findCodeOwnership(source).regions);
+    }
+  }
+});
+
+it("keeps long definition scans off ordinary apostrophes after unresolved images", () => {
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  const initial = "Ready.\n\nReady.\n\n![label `x`][missing] " + "word ".repeat(500);
+  const expectedBase = initial.replace("Ready.\n\nReady.", "Ready.");
+  expect(stream.append(initial).text).toBe(expectedBase.trimEnd());
+  const ownership = findCodeOwnership(initial);
+  const before = markdownOwnershipWork.scannedCharacters;
+  using replace = vi.spyOn(RegExp.prototype, Symbol.replace);
+  using slice = vi.spyOn(String.prototype, "slice");
+  let source = initial;
+  let tail = "";
+  for (let i = 0; i < 64; i++) {
+    const chunk = "it's fine ";
+    expect(canReuseMarkdownOwnershipForAppend(source, chunk, ownership)).toBe(true);
+    source += chunk;
+    tail += chunk;
+    const expected = (expectedBase + tail).trimEnd();
+    const delta = expected.slice(stream.text.length);
+    expect(stream.append(chunk)).toEqual({ text: expected, delta });
+  }
+  expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+  expect(replace.mock.calls.some(([value]) => value.includes("missing"))).toBe(false);
+  expect(
+    slice.mock.results.some(
+      (entry) =>
+        entry.type === "return" &&
+        typeof entry.value === "string" &&
+        entry.value.length > 2100 &&
+        entry.value.includes("![label `x`][missing]"),
+    ),
+  ).toBe(false);
+});
+
+it("matches parsed bibliography definitions in one pass after an unresolved image", () => {
+  const inlineCode = Array.from({ length: 128 }, (_, i) => `\`c${i}\``).join(" ");
+  const definitions = Array.from(
+    { length: 256 },
+    (_, i) => `[ref-${i}]: https://example.test/${i}`,
+  ).join("\n");
+  const bibliography = `![label \`code\`][missing]\n\n${inlineCode}\n\n${definitions}\n\nNext `;
+  let scannedArraySomeCalls = 0;
+  const origSome = Array.prototype.some;
+  using someSpy = vi.spyOn(Array.prototype, "some").mockImplementation(function (
+    this: unknown[],
+    callback,
+    thisArg,
+  ) {
+    const first = this[0];
+    if (
+      this.length >= 128 &&
+      typeof first === "object" &&
+      first !== null &&
+      ("identifier" in first || ("block" in first && "start" in first && "end" in first))
+    ) {
+      scannedArraySomeCalls += 1;
+    }
+    return origSome.call(this, callback, thisArg);
+  });
+  const ownership = findCodeOwnership(bibliography);
+  expect(ownership.definitions).toHaveLength(256);
+  expect(ownership.regions).toHaveLength(129);
+  expect(ownership.openDefinitionClosers).toBe("");
+  expect(canReuseMarkdownOwnershipForAppend(bibliography, "word. ", ownership)).toBe(true);
+  expect(createCodeRegionResolver()(bibliography)).toHaveLength(129);
+  expect(scannedArraySomeCalls).toBe(0);
+  someSpy.mockRestore();
+
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  expect(stream.append(bibliography).text).toBe(bibliography);
+  const before = markdownOwnershipWork.scannedCharacters;
+  for (let i = 0; i < 64; i++) {
+    expect(stream.append("word. ").delta).toBe("word. ");
+  }
+  expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+
+  const interrupted =
+    "![example `x\n[tool:read] {}\nx`][missing]\n\n[a]: https://example.test \"unclosed\n- [missing]: https://example.test 'unclosed " +
+    "x".repeat(2100);
+  const interruptedOwnership = findCodeOwnership(interrupted);
+  expect(interruptedOwnership.openDefinitionClosers).toContain('"');
+  expect(interruptedOwnership.openDefinitionClosers).toContain("'");
+  expect(canReuseMarkdownOwnershipForAppend(interrupted, " safe", interruptedOwnership)).toBe(true);
+  expect(canReuseMarkdownOwnershipForAppend(interrupted, "'", interruptedOwnership)).toBe(false);
+  expectOwnershipCorrection([interrupted, "'"], { visibleBefore: true, replaces: true });
+});
+
+it.each(["~~~text\nlog\n~~~\n\n", "[x](u)\n\n`lit`\n\n"])(
+  "buffers whitespace without rescanning settled prose %#",
+  (prefix) => {
+    const block = createAssistantVisibleStreamText("final_answer", {
+      preserveTrailingWhitespace: true,
+    });
+    const tail = "x".repeat(4096);
+    const expected = prefix + "Ready.\n\n" + tail;
+    for (const space of ["\u00a0", " ", "\t"]) {
+      expect(block.replace(prefix + "Ready.\n\nReady.\n\n" + tail).text).toBe(expected);
+      const before = markdownOwnershipWork.scannedCharacters;
+      for (let i = 0; i < 64; i++) {
+        expect(block.append(space)).toEqual({ text: expected, delta: "" });
+      }
+      expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+      const delta = space.repeat(64) + "again";
+      expect(block.append("again")).toEqual({ text: expected + delta, delta });
+    }
+  },
+);
+
+function expectBoundedListParsing(source: string, expected: string) {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const filter = duplicateParagraphTextFilter;
+  for (const render of [
+    () => filter.transform(source),
+    () => streamChunks(source, 4, createTextProjection([filter])).delivered,
+  ]) {
+    parse.mockClear();
+    expect(render()).toBe(expected);
+    const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
+    expect(parsed).toBeLessThan(source.length * 16);
+  }
+}
+
+it.each(["", "x".repeat(32 * 1024) + "\n\n"])(
+  "bounds list parsing across repeated siblings %#",
+  (intro) => {
+    const first = intro + "- Build\n\n - Test";
+    const source = first + "\n\n  - Test" + "\n\n   - Test".repeat(64) + "\n\n- End";
+    expectBoundedListParsing(source, first + "\n\n- End");
+
+    const sections = Array.from(
+      { length: 48 },
+      (_, i) => "- Step " + i + "\n\n  - Test\n\n   - Test\n\n     Note\n\n    - Check",
+    );
+    const repeated = intro + sections.join("\n\n");
+    expectBoundedListParsing(repeated, repeated.replaceAll("\n\n  - Test\n\n", "\n\n"));
+  },
+);
+
+it("keeps a sibling after a multiline continuation when delivery trims the first line", () => {
+  const source = "- Test\n\n - Test\n\n   Note\n  - Check";
+  expect(
+    expectPrefixParity(
+      source,
+      () => createAssistantVisibleStreamText("final_answer"),
+      (text) => sanitizeAssistantVisibleStreamText(text, "final_answer"),
+    ),
+  ).toBe(source);
 });
 
 function projectFinal(chunks: readonly string[]) {

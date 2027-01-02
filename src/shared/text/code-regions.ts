@@ -7,35 +7,43 @@ import {
   advanceProtectionScanState,
   createProtectionScanState,
 } from "../../../packages/tool-call-repair/src/protection-fast-path.js";
-import { isInsideCode } from "./code-ranges.js";
 
 export { findCodeRegions };
 export type { CodeRegion } from "./code-ranges.js";
 
 export function createCodeRegionResolver() {
-  const scans: Array<{
-    text: string;
-    retainStart: number;
-    regions: ReturnType<typeof findCodeRegions>;
-  }> = [];
-  return (text: string): ReturnType<typeof findCodeRegions> => {
+  const scan = createCodeRegionScan();
+  return (text: string) => scan(text).regions;
+}
+
+type CodeRegionScan = {
+  regions: ReturnType<typeof findCodeRegions>;
+  definitions: readonly { identifier: string }[];
+};
+
+export function createCodeRegionScan() {
+  const scans: Array<CodeRegionScan & { text: string; retainStart: number }> = [];
+  return (text: string): CodeRegionScan => {
     if (!/[`~\t]| {4}/u.test(text)) {
-      return [];
+      return { regions: [], definitions: [] };
     }
     const index = scans.findIndex((scan) => text.startsWith(scan.text));
     const previous = index < 0 ? undefined : scans.splice(index, 1)[0];
     if (previous?.text === text) {
       scans.unshift(previous);
-      return previous.regions;
+      return previous;
     }
     const offset = previous?.retainStart ?? 0;
     const tail = text.slice(offset);
-    const ownership = findCodeOwnership(tail);
+    const ownership = parseMarkdownOwnership(tail);
     const retain = ownership.definitions.length ? 0 : ownership.retainStart;
-    const lineStart =
+    let lineStart =
       retain === 0
         ? 0
         : Math.max(tail.lastIndexOf("\n", retain - 1), tail.lastIndexOf("\r", retain - 1)) + 1;
+    if (lineStart) {
+      lineStart = adjustScanLineStart(tail, lineStart, ownership.regions);
+    }
     for (const region of ownership.regions) {
       region.start += offset;
       region.end += offset;
@@ -44,9 +52,15 @@ export function createCodeRegionResolver() {
       ...(previous?.regions.filter((region) => region.end <= offset) ?? []),
       ...ownership.regions,
     ];
-    scans.unshift({ text, retainStart: offset + lineStart, regions });
+    const scan = {
+      text,
+      retainStart: offset + lineStart,
+      regions,
+      definitions: ownership.definitions,
+    };
+    scans.unshift(scan);
     scans.length = Math.min(scans.length, 2);
-    return regions;
+    return scan;
   };
 }
 
@@ -63,7 +77,15 @@ export function findCodeOwnership(
   options?: Parameters<typeof parseMarkdownOwnership>[1],
 ) {
   const { codeSpans: _codeSpans, ...ownership } = parseMarkdownOwnership(text, options);
-  return ownership;
+  return {
+    ...ownership,
+    openDefinitionClosers: findOpenDefinitionClosers(
+      text,
+      ownership.retainStart,
+      ownership.regions,
+      ownership.definitions,
+    ),
+  };
 }
 
 export function createCodeOwnershipResolver() {
@@ -252,37 +274,31 @@ export function canReuseMarkdownOwnershipForAppend(
     return false;
   }
 
-  let suffixStart = Math.max(0, previousText.length - 2005);
-  const unresolvedImageCodeStart = ownership.unresolvedImageCodeStart;
-  if (unresolvedImageCodeStart !== undefined && /[>\r\n]/u.test(appended)) {
-    forEachReferenceDefinitionCandidate(previousText, (definitionStart) => {
-      if (definitionStart >= unresolvedImageCodeStart) {
-        suffixStart = Math.min(suffixStart, definitionStart);
-        return false;
-      }
-      return true;
-    });
-  }
-  const suffix = previousText.slice(suffixStart) + appended;
-  let unresolvedCandidate = false;
-  forEachReferenceDefinitionCandidate(suffix, (candidateStart) => {
-    const definitionStart = suffixStart + candidateStart;
-    if (
-      definitionStart < ownership.retainStart ||
-      isInsideCode(definitionStart, ownership.regions)
-    ) {
-      return true;
-    }
-    const alreadyParsed = ownership.definitions.some(
-      (definition) =>
-        definition.start >= definitionStart && definition.start <= definitionStart + 3,
-    );
-    if (!alreadyParsed) {
-      unresolvedCandidate = true;
+  if (ownership.openDefinitionClosers) {
+    if (ownership.openDefinitionClosers.includes("*") && /\S/u.test(appended)) {
       return false;
     }
-    return true;
-  });
+    for (const closer of ownership.openDefinitionClosers) {
+      if (closer !== "*" && appended.includes(closer)) {
+        return false;
+      }
+    }
+  }
+
+  const suffixStart = Math.max(0, previousText.length - 2005);
+  const suffix = previousText.slice(suffixStart) + appended;
+  let unresolvedCandidate = false;
+  forEachUnparsedDefinitionCandidate(
+    suffix,
+    suffixStart,
+    ownership.retainStart,
+    ownership.regions,
+    ownership.definitions,
+    () => {
+      unresolvedCandidate = true;
+      return false;
+    },
+  );
   return !unresolvedCandidate;
 }
 
@@ -326,12 +342,17 @@ function invalidatesGfmTableDelimiter(previousText: string, appended: string) {
   return Boolean(stripBlockquotePrefixes(tail.slice(headerBreak + 1, headerEnd)).trim());
 }
 
-function forEachReferenceDefinitionCandidate(text: string, visit: (labelStart: number) => boolean) {
-  let lineStart = 0;
+function forEachReferenceDefinitionCandidate(
+  text: string,
+  visit: (labelStart: number, colonEnd: number) => boolean,
+  start = 0,
+) {
+  let lineStart = start;
   while (lineStart <= text.length) {
     const lineEnd = findLineEnd(text, lineStart);
     const labelStart = findReferenceDefinitionLabelStart(text, lineStart, lineEnd);
-    if (labelStart >= 0 && hasReferenceDefinitionColon(text, labelStart) && !visit(labelStart)) {
+    const colonEnd = labelStart >= 0 ? findReferenceDefinitionColon(text, labelStart) : -1;
+    if (colonEnd >= 0 && !visit(labelStart, colonEnd)) {
       return;
     }
 
@@ -340,6 +361,68 @@ function forEachReferenceDefinitionCandidate(text: string, visit: (labelStart: n
     }
     lineStart = lineEnd + (text[lineEnd] === "\r" && text[lineEnd + 1] === "\n" ? 2 : 1);
   }
+}
+
+function findFirstIndexAtOrAfter<T>(
+  items: readonly T[],
+  target: number,
+  getOffset: (item: T) => number,
+) {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const item = items[mid];
+    if (item !== undefined && getOffset(item) < target) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+function forEachUnparsedDefinitionCandidate(
+  text: string,
+  startOffset: number,
+  minDefinitionStart: number,
+  regions: readonly { start: number; end: number }[],
+  definitions: readonly { start: number }[],
+  visit: (definitionStart: number, colonEnd: number) => boolean,
+  scanStart = 0,
+) {
+  const firstTarget = Math.max(startOffset + scanStart, minDefinitionStart);
+  let regionIndex = findFirstIndexAtOrAfter(regions, firstTarget, (region) => region.end);
+  let definitionIndex = findFirstIndexAtOrAfter(
+    definitions,
+    firstTarget,
+    (definition) => definition.start,
+  );
+  forEachReferenceDefinitionCandidate(
+    text,
+    (candidateStart, colonEnd) => {
+      const definitionStart = startOffset + candidateStart;
+      if (definitionStart < minDefinitionStart) {
+        return true;
+      }
+      let region = regions[regionIndex];
+      while (region && region.end <= definitionStart) {
+        region = regions[++regionIndex];
+      }
+      if (region && region.start <= definitionStart) {
+        return true;
+      }
+      let definition = definitions[definitionIndex];
+      while (definition && definition.start < definitionStart) {
+        definition = definitions[++definitionIndex];
+      }
+      if (definition && definition.start <= definitionStart + 3) {
+        return true;
+      }
+      return visit(definitionStart, startOffset + colonEnd);
+    },
+    scanStart,
+  );
 }
 
 function findLineEnd(text: string, start: number) {
@@ -411,23 +494,23 @@ function listMarkerEnd(text: string, start: number, lineEnd: number) {
   return trailingSpace === " " || trailingSpace === "\t" ? markerEnd : start;
 }
 
-function hasReferenceDefinitionColon(text: string, labelStart: number) {
+function findReferenceDefinitionColon(text: string, labelStart: number) {
   let cursor = labelStart + 1;
   let labelCharacters = 0;
   while (cursor < text.length && labelCharacters < 1999) {
     const codePoint = text.codePointAt(cursor);
     if (codePoint === undefined) {
-      return false;
+      return -1;
     }
     const width = codePoint > 0xffff ? 2 : 1;
     if (codePoint === 0x5d) {
-      return labelCharacters > 0 && text[cursor + 1] === ":";
+      return labelCharacters > 0 && text[cursor + 1] === ":" ? cursor + 2 : -1;
     }
     if (codePoint === 0x5c) {
       cursor += width;
       const escaped = text.codePointAt(cursor);
       if (escaped === undefined) {
-        return false;
+        return -1;
       }
       cursor += escaped > 0xffff ? 2 : 1;
     } else {
@@ -435,7 +518,7 @@ function hasReferenceDefinitionColon(text: string, labelStart: number) {
     }
     labelCharacters += 1;
   }
-  return false;
+  return -1;
 }
 
 function completesInlineLinkTitleForAppend(
@@ -469,4 +552,321 @@ function stripBlockquotePrefixes(text: string) {
 function trailingBlockquoteBoundary(text: string, limit: number) {
   const raw = text.slice(-limit * 8);
   return (raw.includes(">") ? stripBlockquotePrefixes(raw) : raw).slice(-limit);
+}
+
+function lineEndingWidth(text: string, index: number) {
+  if (text[index] === "\n") {
+    return 1;
+  }
+  if (text[index] !== "\r") {
+    return 0;
+  }
+  return text[index + 1] === "\n" ? 2 : 1;
+}
+
+function isClosedTopLevelFence(tail: string, region: { start: number; end: number }) {
+  const prevLineStart =
+    Math.max(tail.lastIndexOf("\n", region.start - 1), tail.lastIndexOf("\r", region.start - 1)) +
+    1;
+  if (
+    region.start !== prevLineStart &&
+    (prevLineStart > 0 || !/^ {0,3}$/u.test(tail.slice(0, region.start)))
+  ) {
+    return false;
+  }
+  const source = tail.slice(region.start, region.end);
+  return /^(?:```|~~~)/u.test(source) && !scanFenceSpans(source).state.open;
+}
+
+function stepBackLineBreak(text: string, index: number) {
+  if (index > 0 && text[index - 1] === "\n") {
+    return index > 1 && text[index - 2] === "\r" ? index - 2 : index - 1;
+  }
+  return index > 0 && text[index - 1] === "\r" ? index - 1 : index;
+}
+
+function precedingNonBlankBlock(text: string, minStart: number, end: number) {
+  let cursor = Math.max(minStart, stepBackLineBreak(text, end));
+  while (cursor > minStart) {
+    const lineStart = Math.max(
+      minStart,
+      Math.max(text.lastIndexOf("\n", cursor - 1), text.lastIndexOf("\r", cursor - 1)) + 1,
+    );
+    if (!/^[ \t]*$/u.test(text.slice(lineStart, cursor))) {
+      break;
+    }
+    cursor = Math.max(minStart, stepBackLineBreak(text, lineStart));
+  }
+  let blockStart = cursor;
+  while (blockStart > minStart) {
+    const lineEnd =
+      blockStart === cursor ? cursor : Math.max(minStart, stepBackLineBreak(text, blockStart));
+    if (lineEnd <= minStart && blockStart !== cursor) {
+      break;
+    }
+    const lineStart = Math.max(
+      minStart,
+      Math.max(text.lastIndexOf("\n", lineEnd - 1), text.lastIndexOf("\r", lineEnd - 1)) + 1,
+    );
+    if (/^[ \t]*$/u.test(text.slice(lineStart, lineEnd))) {
+      break;
+    }
+    blockStart = lineStart;
+  }
+  return text.slice(blockStart, cursor);
+}
+
+function isProvisionalAdjacentBlockLine(line: string) {
+  return (
+    /^[ \t]*$/u.test(line) ||
+    /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(line) ||
+    /^ {0,3}(?:[-+*]|\d{1,9}[.)]|#{1,6})$/u.test(line)
+  );
+}
+
+function adjustScanLineStart(
+  tail: string,
+  lineStart: number,
+  regions: readonly { start: number; end: number; block: boolean }[],
+) {
+  const line = tail.slice(lineStart);
+  const adjacent = !/(?:\r\n|\n|\r)[ \t]*(?:\r\n|\n|\r)$/u.test(tail.slice(0, lineStart));
+  const lastCode = regions.findLast((region) => region.block && region.end <= lineStart);
+  const closedTopLevelFence = Boolean(lastCode && isClosedTopLevelFence(tail, lastCode));
+  if (
+    lastCode &&
+    closedTopLevelFence &&
+    /^(?:(?:\r\n|\n|\r)[ \t]*)*$/u.test(tail.slice(lastCode.end, lineStart))
+  ) {
+    return lineStart;
+  }
+  const fallback =
+    lastCode && closedTopLevelFence ? lastCode.end + lineEndingWidth(tail, lastCode.end) : 0;
+  if (/^(?: {4}| {0,3}\t)/u.test(line)) {
+    if (
+      adjacent ||
+      /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/mu.test(
+        precedingNonBlankBlock(tail, fallback, lineStart),
+      )
+    ) {
+      return fallback;
+    }
+    return lineStart;
+  }
+  if (!adjacent) {
+    return lineStart;
+  }
+  const prevCode =
+    lastCode &&
+    lineStart - lastCode.end <= 2 &&
+    /^(?:\r\n|\n|\r)?$/u.test(tail.slice(lastCode.end, lineStart))
+      ? lastCode
+      : undefined;
+  if (prevCode) {
+    const prevLineStart =
+      Math.max(
+        tail.lastIndexOf("\n", prevCode.start - 1),
+        tail.lastIndexOf("\r", prevCode.start - 1),
+      ) + 1;
+    if (/^(?: {4}| {0,3}\t)/u.test(tail.slice(prevLineStart, prevCode.start + 4))) {
+      return /^ {0,3}(?:(?!1[.)](?:[ \t\r\n]|$))\d{1,9}(?:[.)](?:[ \t\r\n]|$)|$)|[ \t]*$)/u.test(
+        line,
+      )
+        ? fallback
+        : lineStart;
+    }
+    const source = tail.slice(prevLineStart, prevCode.end);
+    const stripped = source.includes(">")
+      ? stripBlockquotePrefixes(source)
+      : tail.slice(prevCode.start, prevCode.end);
+    return scanFenceSpans(stripped).state.open ? fallback : lineStart;
+  }
+  return !/[\r\n]/u.test(line) && isProvisionalAdjacentBlockLine(line) ? fallback : lineStart;
+}
+
+function skipHorizontalWhitespace(text: string, start: number) {
+  let cursor = start;
+  while (cursor < text.length && (text[cursor] === " " || text[cursor] === "\t")) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function skipDefinitionContinuationPrefix(text: string, start: number) {
+  let cursor = start;
+  while (cursor < text.length) {
+    let marker = cursor;
+    while (marker < text.length && marker - cursor < 3 && text[marker] === " ") {
+      marker += 1;
+    }
+    if (text[marker] === ">") {
+      cursor = marker + 1;
+      if (text[cursor] === " " || text[cursor] === "\t") {
+        cursor += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  return skipHorizontalWhitespace(text, cursor);
+}
+
+function findOpenDefinitionCloser(text: string, colonEnd: number, existingClosers: string) {
+  let cursor = skipHorizontalWhitespace(text, colonEnd);
+  const firstBreak = lineEndingWidth(text, cursor);
+  if (firstBreak > 0) {
+    cursor = skipDefinitionContinuationPrefix(text, cursor + firstBreak);
+  }
+  if (cursor >= text.length) {
+    return "*";
+  }
+
+  if (text[cursor] === "<") {
+    cursor += 1;
+    let escaped = false;
+    let closed = false;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === "\n" || ch === "\r") {
+        return "";
+      }
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === ">") {
+        closed = true;
+        cursor += 1;
+        break;
+      } else if (ch === "<") {
+        return "";
+      }
+      cursor += 1;
+    }
+    if (!closed) {
+      return ">";
+    }
+    if (cursor >= text.length) {
+      return "";
+    }
+  } else {
+    let parenDepth = 0;
+    let destinationCharacters = 0;
+    let escaped = false;
+    while (cursor < text.length) {
+      const code = text.charCodeAt(cursor);
+      const ch = text[cursor];
+      if (escaped) {
+        if (code <= 0x20 || code === 0x7f) {
+          break;
+        }
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (code <= 0x20 || code === 0x7f) {
+        break;
+      } else if (ch === "(") {
+        parenDepth += 1;
+        if (parenDepth > 32) {
+          return "";
+        }
+      } else if (ch === ")") {
+        if (parenDepth === 0) {
+          return "";
+        }
+        parenDepth -= 1;
+      }
+      cursor += 1;
+      destinationCharacters += 1;
+    }
+    if (destinationCharacters === 0) {
+      return "";
+    }
+    if (parenDepth > 0) {
+      return cursor >= text.length ? ")" : "";
+    }
+    if (cursor >= text.length) {
+      return "";
+    }
+  }
+
+  const beforeTitle = cursor;
+  cursor = skipHorizontalWhitespace(text, cursor);
+  const secondBreak = lineEndingWidth(text, cursor);
+  if (secondBreak > 0) {
+    cursor = skipDefinitionContinuationPrefix(text, cursor + secondBreak);
+  } else if (cursor === beforeTitle) {
+    return "";
+  }
+  if (cursor >= text.length) {
+    return "";
+  }
+
+  const opening = text[cursor];
+  if (opening !== '"' && opening !== "'" && opening !== "(") {
+    return "";
+  }
+  const closing = opening === "(" ? ")" : opening;
+  if (existingClosers.includes(closing)) {
+    return "";
+  }
+  let escaped = false;
+  for (cursor += 1; cursor < text.length; cursor += 1) {
+    const breakWidth = lineEndingWidth(text, cursor);
+    if (breakWidth > 0) {
+      const nextLine = skipDefinitionContinuationPrefix(text, cursor + breakWidth);
+      if (lineEndingWidth(text, nextLine) > 0) {
+        return "";
+      }
+      escaped = false;
+      cursor += breakWidth - 1;
+      continue;
+    }
+    const ch = text[cursor];
+    if (escaped) {
+      escaped = false;
+    } else if (ch === "\\") {
+      escaped = true;
+    } else if (ch === closing) {
+      return "";
+    } else if (opening === "(" && ch === "(") {
+      return "";
+    }
+  }
+  return closing;
+}
+
+function findOpenDefinitionClosers(
+  text: string,
+  retainStart: number,
+  regions: readonly { start: number; end: number }[],
+  definitions: readonly { start: number }[],
+) {
+  if (
+    retainStart >= text.length ||
+    !text.includes("[", retainStart) ||
+    !text.includes(":", retainStart)
+  ) {
+    return "";
+  }
+  let closers = "";
+  forEachUnparsedDefinitionCandidate(
+    text,
+    0,
+    retainStart,
+    regions,
+    definitions,
+    (_definitionStart, colonEnd) => {
+      const closer = findOpenDefinitionCloser(text, colonEnd, closers);
+      if (closer && !closers.includes(closer)) {
+        closers += closer;
+        if (closers.length >= 5) {
+          return false;
+        }
+      }
+      return true;
+    },
+    retainStart,
+  );
+  return closers;
 }
