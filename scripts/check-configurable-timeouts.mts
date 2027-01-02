@@ -5446,6 +5446,14 @@ function fixedTimeouts(
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
       return { label: node.text, ms: Number(node.text) };
     }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = entryLiteral(node.left, resolveName);
+      const right = entryLiteral(node.right, resolveName);
+      if (typeof left === "number" && typeof right === "number") {
+        const ms = left + right;
+        return ms > 0 && Number.isFinite(ms) ? { label: String(ms), ms } : undefined;
+      }
+    }
     const floor = mathPair(node, "max");
     const upper = floor?.some((arg) => ts.isNumericLiteral(arg) && Number(arg.text) <= 1)
       ? floor.find((arg) => !ts.isNumericLiteral(arg))
@@ -6279,10 +6287,20 @@ export async function findNewFixedTimeouts(
         allowances.set(key, counts);
       }
     }
+    const unchanged = new Set<TimeoutHit>();
+    if (existing.some((hit) => hit.capped)) {
+      const site = (hit: TimeoutHit) =>
+        JSON.stringify([hit.line, hit.label, hit.api, hit.consumers, Boolean(hit.advisory)]);
+      const fixed = new Set(existing.filter((hit) => !hit.capped).map(site));
+      for (const hit of hits) {
+        if (!hit.capped && fixed.has(site(hit))) {
+          unchanged.add(hit);
+        }
+      }
+    }
+    const priority = (hit: TimeoutHit) => (hit.capped ? 2 : unchanged.has(hit) ? 0 : 1);
     const unmatched = new Map<TimeoutHit, boolean>();
-    for (const hit of hits.toSorted(
-      (a, b) => Number(Boolean(a.capped)) - Number(Boolean(b.capped)),
-    )) {
+    for (const hit of hits.toSorted((a, b) => priority(a) - priority(b))) {
       let advisory: boolean | undefined;
       for (const [key, soft] of identities(hit)) {
         const counts = allowances.get(key);

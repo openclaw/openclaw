@@ -1115,7 +1115,33 @@ it("does not let a configurable cap pay for a fixed deadline", async () => {
   }
   write(file, job(hard, hard));
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    file + ":3 fixed timeoutMs: 30000",
+  ]);
+  write(file, job(hard, cap));
+  git("add", ".");
+  git("commit", "-m", "move the capped wait to the second call");
+  write(file, job(hard, hard));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
     file + ":4 fixed timeoutMs: 30000",
+  ]);
+});
+
+it("does not flag simplifying a minimum of fixed numeric durations", async () => {
+  const { root, write, git } = timeoutFixture();
+  const file = "src/process/job.ts";
+  const job = (amount: string) =>
+    [
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      "run(argv, {timeoutMs: " + amount + "});",
+    ].join("\n");
+  write(file, job("Math.min(30_000, 30_000 + 5_000)"));
+  git("add", ".");
+  git("commit", "-m", "fixed numeric minimum");
+  write(file, job("30_000"));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write(file, job("35_000"));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    file + ":2 fixed timeoutMs: 35000",
   ]);
 });
 
