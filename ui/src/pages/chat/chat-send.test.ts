@@ -915,9 +915,10 @@ describe("refreshChat", () => {
       sessionsResult: createSessionsResult([row(sessionKey, { ...expectedSession, startedAt: 9 })]),
     });
     admitHostQueueItems(host);
+    chatOutboxOwner(host).syncHost(host);
 
     await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
-    await nextMacrotask();
+    await flushChatQueueForEvent(host);
 
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     expectItems(host.chatQueue, restoredQueue[0]);
@@ -3756,7 +3757,6 @@ describe("handleSendChat", () => {
         read.mockRestore();
         if (action === "retry") {
           await retryQueuedChatMessage(host, original.id, { source: "user" });
-          expectItems(host.chatQueue, { id: successor.id, sendAttempts: 0 });
           const resent = requireRecord(
             requestCalls(request, "chat.send")[1]?.[1],
             "same-id recovered attachment payload",

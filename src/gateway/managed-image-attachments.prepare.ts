@@ -105,6 +105,7 @@ export function createManagedMediaSourceLoader(params: {
     localMediaPath?: string;
     maxBytes: number;
   }) => {
+    params.abortSignal?.throwIfAborted();
     if (localMediaPath && !params.mediaAccess) {
       const localRoots = params.localRoots;
       await assertLocalMediaAllowed(
@@ -140,11 +141,16 @@ export function createManagedMediaSourceLoader(params: {
     const ingestSource = localMediaPath ?? source;
     if (hasHttpUrlPrefix(ingestSource)) {
       const { saveRemoteMediaForStore } = await import("../media/store.remote.runtime.js");
+      const { ssrfPolicy } = buildOutboundMediaLoadOptions({
+        maxBytes,
+        mediaAccess: params.mediaAccess,
+      });
       return await saveRemoteMediaForStore({
         source: ingestSource,
         subdir: "outgoing/originals",
         maxBytes,
         abortSignal: params.abortSignal,
+        ...(ssrfPolicy ? { ssrfPolicy } : {}),
         createTooLargeError: (responseContentType) => {
           const mimeType = normalizeMimeType(responseContentType);
           return new ManagedMediaTooLargeError(

@@ -1,58 +1,76 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
+import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatConnectorCatalog
+import ai.openclaw.app.chat.ChatDraftAccess
 import ai.openclaw.app.chat.ChatFastMode
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
+import ai.openclaw.app.chat.ChatModelFailure
+import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
-import ai.openclaw.app.chat.SelectedTalkTarget
-import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.chatMessagePeers
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.chatPlacementBlocksSend
+import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
+import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
+import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.gatewayConnectionStatusForDisplay
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.operatorScopesAllowRead
 import ai.openclaw.app.operatorScopesAllowWrite
+import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
-import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
-import ai.openclaw.app.ui.AppModalBottomSheet
-import ai.openclaw.app.ui.ChatExecApprovalCard
+import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
+import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
-import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
+import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.design.sessionColor
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
+import ai.openclaw.app.ui.findCommandApproval
 import ai.openclaw.app.ui.foldAwareSheet
-import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
-import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
+import ai.openclaw.app.ui.sessionMenuItems
+import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
+import ai.openclaw.app.ui.voiceGatewayName
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,32 +80,24 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -98,26 +108,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -134,16 +141,20 @@ internal fun resolvePendingAssistantAutoSend(
   return queued
 }
 
-private enum class ChatComposerPickerPage { Models, Permissions }
+private data class ChatProviderSignIn(
+  val controller: ProviderAuthController,
+  val provider: String?,
+  val returnToPicker: Boolean,
+)
+
+private data class OpenedPullRequest(
+  val reference: String,
+  val options: Boolean = false,
+)
 
 private class ChatBranchOpening(
   val session: ChatModelPickerSession,
   val selectionGeneration: Long,
-)
-
-private data class ChatBrowserPresentation(
-  val identity: List<String>,
-  val tab: ChatBrowserTab,
 )
 
 /** Full chat surface that wires MainViewModel state to messages, attachments, voice, and composer actions. */
@@ -153,7 +164,6 @@ internal fun ChatScreen(
   talkActive: Boolean,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
-  onToggleTalk: () -> Unit,
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
@@ -161,41 +171,35 @@ internal fun ChatScreen(
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
+  onOpenSessions: () -> Unit = {},
+  sessionActions: SessionActions? = null,
+  onOpenChatInfo: (() -> Unit)? = null,
+  onOpenAutomation: (String) -> Unit = {},
+  onOpenAgents: () -> Unit = {},
 ) {
-  var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
-  var talkStarting by remember { mutableStateOf(false) }
-  liveCameraTarget?.let { target ->
-    key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }
-  }
+  val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
+  val sideChat by viewModel.sideChat.collectAsState()
+  val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
+  val displayOptions by viewModel.chatDisplayOptions.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
-  val browserPresentation =
-    remember(messages) {
-      messages.asReversed().firstNotNullOfOrNull { message ->
-        message.content.indices.reversed().firstNotNullOfOrNull { index ->
-          val activity = message.content[index].toolActivity
-          activity?.browserTab?.let { tab ->
-            ChatBrowserPresentation(
-              identity = activity.toolCallId?.let { listOf("tool", it) } ?: listOf("message", message.id, index.toString()),
-              tab = tab,
-            )
-          }
-        }
-      }
-    }
-  val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
+  val readerId by viewModel.chatReaderId.collectAsState()
+  val browserTabs = remember(messages) { chatBrowserTabs(messages) }
+  val turnBrowserTabs = remember(messages) { chatTurnBrowserTabs(messages) }
+  val turnAutomations = remember(messages) { chatTurnAutomations(messages) }
   val controlPage by viewModel.gatewayControlPage.collectAsState()
-  val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
-  val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
+  val inboundMediaBasePath by viewModel.gatewayMediaBasePath.collectAsState()
+  val embedScriptsAllowed by viewModel.gatewayAllowsEmbedScripts.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
   val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelFailure by viewModel.chatModelFailure.collectAsState()
   val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
   val refreshChat: () -> Unit = {
     viewModel.refreshChat()
@@ -228,9 +232,9 @@ internal fun ChatScreen(
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
-  val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
+  val subagentRoster by viewModel.chatSubagents.collectAsState()
   val sessionBranches by viewModel.chatSessionBranches.collectAsState()
   val sessionBranchesLoading by viewModel.chatSessionBranchesLoading.collectAsState()
   val sessionBranchSwitching by viewModel.chatSessionBranchSwitching.collectAsState()
@@ -239,18 +243,12 @@ internal fun ChatScreen(
   val chatShareDrafts by viewModel.chatShareDrafts.collectAsState()
   val pendingAssistantAutoSend by viewModel.pendingAssistantAutoSend.collectAsState()
   val assistantAutoSendInFlight by viewModel.assistantAutoSendInFlight.collectAsState()
-  val remoteAddress by viewModel.remoteAddress.collectAsState()
   val outboxItems by viewModel.chatOutboxItems.collectAsState()
+  val admittingMessageId by viewModel.chatAdmittingMessageId.collectAsState()
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
-  val manualHost by viewModel.manualHost.collectAsState()
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
   val modelCatalog by viewModel.chatModelCatalog.collectAsState()
-  val modelFavorites by viewModel.modelFavorites.collectAsState()
-  val modelRecents by viewModel.modelRecents.collectAsState()
   val selectedModelRef by viewModel.chatSelectedModelRef.collectAsState()
-  val defaultModelRef by viewModel.chatDefaultModelRef.collectAsState()
   val pendingSessionSettingsKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
   val micEnabled by viewModel.micEnabled.collectAsState()
   val micIsListening by viewModel.micIsListening.collectAsState()
@@ -273,30 +271,24 @@ internal fun ChatScreen(
       )
     }
   val selectedCatalogModel = modelCatalog.firstOrNull { it.providerQualifiedRef() == selectedModelRef }
+  val snackbar = remember { SnackbarHostState() }
+  val workRunning = selectedActiveRun.count > 0 || activeSession?.hasActiveSubagentRun == true
+  val taskProgress = rememberChatTaskProgress(viewModel, workRunning, writable = canWriteSessionSettings, snackbar)
+  val goal = rememberChatGoal(viewModel, activeSession, gatewayConnectionDisplay.isConnected, workRunning, writable = canWriteSessionSettings)
   val fastMode = (activeSession?.effectiveFastMode ?: activeSession?.fastMode ?: selectedCatalogModel?.effectiveFastMode ?: ChatFastMode.Off).isEnabled
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
   val sessionSettingsPending = sessionKey in pendingSessionSettingsKeys
-  val fastModeRequestSupported =
-    fastModeRequestSupportedForSelection(
-      selectedModelRef = selectedModelRef,
-      sessionModelProvider = activeSession?.modelProvider,
-      catalog = modelCatalog,
-    )
-  val fastModeSupported =
-    fastModeSupportedForSelection(
-      requestSupported = fastModeRequestSupported,
-      hasConfiguredFastModeOverride = activeSession?.fastMode != null,
-    )
-  val gatewayAddress = gatewayDiagnosticsEndpoint(remoteAddress = remoteAddress, manualHost = manualHost, manualPort = manualPort, manualTls = manualTls)
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
+  val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val connectionNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
-  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected) {
-    if (liveCameraTarget != null && (!gatewayConnectionDisplay.isConnected || liveCameraTarget != viewModel.selectedTalkTarget())) liveCameraTarget = null
+  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected, sideChat) {
+    talkEntry.onSelectionChanged(gatewayConnectionDisplay.isConnected)
   }
   val composerOwner =
     resolveChatComposerOwner(
@@ -306,6 +298,8 @@ internal fun ChatScreen(
       sessionKey = sessionKey,
       mainSessionKey = mainSessionKey,
     )
+  val suggestions by viewModel.chatSuggestions.collectAsState()
+  val suggestion = rememberChatSuggestion(viewModel, activeSession, composerOwner, gatewayConnectionDisplay.isConnected, workRunning)
   val currentSessionOutboxItems =
     outboxItemsForSession(
       items = outboxItems,
@@ -314,6 +308,18 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val stoppableUploadIds by viewModel.chatStoppableUploadIds.collectAsState()
+  val lastDisconnectedReply by viewModel.chatDisconnectedReply.collectAsState()
+  val disconnectedReply = lastDisconnectedReply?.takeIf { it.owner == composerOwner && !healthOk }
+
+  // A longer outage has its own panel with ways to fix the connection.
+  val replyInterrupted = disconnectedReply != null && offlineNotice != ChatOfflineNoticeKind.Panel
+  var openDelivery by remember(composerOwner) { mutableStateOf<ChatOutboxItem?>(null) }
+  val sendingMessageIds = remember(outboxItems) { chatSendingMessageIds(outboxItems) }
+  val steeringMessages =
+    remember(outboxItems, messages, sessionKey, mainSessionKey, composerOwner) {
+      chatSteeringMessages(outboxItemsForSession(outboxItems, sessionKey, mainSessionKey, composerOwner.agentId), messages)
+    }
   val renameWarnings =
     buildMap {
       for (item in currentSessionOutboxItems) {
@@ -328,33 +334,35 @@ internal fun ChatScreen(
         put(item.id, warning)
       }
     }
-  var providerSignIn by remember { mutableStateOf<ProviderAuthController?>(null) }
+  var providerSignIn by remember { mutableStateOf<ChatProviderSignIn?>(null) }
 
-  fun openProviderSignIn() {
+  fun openProviderSignIn(
+    provider: String?,
+    returnToPicker: Boolean,
+  ) {
     val controller = viewModel.createProviderAuthController(composerOwner)
-    if (controller != null) providerSignIn = controller else onOpenProvidersModels()
+    if (controller != null) providerSignIn = ChatProviderSignIn(controller, provider, returnToPicker) else onOpenProvidersModels()
   }
-  LaunchedEffect(composerOwner, selectionGeneration, gatewayConnectionDisplay.isConnected) {
-    providerSignIn?.close()
+  LaunchedEffect(composerOwner, selectionGeneration) {
+    providerSignIn?.controller?.close()
     providerSignIn = null
   }
-  providerSignIn?.let { controller ->
-    ProviderSignInDialog(controller) {
-      controller.close()
-      providerSignIn = null
-    }
+  val belongsToChat = { approval: GatewayExecApprovalSummary ->
+    val key = approval.sessionKey?.takeIf { it.isNotBlank() }
+    approval.kind == GatewayApprovalKind.Exec && key != null &&
+      sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
   }
-  val pendingApproval =
-    approvalInbox.approvals.firstOrNull { approval ->
-      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
-      approval.kind == GatewayApprovalKind.Exec &&
-        sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
-    }
+  val pendingApproval = approvalInbox.approvals.firstOrNull(belongsToChat)
+  val approvalRecords = approvalInbox.records.filter { belongsToChat(it.request) }
+  var reviewedApproval by rememberSaveable(composerOwner.sessionKey) { mutableStateOf<String?>(null) }
+  var automaticReview by remember(composerOwner) { mutableStateOf<ChatCommandReceipt.Automatic?>(null) }
+  var reviewedConflict by remember(composerOwner) { mutableStateOf<ChatWorkspaceConflict?>(null) }
+  val dismissedConflicts by viewModel.dismissedWorkspaceConflicts.collectAsState()
+  val workspaceStarts by viewModel.chatWorkspaceStarts.collectAsState()
+  val workspaceBlocksSend = chatPlacementBlocksSend(activeSession?.placement, activeSession?.sessionId?.let(workspaceStarts::get))
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
-  val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
   val activeSessionTitle = chatHeaderSessionTitle(activeSession) { nativeString("New chat") }
-  val activeProjectLabel = chatHeaderProjectLabel(sessionKey = sessionKey, catalogs = headerCatalogState.catalogs)
   val workspaceGit = activeAgent?.workspaceGit == true
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -369,7 +377,9 @@ internal fun ChatScreen(
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
   val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && !talkStarting && liveCameraTarget == null
+  val captureMode by viewModel.voiceCaptureMode.collectAsState()
+  val talkFailure by viewModel.talkFailureNotice.collectAsState()
+  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && talkEntry.allowsDesktop(captureMode, talkFailure)
   val acceptsDesktopCommand = composerOwnerReady && chatUnobscured && gatewayConnectionDisplay.isConnected
   var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
     mutableStateOf<DesktopCommandPresentation?>(null)
@@ -440,16 +450,22 @@ internal fun ChatScreen(
   }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
+  val chatPeople by viewModel.chatPeople.collectAsState()
+  ChatPeoplePresence(viewModel, composerOwner, activeSession?.sessionId, visible = foreground && composerOwnerReady) { inputDrafts[composerOwner] }
   val imagePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val filePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
-  val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey)
+  var reopenAdd by remember(composerOwner) { mutableStateOf(false) }
+  val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey, onBack = { reopenAdd = true })
+  val replies by composerState.replies.targets.collectAsState()
+  var originalRequest by remember(composerOwner) { mutableStateOf<ChatOriginalRequest?>(null) }
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
   val attachmentNotices by composerState.attachmentNotices.collectAsState()
+  val shareReviews by composerState.shareReviews.collectAsState()
   val shareOwnerRevision by viewModel.chatShareDraftOwnerRevision.collectAsState()
   val chatShareDraft =
     remember(chatShareDrafts, composerOwner, mainSessionKey, shareOwnerRevision) {
@@ -458,25 +474,12 @@ internal fun ChatScreen(
       }
     }
   val shareStaging =
-    composerState.hasPendingImport(composerOwner) ||
+    composerState.isImporting(composerOwner) ||
       chatShareDraft?.let { viewModel.chatShareDraftTargetsOwner(it.id, composerOwner, mainSessionKey) } == true
   val pendingSendAdmissionIds = sendStates[composerOwner]?.pendingAdmissionIds.orEmpty()
   val currentPickerOwner by rememberUpdatedState(composerOwner)
   val currentPickerMainSessionKey by rememberUpdatedState(mainSessionKey)
   val sendInFlight = composerOwner in sendStates
-
-  // Admission reads current settings, not the last composed enabled state.
-  fun currentEffortSession() =
-    viewModel.chatSessions.value.firstOrNull {
-      isActiveSessionChoice(it.key, viewModel.chatSessionKey.value, viewModel.mainSessionKey.value)
-    }
-
-  fun currentFastModeRequestSupported() =
-    fastModeRequestSupportedForSelection(
-      selectedModelRef = viewModel.chatSelectedModelRef.value,
-      sessionModelProvider = currentEffortSession()?.modelProvider,
-      catalog = viewModel.chatModelCatalog.value,
-    )
 
   fun canChangeThinking() =
     operatorScopesAllowWrite(viewModel.operatorScopes.value) &&
@@ -485,52 +488,28 @@ internal fun ChatScreen(
         fallbackSupported = thinkingSupportedForSelection(viewModel.chatSelectedModelRef.value, viewModel.chatModelCatalog.value),
       )
 
-  fun canChangeFastMode(expected: ChatComposerOwner) =
-    chatFastModeControlEnabled(
-      supported =
-        fastModeSupportedForSelection(
-          requestSupported = currentFastModeRequestSupported(),
-          hasConfiguredFastModeOverride = currentEffortSession()?.fastMode != null,
-        ),
-      writeAuthorized = operatorScopesAllowWrite(viewModel.operatorScopes.value),
-      connected = viewModel.gatewayConnectionDisplay.value.isConnected,
-      gatewayAvailable = viewModel.chatHealthOk.value,
-      loading = viewModel.chatHistoryLoading.value || viewModel.chatSessionCreating.value,
-      sending = expected in composerState.sendStates.value,
-      activeRun = viewModel.pendingRunCount.value > 0,
-      streaming = viewModel.chatStreamingAssistant.value?.text != null,
-      settingsMutationPending = viewModel.chatSessionKey.value in viewModel.chatPendingSessionSettingsKeys.value,
-    )
+  fun canChangeModel() = viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowWrite(viewModel.operatorScopes.value)
 
   val modelPicker =
     rememberChatPicker(viewModel) {
-      viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowWrite(viewModel.operatorScopes.value)
+      canChangeModel() || canChangeThinking()
     }
+  val accessPicker = rememberChatPicker(viewModel) { canChangeModel() }
+  val skillPicker = rememberChatPicker(viewModel) { true }
+  val connectorPicker =
+    rememberChatPicker(viewModel) {
+      viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
+    }
+  val connectorCatalog by viewModel.chatConnectors.collectAsState()
+  var connectorsFromAccess by remember { mutableStateOf(false) }
   val contextPicker =
     rememberChatPicker(viewModel) {
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
     }
-  var modelPickerPage by remember { mutableStateOf(ChatComposerPickerPage.Models) }
-  var composerAnchor by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-  fun openComposerPicker(page: ChatComposerPickerPage) {
-    val previous = modelPicker.visible
-    modelPicker.open(composerOwner, sessionKey)
-    if (modelPicker.visible !== previous) modelPickerPage = page
-  }
-
-  val effortPicker = rememberChatPicker(viewModel) { expected -> canChangeThinking() || canChangeFastMode(expected) }
-  var effortPreview by remember(
-    effortPicker.visible,
-    composerOwner,
-    selectedModelRef,
-    selectionGeneration,
-    thinkingLevel,
-    thinkingLevelSelection.options,
-    canWriteSessionSettings,
-  ) { mutableStateOf<String?>(null) }
-  val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
+  val sendOptions = rememberChatPicker(viewModel)
+  var composerAnchor by remember { mutableStateOf<LayoutCoordinates?>(null) }
   val branchPicker = rememberChatPicker(viewModel)
   var branchOpening by remember(branchPicker) { mutableStateOf<ChatBranchOpening?>(null) }
 
@@ -543,7 +522,27 @@ internal fun ChatScreen(
     return true
   }
 
-  val pickers = listOf(modelPicker, contextPicker, effortPicker, reviewDiff, branchPicker, attachmentPicker)
+  LaunchedEffect(reopenAdd, foreground) {
+    if (!reopenAdd || !foreground) return@LaunchedEffect
+    reopenAdd = false
+    attachmentPicker.open(composerOwner, sessionKey)
+  }
+
+  fun openBranches() {
+    if (!viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) return
+    val previous = branchPicker.visible
+    branchPicker.open(composerOwner, sessionKey)
+    branchPicker.visible?.takeIf { it !== previous && !it.geometry.revoked }?.let { session ->
+      val opening = ChatBranchOpening(session, selectionGeneration)
+      branchOpening = opening
+      // Reads can start before placement; admitted operations outlive the keyed sheet.
+      scope.launch {
+        if (isCurrentBranchOpening(opening)) viewModel.refreshChatSessionBranches()
+      }
+    }
+  }
+
+  val pickers = listOf(modelPicker, accessPicker, skillPicker, connectorPicker, contextPicker, branchPicker, attachmentPicker, sendOptions)
   rememberWindowDisplayFeatureState { publication -> pickers.forEach { it.publishFeatures(publication) } }
   SideEffect {
     pickers.forEach { it.refreshTarget() }
@@ -553,6 +552,15 @@ internal fun ChatScreen(
     onDispose { pickers.forEach { it.dispose() } }
   }
   var detailsExpanded by rememberSaveable { mutableStateOf(false) }
+  var reviewChanges by remember(composerOwner, selectionGeneration) { mutableStateOf(false) }
+  val pullRequestFeed by viewModel.chatPullRequests.collectAsState()
+  val pullRequests = pullRequestFeed.forChat(composerOwner)
+  var openPullRequest by remember(composerOwner, selectionGeneration, pullRequestFeed.readerRevision) { mutableStateOf<OpenedPullRequest?>(null) }
+  val hiddenPullRequests by viewModel.hiddenChatPullRequests.collectAsState()
+  LaunchedEffect(composerOwner, composerOwnerReady) { if (composerOwnerReady) viewModel.showChatPullRequests(composerOwner) }
+  var rewindTarget by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatRewindTarget?>(null) }
+  var openBrowserTab by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatBrowserTab?>(null) }
+  var sharingPage by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSharingPage?>(null) }
   var composerFocus by remember(composerOwner, selectionGeneration) { mutableStateOf<ComposerFocus?>(null) }
 
   fun focusComposer(target: ComposerFocus) {
@@ -586,22 +594,16 @@ internal fun ChatScreen(
   DisposableEffect(viewModel) {
     onDispose(viewModel::stopChatMessageSpeech)
   }
-  val modelChoices =
-    remember(modelCatalog, modelFavorites, modelRecents) {
-      chatModelPickerChoices(
-        catalog = modelCatalog,
-        favorites = modelFavorites,
-        recents = modelRecents,
-      )
-    }
   val selectedModelLabel =
     if (modelSelectionLocked) {
       if (activeSession.agentRuntimeId == "codex") nativeString("Native Codex model") else nativeString("Locked session model")
+    } else if (healthOk && modelCatalog.isEmpty() && errorText == null) {
+      null
     } else {
       selectedModelRef?.let { selected ->
         selectedCatalogModel?.name?.takeIf { it.isNotBlank() }
           ?: selected.substringAfterLast('/')
-      } ?: nativeString("Model")
+      } ?: nativeString("Model").takeIf { modelCatalog.isNotEmpty() }
     }
   val modelUnavailableReason =
     selectedChatModelSendBlockingReason(
@@ -611,6 +613,7 @@ internal fun ChatScreen(
     )
   val modelUnavailableMessage = chatModelUnavailableText(modelUnavailableReason)
   val micCaptureActive = micEnabled || micIsListening || micCooldown || talkModeEnabled || talkModeListening
+  var sendVoiceNoteId by remember { mutableStateOf<String?>(null) }
   val voiceNoteRecorder =
     rememberVoiceNoteRecorderController(
       viewModel = viewModel,
@@ -618,7 +621,10 @@ internal fun ChatScreen(
       mainSessionKey = mainSessionKey,
       onFinished = { recordingId, attachment ->
         val lease = voiceNoteCommitCheckpoint.consume(recordingId) ?: return@rememberVoiceNoteRecorderController
-        composerState.addAuthorizedAttachments(lease.owner, lease.authorizationId, listOf(attachment))
+        // Only Send delivers a recording; one that stops at its time limit waits in the draft.
+        val sent = sendVoiceNoteId == recordingId && viewModel.sendChatVoiceNote(lease.owner, lease.authorizationId, attachment, viewModel.chatThinkingLevel.value)
+        if (!sent) composerState.addAuthorizedAttachments(lease.owner, lease.authorizationId, listOf(attachment))
+        sendVoiceNoteId = null
       },
     )
   val voiceNoteState by voiceNoteRecorder.state.collectAsState()
@@ -627,7 +633,9 @@ internal fun ChatScreen(
   val dictationController = rememberChatDictationController(viewModel)
   val dictationState by dictationController.state.collectAsState()
   val dictationPartialTranscript by dictationController.partialTranscript.collectAsState()
+  val dictationLevel by dictationController.inputLevel.collectAsState()
   val dictationActive = dictationState.isActive
+  var sendAfterDictation by remember(composerOwner) { mutableStateOf(false) }
 
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
@@ -640,9 +648,7 @@ internal fun ChatScreen(
     }
     val importOwner =
       if (shouldMigrateComposerDraft(lease.owner, currentPickerOwner, currentPickerMainSessionKey)) currentPickerOwner else lease.owner
-    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris, maxAttempts) { uri ->
-      loadPickedMediaOrDocumentAttachment(resolver, uri)
-    }
+    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris.map { pickedAttachmentSource(resolver, it) }, maxAttempts)
   }
   val pickImages =
     rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CHAT_COMPOSER_MAX_ATTACHMENTS)) { uris ->
@@ -655,7 +661,26 @@ internal fun ChatScreen(
       importPickedMedia(lease, listOfNotNull(uri))
     }
 
+  fun submitDraft(
+    owner: ChatComposerOwner,
+    mode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+  ) {
+    // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
+    if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
+    if (!viewModel.isCurrentChatComposerOwner(owner)) return
+    if (!talkActive && composerState.attachments.value[owner].isNullOrEmpty() && viewModel.canOpenSideChat()) {
+      sideChatQuestion(inputDrafts[owner])?.let {
+        viewModel.openSideChat(it)
+        return
+      }
+    }
+    val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value, followUpMode = mode)
+    sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
+    sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
+  }
+
   LaunchedEffect(composerOwner) {
+    viewModel.clearChatConnectors()
     dictationController.cancel()
   }
 
@@ -687,6 +712,7 @@ internal fun ChatScreen(
     )
   }
 
+  val mentionable = rememberChatMentionCandidates(viewModel, composerOwner, inputDrafts)
   val shareImportNotice =
     attachmentNotices[composerOwner]?.let(::attachmentOmissionGuidance) ?: when {
       sendMessageTooLong -> {
@@ -720,12 +746,25 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
   }
 
+  val editorFocus = remember { mutableStateOf(false) }
+  val keyboardController = LocalSoftwareKeyboardController.current
+  var lastSentId by remember(composerOwner) { mutableStateOf<String?>(null) }
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
+    pendingSendAdmissionIds.lastOrNull()?.let { lastSentId = it }
     pendingSendAdmissionIds.forEach { admissionId ->
       viewModel.acknowledgeChatComposerSendAdmission(composerOwner, admissionId)
+    }
+  }
+  LaunchedEffect(lastSentId, outboxItems, admittingMessageId) {
+    val id = lastSentId ?: return@LaunchedEffect
+    val status = outboxItems.firstOrNull { it.id == id }?.status
+    if (id == admittingMessageId || status == ChatOutboxStatus.Sending) return@LaunchedEffect
+    lastSentId = null
+    val accepted = status?.isPending != false
+    if (accepted && editorFocus.value && inputDrafts[composerOwner].isEmpty() && composerState.attachments.value[composerOwner].isNullOrEmpty()) {
+      keyboardController?.hide()
     }
   }
 
@@ -736,32 +775,8 @@ internal fun ChatScreen(
     val share = chatShareDraft ?: return@LaunchedEffect
     val ownerSnapshot = composerOwner
     viewModel.withChatShareDraftLease(share.id, ownerSnapshot) {
-      val staged =
-        withContext(Dispatchers.IO) {
-          stageChatShareDraft(share) { attachment ->
-            loadSharedAttachment(resolver, attachment)
-          }
-        }
       if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@withChatShareDraftLease
-      if (viewModel.chatShareDraftForOwner(ownerSnapshot, mainSessionKey)?.id != share.id) {
-        return@withChatShareDraftLease
-      }
-      // A non-resumed Activity must not acknowledge into its hidden composer; the next visible
-      // Activity keeps the process-owned head and retries the complete import instead.
-      if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-        return@withChatShareDraftLease
-      }
-      // Keep the head pending through both mutations: Send stays gated until text and images
-      // have been merged together, and disposal before this point leaves the head for retry.
-      inputDrafts[ownerSnapshot] =
-        mergeSharedChatText(sharedText = staged.text, currentInput = inputDrafts[ownerSnapshot])
-      composerState.addAttachments(
-        ownerSnapshot,
-        staged.attachments,
-        omittedBeforeAdmission = staged.failedAttachmentCount + staged.droppedAttachmentCount,
-        unsupportedCount = staged.unsupportedAttachmentCount,
-        unreadableMetadataCount = staged.unreadableMetadataCount,
-      )
+      viewModel.importChatShare(ownerSnapshot, share)
       viewModel.acknowledgeChatShareDraft(share.id, ownerSnapshot)
     }
   }
@@ -782,81 +797,221 @@ internal fun ChatScreen(
     }
   }
 
+  sideChat?.let { opened ->
+    LaunchedEffect(opened, selectionGeneration) {
+      dictationController.cancel()
+      if (opened.parentSelectionGeneration != selectionGeneration) viewModel.closeSideChat(opened)
+    }
+    ChatSideChatSheet(
+      viewModel = viewModel,
+      sideChat = opened,
+      talkActive = talkActive,
+      talkStarting = talkEntry.starting,
+      onToggleTalk = { if (talkActive) viewModel.setTalkModeEnabled(false) else talkEntry.start() },
+      onSignIn = { provider ->
+        viewModel.closeSideChat(opened)
+        openProviderSignIn(provider, returnToPicker = false)
+      },
+      onDismiss = { viewModel.closeSideChat(opened) },
+    )
+  }
+  val findIcon = ImageVector.vectorResource(R.drawable.ic_symbol_search)
+  val newChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_edit_square)
+  val sideChatIcon = ImageVector.vectorResource(R.drawable.ic_symbol_forum)
+  val dashboardIcon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard)
+  val browserIcon = ImageVector.vectorResource(R.drawable.ic_symbol_language)
+  val shareIcon = ImageVector.vectorResource(R.drawable.ic_symbol_person_add)
+  val agentIcon = ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy)
+  val gatewayIcon = ImageVector.vectorResource(R.drawable.ic_symbol_dns)
+  val refreshIcon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh)
+  val diffIcon = ImageVector.vectorResource(R.drawable.ic_symbol_difference)
+  val branchIcon = ImageVector.vectorResource(R.drawable.ic_symbol_account_tree)
+  val worktreeIcon = ImageVector.vectorResource(R.drawable.ic_symbol_create_new_folder)
+  val worktreeLabel = stringResource(R.string.new_chat_in_worktree)
+  val unsavedChat = activeSession == null && messages.isEmpty()
+  val sessionItems = if (activeSession != null && sessionActions != null) sessionMenuItems(sessionActions, viewModel, activeSession) else emptyList()
+  var findQuery by rememberSaveable(composerOwner) { mutableStateOf<String?>(null) }
   val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
+    fun item(
+      id: String,
+      label: String,
+      icon: ImageVector,
+      enabled: Boolean = true,
+      action: () -> Unit,
+    ) = FoldAwareMenuItem(
+      id = id,
+      label = label,
+      onClick = {
+        dismissDetails()
+        action()
+      },
+      icon = icon,
+      enabled = enabled,
+    )
     ChatHeader(
       sessionOwner = composerOwner,
-      contextUsage = contextUsage,
-      contextEnabled = composerOwnerReady && gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes),
-      onOpenContext = {
-        dismissDetails()
-        contextPicker.open(composerOwner, sessionKey)
-      },
       activeAgent = activeAgent,
-      projectLabel = activeProjectLabel,
+      agentName = viewModel.chatComposerAgentName(composerOwner) ?: nativeString("OpenClaw"),
       sessionTitle = activeSessionTitle,
-      sessionColor = activeSession?.color,
+      showIdentity = !unsavedChat,
+      sessionCreating = sessionCreating,
       showSidebarButton = showSidebarButton,
       onOpenSidebar = {
         dismissDetails()
         onOpenSidebar()
       },
-      jumpMenuAction = jumpMenuAction,
-      healthOk = healthOk,
-      pendingRunCount = pendingRunCount,
-      waitingForApproval = pendingApproval != null,
-      sessionCreating = sessionCreating,
-      newChatEnabled = newChatEnabled,
-      workspaceGit = workspaceGit,
-      sessionDiffAvailable = sessionDiffAvailable,
-      branches = sessionBranches,
-      branchSwitchEnabled = viewModel.isCurrentChatSelection(composerOwner, selectionGeneration),
-      onNewChatInWorktree = {
-        dismissDetails()
-        startNewChat(true)
-      },
-      modelDiscoveryRetrying = modelDiscoveryRetrying,
-      onRefresh = refreshChat,
-      onOpenDashboard = {
-        dismissDetails()
-        onOpenDashboard(sessionKey)
-      },
-      onOpenBrowser =
-        browserPresentation?.takeIf { composerOwnerReady }?.let {
+      onOpenChatInfo =
+        onOpenChatInfo?.let { open ->
           {
             dismissDetails()
-            viewModel.reopenChatBrowser(composerOwner)
+            open()
           }
         },
-      onOpenReviewDiff = {
-        dismissDetails()
-        reviewDiff.open(composerOwner, sessionKey)
+      jumpMenuAction = jumpMenuAction,
+      audience = {
+        ChatAudience(
+          chatPeople,
+          onClick = {
+            dismissDetails()
+            sharingPage = ChatSharingPage.People
+          },
+        )
       },
-      onOpenBranchSwitcher = {
-        dismissDetails()
-        if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) {
-          val previous = branchPicker.visible
-          branchPicker.open(composerOwner, sessionKey)
-          branchPicker.visible?.takeIf { it !== previous && !it.geometry.revoked }?.let { session ->
-            val opening = ChatBranchOpening(session, selectionGeneration)
-            branchOpening = opening
-            // Reads can start before placement; admitted operations outlive the keyed sheet.
-            scope.launch {
-              if (isCurrentBranchOpening(opening)) viewModel.refreshChatSessionBranches()
-            }
+      menuItems =
+        if (unsavedChat) {
+          listOf(
+            item("agent", nativeString("Choose agent"), agentIcon, action = onOpenAgents),
+            item("gateway", nativeString("Choose Gateway"), gatewayIcon, action = onOpenGatewaySettings),
+          )
+        } else {
+          buildList {
+            add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
+            add(item("find", nativeString("Find in chat"), findIcon) { findQuery = "" })
+            if (composerOwnerReady && !talkActive && viewModel.canOpenSideChat()) add(item("side-chat", nativeString("Side Chat"), sideChatIcon) { viewModel.openSideChat() })
+            add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
+            if (browserTabs.isNotEmpty() && composerOwnerReady) add(item("browser", nativeString("Browser"), browserIcon) { openBrowserTab = browserTabs.first() })
+            if (activeSession != null) add(item("share", nativeString("Share chat"), shareIcon) { sharingPage = ChatSharingPage.Invite })
+            addAll(sessionItems)
           }
-        }
-      },
+        },
+      moreItems =
+        buildList {
+          add(
+            FoldAwareMenuItem(
+              id = "refresh",
+              label = nativeString(if (modelDiscoveryRetrying) "Refreshing" else "Refresh chat"),
+              onClick = refreshChat,
+              icon = refreshIcon,
+              enabled = !modelDiscoveryRetrying,
+            ),
+          )
+          if (!unsavedChat) {
+            add(
+              FoldAwareMenuItem(
+                id = "context",
+                label = nativeString("Context"),
+                onClick = {
+                  dismissDetails()
+                  contextPicker.open(composerOwner, sessionKey)
+                },
+                enabled = composerOwnerReady && gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes),
+                iconContent = { ChatContextRing(contextUsage) },
+              ),
+            )
+          }
+          if (sessionDiffAvailable) add(item("review-diff", nativeString("Review changes"), diffIcon) { reviewChanges = true })
+          if (sessionBranches.size > 1) {
+            add(item("branches", nativeString("Switch branch"), branchIcon, enabled = viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) { openBranches() })
+          }
+          if (workspaceGit) add(item("worktree", worktreeLabel, worktreeIcon, enabled = newChatEnabled) { startNewChat(true) })
+        },
     )
+  }
+  val peers =
+    remember(messages, readerId, activeSession?.sharingRole) {
+      chatMessagePeers(messages, readerId, viewerOwnsChat = activeSession?.sharingRole.let { it == null || it == "owner" })
+    }
+  val origins =
+    rememberChatOriginNavigation(
+      viewModel = viewModel,
+      owner = composerOwner,
+      chatTitle = activeSession?.takeIf { it.peerKind == "group" || it.peerKind == "channel" }?.let { activeSessionTitle },
+      origins = remember(messages) { messages.mapNotNull { it.origin }.distinct() },
+      backEnabled = chatUnobscured,
+      onOpenAutomation = onOpenAutomation,
+    )
+  val subagents =
+    remember(subagentRoster, composerOwner, modelCatalog) {
+      subagentRoster?.takeIf { it.owner == composerOwner }?.children.orEmpty().map { child ->
+        val model = modelCatalog.firstOrNull { it.id == child.model && (child.modelProvider == null || it.provider == child.modelProvider) }
+        if (model == null) child else child.copy(model = model.name)
+      }
+    }
+  val needsSubagents = activeSession?.hasActiveSubagentRun == true || messages.any { it.completedSubagents.isNotEmpty() }
+  LaunchedEffect(composerOwner, selectionGeneration, needsSubagents, healthOk) { if (needsSubagents && healthOk) viewModel.trackChatSubagents() }
+  var subagentRoute by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSubagentRoute?>(null) }
+  subagentRoute?.let { route ->
+    ChatSubagentsSheet(
+      route = route,
+      onRoute = { subagentRoute = it },
+      children = subagents,
+      groups = swarmGroups,
+      canStop = canWriteSessionSettings && gatewayConnectionDisplay.isConnected,
+      onStop = { viewModel.stopChatSubagent(composerOwner, it) },
+      readTranscript = { viewModel.readChatSubagent(composerOwner, it) },
+    )
+  }
+  reviewedConflict?.let { conflict ->
+    val warned = conflict.stagedResultRef == activeSession?.placement?.conflict?.stagedResultRef && conflict.stagedResultRef !in dismissedConflicts
+    ChatWorkspaceConflictSheet(
+      conflict = conflict,
+      chatTitle = activeSessionTitle,
+      onDismissWarning =
+        if (warned) {
+          {
+            viewModel.dismissWorkspaceConflict(conflict.stagedResultRef)
+            reviewedConflict = null
+          }
+        } else {
+          null
+        },
+      onDismiss = { reviewedConflict = null },
+    )
+  }
+  findCommandApproval(reviewedApproval, approvalInbox.approvals, approvalInbox.records)?.let { approval ->
+    ChatCommandReviewSheet(
+      approval = approval,
+      agentName = viewModel.chatComposerAgentName(composerOwner),
+      gatewayName = settingsGatewayName(viewModel),
+      chatTitle = activeSessionTitle,
+      onResolve = { viewModel.resolveExecApproval(approval.request.id, it) },
+      onDismiss = { reviewedApproval = null },
+    )
+  }
+  automaticReview?.let { receipt ->
+    ChatAutomaticReviewSheet(receipt, viewModel.chatComposerAgentName(composerOwner), activeSessionTitle) { automaticReview = null }
   }
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
-        ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
+        if (activeSession == null || activeSession.draftAccess() == ChatDraftAccess.Send) {
+          ChatApprovalCard(
+            approval = pendingApproval,
+            agentName = viewModel.chatComposerAgentName(composerOwner),
+            gatewayName = settingsGatewayName(viewModel),
+            onReview = { reviewedApproval = pendingApproval.id },
+            onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
+          )
+        } else {
+          ChatApprovalWaitingRow(pendingApproval.commandText.resolveNativeTextResource(), activeSession.ownerName)
+        }
       }
     }
-    errorText?.takeIf { it.isNotBlank() }?.let { error ->
+    // The connection line already says this; any other failure still shows while offline.
+    errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
+        actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
           if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
@@ -877,38 +1032,35 @@ internal fun ChatScreen(
         title = if (talkMicrophoneMuted) nativeString("Talk · Microphone muted") else nativeString("Talk"),
         body = talkStatusText,
       ) {
+        if (!talkEntry.talkOpen) ClawTextButton(nativeString("Open"), { talkEntry.talkOpen = true })
         TalkMicrophoneButton(
           muted = talkMicrophoneMuted,
           onClick = { viewModel.setTalkMicrophoneMuted(!talkMicrophoneMuted) },
         )
       }
     }
-    ChatSwarmProgress(groups = swarmGroups)
   }
-  val fastModeEnabled =
-    chatFastModeControlEnabled(
-      supported = fastModeSupported,
-      writeAuthorized = canWriteSessionSettings,
-      connected = gatewayConnectionDisplay.isConnected,
-      gatewayAvailable = healthOk,
-      loading = historyLoading || sessionCreating,
-      sending = sendInFlight,
-      activeRun = pendingRunCount > 0,
-      streaming = streamingAssistant != null,
-      settingsMutationPending = sessionSettingsPending,
-    )
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId, fallbackToFirst = gatewayAgents.isNotEmpty()) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
     fullMessageOwner = composerOwner,
+    agentName = viewModel.chatComposerAgentName(composerOwner) ?: nativeString("OpenClaw"),
     selectionGeneration = selectionGeneration,
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
-    messages = messages,
+    messages = remember(messages, steeringMessages) { withoutSteeringCopies(messages, steeringMessages) },
+    display = displayOptions,
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
+    peers = peers,
+    subagents = subagents,
+    onOpenSubagent = { child -> subagentRoute = if (child == null) ChatSubagentRoute(list = true) else ChatSubagentRoute(child = child) },
+    origins = origins,
+    findQuery = findQuery,
+    onFindClose = { findQuery = null },
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->
@@ -919,34 +1071,52 @@ internal fun ChatScreen(
       } else {
         null
       },
-    transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
     historyAccess = historyAccess,
     historyPaging = historyPaging,
     onRefresh = refreshChat,
-    onLoadHistoryPage = { older ->
-      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
+    onLoadHistoryPage = { part ->
+      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(part)
     },
+    onReviewChanges = if (sessionDiffAvailable) ({ reviewChanges = true }) else null,
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
+    replyPhase = chatReplyPhase(selectedActiveRun, sendingMessageIds),
+    messageDelivery = { message ->
+      val id = message.idempotencyKey?.removeSuffix(":user")?.takeIf { it in sendingMessageIds }
+      val photos = message.content.count { it.type == "image" }
+      when {
+        id == null -> null
+        photos == 0 -> ChatMessageDelivery { ChatSendingLabel() }
+        else -> ChatMessageDelivery(mediaPending = true) { ChatUploadProgress(photos, onStop = if (id in stoppableUploadIds) ({ viewModel.stopChatUpload(id) }) else null) }
+      }
+    },
     activeRunId = selectedActiveRun.runId,
-    activeRunClockKey = selectedActiveRun.clockKey,
-    activeRunOutputTokens = selectedActiveRun.outputTokens,
+    activeRunThinking = selectedActiveRun.thinking,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
-    streamingAssistant = streamingAssistant,
+    onReviewConflict = { reviewedConflict = it },
+    approvals = approvalRecords,
+    onReviewCommand = { receipt ->
+      when (receipt) {
+        is ChatCommandReceipt.Approval -> reviewedApproval = receipt.record.request.id
+        is ChatCommandReceipt.Automatic -> automaticReview = receipt
+      }
+    },
+    streamingAssistant = streamingAssistant ?: disconnectedReply?.asStreamingAssistant(),
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
     showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
-    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
+    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings || it.status == ChatOutboxStatus.Queued },
     recoveryOutboxItems =
       outboxItemsForRecovery(
         items = outboxItems,
       ),
     onRetryOutbox = viewModel::retryChatOutboxCommand,
     onDeleteOutbox = viewModel::deleteChatOutboxCommand,
+    onOpenDelivery = { openDelivery = it },
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
@@ -956,21 +1126,32 @@ internal fun ChatScreen(
         desktopPromptOwner = prompt.promptOwner
       }
     },
-    onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
-    onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    newChat = { modifier ->
+      NewChatAgent(
+        state = newChatAgents,
+        canChange = isUnsavedLocalChat(sessionKey, activeSession),
+        onSelectAgent = viewModel::changeNewChatAgent,
+        modifier = modifier,
+      )
+    },
+    onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
+    onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
+    originalRequest = originalRequest,
+    onQuoteText = { value -> viewModel.quoteInChatDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
         currentSessionOutboxItems.none { it.status.isPending },
-    onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
+    onRewindMessage = { entryId -> rewindTarget = chatRewindTarget(messages, entryId) },
     onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
-    sourcePreviewConfig = sourcePreviewConfig,
-    loadSourceFavicon = viewModel::loadChatSourceFavicon,
+    inboundMediaBasePath = inboundMediaBasePath,
+    embedScriptsAllowed = embedScriptsAllowed,
+    attachmentExport = rememberChatAttachmentExportUi(viewModel.chatAttachmentExporter, online = healthOk, reconnect = viewModel::refreshGatewayConnection),
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
@@ -978,207 +1159,343 @@ internal fun ChatScreen(
     tabletopPanes = tabletopPanes,
     features = features,
     conversationStatus = conversationStatus,
-    browser = { availableHeight ->
-      if (composerOwnerReady && dismissedBrowserPresentations[composerOwner] != browserPresentation?.identity) {
-        browserPresentation?.let { presentation ->
-          key(composerOwner, selectionGeneration) {
-            ChatBrowserCard(
-              tab = presentation.tab,
-              sessionKey = sessionKey,
-              page = controlPage,
-              connected = gatewayConnectionDisplay.isConnected,
-              canControl = operatorScopesAllowAdmin(operatorScopes),
-              availableHeight = availableHeight,
-              onClose = { viewModel.dismissChatBrowser(composerOwner, presentation.identity) },
-            )
-          }
-        }
+    nodePermissionRetryEnabled = healthOk && pendingRunCount == 0,
+    onRetryNodePermission = { message -> viewModel.sendChatFollowUp(message, composerOwner) },
+    browserTabs = turnBrowserTabs,
+    onOpenBrowserTab = { openBrowserTab = it },
+    detailsExpanded = detailsExpanded,
+    turnAutomations = turnAutomations,
+    automationReceipts = { ids -> ChatAutomationReceipts(viewModel, composerOwner, ids, onOpenAutomation) },
+    header = { jumpMenuAction, compactHeight, tabletop ->
+      val query = findQuery
+      if (query != null) {
+        BackHandler { findQuery = null }
+        ChatFindHeader(query) { findQuery = it }
+      } else if ((!compactHeight || tabletop) && !detailsExpanded) {
+        headerContent(jumpMenuAction) { detailsExpanded = false }
       }
     },
-    detailsExpanded = detailsExpanded,
-    header = { jumpMenuAction, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
-    },
   ) { onJumpToLatest, compactHeight, tabletop ->
-    ChatComposer(
-      owner = composerOwner,
-      onInputPositioned = { composerAnchor = it },
-      agentName = viewModel.chatComposerAgentName(composerOwner),
-      ownerReady = composerOwnerReady,
-      compactHeight = compactHeight,
-      detailsExpanded = detailsExpanded,
-      onDetailsExpandedChange = { detailsExpanded = it },
-      conversationHeader = { dismissDetails ->
-        headerContent(null, dismissDetails)
-        if (onJumpToLatest != null) {
-          TextButton(
-            onClick = {
-              dismissDetails()
-              onJumpToLatest()
-            },
-          ) { Text(nativeString("Jump to latest")) }
+    val hasShareDraft by remember(composerOwner, inputDrafts, attachments) {
+      derivedStateOf { attachments.isNotEmpty() || inputDrafts[composerOwner].isNotBlank() }
+    }
+    val shareReview = shareReviews[composerOwner]?.takeIf { hasShareDraft || it.skipped.isNotEmpty() }
+    val composerNotices: @Composable () -> Unit = {
+      TalkSetupNotice(
+        check = talkSetupCheck,
+        gatewayName = voiceGatewayName(viewModel),
+        onSetUp = { talkEntry.setupOpen = true },
+        onDismiss = viewModel::clearTalkSetupCheck,
+      )
+      ChatQueuedMessages(
+        messages = remember(currentSessionOutboxItems, admittingMessageId) { chatWaitingMessages(currentSessionOutboxItems, admittingMessageId) },
+        steering = steeringMessages,
+        chatTitle = activeSessionTitle,
+        loadImagePreview = viewModel::loadChatOutboxImagePreview,
+        onEdit = viewModel::editQueuedChatMessage,
+        onDiscard = viewModel::discardQueuedChatMessage,
+      )
+      if (disconnectedReply != null && replyInterrupted) ChatInterruptedReplyStatus(disconnectedReply, viewModel::refreshGatewayConnection)
+      if (inputDrafts.isRestored(composerOwner)) {
+        ClawStatusStrip(
+          text = nativeString("Draft restored"),
+          modifier = Modifier.padding(vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_history),
+        )
+      }
+      if (!tabletop) conversationStatus()
+      if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
+      val currentFailure = modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }
+      val signInProvider = currentFailure?.takeIf { it.kind == ChatModelFailure.Kind.SignIn }?.provider ?: selectedCatalogModel?.provider?.takeIf { modelUnavailableMessage != null }
+      signInProvider?.let { provider ->
+        ChatModelSignInStrip(providerDisplayName(provider), onSignIn = { openProviderSignIn(provider, returnToPicker = false) })
+      }
+      currentFailure?.takeIf { it.kind == ChatModelFailure.Kind.UsageLimit }?.let { failure ->
+        ChatModelFailureStrip(
+          modelName = selectedModelLabel ?: failure.model.orEmpty(),
+          enabled = canWriteSessionSettings && gatewayConnectionDisplay.isConnected && !modelSelectionLocked,
+          onChangeModel = { modelPicker.open(composerOwner, sessionKey) },
+        )
+      }
+      ChatWorkspaceNotice(viewModel, activeSession, activeSessionTitle, gatewayConnectionDisplay.isConnected, canWriteSessionSettings) { reviewedConflict = it }
+      if (chatPeople.waitingForOwner) ChatOwnerApprovalNotice()
+      ChatTypingLine(chatPeople.typing)
+      renameWarnings.forEach { (id, warning) ->
+        ComposerWarning(warning) {
+          TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
+          TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
         }
-      },
-      composerNotices = {
+      }
+    }
+    val block = chatBlock(activeSession, activeSession?.sessionId?.let(workspaceStarts::get))
+    if (block != null) {
+      ChatBlockedStrip(
+        block = block,
+        notices = {
+          if (compactHeight && !tabletop) headerContent(null) {}
+          composerNotices()
+        },
+        canRestore = gatewayConnectionDisplay.isConnected && canWriteSessionSettings && !activeSession?.sessionId.isNullOrBlank(),
+        onRestore = {
+          activeSession?.let { session ->
+            scope.launch { viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, expectedSessionId = session.sessionId, archived = false)) }
+          }
+        },
+        onOpenSessions = onOpenSessions,
+      )
+    } else if (activeSession?.draftAccess() == ChatDraftAccess.Suggest) {
+      Column {
         if (!tabletop) conversationStatus()
-        renameWarnings.forEach { (id, warning) ->
-          ComposerWarning(warning) {
-            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
-            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
+        ChatTypingLine(chatPeople.typing)
+        ChatSuggestionComposer(
+          draft = inputDrafts[composerOwner],
+          ownerName = activeSession.ownerName,
+          waiting = suggestions.pending.lastOrNull { it.authorId == reactionViewerId },
+          state = suggestions,
+          connected = gatewayConnectionDisplay.isConnected,
+          onDraftChange = { if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = it },
+          onSuggest = {
+            val text = inputDrafts[composerOwner]
+            scope.launch { if (viewModel.addChatSuggestion(text) && inputDrafts[composerOwner] == text) inputDrafts[composerOwner] = "" }
+          },
+        )
+      }
+    } else {
+      ChatComposer(
+        owner = composerOwner,
+        onInputPositioned = { composerAnchor = it },
+        agentName = viewModel.chatComposerAgentName(composerOwner),
+        ownerReady = composerOwnerReady,
+        compactHeight = compactHeight,
+        detailsExpanded = detailsExpanded,
+        onDetailsExpandedChange = { detailsExpanded = it },
+        conversationHeader = { dismissDetails ->
+          headerContent(null, dismissDetails)
+          if (onJumpToLatest != null) {
+            TextButton(
+              onClick = {
+                dismissDetails()
+                onJumpToLatest()
+              },
+            ) { Text(nativeString("Jump to latest")) }
           }
-        }
-      },
-      progressCard = progressCard,
-      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
-      focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
-      onFocusHandled = { composerFocus = null },
-      onFocusEnd = { focusComposer(ComposerFocus.End) },
-      readValue = { inputDrafts[composerOwner] },
-      onValueChange = {
-        if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
-        sendMessageTooLong = false
-        sendCheckpointFull = false
-        inputDrafts[composerOwner] = it
-      },
-      attachments = attachments,
-      thinkingLevel = effortPreview ?: thinkingLevel,
-      thinkingOptions = thinkingLevelSelection.options,
-      thinkingSupported = thinkingSupported,
-      thinkingLevelEnabled = canWriteSessionSettings,
-      fastMode = fastMode,
-      fastModeEnabled = fastModeEnabled,
-      selectedModelLabel = selectedModelLabel,
-      modelPickerEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
-      offlineStatus = offlineStatus,
-      activeRunCount = selectedActiveRun.count,
-      shareStaging = shareStaging,
-      sendInFlight = sendInFlight,
-      shareImportNotice = shareImportNotice,
-      modelUnavailableMessage = modelUnavailableMessage,
-      onDismissShareImportNotice = {
-        sendMessageTooLong = false
-        sendCheckpointFull = false
-        composerState.clearAttachmentOmission(composerOwner)
-      },
-      commands = chatCommands,
-      onOpenEffortPicker = { effortPicker.open(composerOwner, sessionKey) },
-      onOpenModelPicker = { openComposerPicker(ChatComposerPickerPage.Models) },
-      onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
-      onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
-      voiceNoteState = voiceNoteState,
-      voiceNoteElapsedMs = voiceNoteElapsedMs,
-      voiceNoteLevel = voiceNoteLevel,
-      recordVoiceNoteEnabled =
-        !talkActive &&
-          !composerOwner.gatewayStableId.isNullOrBlank() &&
-          pendingRunCount == 0 &&
-          !micCaptureActive &&
-          !dictationActive &&
-          !sendInFlight,
-      onStartVoiceNote = {
-        scope.launch {
-          val ownerSnapshot = composerOwner
-          val mediaAuthorizationId = composerState.beginMediaAcquisition(ownerSnapshot) ?: return@launch
-          if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-            composerState.cancelMediaAcquisition(mediaAuthorizationId)
-            return@launch
+        },
+        composerNotices = {
+          composerNotices()
+          replies[composerOwner]?.let { target ->
+            ChatReplyPill(
+              target = target,
+              onOpenOriginal = target.entryId?.let { id -> { originalRequest = ChatOriginalRequest(id) } },
+              onCancel = { viewModel.setChatReply(null, composerOwner) },
+            )
           }
-          dictationController.cancel()
-          val started =
-            voiceNoteRecorder.start(mediaAuthorizationId) {
-              voiceNoteCommitCheckpoint.consume(mediaAuthorizationId)
-              composerState.cancelMediaAcquisition(mediaAuthorizationId)
+        },
+        workspaceBlocksSend = workspaceBlocksSend,
+        activityPills = {
+          val live = if (subagentRoster?.current == true) subagents.filter { !it.state.finished } else emptyList()
+          val shownPullRequest = pullRequests.firstOrNull { hiddenPullRequestId(composerOwner, it) !in hiddenPullRequests }
+          ChatActivityPills(
+            suggestion = suggestion,
+            goal = goal,
+            progress = taskProgress,
+            subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },
+            swarm = swarmGroups.takeIf { it.isNotEmpty() }?.let { groups -> { groups.forEach { group -> ChatSwarmPill(group) { subagentRoute = ChatSubagentRoute(groupId = group.groupId) } } } },
+            pullRequest =
+              shownPullRequest?.let { pullRequest ->
+                {
+                  ChatPullRequestPill(
+                    pullRequest,
+                    onOpen = { openPullRequest = OpenedPullRequest(pullRequest.reference) },
+                    onOptions = { openPullRequest = OpenedPullRequest(pullRequest.reference, options = true) },
+                  )
+                }
+              },
+          )
+        },
+        snackbar = snackbar,
+        focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
+        onFocusHandled = { composerFocus = null },
+        onFocusEnd = { focusComposer(ComposerFocus.End) },
+        editorFocus = editorFocus,
+        readValue = { inputDrafts[composerOwner] },
+        onValueChange = {
+          if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
+          sendMessageTooLong = false
+          sendCheckpointFull = false
+          inputDrafts[composerOwner] = it
+        },
+        attachments = attachments,
+        model =
+          selectedModelLabel?.let { name ->
+            ChatComposerModel(
+              name = name,
+              provider = if (modelSelectionLocked) null else selectedCatalogModel?.provider ?: selectedModelRef?.substringBefore('/', "")?.ifEmpty { null },
+              effort =
+                if (thinkingSupported) {
+                  chatSelectedEffortLabel(thinkingLevel, thinkingLevelSelection.options, currentAppLanguage().languageTag)
+                } else {
+                  null
+                },
+              fast = fastMode,
+            )
+          },
+        modelPickerEnabled = canWriteSessionSettings && (gatewayConnectionDisplay.isConnected || thinkingSupported),
+        permissionLabel = if (permissionModePending) nativeString("Applying permissions…") else chatPermissionModeLabel(activeSession?.permissionMode),
+        permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
+        offlineNotice = if (replyInterrupted) ChatOfflineNoticeKind.None else connectionNotice,
+        gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway"),
+        offlineStatus = offlineStatus,
+        activeRunCount = selectedActiveRun.count,
+        stopping = selectedActiveRun.stopping,
+        shareStaging = shareStaging,
+        sendInFlight = sendInFlight,
+        shareImportNotice = shareImportNotice,
+        modelUnavailableMessage = modelUnavailableMessage,
+        onDismissShareImportNotice = {
+          sendMessageTooLong = false
+          sendCheckpointFull = false
+          composerState.clearAttachmentOmission(composerOwner)
+        },
+        commands = chatCommands,
+        people = mentionable,
+        onMention = { person -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts.mention(composerOwner, person) },
+        onOpenModelPicker = { modelPicker.open(composerOwner, sessionKey) },
+        onOpenPermissions = { accessPicker.open(composerOwner, sessionKey) },
+        onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
+        onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
+        onRetryAttachment = { id -> viewModel.retryChatComposerAttachment(id) },
+        shareNotices = { modifier ->
+          shareReview?.let { review ->
+            ChatShareNotices(
+              skipped = review.skipped,
+              attachments = attachments,
+              hasDraft = hasShareDraft,
+              onRetry = { id -> viewModel.retryChatComposerAttachment(id) },
+              onDismiss = { composerState.clearShareReview(composerOwner) },
+              modifier = modifier,
+            )
+          }
+        },
+        shareDestination =
+          shareReview?.let { review ->
+            { onOpenDetails ->
+              ChatShareDestination(viewModel.chatComposerAgentName(composerOwner), activeSessionTitle, review.skipped, attachments, onOpenDetails)
             }
-          if (started) {
-            if (
-              viewModel.isCurrentChatComposerOwner(ownerSnapshot) &&
-              composerState.isMediaAcquisitionActive(mediaAuthorizationId)
-            ) {
-              voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
-              detailsExpanded = false
-            } else {
-              voiceNoteRecorder.cancel()
-            }
-          }
-        }
-      },
-      onCancelVoiceNote = voiceNoteRecorder::cancel,
-      onFinishVoiceNote = voiceNoteRecorder::finish,
-      dictationState = dictationState,
-      dictationPartialTranscript = dictationPartialTranscript,
-      dictationEnabled =
-        !talkActive &&
-          pendingRunCount == 0 &&
-          !micCaptureActive &&
-          !sendInFlight &&
-          (voiceNoteState is VoiceNoteRecorderState.Idle || voiceNoteState is VoiceNoteRecorderState.Failure),
-      onToggleDictation = {
-        if (dictationActive) {
-          dictationController.finish()
-        } else {
+          },
+        voiceNoteState = voiceNoteState,
+        voiceNoteElapsedMs = voiceNoteElapsedMs,
+        voiceNoteLevel = voiceNoteLevel,
+        recordVoiceNoteEnabled =
+          !talkActive &&
+            !composerOwner.gatewayStableId.isNullOrBlank() &&
+            pendingRunCount == 0 &&
+            !micCaptureActive &&
+            !dictationActive &&
+            !sendInFlight,
+        onStartVoiceNote = {
           scope.launch {
             val ownerSnapshot = composerOwner
-            val transcript = dictationController.start()
-            // Recognition can finish after navigation. Only the composer that started
-            // dictation may receive its transcript; otherwise a late result crosses drafts.
-            if (transcript != null && viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
-              inputDrafts[ownerSnapshot] =
-                appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
+            val mediaAuthorizationId = composerState.beginMediaAcquisition(ownerSnapshot) ?: return@launch
+            if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) {
+              composerState.cancelMediaAcquisition(mediaAuthorizationId)
+              return@launch
+            }
+            dictationController.cancel()
+            val started =
+              voiceNoteRecorder.start(mediaAuthorizationId) {
+                voiceNoteCommitCheckpoint.consume(mediaAuthorizationId)
+                composerState.cancelMediaAcquisition(mediaAuthorizationId)
+              }
+            if (started) {
+              if (
+                viewModel.isCurrentChatComposerOwner(ownerSnapshot) &&
+                composerState.isMediaAcquisitionActive(mediaAuthorizationId)
+              ) {
+                voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
+                detailsExpanded = false
+              } else {
+                voiceNoteRecorder.cancel()
+              }
             }
           }
-        }
-      },
-      talkActive = talkActive,
-      talkStarting = talkStarting,
-      onToggleTalk = {
-        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
-          onToggleTalk()
-        } else if (!talkStarting) {
-          val target = viewModel.selectedTalkTarget()
-          talkStarting = true
-          scope.launch {
-            try {
-              if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
-            } catch (failure: CancellationException) {
-              throw failure
-            } catch (_: Exception) {
-              viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
-            } finally {
-              talkStarting = false
+        },
+        onCancelVoiceNote = voiceNoteRecorder::cancel,
+        onSendVoiceNote = {
+          sendVoiceNoteId = voiceNoteCommitCheckpoint.activeRequestId
+          voiceNoteRecorder.finish()
+        },
+        dictationState = dictationState,
+        dictationPartialTranscript = dictationPartialTranscript,
+        dictationLevel = dictationLevel,
+        dictationSending = sendAfterDictation,
+        onCancelDictation = {
+          sendAfterDictation = false
+          dictationController.cancel()
+        },
+        onSendDictation = {
+          sendAfterDictation = true
+          // Speech that already ended is being transcribed; finishing it again would discard the words.
+          if (dictationState != ChatDictationState.Transcribing) dictationController.finish()
+        },
+        dictationEnabled =
+          !talkActive &&
+            pendingRunCount == 0 &&
+            !micCaptureActive &&
+            !sendInFlight &&
+            (voiceNoteState is VoiceNoteRecorderState.Idle || voiceNoteState is VoiceNoteRecorderState.Failure),
+        onToggleDictation = {
+          if (dictationActive) {
+            dictationController.finish()
+          } else {
+            scope.launch {
+              val ownerSnapshot = composerOwner
+              val result = dictationController.startForDraft()
+              val send = sendAfterDictation && result?.isFinal == true
+              sendAfterDictation = false
+              if (result == null || !viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@launch
+              inputDrafts[ownerSnapshot] = appendChatDictationTranscript(inputDrafts[ownerSnapshot], result.text)
+              if (send) submitDraft(ownerSnapshot)
             }
           }
-        }
-      },
-      onFixConnection = onOpenGatewaySettings,
-      onRetryConnection = viewModel::refreshGatewayConnection,
-      onOpenProvidersModels = ::openProviderSignIn,
-      onCopyDiagnostics = {
-        copyGatewayDiagnosticsReport(
-          context = context,
-          screen = "chat composer",
-          gatewayAddress = gatewayAddress,
-          statusText = offlineStatus,
-        )
-      },
-      onAbort = viewModel::abortChat,
-      onSend = {
-        // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
-        val currentShare = viewModel.chatShareDraftForOwner(composerOwner, mainSessionKey)
-        if (currentShare != null || composerOwner in sendStates) {
-          return@ChatComposer
-        }
-        val ownerSnapshot = composerOwner
-        if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
-        val result =
-          viewModel.beginChatComposerSend(
-            owner = ownerSnapshot,
-            thinking = thinkingLevel,
-          )
-        sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
-        sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
-      },
+        },
+        talkActive = talkActive,
+        talkStarting = talkEntry.starting,
+        onToggleTalk = { if (talkActive) viewModel.setTalkModeEnabled(false) else talkEntry.start() },
+        onFixConnection = onOpenGatewaySettings,
+        onRetryConnection = viewModel::refreshGatewayConnection,
+        onAbort = viewModel::abortChat,
+        onSend = { submitDraft(composerOwner, viewModel.chatFollowUpMode.value) },
+        onOpenSendOptions =
+          if (healthOk && selectedActiveRun.count > 0 && !selectedActiveRun.stopping) {
+            { sendOptions.open(composerOwner, sessionKey) }
+          } else {
+            null
+          },
+      )
+    }
+  }
+
+  openDelivery?.let { item ->
+    ChatDeliverySheet(
+      item = item,
+      onCheck = { viewModel.checkChatDelivery(item.id) },
+      onRetry = { viewModel.retryChatOutboxCommand(item.id) },
+      onDiscard = { viewModel.deleteChatOutboxCommand(item.id) },
+      onDismiss = { openDelivery = null },
     )
+  }
+
+  sendOptions.visible?.let { opening ->
+    key(opening) {
+      ChatSendOptions(
+        opening = opening,
+        composerAnchor = composerAnchor,
+        admit = { sendOptions.admit(opening) },
+        onDismiss = { sendOptions.retire(opening) },
+        onSend = { mode -> submitDraft(opening.composerOwner, mode) },
+        onStop = viewModel::abortChat,
+      )
+    }
   }
 
   attachmentPicker.visible?.let { opening ->
@@ -1194,27 +1511,42 @@ internal fun ChatScreen(
       }
       attachmentPicker.retire(opening)
     }
+    LaunchedEffect(opening) { if (gatewayConnectionDisplay.isConnected) viewModel.refreshChatConnectors(opening.sessionKey) }
     key(opening) {
-      ChatAttachmentMenu(
+      ChatAddSheet(
         opening = opening,
-        composerAnchor = composerAnchor,
         admit = { attachmentPicker.admit(opening) },
         onDismiss = { attachmentPicker.retire(opening) },
-        permissionMode = activeSession?.permissionMode,
-        permissionModePending = permissionModePending,
-        permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
         onOpenCamera = {
           if (attachmentPicker.admit(opening)) {
             captureCamera()
             attachmentPicker.retire(opening)
           }
         },
-        onOpenPermissions = {
-          if (attachmentPicker.admit(opening)) {
-            attachmentPicker.retire(opening)
-            openComposerPicker(ChatComposerPickerPage.Permissions)
-          }
+        onOpenSkills = {
+          attachmentPicker.retire(opening)
+          skillPicker.open(composerOwner, sessionKey)
         },
+        connectorsAllowed = (connectorCatalog as? ChatConnectorCatalog.Ready)?.connectors?.count { activeSession?.toolOverrides.connectorAllowed(it) },
+        onOpenConnectors =
+          if (gatewayConnectionDisplay.isConnected && operatorScopesAllowRead(operatorScopes) && connectorCatalog != ChatConnectorCatalog.NoAccess) {
+            {
+              attachmentPicker.retire(opening)
+              connectorsFromAccess = false
+              connectorPicker.open(composerOwner, sessionKey)
+            }
+          } else {
+            null
+          },
+        onOpenBranches =
+          if (sessionBranches.size > 1) {
+            {
+              attachmentPicker.retire(opening)
+              openBranches()
+            }
+          } else {
+            null
+          },
         onBrowseGallery = {
           pickAttachment(imagePickerOwnerCheckpoint) {
             pickImages.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -1236,155 +1568,101 @@ internal fun ChatScreen(
 
   contextPicker.visible?.let { opening ->
     key(opening) {
-      ChatComposerPopover(
-        geometry = opening.geometry,
-        title = nativeString("Context window"),
-        composerAnchor = composerAnchor,
-        admit = { contextPicker.admit(opening) },
+      ChatContextSheet(
+        viewModel = viewModel,
         onDismiss = { contextPicker.retire(opening) },
-      ) {
-        ChatContextPopoverContent(contextUsage, messages)
-      }
-    }
-  }
-
-  effortPicker.visible?.let { opening ->
-    // Capture values, not the collectAsState delegates: an old callback must not
-    // adopt a new model/profile before Compose replaces its slider subtree.
-    val modelRef = selectedModelRef
-    val generation = selectionGeneration
-    val selectedId = thinkingLevel
-    val options = thinkingLevelSelection.options
-
-    fun selectionIsCurrent() =
-      viewModel.isCurrentChatSelection(opening.composerOwner, generation) &&
-        viewModel.chatSelectedModelRef.value == modelRef &&
-        viewModel.chatThinkingLevel.value == selectedId &&
-        viewModel.chatThinkingLevelSelection.value.options == options
-
-    key(opening) {
-      ChatEffortPopover(
-        opening = opening,
-        composerAnchor = composerAnchor,
-        admit = { effortPicker.admit(opening) },
-        modelRef = modelRef,
-        selectionGeneration = generation,
-        options = options,
-        selectedId = selectedId,
-        thinkingSupported = thinkingSupported,
-        thinkingLevelEnabled = canWriteSessionSettings,
-        fastMode = fastMode,
-        fastModeEnabled = canChangeFastMode(opening.composerOwner),
-        onPreviewChange = { level ->
-          if (level == null || (selectionIsCurrent() && effortPicker.admit(opening) && canChangeThinking())) {
-            effortPreview = level
-          }
-        },
-        onSelect = { level ->
-          if (selectionIsCurrent() && effortPicker.admit(opening) && canChangeThinking()) {
-            viewModel.setChatThinkingLevel(level)
-          }
-        },
-        onFastModeChange = { enabled ->
-          if (selectionIsCurrent() && effortPicker.admit(opening) && canChangeFastMode(opening.composerOwner)) {
-            viewModel.setChatSessionFastMode(
-              sessionKey = opening.sessionKey,
-              enabled = enabled,
-              clearOverride = !currentFastModeRequestSupported(),
-            )
-          }
-        },
-        onDismiss = { effortPicker.retire(opening) },
+        modifier = Modifier.foldAwareSheet(opening.geometry),
       )
     }
   }
 
+  providerSignIn?.let { signIn ->
+    val finish = {
+      signIn.controller.close()
+      providerSignIn = null
+      if (signIn.returnToPicker) modelPicker.open(composerOwner, sessionKey)
+    }
+    ProviderSignInDialog(
+      controller = signIn.controller,
+      gatewayName = settingsGatewayName(viewModel),
+      connected = gatewayConnectionDisplay.isConnected,
+      initialProvider = signIn.provider,
+      onRenew = { viewModel.createProviderAuthController(composerOwner)?.also { providerSignIn = signIn.copy(controller = it) } },
+      onDone = { provider ->
+        viewModel.resolveChatModelSignIn(provider)
+        finish()
+      },
+      onDismiss = finish,
+    )
+  }
+
   modelPicker.visible?.let { opening ->
-    // The original callback target never becomes the newest opening after a coalesced close/open.
-    fun currentSession() =
-      viewModel.chatSessions.value.firstOrNull {
-        isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value)
-      }
-
-    fun admitPermissions(): Boolean =
-      modelPicker.admit(opening) &&
-        viewModel.chatPermissionSettingsAvailable.value &&
-        currentSession()?.let { !it.sessionId.isNullOrBlank() && it.permissionModePending != true } == true &&
-        opening.sessionKey !in viewModel.chatPendingSessionSettingsKeys.value
-
     key(opening) {
-      val permissions = modelPickerPage == ChatComposerPickerPage.Permissions
-      ChatComposerPopover(
-        geometry = opening.geometry,
-        title = if (permissions) nativeString("Permissions") else nativeString("Model"),
-        composerAnchor = composerAnchor,
+      ChatModelSheet(
+        viewModel = viewModel,
+        opening = opening,
         admit = { modelPicker.admit(opening) },
         onDismiss = { modelPicker.retire(opening) },
-        maximumWidth = if (permissions) 340.dp else 440.dp,
-      ) { admitAction ->
-        if (permissions) {
-          Column {
-            val notice =
-              when {
-                permissionModePending -> nativeString("Applying permissions…")
-                !permissionSettingsAvailable -> nativeString("Update the Gateway to change session permissions.")
-                activeSession?.sessionId.isNullOrBlank() -> nativeString("Refresh this chat before changing permissions.")
-                else -> null
-              }
-            notice?.let { Text(it, style = ClawTheme.type.caption, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
-            ChatPermissionPicker(
-              selectedMode = activeSession?.permissionMode,
-              canSelectFull = canAdminSessionSettings,
-              enabled =
-                permissionSettingsAvailable && !activeSession?.sessionId.isNullOrBlank() &&
-                  gatewayConnectionDisplay.isConnected && canWriteSessionSettings && !permissionModePending && !sessionSettingsPending,
-              onBack = { if (admitAction()) modelPicker.retire(opening) },
-              onSelect = { mode ->
-                if (admitAction() && admitPermissions() && canSelectChatPermissionMode(mode, operatorScopesAllowAdmin(viewModel.operatorScopes.value))) {
-                  viewModel.setChatSessionPermissionMode(opening.sessionKey, mode)
-                  modelPicker.retire(opening)
-                }
-              },
-            )
+        onSignIn = { provider -> openProviderSignIn(provider, returnToPicker = true) },
+      )
+    }
+  }
+
+  skillPicker.visible?.let { opening ->
+    key(opening) {
+      ChatSkillSheet(
+        commands = chatCommands,
+        onSelect = { skill ->
+          if (skillPicker.admit(opening)) {
+            val owner = opening.composerOwner
+            inputDrafts[owner] = draftWithSkill(inputDrafts[owner], skill)
+            skillPicker.retire(opening)
+            focusComposer(ComposerFocus.End)
           }
-        } else {
-          ChatModelPickerContent(
-            models = modelChoices,
-            favorites = modelFavorites.toSet(),
-            selectedModelLabel = selectedModelLabel,
-            selectedModelRef = selectedModelRef,
-            defaultModelRef = defaultModelRef,
-            modelSelectionLocked = modelSelectionLocked,
-            admit = admitAction,
-            onSelect = { modelRef ->
-              val model = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == modelRef }
-              if (modelPicker.admit(opening) && currentSession()?.modelSelectionLocked != true &&
-                (modelRef == null || model?.let(::chatModelPickerAction) == ChatModelPickerAction.Select)
-              ) {
-                modelPicker.retire(opening)
-                viewModel.setChatSessionModel(sessionKey = opening.sessionKey, modelRef = modelRef)
-              }
-            },
-            onOpenProviders = { ref ->
-              val model = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
-              if (modelPicker.admit(opening) &&
-                model?.let(::chatModelPickerAction) == ChatModelPickerAction.OpenProviders
-              ) {
-                modelPicker.retire(opening)
-                openProviderSignIn()
-              }
-            },
-            onToggleFavorite = { ref ->
-              val model = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
-              if (modelPicker.admit(opening) && currentSession()?.modelSelectionLocked != true &&
-                model != null && model.available != false
-              ) {
-                viewModel.toggleModelFavorite(ref)
-              }
-            },
-          )
-        }
-      }
+        },
+        onBack = {
+          if (skillPicker.admit(opening)) {
+            skillPicker.retire(opening)
+            attachmentPicker.open(composerOwner, sessionKey)
+          }
+        },
+        onDismiss = { skillPicker.retire(opening) },
+        modifier = Modifier.foldAwareSheet(opening.geometry),
+      )
+    }
+  }
+
+  connectorPicker.visible?.let { opening ->
+    key(opening) {
+      ChatConnectorsSheet(
+        viewModel = viewModel,
+        sessionKey = opening.sessionKey,
+        canChange = gatewayConnectionDisplay.isConnected && canAdminSessionSettings,
+        onBack = {
+          if (connectorPicker.admit(opening)) {
+            connectorPicker.retire(opening)
+            if (connectorsFromAccess) accessPicker.open(composerOwner, sessionKey) else attachmentPicker.open(composerOwner, sessionKey)
+          }
+        },
+        onDismiss = { connectorPicker.retire(opening) },
+        modifier = Modifier.foldAwareSheet(opening.geometry),
+      )
+    }
+  }
+
+  accessPicker.visible?.let { opening ->
+    key(opening) {
+      ChatAccessSheet(
+        viewModel = viewModel,
+        opening = opening,
+        admit = { accessPicker.admit(opening) },
+        onDismiss = { accessPicker.retire(opening) },
+        onOpenTools = {
+          accessPicker.retire(opening)
+          connectorsFromAccess = true
+          connectorPicker.open(composerOwner, sessionKey)
+        },
+      )
     }
   }
 
@@ -1412,30 +1690,58 @@ internal fun ChatScreen(
       )
     }
   }
-  reviewDiff.visible?.let { opening ->
-    key(opening) {
-      SessionDiffSheet(
-        viewModel = viewModel,
-        opening = opening,
-        admit = { reviewDiff.admit(opening) },
-        onDismiss = { if (reviewDiff.admit(opening)) reviewDiff.retire(opening) },
-        onReference = { reference ->
-          if (reviewDiff.admit(opening) && viewModel.isCurrentChatComposerOwner(opening.composerOwner)) {
-            val owner = opening.composerOwner
-            val draft = inputDrafts[owner]
-            inputDrafts[owner] = draft + (if (draft.isEmpty() || draft.endsWith("\n")) "" else "\n") + reference
-            reviewDiff.retire(opening)
-            Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
-          }
-        },
-      )
+  rewindTarget?.let { target ->
+    ChatRewindSheet(
+      target = target,
+      replacesDraft = inputDrafts[composerOwner].isNotBlank() || attachments.isNotEmpty(),
+      loadImage = viewModel::loadChatImageArtifact,
+      onRewind = {
+        rewindTarget = null
+        viewModel.rewindChatAtEntry(target.entryId, composerOwner, selectionGeneration)
+      },
+      onDismiss = { rewindTarget = null },
+    )
+  }
+  sharingPage?.let { page -> ChatSharingSheet(viewModel, page, onDismiss = { sharingPage = null }) }
+  openBrowserTab?.let { tab ->
+    ChatBrowserSheet(
+      tabs = browserTabs,
+      initialTab = tab,
+      sessionKey = sessionKey,
+      page = controlPage,
+      connected = gatewayConnectionDisplay.isConnected,
+      canControl = operatorScopesAllowAdmin(operatorScopes),
+      onReconnect = viewModel::refreshGatewayConnection,
+      onDismiss = { openBrowserTab = null },
+    )
+  }
+  val quoteReference: (String) -> Unit = { reference ->
+    if (viewModel.addChatReference(composerOwner, reference)) {
+      reviewChanges = false
+      openPullRequest = null
+      Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
     }
+  }
+  if (reviewChanges) SessionDiffSheet(viewModel, composerOwner, onDismiss = { reviewChanges = false }, onReference = quoteReference)
+  openPullRequest?.let { opened ->
+    val current = pullRequests.firstOrNull { it.reference == opened.reference } ?: return@let
+    ChatPullRequestSheet(
+      viewModel = viewModel,
+      owner = composerOwner,
+      pullRequest = current,
+      hidden = hiddenPullRequestId(composerOwner, current) in hiddenPullRequests,
+      onSetHidden = { viewModel.setChatPullRequestHidden(hiddenPullRequestId(composerOwner, current), it) },
+      onReference = quoteReference,
+      onDismiss = { openPullRequest = null },
+      startWithOptions = opened.options,
+    )
   }
 }
 
 internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
 
 private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_OFFLINE_DETAILS_MS = 15_000L
 
 internal fun resolveChatOfflineNotice(
   display: GatewayConnectionDisplay,
@@ -1445,6 +1751,7 @@ internal fun resolveChatOfflineNotice(
     display.isConnected -> ChatOfflineNoticeKind.None
     offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
     display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_OFFLINE_DETAILS_MS -> ChatOfflineNoticeKind.Panel
     offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
     else -> ChatOfflineNoticeKind.None
   }
@@ -1461,14 +1768,16 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
   val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
   var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
   LaunchedEffect(droppedAt) {
-    delay(CHAT_RECONNECT_HINT_MS - (SystemClock.elapsedRealtime() - droppedAt))
-    elapsed = SystemClock.elapsedRealtime() - droppedAt
+    for (threshold in longArrayOf(CHAT_RECONNECT_HINT_MS, CHAT_OFFLINE_DETAILS_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
   }
   return resolveChatOfflineNotice(display, elapsed)
 }
 
 @Composable
-private fun rememberChatPicker(
+internal fun rememberChatPicker(
   viewModel: MainViewModel,
   targetAllowed: (ChatComposerOwner) -> Boolean = { true },
 ): ChatModelPickerSessionOwner {
@@ -1492,6 +1801,7 @@ internal fun canStartNewChat(
 internal fun ChatNotice(
   title: String,
   body: String,
+  actionBelow: Boolean = false,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -1510,95 +1820,17 @@ internal fun ChatNotice(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
         Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        if (actionBelow) trailingContent?.invoke()
       }
-      trailingContent?.invoke()
+      if (!actionBelow) trailingContent?.invoke()
     }
   }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun BranchSwitcherSheet(
-  opening: ChatModelPickerSession,
-  branches: List<SessionBranch>,
-  selectionEnabled: Boolean,
-  onDismiss: () -> Unit,
-  onSelect: (String) -> Unit,
-) {
-  AppModalBottomSheet(
-    modifier = Modifier.foldAwareSheet(opening.geometry),
-    onDismissRequest = onDismiss,
-    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    containerColor = ClawTheme.colors.surface,
-    contentColor = ClawTheme.colors.text,
-  ) {
-    LazyColumn(
-      modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
-      contentPadding = PaddingValues(bottom = 24.dp),
-    ) {
-      item {
-        Text(
-          text = nativeString("Switch branch"),
-          modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-          style = ClawTheme.type.title,
-          color = ClawTheme.colors.text,
-        )
-        HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-      }
-      itemsIndexed(branches, key = { _, branch -> branch.leafEntryId }) { _, branch ->
-        Surface(
-          onClick = { if (!branch.active) onSelect(branch.leafEntryId) },
-          enabled = selectionEnabled && !branch.active,
-          modifier = Modifier.semantics { selected = branch.active },
-          color = if (branch.active) ClawTheme.colors.surfacePressed else Color.Transparent,
-          contentColor = ClawTheme.colors.text,
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = ClawTheme.spacing.touchTarget).padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-              Text(
-                text = branch.headline.trim().takeIf(String::isNotEmpty) ?: nativeString("Untitled branch"),
-                style = ClawTheme.type.body,
-                color = ClawTheme.colors.text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = branchMetadataText(branch),
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.textMuted,
-              )
-            }
-            if (branch.active) {
-              Icon(
-                imageVector = Icons.Default.Check,
-                contentDescription = nativeString("Current branch"),
-                tint = ClawTheme.colors.primary,
-              )
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-internal fun branchMessageCountText(count: Int): String = nativeString("Messages: \$count", count)
-
-internal fun branchMetadataText(branch: SessionBranch): String {
-  val count = branchMessageCountText(branch.messageCount)
-  val updated =
-    branch.updatedAt
-      ?.let { timestamp -> runCatching { Instant.parse(timestamp).toEpochMilli() }.getOrNull() }
-      ?.let(::relativeSessionTime)
-  return if (updated == null) count else nativeString("\$count · \$updated", count, updated)
 }
 
 internal data class ChatContextSummary(
   val fraction: Float,
+  val percent: Int,
+  val overLimit: Boolean,
   val approximate: Boolean,
   val detail: String,
 )
@@ -1609,12 +1841,14 @@ internal fun chatContextSummary(
 ): ChatContextSummary? {
   val used = usage.totalTokens?.takeIf { it >= 0L } ?: return null
   val context = usage.contextTokens?.takeIf { it > 0L } ?: return null
-  val fraction = (used.toDouble() / context.toDouble()).coerceIn(0.0, 1.0).toFloat()
+  val share = used.toDouble() / context.toDouble()
   val approximate = usage.totalTokensFresh == false
   val approximation = if (approximate) "~" else ""
-  val percent = (fraction * 100).roundToInt()
+  val percent = (share * 100).roundToInt()
   return ChatContextSummary(
-    fraction = fraction,
+    fraction = share.coerceIn(0.0, 1.0).toFloat(),
+    percent = percent,
+    overLimit = used > context,
     approximate = approximate,
     detail = "$approximation${formatCompactTokenCount(used, locale)} / ${formatCompactTokenCount(context, locale)} \u00b7 $approximation$percent%",
   )
@@ -1648,7 +1882,7 @@ internal fun latestChatMessageCost(messages: List<ChatMessage>): ChatMessageCost
   return null
 }
 
-private fun isActiveSessionChoice(
+internal fun isActiveSessionChoice(
   choiceKey: String,
   sessionKey: String,
   mainSessionKey: String,
@@ -1699,7 +1933,7 @@ internal fun userFacingChatError(
   val lower = error.lowercase(Locale.US)
   return when {
     lower.contains("not connected") && gatewayConnected -> nativeString("Chat is still checking Gateway health.")
-    lower.contains("not connected") -> nativeString("Gateway is offline. Fix the connection below or copy diagnostics.")
+    lower.contains("not connected") -> nativeString("The Gateway is offline. Check the connection and try again.")
     lower.contains("unauthorized") || lower.contains("auth") -> nativeString("Gateway authentication needs attention.")
     else -> error
   }

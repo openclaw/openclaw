@@ -27,6 +27,8 @@ internal fun completedToolDisplayName(name: String): String =
     else -> readableToolName(name)
   }
 
+internal fun ChatToolActivity.toolPath(): String? = listOf("file_path", "path", "filePath", "notebook_path").firstNotNullOfOrNull { arguments.nonBlankString(it) }
+
 private enum class ToolHeadlineKind { Reads, Changes, Commands, Searches, Fetches, Memory, MemoryReads, MemoryUpdates, MemoryReadUpdates, Messages, Waits, Questions, Other, ReadChanges }
 
 private enum class ToolHeadlinePhase { Pending, Summary, Running }
@@ -116,6 +118,36 @@ internal fun completedToolGroupSummary(
   return phrases.mapIndexed { index, phrase -> if (index == 0) phrase else phrase.replaceFirstChar { it.lowercase() } }.joinToString(", ")
 }
 
+/** What still needs the reader after this stretch. An answered failure stays only in Activity. */
+internal fun openOutcomeLabel(
+  summary: String,
+  item: ChatTimelineItem.ToolActivity,
+): String {
+  fun count(status: String) = item.tools.count { it.activity.activity?.isVisible == true && it.activity.activity.status == status }
+  val failed = if (item.lastFailureMessageIndex < 0) 0 else item.tools.count { it.activity.hasFailedOutcome }
+  val blocked = count("blocked")
+  val skipped = count("skipped")
+  return when {
+    failed > 0 -> nativeString("\$summary · \$count failed", summary, failed)
+    blocked > 0 -> nativeString("\$summary · \$count blocked", summary, blocked)
+    skipped > 0 -> nativeString("\$summary · \$count skipped", summary, skipped)
+    else -> summary
+  }
+}
+
+/** Names the step in progress, for example "Reading launch notes.md". */
+internal fun runningToolLabel(tool: ChatToolActivity): String {
+  val file = tool.toolPath()?.substringAfterLast('/')
+  val fallback = tool.activity?.title ?: completedToolDisplayName(tool.name)
+  return when (completedToolKind(tool.name)) {
+    CompletedToolKind.Read -> file?.let { nativeString("Reading \$name", it) } ?: fallback
+    CompletedToolKind.Edit -> file?.let { nativeString("Editing \$name", it) } ?: fallback
+    CompletedToolKind.Write -> file?.let { nativeString("Writing \$name", it) } ?: fallback
+    CompletedToolKind.Command -> completedCommandText(tool)?.let { nativeString("Running \$command", it) } ?: fallback
+    else -> fallback
+  }
+}
+
 internal fun completedCommandText(
   tool: ChatToolActivity,
   singleLine: Boolean = true,
@@ -140,38 +172,8 @@ internal fun completedCommandText(
   }
 }
 
-internal data class CompletedToolResultPresentation(
-  val expandable: Boolean,
-  val output: String?,
-  val outputLabel: String?,
-  val outcome: String?,
-)
-
 internal val ChatToolActivity.hasFailedOutcome: Boolean
   get() = if (activity != null || activityPrepared) activity?.status == "failed" else isError
-
-internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedToolResultPresentation {
-  val result = tool.result?.takeIf { it.isNotBlank() }
-  val isError = tool.hasFailedOutcome
-  val hasDetail =
-    if (completedToolKind(tool.name) == CompletedToolKind.Command) {
-      completedCommandText(tool, singleLine = false)?.isNotBlank() == true
-    } else {
-      tool.detail?.isNotBlank() == true
-    }
-  return CompletedToolResultPresentation(
-    expandable = result != null || hasDetail || isError,
-    output = result ?: if (isError) nativeString("No output — tool failed.") else null,
-    outputLabel = if (isError) nativeString("Tool error") else null,
-    outcome =
-      when {
-        tool.activity?.status == "skipped" -> nativeString("Skipped")
-        tool.activity?.status == "blocked" -> nativeString("Blocked")
-        isError -> nativeString("Failed")
-        else -> null
-      },
-  )
-}
 
 internal fun progressReceiptLabel(tool: ChatToolActivity): String {
   if (tool.activity?.status == "skipped") return nativeString("Skipped")
