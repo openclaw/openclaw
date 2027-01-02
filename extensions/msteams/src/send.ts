@@ -74,11 +74,10 @@ function createMSTeamsSendError(errorPrefix: string, error: unknown): Error {
   const classification = classifyMSTeamsSendError(error);
   const hint = formatMSTeamsSendErrorHint(classification);
   const status = classification.statusCode ? ` (HTTP ${classification.statusCode})` : "";
-  const message = `${errorPrefix} failed${status}: ${formatUnknownError(error)}${hint ? ` (${hint})` : ""}`;
-  if (classification.kind === "auth" || classification.kind === "permanent") {
-    return new PlatformMessageNotDispatchedError(message, { cause: error, retryable: false });
-  }
-  return new Error(message, { cause: error });
+  return new Error(
+    `${errorPrefix} failed${status}: ${formatUnknownError(error)}${hint ? ` (${hint})` : ""}`,
+    { cause: error },
+  );
 }
 
 function createMSTeamsPartialSendError(error: unknown, receipt: MessageReceipt) {
