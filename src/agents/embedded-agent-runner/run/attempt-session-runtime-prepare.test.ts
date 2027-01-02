@@ -32,6 +32,7 @@ import {
   projectRecordedModelPrompt,
 } from "../../../sessions/user-turn-transcript.message.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { exactToolGrant } from "../../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import {
   closeAdmittedRunDelegatedAuthority,
@@ -560,6 +561,110 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(await turn([read])).toEqual({ series: "restarted:route:surface", listed: ["read"] });
     expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
+
+  const createAlertFixture = (surface: "code-mode" | "search" | "direct") => {
+    const fixture = createHistoryFixture([]);
+    const { input } = fixture;
+    const listing = { chat: ["exec"], alert: ["notify"], empty: [] };
+    const turn = async (kind: keyof typeof listing, current: string, runSurface = surface) => {
+      const grant = kind === "chat" ? undefined : exactToolGrant(listing[kind]);
+      input.attempt.exactToolGrant = grant;
+      const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore({
+        config: { tools: { codeMode: "auto", toolSearch: surface === "search" } },
+        exactToolGrant: grant,
+        toolsAllow: grant?.allow,
+        model: { compat: { codeMode: runSurface === "code-mode" ? "preferred" : undefined } },
+        modelToolsEnabled: true,
+      });
+      onTestFinished(toolSurfaceRuntime.cleanup);
+      const { plan } = toolSurfaceRuntime;
+      Object.assign(input.toolBase, {
+        toolSurfaceRuntime,
+        toolSearchConfig: plan.toolSearchConfig,
+        codeModeControlsEnabledForRun: plan.codeModeControlsEnabled,
+        toolSearchControlsEnabledForRun: plan.toolSearchControlsEnabled,
+      });
+      mocks.retainSessionPromptState.mockImplementation(() => ({
+        state: { toolResults: fixture.promptState.toolResults },
+        [Symbol.dispose]: vi.fn(),
+      }));
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current, true);
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const tools: AnyAgentTool[] = pinTools(listing[kind].map((name) => createStubTool(name)));
+      await fixture.persist(runtime);
+      return { runtime, prompt, tools, series: runtime.state.systemPromptSeries };
+    };
+    return { ...fixture, turn };
+  };
+
+  it.each(["code-mode", "search"] as const)(
+    "keeps the %s chat's prompt, tools and updates after a run with an exact grant",
+    async (surface) => {
+      const { agentState, entries, persist, recordUpdate, turn } = createAlertFixture(surface);
+      await turn("chat", "## Policy\nA");
+      const sent = expectDefined((await turn("chat", "## Policy\nB")).prompt.update, "update");
+      recordUpdate(sent);
+      agentState.messages.push(sent);
+      const saved = structuredClone(entries);
+      const { runtime, prompt, tools } = await turn("alert", "## Policy\nC");
+      expect([prompt.systemPrompt, tools[0]?.name]).toEqual(["## Policy\nC", "notify"]);
+      expect(agentState.messages).toEqual([]);
+      const changed = await runtime.prepareSystemPromptUpdate!("## Policy\nD", true);
+      changed.commit?.();
+      await persist(runtime);
+      expect(changed).toMatchObject({ systemPrompt: "## Policy\nD", update: undefined });
+      expect(runtime.state.systemPromptSeries).toBe("restarted:prompt-change");
+      await turn("empty", "## Policy\nD");
+      expect(entries).toEqual(saved);
+      agentState.messages = [sent];
+      const next = await turn("chat", "## Policy\nC");
+      expect(next).toMatchObject({ series: "pinned", tools: [{ name: "exec" }] });
+      expect([next.prompt.systemPrompt, agentState.messages]).toEqual(["## Policy\nA", [sent]]);
+      expect(next.prompt.update?.content).toContain("## Policy\nC");
+    },
+  );
+
+  it.each(["code-mode", "direct"] as const)(
+    "keeps a %s chat's prompt, saved before its tools, after exact grants on fallback models",
+    async (surface) => {
+      const { entries, input, turn } = createAlertFixture(surface);
+      await turn("chat", "## Policy\nA");
+      delete (entries.at(-1) as { data: { tools?: unknown } }).data.tools;
+      const saved = [...entries];
+      const { modelId } = input.attempt;
+      Object.assign(input.attempt, { modelId: "fallback", fallbackActive: true });
+      await turn("alert", "## Policy\nB", "code-mode");
+      await turn("alert", "## Policy\nB", "direct");
+      Object.assign(input.attempt, { modelId, fallbackActive: false });
+      expect(entries).toEqual(saved);
+      expect(await turn("chat", "## Policy\nA")).toMatchObject({ series: "pinned" });
+    },
+  );
+
+  it.each(["model switch", "model switch and back", "compaction", "retirement"] as const)(
+    "saves an exact grant's own prompt when a %s ended the chat's",
+    async (ended) => {
+      const { entries, input, sessionManager, turn } = createAlertFixture("code-mode");
+      await turn("chat", "## Policy\nA");
+      const base = { id: ended, parentId: null, timestamp: "2026-10-01T00:00:00Z" };
+      if (ended === "compaction") {
+        const kept = { summary: "", firstKeptEntryId: "marker", tokensBefore: 1 };
+        entries.push({ ...base, ...kept, type: "compaction" });
+        sessionManager.getBoundaryCount = () => 1;
+      } else if (ended === "retirement") {
+        const marker = entries.findLast((entry) => entry.type === "custom")!;
+        const { routeKey } = marker.data as { routeKey: string };
+        entries.push({ ...marker, id: ended, data: { restart: true, routeKey } });
+      } else {
+        entries.push({ ...base, type: "model_change", provider: "next", modelId: "next" });
+        input.attempt.modelId = ended === "model switch" ? "next" : input.attempt.modelId;
+      }
+      await turn("alert", "## Policy\nB");
+      expect((await turn("alert", "## Policy\nC")).prompt.systemPrompt).toBe("## Policy\nB");
+    },
+  );
 
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
