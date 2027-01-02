@@ -76,7 +76,10 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
-import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import {
+  hasUnansweredSteeredUserInput,
+  owesJoinedChannelReply,
+} from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { markReplyOperationReadsSavedResult } from "../../sessions/session-controller.state.js";
@@ -133,6 +136,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetMcpRequesterProfileId,
   readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
@@ -488,7 +492,7 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const prepareStart = async (runId?: string, source?: "transport") => {
+  const prepareStart = async (runId?: string, source?: "transport", readerSignal?: AbortSignal) => {
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
@@ -503,14 +507,17 @@ export function enqueueSessionEventForHost(
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
-      signal: startSignal,
+      signal: readerSignal ? AbortSignal.any([startSignal, readerSignal]) : startSignal,
       prepareCurrent,
       admission: automationAdmission,
       onReady: handoff ? undefined : bootstrapStart,
     });
     if (handoff) {
-      assertCurrent();
-      await handoff(assertCurrent, source);
+      const assertReaderCurrent = readerSignal
+        ? composeSessionSourceAssertion([assertCurrent, () => readerSignal.throwIfAborted()])
+        : assertCurrent;
+      assertReaderCurrent();
+      await handoff(assertReaderCurrent, source);
       if (source !== "transport") {
         start(runId);
       }
@@ -686,6 +693,17 @@ export function enqueueSessionEventForHost(
           };
         }
       }
+      const onlyPersonalReplyFailed =
+        status === "completed" &&
+        (delivery.deliveryError !== undefined || delivery.deliveryAmbiguous) &&
+        automationResult?.result?.outcome === "no_change" &&
+        owesJoinedChannelReply(operation);
+      if (onlyPersonalReplyFailed) {
+        deliverySuppressionReason = "silent";
+        delivery.deliveryError ??= "The chat did not confirm the answer to a joined message.";
+      } else if (delivery.deliveryAmbiguous) {
+        deliverySuppressionReason = undefined;
+      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -751,8 +769,10 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     errorReason: () => errorReason,
+    joinedReplyOwed: () => owesJoinedChannelReply(operation),
     shouldSuppressFinal: (payload) =>
-      sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
+      (sourceDeliveryOutcome?.satisfiesSourceDelivery === true &&
+        !owesJoinedChannelReply(operation)) ||
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)) ||
@@ -1046,7 +1066,10 @@ export function enqueueSessionEventForHost(
           options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
         scheduledAutomation: withScheduledSessionProviderAdmission(
-          options.scheduledAutomation,
+          options.scheduledAutomation && {
+            ...options.scheduledAutomation,
+            readReplyRoute: () => delivery.channelRoute,
+          },
           (provider) => {
             waitingProvider = provider;
           },
@@ -1091,7 +1114,11 @@ export function enqueueSessionEventForHost(
           isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
-            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            ? {
+                execCompletion: true as const,
+                execSourceRunId: options.sourceRunId,
+                mcpRequesterProfileId: readSessionEventTargetMcpRequesterProfileId(target),
+              }
             : {}),
           suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
@@ -1243,6 +1270,7 @@ export function enqueueSessionEventForHost(
               deliveryEvidence,
               prepareCurrent,
               outcome,
+              joinedReplyOwed: owesJoinedChannelReply(operation),
             });
             delivery.summary = terminal.summary ?? delivery.summary;
             nextCheckMs = terminal.nextCheckMs;

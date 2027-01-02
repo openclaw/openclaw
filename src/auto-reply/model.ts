@@ -1,6 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  findIndexedModelAlias,
+  type ModelAliasIndex,
+} from "../agents/model-selection-alias-scope.js";
 import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { findCodeRegions, isInsideCode } from "../shared/text/code-ranges.js";
@@ -30,6 +34,18 @@ const MODEL_DIRECTIVE_PATTERN = new RegExp(
   String.raw`(?<!\S)\/model(?=$|\s|:)(?:\s*:)?(?:\s*((?!${MODEL_OPTION_PATTERN})${MODEL_REF_PATTERN}))?${MODEL_TRAILING_OPTIONS_PATTERN}`,
   "gi",
 );
+
+const MODEL_NAME_ARGUMENT_RE = /(?<!\S)(\/model(?=\s|:)(?:\s*:)?\s*)([^\s"\\@]+)(?=$|[\s@])/gi;
+
+function maskNonAsciiAliases(text: string, aliasIndex?: ModelAliasIndex) {
+  return aliasIndex
+    ? text.replace(MODEL_NAME_ARGUMENT_RE, (argument, command: string, name: string) =>
+        /[^ -~]/.test(name) && findIndexedModelAlias(aliasIndex, name, name)
+          ? command + "x".repeat(name.length)
+          : argument,
+      )
+    : text;
+}
 
 const MODEL_SCOPE_OPTIONS = new Map<string, ModelSelectionScope>([
   ["-s", "session"],
@@ -68,11 +84,19 @@ function profileSelectionKind(reference?: string) {
 function findDirective(
   text: string,
   pattern: RegExp,
-  options?: { start?: number; accept?: (match: RegExpExecArray) => boolean },
+  options?: {
+    start?: number;
+    accept?: (match: RegExpExecArray) => boolean;
+    aliasIndex?: ModelAliasIndex;
+  },
 ) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
   const commandStart = text.search(/\S/u);
-  for (const match of text.matchAll(pattern)) {
+  for (const match of maskNonAsciiAliases(text, options?.aliasIndex).matchAll(pattern)) {
+    if (match[1]) {
+      const start = match.index + match[0].indexOf(match[1]);
+      match[1] = text.slice(start, start + match[1].length);
+    }
     if (match.index < (options?.start ?? 0) || (options?.accept && !options.accept(match))) {
       continue;
     }
@@ -86,8 +110,8 @@ function findDirective(
   return undefined;
 }
 
-export function scanModelDirective(body: string) {
-  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN);
+export function scanModelDirective(body: string, aliasIndex?: ModelAliasIndex) {
+  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN, { aliasIndex });
   const options =
     directive && !directive[1] ? findDirective(body, MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN) : null;
   const modelOptionsOnlyMatch = options?.index === directive?.index ? options : null;
@@ -104,6 +128,7 @@ export function extractModelDirective(
   body = "",
   options?: {
     aliases?: string[];
+    aliasIndex?: ModelAliasIndex;
     isKnownInlineModel?: (raw: string) => boolean;
     onRemove?: DirectiveRemoval;
   },
@@ -118,7 +143,8 @@ export function extractModelDirective(
   hasDirective: boolean;
   source?: "alias" | "model";
 } {
-  const scanned = scanModelDirective(body);
+  const aliasIndex = options?.aliasIndex;
+  const scanned = scanModelDirective(body, aliasIndex);
   const { match: modelMatch, modelOptionsOnlyMatch } = scanned;
   const modelReference = modelOptionsOnlyMatch ? undefined : modelMatch?.[1];
   const quotedModel = modelReference?.startsWith('"')
@@ -156,11 +182,13 @@ export function extractModelDirective(
   const competingProfile = () =>
     tail.includes("@") &&
     findDirective(body, MODEL_DIRECTIVE_PATTERN, {
+      aliasIndex,
       start: modelEnd,
       accept: (match) => Boolean(profileSelectionKind(match[1])),
     });
   const competingSelection = profileSelection
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
+        aliasIndex,
         start: modelEnd,
         accept: (match) => {
           const [directive, ref, ...flags] = match;

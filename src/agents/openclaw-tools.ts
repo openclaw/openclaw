@@ -263,7 +263,9 @@ function* createOpenClawToolsSteps(
   );
   const scheduledCaller = Boolean(options?.gatewayCallerScheduled || options?.scheduledToolTargets);
   const widgetClientCaps = scheduledCaller ? options?.clientCaps : options?.listingClientCaps;
-  const inlineWidgetClientAvailable = widgetClientCaps?.includes("inline-widgets") === true;
+  const inlineWidgetClientAvailable = [widgetClientCaps, options?.clientCaps].some((caps) =>
+    caps?.includes("inline-widgets"),
+  );
   const sessionKey = normalizeOptionalString(options?.runSessionKey ?? options?.agentSessionKey);
   const projectRouting = { config: availabilityConfig ?? {}, agentId: sessionAgentId };
   const gatewayCallerAccountId = options?.gatewayCallerAccountId ?? options?.agentAccountId;

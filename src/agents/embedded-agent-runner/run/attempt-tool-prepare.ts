@@ -32,10 +32,12 @@ import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
+import type { ExecPolicyOverrides } from "../../exec-defaults.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { resolveEditorExecPolicy } from "../../harness/tool-surface-runtime.js";
 import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
   isLocalModelLeanEnabled,
@@ -265,6 +267,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const childToolPolicyCapture: NonNullable<OpenClawCodingToolsOptions["childToolPolicyCapture"]> =
     {};
   const additionalInheritedToolNamesRef: string[] = [];
+  const sessionEventToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
   let retiredCleanupFailed = false;
@@ -419,6 +422,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     onToolOutcome: attempt.onToolOutcome,
     allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
   };
+  let editorExecPolicy: ExecPolicyOverrides | undefined;
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -528,6 +532,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         inheritedToolAllowlistRef: inheritedToolAllowlist,
         childToolPolicyCapture,
         additionalInheritedToolNamesRef,
+        sessionEventToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
         authProfileStore: attempt.authProfileStore,
@@ -579,6 +584,22 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     }
     const toolsRaw = constructedToolsRaw;
     assertMemoryFlushPersistenceToolAvailable(toolsRaw, attempt.memoryFlushTools);
+    editorExecPolicy = undefined;
+    if (
+      toolSurfaceRuntime.plan.editorPreference &&
+      !params.setup.sandbox?.enabled &&
+      toolsRaw.some((tool) => tool.name === "apply_patch") &&
+      toolsRaw.some((tool) => tool.name === "exec")
+    ) {
+      editorExecPolicy = await resolveEditorExecPolicy({
+        cfg: attempt.config,
+        agentId: params.setup.sessionAgentId,
+        sessionEntry: { permissionMode: sessionPermissionPolicy?.mode },
+        sandboxAvailable: params.setup.sandbox?.enabled === true,
+        execOverrides: attempt.execOverrides,
+        participationCeiling,
+      });
+    }
     return toolsRaw;
   };
   let toolAbortController = new AbortController();
@@ -600,8 +621,15 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
 
   try {
-    const toolsRaw = await constructTools(params.setup.sessionPermissionPolicy, toolAbortSignal);
+    let sessionPermissionPolicy = params.setup.sessionPermissionPolicy;
+    const toolsRaw = await constructTools(sessionPermissionPolicy, toolAbortSignal);
     return {
+      get sessionPermissionPolicy() {
+        return sessionPermissionPolicy;
+      },
+      get editorExecPolicy() {
+        return editorExecPolicy;
+      },
       settleSessionEventSteerEligibility: (promptToolsAllow: string[] | undefined) => {
         if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
           sessionEventSteerEligibility.eligible = false;
@@ -647,6 +675,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         });
         const nextTools = await constructTools(permission, toolAbortSignal);
         toolsRaw.splice(0, toolsRaw.length, ...nextTools);
+        sessionPermissionPolicy = permission;
       },
       get webSearchUnconfigured() {
         return webSearchUnconfigured;
@@ -676,6 +705,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       inheritedToolAllowlist,
       childToolPolicyCapture,
       additionalInheritedToolNamesRef,
+      sessionEventToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,
       replaySafetyOptions,

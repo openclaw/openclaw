@@ -9,16 +9,29 @@ import { createSessionCompoundWorkerFixture } from "../config/sessions/session-c
 import { acceptLaterSave, offerLaterSave } from "../config/sessions/storage-wait.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import {
+  emitAgentEventForRunContext,
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
+import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { wrapSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
+import {
+  createSubscriptionTestFixture,
+  registerSubscriptionChatRun,
+} from "./server-runtime-subscriptions.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
 const { getSessionEntryPatchDelivery } =
@@ -202,6 +215,83 @@ it.each([
       delivery.beforeCommit = undefined;
     }
   }),
+);
+
+it.each(["a channel", "web chat"])(
+  "saves a channel stop of work started in %s once the disk has space",
+  (origin) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = createSessionCompoundWorkerFixture();
+      const runId = "channel-run";
+      const entry = { ...f.read()!, lifecycleRunId: runId, startedAt: 100 };
+      replaceSessionEntrySync(f.scope, entry);
+      routing.load.mockReturnValue({ ...f.scope, ...f.target, entry });
+      const delivery = getSessionEntryPatchDelivery();
+      let full = true;
+      let failures = 0;
+      delivery.beforeCommit = () => {
+        if (full) {
+          failures += 1;
+          throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+        }
+      };
+      const run = { agentId: "main", sessionKey: f.scope.sessionKey, sessionId: entry.sessionId };
+      registerAgentRunContext(runId, { ...run, projectSessionActive: true });
+      const params = createSubscriptionTestFixture().createParams();
+      if (origin === "web chat") {
+        registerSubscriptionChatRun(params, {
+          ...run,
+          runId,
+          target: captureSessionTarget({
+            storeScope: f.scope.storePath,
+            sessionKey: run.sessionKey,
+            agentId: run.agentId,
+            incarnation: run.sessionId,
+          }),
+        });
+      }
+      const subscription = startGatewayEventSubscriptions(params);
+      try {
+        emitAgentEventForRunContext(
+          {
+            ...run,
+            runId,
+            stream: "lifecycle",
+            data: {
+              phase: "error",
+              error: "stopped",
+              aborted: true,
+              stopReason: "stop",
+              executionSettled: true,
+              startedAt: 100,
+              endedAt: 200,
+            },
+          },
+          getAgentRunContext(runId)!,
+        );
+        await vi.waitFor(() => expect(failures).toBeGreaterThan(0), { timeout: 5_000 });
+        expect(f.read()?.status).toBeUndefined();
+        full = false;
+        await vi.waitFor(
+          () =>
+            expect(f.read()).toMatchObject({
+              status: "killed",
+              abortedLastRun: true,
+              lastRunId: runId,
+            }),
+          { timeout: 10_000 },
+        );
+      } finally {
+        full = false;
+        await subscription.agentUnsub();
+        heartbeatNotifications.onEvent = () => {};
+        subscription.transcriptUnsub();
+        subscription.lifecycleUnsub();
+        clearAgentRunContext(runId);
+        delivery.beforeCommit = undefined;
+      }
+    }),
 );
 
 it("never repeats a stop whose first save may have been written", () => {

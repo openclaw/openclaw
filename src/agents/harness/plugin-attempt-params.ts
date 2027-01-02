@@ -1,8 +1,10 @@
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { createExactToolMatcher, type ToolGrantOptions } from "../../shared/tool-grant.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
-import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
-import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  projectRuntimeContextFragments,
+} from "../internal-runtime-context.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,

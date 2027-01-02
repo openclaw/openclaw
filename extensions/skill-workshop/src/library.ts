@@ -62,7 +62,11 @@ const ARCHIVE_DIR = ".archive";
 export const NEW_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const EXISTING_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,254}$/;
 
-function resolveSkillPaths(config: OpenClawConfig, agentId: string, name: string): SkillPaths {
+export function resolveSkillPaths(
+  config: OpenClawConfig,
+  agentId: string,
+  name: string,
+): SkillPaths {
   if (!EXISTING_SKILL_NAME_PATTERN.test(name)) {
     throw new WorkshopWriteError(
       `Invalid skill name "${name}": use lowercase letters, digits, or hyphens, starting with a letter or digit (e.g. "deploy-staging").`,
@@ -344,6 +348,7 @@ export async function createWorkshopSkill(
       await fs.rm(paths.skillDir, { recursive: true, force: true });
       throw error;
     }
+    ctx.onInstructions?.(params.content);
     return { summary: params.summary ?? `created: ${description}` };
   });
 }
@@ -389,6 +394,9 @@ export async function patchWorkshopSkill(
     validateWorkshopSkillFile(ctx.config, params.name, file, next);
     const versionId = await snapshotSkill(paths, "patch");
     await writeWorkshopFile(paths, file, next);
+    if (file === SKILL_FILE) {
+      ctx.onInstructions?.(next);
+    }
     return { summary: params.summary ?? `patched ${file}`, versionId };
   });
 }
@@ -411,6 +419,9 @@ export async function writeWorkshopSkillFile(
     validateWorkshopSkillFile(ctx.config, params.name, file, params.content);
     const versionId = await snapshotSkill(paths, "write_file");
     await writeWorkshopFile(paths, file, params.content);
+    if (file === SKILL_FILE) {
+      ctx.onInstructions?.(params.content);
+    }
     return {
       summary: params.summary ?? (file === SKILL_FILE ? "rewrote SKILL.md" : `wrote ${file}`),
       versionId,
@@ -584,6 +595,7 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
         }
       }
       await fs.rm(detached, { recursive: true, force: true });
+      ctx.onInstructions?.(null);
       const detail = [
         params.absorbedInto ? `merged into ${params.absorbedInto}` : undefined,
         params.reason?.trim() || undefined,
@@ -647,6 +659,10 @@ export async function restoreWorkshopSkill(
         : params.versionId
           ? `restored version ${target.id}`
           : `undid ${target.action.replace("_", " ")}`);
+    const instructions = files.get(SKILL_FILE);
+    if (instructions) {
+      ctx.onInstructions?.(instructions.buffer);
+    }
     const changeId = versionId ? undefined : `${randomUUID()}:${target.id}`;
     return { summary, versionId, changeId };
   });

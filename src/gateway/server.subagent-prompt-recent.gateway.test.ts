@@ -167,7 +167,7 @@ test.each(["lifecycle", "outstanding"] as const)(
             persistRegistryFixture(new Map([[retained.runId, retained]]), [retained.runId]);
             const before = loadSubagentRegistryFromSqlite().get(retained.runId);
             const parentRequest = await turn("Continue using any outstanding child result.");
-            expect(parentRequest).toContain("## Child results awaiting delivery");
+            expect(parentRequest).toContain("## Child Results Awaiting Delivery");
             expect(parentRequest).toContain(result);
             expect(parentRequest).not.toContain("## Recently Completed Subagents");
             expect(loadSubagentRegistryFromSqlite().get(retained.runId)).toEqual(before);
@@ -209,7 +209,7 @@ test.each(["lifecycle", "outstanding"] as const)(
 
           const laterParentTurn = await turn("later parent turn");
           expect(laterParentTurn).toMatch(
-            /## (Child results awaiting delivery|Recently Completed Subagents)/,
+            /## (Child Results Awaiting Delivery|Recently Completed Subagents)/,
           );
           expect(laterParentTurn).toContain(RUN_ID);
           expect(laterParentTurn).toContain(CHILD_SESSION_KEY);

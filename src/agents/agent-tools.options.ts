@@ -113,6 +113,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   watchdogAttempt?: HookContext["watchdogAttempt"];
   getRunAbortDeadlineAtMs?: () => number | undefined;
   additionalInheritedToolNamesRef?: string[];
+  sessionEventToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
   sessionEventSteerEligible?: true | (() => boolean);

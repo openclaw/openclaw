@@ -36,7 +36,11 @@ const fixes = {
 
 type Rule = keyof typeof fixes;
 const blob = /github\.com\/openclaw\/openclaw\/blob\//giu;
-const inputs = ["*model-profiles/*.yml", "*profile*.generated.ts"];
+const openAIRouteSource = "extensions/openai/model-profile-routes.json";
+const inputs = ["*model-profiles/*.yml", "*profile*.generated.ts", openAIRouteSource];
+const astraName = "openai-gpt-6-astra";
+const astraClass = "openclaw:" + astraName;
+const astraSymbol = "OPENAI_GPT6_ASTRA_MODEL_PROFILE";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -110,13 +114,72 @@ function generatedSourceLists(source: string) {
 
 type Profile = Record<string, unknown>;
 
+function readAstraRoute(source: string | undefined) {
+  const data: unknown = source === undefined ? undefined : JSON.parse(source);
+  const route = record(data) ? data.astra : undefined;
+  if (
+    record(route) &&
+    route.nameSuffix === "6-astra" &&
+    typeof route.parentName === "string" &&
+    (route.wireModelIds === undefined || route.wireModelIds === "catalog")
+  ) {
+    return {
+      parent: "openclaw/" + route.parentName,
+      catalogWires: route.wireModelIds === "catalog",
+    };
+  }
+  return undefined;
+}
+
+function matchesAstraScope(value: unknown, catalogWires: boolean) {
+  if (!record(value)) {
+    return false;
+  }
+  const { modelIds, ...scope } = value;
+  if (
+    !isDeepStrictEqual(scope, { providers: ["openai"], classes: [astraClass], tasks: ["chat"] })
+  ) {
+    return false;
+  }
+  return catalogWires
+    ? Array.isArray(modelIds) &&
+        modelIds.length > 0 &&
+        modelIds.every(
+          (model) =>
+            record(model) &&
+            typeof model.exact === "string" &&
+            model.exact.length > 0 &&
+            Object.keys(model).length === 1,
+        )
+    : modelIds === undefined;
+}
+
+function isAstraSelector(selector: Node | null | undefined) {
+  const property =
+    selector?.type === "ObjectExpression" && selector.properties.length === 1
+      ? selector.properties[0]
+      : undefined;
+  return (
+    property?.type === "ObjectProperty" &&
+    !property.computed &&
+    property.key.type === "Identifier" &&
+    property.key.name === "classId" &&
+    property.value.type === "StringLiteral" &&
+    property.value.value === astraClass
+  );
+}
+
 function compiledAncestors(sources: Map<string, string>, registry: Map<string, Profile>) {
   const source = sources.get("src/agents/model-profiles/plugin-bindings.generated.ts");
   const ancestors = new Set<Profile>();
   if (!source?.includes("PLUGIN_MODEL_PROFILE_ANCESTORS")) {
     return ancestors;
   }
+  const authoredAstra = readAstraRoute(sources.get(openAIRouteSource));
   const symbols = new Map<string, Profile>();
+  let compiledAstra: Profile | undefined;
+  let astraBindings = 0;
+  let astraSelected = false;
   const privateSymbols = new Set<string>();
   const boundSymbols = new Set<string>();
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
@@ -140,6 +203,10 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
             const symbol = item.elements[0];
             if (symbol?.type === "Identifier") {
               boundSymbols.add(symbol.name);
+              if (symbol.name === astraSymbol) {
+                astraBindings += 1;
+                astraSelected ||= isAstraSelector(item.elements[1]);
+              }
             }
           }
         }
@@ -172,8 +239,23 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
         isDeepStrictEqual(profile.spec, resource.spec)
       ) {
         symbols.set(id.name, profile);
+      } else if (
+        !profile &&
+        id.name === astraSymbol &&
+        namespace === "openclaw" &&
+        name === astraName &&
+        authoredAstra &&
+        resource.extends === authoredAstra.parent &&
+        resource.requiredOwners === undefined &&
+        isDeepStrictEqual(resource.spec, {}) &&
+        matchesAstraScope(resource.appliesTo, authoredAstra.catalogWires)
+      ) {
+        compiledAstra = resource;
       }
     }
+  }
+  if (compiledAstra && astraBindings === 1 && astraSelected) {
+    symbols.set(astraSymbol, compiledAstra);
   }
   const privateLayers = new Set<Profile>();
   for (const name of privateSymbols) {
@@ -259,6 +341,9 @@ function collect(sources: Map<string, string>) {
   const ancestors = compiledAncestors(sources, registry);
   const counts = new Map<string, number>();
   for (const [file, source] of sources) {
+    if (file === openAIRouteSource) {
+      continue;
+    }
     const add = (rule: Rule, count = 1, owner = file) => {
       if (count > 0) {
         const key = `${rule} ${owner}`;
@@ -320,7 +405,11 @@ function readCounts(root: string, staged: boolean, ref?: string) {
       }
       return file;
     })
-    .filter((file) => /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.generated\.ts$/u.test(file));
+    .filter(
+      (file) =>
+        file === openAIRouteSource ||
+        /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.generated\.ts$/u.test(file),
+    );
   if (staged || ref) {
     return {
       counts: collect(loadRatchetSources(root, files, ref)),

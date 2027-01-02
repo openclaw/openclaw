@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -369,7 +369,10 @@ describe("Workshop through the OpenClaw tool set", () => {
       reason: "correct step",
     });
     const { draft: draftId } = Value.Parse(Type.Object({ draft: Type.String() }), saved.details);
-    expect(draftId).toMatch(/^deploy-[0-9a-f]{8}$/);
+    expect(draftId).toMatch(/^deploy-[0-9a-f]{8}-v[0-9a-f]{24}$/);
+    expect(draftId.slice(-24)).toBe(
+      createHash("sha256").update(skill("deploy")).digest("hex").slice(0, 24),
+    );
     expect(text(saved)).toBe(
       `Saved draft ${draftId} for "deploy". Skills are unchanged; the user reviews drafts with /learn drafts.`,
     );

@@ -83,6 +83,7 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   };
   inboundAudio?: boolean;
   fromChatWindow?: true;
+  mayJoinPeerRun?: true;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;

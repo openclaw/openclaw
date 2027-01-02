@@ -6,6 +6,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
+import { readCurrentMcpRequesterProfileId } from "../../agents/agent-bundle-mcp-webchat-requester.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveAgentConfig, resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
@@ -157,6 +158,7 @@ const targetScopes = resolveGlobalSingleton(
         producingRunModel?: ModelRef;
         requesterOrigin?: RequesterOrigin;
         turnSender?: SessionEventSourcePolicy["sender"];
+        mcpRequesterProfileId?: string;
         requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
         commandOwner?: {
@@ -555,6 +557,10 @@ export async function captureSessionEventTargetForHost(
       producingRunModel,
       requesterOrigin,
       turnSender: producerPolicy?.sender ?? captureSourcePolicy(target, asker).sender,
+      mcpRequesterProfileId:
+        inheritCallerRequester && resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey
+          ? readCurrentMcpRequesterProfileId(caller.webchatMcpRequester)
+          : undefined,
       requesterSteerEligible,
       runtimePolicySessionKey:
         options.runtimePolicySessionKey ?? producerPolicy?.runtimePolicySessionKey,
@@ -1089,6 +1095,9 @@ export function readSessionEventTargetRequesterOrigin(
 export const readSessionEventTargetTurnSender = (target: SessionEventTarget) =>
   targetScopes.get(target)?.turnSender;
 
+export const readSessionEventTargetMcpRequesterProfileId = (target: SessionEventTarget) =>
+  targetScopes.get(target)?.mcpRequesterProfileId;
+
 export function readSessionEventTargetRequesterSteerEligible(
   target: SessionEventTarget,
 ): true | undefined {
@@ -1211,6 +1220,8 @@ export function combineSessionEventTargetsForHost(
         readSessionEventTargetTurnSender(target),
         readSessionEventTargetTurnSender(first),
       ) ||
+      readSessionEventTargetMcpRequesterProfileId(target) !==
+        readSessionEventTargetMcpRequesterProfileId(first) ||
       readSessionEventTargetScheduledRequester(target) !==
         readSessionEventTargetScheduledRequester(first) ||
       channelRouteDedupeKey(target.deliveryContext) !== route

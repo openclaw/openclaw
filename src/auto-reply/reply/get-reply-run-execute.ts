@@ -607,7 +607,12 @@ export async function executePreparedReplyRun(
       runtimePolicySessionKey,
       messageProvider,
       mediaNormalizationOwner: opts?.mediaNormalizationOwner,
-      clientCaps: ctx.GatewayClientCaps,
+      clientCaps:
+        ctx.GatewayClientCaps ??
+        (ctx.ReplayedUserInput &&
+        opts?.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui"
+          ? ["inline-widgets"]
+          : undefined),
       ...resolveTurnPersonalProfiles(
         sessionKey,
         preparedSessionState.sessionEntry,
@@ -659,7 +664,7 @@ export async function executePreparedReplyRun(
       mcpRequesterProfileId:
         !ctx.InternalTurnSource && (!inputProvenance || inputProvenance.kind === "external_user")
           ? getCommandSenderAuthority(ctx)?.()
-          : undefined,
+          : opts?.internalEventExecution?.mcpRequesterProfileId,
       traceAuthorized: senderIsOwner || (ctx.GatewayClientScopes ?? []).includes("operator.admin"),
       traceLevelOverride: params.directives.traceLevel,
       verboseLevelOverride: params.directives.verboseLevel,

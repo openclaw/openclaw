@@ -184,7 +184,7 @@ Environment variables:
   OPENCLAW_INSTALL_METHOD=git|npm
   OPENCLAW_HOME=...
   OPENCLAW_PREFIX=...
-  OPENCLAW_VERSION=latest|next|<semver>
+  OPENCLAW_VERSION=latest|beta|<semver>
   OPENCLAW_GIT_DIR=...
   OPENCLAW_GIT_UPDATE=0|1
 EOF
@@ -301,30 +301,6 @@ emit_json() {
 fail() {
   installer_error "$@"
   exit 1
-}
-
-
-has_controlling_tty() {
-  if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then
-    return 1
-  fi
-  if ! { : </dev/tty; } 2>/dev/null; then
-    return 1
-  fi
-  return 0
-}
-
-
-
-
-controlling_tty_path() {
-  local name=""
-  name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
-  if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
-    echo "/dev/$name"
-  else
-    echo "/dev/tty"
-  fi
 }
 
 fail_freebsd_source_install() {
@@ -1211,6 +1187,7 @@ commit_wrapper_backup() {
 }
 
 install_openclaw() {
+  installer_warn_blank_npm_version "$OPENCLAW_VERSION"
   local requested="${OPENCLAW_VERSION:-latest}"
   if is_openclaw_source_package_install_spec "$requested"; then
     if [[ "$(os_detect)" == "freebsd" ]]; then
