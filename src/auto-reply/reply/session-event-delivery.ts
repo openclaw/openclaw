@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatErrorMessage } from "../../infra/errors.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -9,6 +10,7 @@ import {
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import { endsResultRetries } from "./result-retry-policy.js";
 import type {
@@ -30,6 +32,15 @@ type SessionEventDeliveryParams = Pick<
   | "beforeDeliver"
   | "assertCurrent"
 >;
+
+// What the reply dispatcher reads as "handed over, not yet confirmed".
+const UNCONFIRMED_ANSWER = {
+  visibleReplySent: false,
+  suppression: { reason: "adapter_returned_no_identity" },
+} as const;
+
+// A waiting request takes only finals, so the final must still carry what this reply holds.
+const WITHHELD_PROGRESS = { visibleReplySent: false } as const;
 
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
@@ -100,7 +111,11 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
-    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
+    deliver: (
+      payload: ReplyPayload,
+      kind: "tool" | "block" | "final",
+    ) => Promise<typeof UNCONFIRMED_ANSWER | typeof WITHHELD_PROGRESS | undefined>;
+    confirmSources: () => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -112,6 +127,34 @@ export function createSessionEventReplyDelivery(params: {
     get shownInSession() {
       const current = conversation();
       return current !== undefined && !current.route?.channel;
+    },
+    // A buffered answer counts only once the waiting task has stored it.
+    async confirmSources() {
+      const replies = [...(params.options.readYieldedSourceReplies?.() ?? [])];
+      const results = await Promise.allSettled(
+        replies.filter((reply) => reply.finals.length).map((reply) => reply.send()),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      const taken = results.some((result) => result.status === "fulfilled" && result.value);
+      state.delivered ||= taken;
+      // One task's refused write is its own failure; another task may hold the answer.
+      if (failed) {
+        state.deliveryError = formatErrorMessage(failed.reason);
+      }
+      if (taken) {
+        for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
+          try {
+            await settleReplyPendingFinalDelivery(payload, "delivered", ["unknown"]);
+          } catch (error) {
+            // The task holds the answer. The wake must still settle, or later results wait for it.
+            state.deliveryError = formatErrorMessage(error);
+          }
+        }
+        if (state.answerConfirmed === false) {
+          state.answerConfirmed = true;
+          params.onDelivered?.();
+        }
+      }
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -130,6 +173,19 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.continuationStatus;
       const terminalAnswer = kind === "final" && answer;
       const saved = params.options.execDelivery;
+      const sourceReplies = params.options.readYieldedSourceReplies?.();
+      if (sourceReplies?.size) {
+        // The "still running" status is not the answer that the request waits for.
+        if (kind === "final" && !metadata?.continuationStatus) {
+          sourceReplies.forEach((reply) => reply.finals.push(payload));
+          if (terminalAnswer) {
+            state.answerConfirmed = false;
+          }
+          // confirmSources records the delivery once the waiting task has stored the answer.
+          return UNCONFIRMED_ANSWER;
+        }
+        return WITHHELD_PROGRESS;
+      }
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
         if (
@@ -138,11 +194,11 @@ export function createSessionEventReplyDelivery(params: {
           !target ||
           metadata?.precedingInputAnswer
         ) {
-          return;
+          return undefined;
         }
         if (params.shouldSuppressFinal(payload)) {
           params.onDelivered?.();
-          return;
+          return undefined;
         }
         route = resolveExecExitDelivery(
           params.options,
@@ -155,7 +211,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
-          return;
+          return undefined;
         }
       } else {
         route = state.channelRoute;
@@ -180,7 +236,7 @@ export function createSessionEventReplyDelivery(params: {
           params.assertEffectCurrent();
           params.onDelivered?.();
         }
-        return;
+        return undefined;
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
@@ -189,7 +245,7 @@ export function createSessionEventReplyDelivery(params: {
           !(params.options.execResultStored && endsResultRetries(params.errorReason?.()))) ||
         (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
-        return;
+        return undefined;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
@@ -202,7 +258,7 @@ export function createSessionEventReplyDelivery(params: {
         });
         if (stale) {
           state.deliveryError = stale;
-          return;
+          return undefined;
         }
       }
       const assertDeliveryCurrent = () => {
@@ -260,6 +316,7 @@ export function createSessionEventReplyDelivery(params: {
           throw new Error(state.deliveryError);
         }
       }
+      return undefined;
     },
   };
   return state;

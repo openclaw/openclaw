@@ -141,6 +141,7 @@ function owed(
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
     onStartFailed?: () => void;
+    replies?: ReadonlySet<never>;
   } = {},
 ) {
   rows.set(id, id);
@@ -160,7 +161,10 @@ function owed(
     requester: options.requester ?? "owner",
     model: options.model ? { provider: "test", model: options.model } : undefined,
     diagnosticTrace: options.diagnosticTrace,
-    options: options.request && withExecRequestOwners({}, [options.request]),
+    options: {
+      ...(options.request && withExecRequestOwners({}, [options.request])),
+      ...(options.replies && { readYieldedSourceReplies: () => options.replies! }),
+    },
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
     sessionId: "long-task",
@@ -210,6 +214,21 @@ test("each wake retries under its launch trace without passing it to the next ru
   expect(parents).toEqual([attempt, attempt, undefined]);
   expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
   await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
+});
+
+test("results share a turn only when the same waiting requests await them", async () => {
+  const first = {} as never;
+  const second = {} as never;
+  owed("a", { replies: new Set([first]) });
+  owed("b", { replies: new Set([first]) });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a\nb"]);
+
+  owed("c", { replies: new Set([first]) });
+  owed("d", { replies: new Set([second]) });
+  owed("e");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["a\nb", "c", "d", "e"]);
 });
 
 test("a result stays owed through any number of failed wakes", async () => {

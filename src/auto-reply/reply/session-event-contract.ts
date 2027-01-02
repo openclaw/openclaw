@@ -37,6 +37,13 @@ import type { ReplyOperationObservation } from "../../sessions/reply-operation-s
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+  QueuedFollowupReplyReceipt,
+} from "../get-reply-options.types.js";
+import type { ReplyPayload } from "../reply-payload.js";
+import type { SourceReplyDeliveryMode } from "../source-reply-delivery-mode.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
@@ -73,6 +80,19 @@ export type SessionEventOutcome = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   admissionDeferred?: boolean;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
+};
+export type YieldedSourceReply = {
+  deliver: ((batch: QueuedFollowupReplyBatch) => Promise<QueuedFollowupReplyReceipt>) &
+    Pick<QueuedFollowupReplyDelivery, "ownsCompletion" | "onYielded">;
+  finals: ReplyPayload[];
+  /** The waiting run's reply mode: the wake that answers for it must not use its own. */
+  replyMode: SourceReplyDeliveryMode;
+  /** True when `finals` hold text that the waiting task can show as its answer. */
+  hasAnswer: () => boolean;
+  /** Set by the command wait: true while a command besides the one that woke is awaited. */
+  awaitsOtherCommands?: () => boolean;
+  /** Hands `finals` to the waiting task; false when no task took them. */
+  send: () => Promise<boolean>;
 };
 export type SessionEventReceipt = {
   id: string;
@@ -146,6 +166,8 @@ export type SessionEventOptions = {
   sharedRuns?: boolean;
   resumesRunId?: string;
   execResultStored?: boolean;
+  readYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
+  peekYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
   execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
