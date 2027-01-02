@@ -46,7 +46,7 @@ It checks the product lockfile and the release-tool lockfiles against npm adviso
 
 A [daily audit](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#dependency-audit) reports new findings between releases.
 
-The release-tool locks in `.github/release/` are not part of any OpenClaw package. If your scanner flags them, for example for tar 7.5.22 (CVE-2026-140252), those files did not come with your install.
+The release-tool locks in `.github/release/` stay in the source repository. The ClawHub CLI lock resolves tar 8.1.8. The Vercel CLI lock resolves tar 7.5.22 (CVE-2026-140252).
 
 ### Interpret coverage
 

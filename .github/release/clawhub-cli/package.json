@@ -3,6 +3,6 @@
   "private": true,
   "version": "1.0.0",
   "dependencies": {
-    "clawhub": "0.27.0"
+    "clawhub": "0.28.0"
   }
 }
