@@ -77,7 +77,10 @@ export function coalesceStreamRuns(
       const { runId } = first;
       result.push({
         kind: "stream-run",
-        key: `stream-run:${first.key}`,
+        key:
+          first.kind === "reading-indicator"
+            ? `stream-run:working:${first.key}`
+            : `stream-run:${first.key}`,
         parts: run,
         replyToSender: run.find((part) => part.kind === "stream")?.replyToSender,
         replyToMessage: run.find((part) => part.kind === "stream")?.replyToMessage,

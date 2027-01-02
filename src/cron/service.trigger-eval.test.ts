@@ -9,6 +9,7 @@ import {
 } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { CronHostRefusalError } from "./host-refusal.js";
+import { CronHumanOwnerUnavailableError } from "./human-owner.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
@@ -527,24 +528,42 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it("sends nothing to the result webhook while a condition check waits for access", async () => {
-    const sendCronWebhook = vi.fn();
-    const h = await createHarness({
-      evaluateCronTrigger: async () => {
-        throw new CronHostRefusalError(operatorRefusalText("role-denies", "run this automation"));
+  it.each([
+    [
+      "before the condition check",
+      undefined,
+      {
+        admitScheduledOccurrence: async () => {
+          throw new CronHumanOwnerUnavailableError("requester-access-ended");
+        },
       },
-      sendCronWebhook,
-    });
-    const job = await h.cron.add(
-      watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
-    );
-    await runWhenDue(h.cron, job.id);
-    expect(h.cron.getJob(job.id)).toMatchObject({
-      enabled: true,
-      state: { lastRunStatus: "error", lastDeliveryStatus: "not-requested" },
-    });
-    expect(sendCronWebhook).not.toHaveBeenCalled();
-  });
+    ],
+    [
+      "during the condition check",
+      1,
+      {
+        evaluateCronTrigger: async () => {
+          throw new CronHostRefusalError(operatorRefusalText("role-denies", "run this automation"));
+        },
+      },
+    ],
+  ])(
+    "sends nothing to the result webhook when access is refused %s",
+    async (_when, triggerEvalCount, deps) => {
+      const sendCronWebhook = vi.fn();
+      const h = await createHarness({ ...deps, sendCronWebhook });
+      const job = await h.cron.add(
+        watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
+      );
+      await runWhenDue(h.cron, job.id);
+      expect(h.cron.getJob(job.id)).toMatchObject({
+        enabled: true,
+        state: { lastRunStatus: "error", lastDeliveryStatus: "not-requested" },
+      });
+      expect(h.cron.getJob(job.id)?.state.triggerEvalCount).toBe(triggerEvalCount);
+      expect(sendCronWebhook).not.toHaveBeenCalled();
+    },
+  );
 
   it("backs off evaluator errors and alerts a shared webhook once without a report or private failure details", async () => {
     const sendCronWebhook = vi.fn();

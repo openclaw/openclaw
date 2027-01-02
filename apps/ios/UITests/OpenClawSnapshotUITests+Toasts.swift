@@ -106,14 +106,16 @@ extension OpenClawSnapshotUITests {
         Thread.sleep(forTimeInterval: 0.3)
         text.coordinate(withNormalizedOffset: onCapsule).tap()
         Thread.sleep(forTimeInterval: 1)
-        XCTAssertFalse(app.buttons["System"].exists, "The touch stayed on the toast")
+        XCTAssertFalse(app.switches["Appearance.UseThemeFonts"].exists, "The touch stayed on the toast")
         XCTAssertTrue(sheetRow.exists, "The sheet is still on its root page")
         // Control: once that toast leaves, and before the next one, a touch at the same place opens the page.
         XCTAssertTrue(poll(6) { !text.exists })
         app.coordinate(withNormalizedOffset: .zero).withOffset(overValue).tap()
-        XCTAssertTrue(app.buttons["System"].waitForExistence(timeout: 3), "Without a toast the row gets the touch")
+        XCTAssertTrue(
+            app.switches["Appearance.UseThemeFonts"].waitForExistence(timeout: 3),
+            "Without a toast the row gets the touch")
         app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["System"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.switches["Appearance.UseThemeFonts"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(text.waitForNonExistence(timeout: 6))
 
         app.swipeDown(velocity: .fast)

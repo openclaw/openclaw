@@ -1167,6 +1167,12 @@ describe("createChatSendMessageInjectionStarter", () => {
     );
   });
 
+  it("passes on that a message may join another session's task", async () => {
+    const params = makeSteerStarterParams({ body: "Wrong file." });
+    params.turn.ctx.MayJoinPeerRun = true;
+    await expectSteer(params, "Wrong file.", { mayJoinPeerRun: true });
+  });
+
   it("returns undefined for internal slash-command turns even with a target", async () => {
     expect(
       await createChatSendMessageInjectionStarter(

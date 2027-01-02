@@ -32,6 +32,7 @@ export type WorkshopMutationContext = {
   runId?: string;
   undoReviewChange?: { runId: string; id: string };
   assertLive?: () => void;
+  onInstructions?: (bytes: string | Buffer | null) => void;
 };
 
 const skillLocks = new KeyedAsyncQueue();
@@ -152,6 +153,8 @@ export function prepareSkillMutation(
   };
   return {
     commit: () => withSkillLocks(lockKeys, commit),
+    decide: <T>(check: (save: typeof commit) => Promise<T>) =>
+      withSkillLocks(lockKeys, () => check(commit)),
     commitIfInactiveSince: (cutoffMs: number) =>
       withSkillLocks(lockKeys, async () => {
         if (await hasRecentSkillChange(ctx, name, paths, cutoffMs)) {

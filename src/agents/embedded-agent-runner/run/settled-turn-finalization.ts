@@ -189,6 +189,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
     waitForModel: (retry: { reason: "timeout"; closing: true }) => Promise<boolean>;
+    onEmptyAnswer: () => void;
   };
 }) {
   const initial = input.initial;
@@ -304,6 +305,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
         finalizationOutcome = decision === "silent" ? "answered" : "empty";
         break;
       }
+      input.finalization.onEmptyAnswer();
       log.warn(
         `settled-turn finalization completed without a visible answer: ${describeRun()} — retrying ${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS - 1} with tools disabled`,
       );

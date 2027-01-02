@@ -175,22 +175,24 @@ private struct ChatInlineDisclosure: View {
 
 struct ChatHistoryDividerRow: View {
     let divider: ChatTranscriptRow.HistoryDivider
+    var modelChoices: [OpenClawChatModelChoice] = []
 
     var body: some View {
         switch self.divider.kind {
-        case .modelFallback:
+        case let .modelFallback(notice):
+            let label = notice.label(choices: self.modelChoices)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: self.divider.systemImage)
                     .font(OpenClawChatTypography.caption)
                     .accessibilityHidden(true)
-                Text(verbatim: [self.divider.label, self.divider.metric].compactMap(\.self).joined(separator: " · "))
+                Text(verbatim: [label, self.divider.metric].compactMap(\.self).joined(separator: " · "))
                     .font(OpenClawChatTypography.footnote)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(OpenClawChatTheme.muted)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(self.accessibilityLabel)
+            .accessibilityLabel([label, self.divider.metric].compactMap(\.self).joined(separator: ", "))
         case .compaction, .idleCompaction, .reset:
             #if os(iOS)
             ChatSystemRules(spacing: 12, thickness: 0.5) {

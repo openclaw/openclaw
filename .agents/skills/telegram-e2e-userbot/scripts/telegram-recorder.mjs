@@ -1,14 +1,29 @@
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
   renameSync,
   rmSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { parseScenario } from "./scenario.mjs";
+import { duringWindow, untilAborted } from "./telegram-client.mjs";
+import { confirmedMessages, expandText, sendDirect, sendFailure } from "./telegram-delivery.mjs";
+import {
+  contentFields,
+  forwardRequest,
+  inputQuote,
+  messageRequest,
+  photoFile,
+  replyFields,
+  toTdJson,
+} from "./telegram-message.mjs";
 
 const timelineFields = [
   "elapsedMs",
@@ -36,297 +51,164 @@ const timelineFields = [
   "replyToChatId",
 ];
 
-// tdl exposes TDLib's JSON type discriminator as "_". Raw recorder artifacts
-// keep the wire representation, including nested rich text and reaction types.
-function toTdJson(value) {
-  if (Array.isArray(value)) {
-    return value.map(toTdJson);
+function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) {
+  if (actions == null || (Array.isArray(actions) && !actions.length)) {
+    return [];
   }
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key === "_" ? "@type" : key, toTdJson(item)]),
-  );
-}
-
-function richText(node) {
-  switch (node?.["@type"]) {
-    case "richTextPlain":
-      return node.text;
-    case "richTextCustomEmoji":
-      return node.alternative_text;
-    case "richTextMathematicalExpression":
-      return node.expression;
-    case "richTexts":
-      return node.texts.map(richText).join("");
-    default:
-      return node && typeof node === "object" ? richText(node.text) : "";
-  }
-}
-
-function collectRichText(node, parts) {
-  if (!node || typeof node !== "object") {
-    return;
-  }
-  if (node["@type"]?.startsWith("richText")) {
-    const text = richText(node);
-    if (text) parts.push(text);
-    return;
-  }
-  for (const child of Object.values(node)) collectRichText(child, parts);
-}
-
-function contentFields(content) {
-  const contentType = content?.["@type"] ?? "";
-  const rich = contentType === "messageRichMessage" ? content.message : null;
-  const parts = [];
-  if (rich) collectRichText(rich.blocks, parts);
-  const text = content?.text?.text ?? content?.caption?.text ?? parts.join("\n");
-  // The existing artifact measures Unicode code points, including astral characters.
-  return { contentType, textLen: [...text].length, text, richMessageIsFull: rich?.is_full ?? null };
-}
-
-function replyFields(message) {
-  const reply = message.reply_to;
-  const topic = message.topic_id;
-  return {
-    replyToMessageId: reply?.message_id || message.reply_to_message_id || null,
-    replyToChatId: reply?.chat_id ?? null,
-    quoteText: reply?.quote?.text?.text ?? "",
-    topicType: topic?.["@type"] ?? "",
-    topicId:
-      topic?.message_thread_id ||
-      topic?.forum_topic_id ||
-      topic?.direct_messages_chat_topic_id ||
-      topic?.saved_messages_topic_id ||
-      message.message_thread_id ||
-      null,
-  };
-}
-
-async function untilAborted(promise, signal) {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  const interrupted = Promise.withResolvers();
-  const abort = () => interrupted.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  try {
-    return await Promise.race([promise, interrupted.promise]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-
-function sendText(client, chatId, username, action, replyTo) {
-  const { text, forumTopicId } = action;
-  const entities = [];
-  if (username) {
-    // The released matcher also folds Turkish dotted and dotless I, and
-    // recognizes Unicode whitespace plus the four ASCII information separators.
-    const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[iİı]/giu, "[iİı]");
-    // TDLib measures entity positions in UTF-16 units, as do JS match indexes.
-    // Matching the whole targeted command keeps its mention out of the entity list.
-    const pattern = new RegExp(
-      "(?:(?<![^\\p{White_Space}\\u001c-\\u001f])/[A-Za-z0-9_İı]+)?@" +
-        name +
-        "(?![\\p{L}\\p{N}_])",
-      "giu",
-    );
-    for (const match of text.matchAll(pattern)) {
-      entities.push({
-        _: "textEntity",
-        offset: match.index,
-        length: match[0].length,
-        type: {
-          _: match[0].startsWith("/") ? "textEntityTypeBotCommand" : "textEntityTypeMention",
-        },
-      });
+  const parsed = parseScenario({ actions }, { preserveActionOrder: true }).actions;
+  const barriers = [];
+  const scheduled = [];
+  for (const [index, action] of parsed.entries()) {
+    if (action.type === "restartGateway" || action.type === "patchConfig") {
+      if (!barrierDir) {
+        throw new Error("Parent actions require a barrier directory");
+      }
+      barriers.push(join(barrierDir, String(index)));
     }
+    if (!["click", "send", "forwardBurst"].includes(action.type)) {
+      continue;
+    }
+    if (
+      action.type === "forwardBurst" &&
+      (!requireDmPeer || typeof postForwardSources !== "function")
+    ) {
+      throw new Error("Forwarding requires the selected private peer and a bot source publisher");
+    }
+    if (action.forumTopicId != null && !Number.isSafeInteger(action.forumTopicId)) {
+      throw new Error("Invalid forum topic id");
+    }
+    const photos = action.photos ?? (action.photo ? [action.photo] : []);
+    const files = send && action.type === "send" ? [] : photos.map(photoFile);
+    scheduled.push({ index, action, files, barriers: [...barriers] });
   }
-  return client.invoke({
-    _: "sendMessage",
-    chat_id: chatId,
-    topic_id:
-      forumTopicId == null ? null : { _: "messageTopicForum", forum_topic_id: forumTopicId },
-    reply_to: replyTo
-      ? {
-          _: "inputMessageReplyToMessage",
-          message_id: replyTo,
-          quote: null,
-          checklist_task_id: 0,
-          poll_option_id: "",
-        }
-      : null,
-    options: {
-      _: "messageSendOptions",
-      disable_notification: true,
-      from_background: false,
-      scheduling_state: null,
-    },
-    reply_markup: null,
-    input_message_content: {
-      _: "inputMessageText",
-      text: { _: "formattedText", text, entities },
-      disable_web_page_preview: false,
-      clear_draft: true,
-    },
-  });
+  return scheduled.toSorted((a, b) => a.action.atMs - b.action.atMs);
 }
 
 class ScenarioError extends Error {}
 
-async function confirmedMessages({
-  client,
-  chatId,
-  count,
-  forumTopicId,
-  knownIds,
-  send,
-  clock,
-  deadline,
-  signal,
-}) {
-  // tdl gives each iterator its own queue. Subscribe before dispatch so an
-  // early confirmation cannot be missed or consume a normal recorder update.
-  const updates = client.iterUpdates();
-  const timeout = new AbortController();
-  const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
-  const expired = new Error("Timed out waiting for Telegram message send confirmation");
-  let timer;
-  function arm(expires) {
-    clearTimeout(timer);
-    stop.throwIfAborted();
-    const remaining = expires - clock();
-    if (remaining <= 0) throw expired;
-    timer = setTimeout(() => timeout.abort(expired), remaining);
-  }
-  try {
-    arm(Math.min(deadline, clock() + 30_000));
-    const response = await untilAborted(send(stop), stop);
-    const messages = response?._ === "messages" ? response.messages : [response];
-    if (
-      !Array.isArray(messages) ||
-      messages.length !== count ||
-      messages.some(
-        (m) =>
-          m?._ !== "message" || m.chat_id !== chatId || !Number.isSafeInteger(m.id) || m.id <= 0,
-      ) ||
-      new Set(messages.map((m) => m.id)).size !== count
-    )
-      throw new Error("Telegram did not return every requested message");
+const recordedUpdates = new Set([
+  "updateNewMessage",
+  "updateMessageContent",
+  "updateMessageEdited",
+  "updateDeleteMessages",
+  "updateMessageInteractionInfo",
+  "updateChatAction",
+]);
 
-    const pending = new Set(messages.filter((m) => m.sending_state).map((m) => m.id));
-    const received = new Map();
-    const confirmed = [];
-    // Keep the submitted order even if later album members settle first.
-    for (const message of messages) {
-      let final = message;
-      if (message.sending_state?._ === "messageSendingStateFailed") {
-        throw new Error(sendFailure(message.sending_state.error));
-      }
-      if (message.sending_state) {
-        const expires = Math.min(deadline, clock() + 30_000);
-        arm(expires);
-        while (!received.has(message.id)) {
-          if (clock() >= expires) throw expired;
-          const { done, value } = await untilAborted(updates.next(), stop);
-          if (clock() >= expires) throw expired;
-          if (done) throw new Error("TDLib closed before confirming the send");
-          // TDLib can delete an in-flight message instead of reporting sendFailed.
-          if (
-            value._ === "updateDeleteMessages" &&
-            value.chat_id === chatId &&
-            !value.from_cache &&
-            value.message_ids.some((id) => pending.has(id))
-          ) {
-            throw new Error("Telegram deleted a message before confirming its send");
-          }
-          if (
-            (value._ === "updateMessageSendSucceeded" || value._ === "updateMessageSendFailed") &&
-            value.message.chat_id === chatId &&
-            pending.delete(value.old_message_id)
-          )
-            received.set(value.old_message_id, value);
-        }
-        const update = received.get(message.id);
-        if (update._ === "updateMessageSendFailed") throw new Error(sendFailure(update.error));
-        final = update.message;
-      }
-      if (
-        final?._ !== "message" ||
-        final.chat_id !== chatId ||
-        !Number.isSafeInteger(final.id) ||
-        final.id <= 0 ||
-        final.sending_state ||
-        knownIds.has(final.id) ||
-        (forumTopicId != null &&
-          (final.topic_id?._ !== "messageTopicForum" ||
-            final.topic_id.forum_topic_id !== forumTopicId))
-      )
-        throw new Error("Cannot bind visible reply to an invalid native send receipt");
-      knownIds.add(final.id);
-      confirmed.push(final);
-    }
-    stop.throwIfAborted();
-    if (clock() >= deadline) throw expired;
-    return confirmed;
-  } finally {
-    clearTimeout(timer);
-    await updates.return();
-  }
-}
+const startupLimit = 1024;
 
-function sendFailure(error) {
-  // TDLib forbids displaying the message for error 406.
-  return (error?.code !== 406 && error?.message) || "Telegram message send failed";
-}
-
-class TelegramRecorder {
+export class TelegramRecorder {
   #client;
   #updates = [];
+  #startup = new Map();
+  #extraUpdates = 0;
+  #untrackedChats = false;
   #changed;
   #closed;
   #signal;
   #fd;
   #known = new Map();
+  // Keep sender metadata for late events but retire deleted reply and click targets.
+  #targets = new Map();
   #clock;
+  #freshSince;
   #chatId;
   #sut;
 
   events = [];
 
-  constructor({ client, chatId, sutUserId, recordPath, signal, clock = Date.now }) {
+  constructor({ client, signal, clock = Date.now, chatSelector }) {
     // tdl does not replay close to a listener registered after shutdown.
-    if (client.isClosed()) throw new Error("TDLib closed before recording began");
+    if (client.isClosed()) {
+      throw new Error("TDLib closed before recording began");
+    }
     this.#client = client;
     this.#signal = signal;
-    this.#chatId = chatId;
-    this.#sut = sutUserId;
+    this.#chatId = /^-?\d+$/u.test(chatSelector) ? Number(chatSelector) : undefined;
     this.#clock = clock;
-    this.startedAt = clock();
-    mkdirSync(dirname(recordPath), { recursive: true });
-    this.#fd = openSync(recordPath, "w", 0o600);
+    // Capture starts before authorization. Only scenario time waits for chat selection.
+    this.#freshSince = Math.floor(clock() / 1000) - 2;
     try {
       client.on("update", this.#capture);
       client.on("close", this.#finish);
     } catch (error) {
-      client.off("update", this.#capture);
-      closeSync(this.#fd);
+      this.close();
       throw error;
     }
   }
 
-  #capture = (update) => {
-    if (
-      this.#closed ||
-      this.#signal?.aborted ||
-      (update.message?.chat_id ?? update.chat_id) !== this.#chatId
-    )
+  select(chatId, sutUserId, recordPath) {
+    if (this.#closed) {
+      throw this.#closed.error;
+    }
+    if (this.#chatId !== undefined && this.#chatId !== chatId) {
+      throw new Error("Telegram returned a different recording chat");
+    }
+    const pending = this.#startup.get(chatId);
+    if (pending === null || (pending === undefined && this.#untrackedChats)) {
+      throw new Error("Too many Telegram updates during chat selection. Retry recording.");
+    }
+    this.#updates = pending ?? [];
+    this.#startup = undefined;
+    this.#chatId = chatId;
+    this.#sut = sutUserId;
+    this.startedAt = this.#clock();
+    mkdirSync(dirname(recordPath), { recursive: true });
+    this.#fd = openSync(recordPath, "w", 0o600);
+  }
+
+  // Give each chat one slot, then share the remaining burst capacity. When a
+  // queue is dropped, keep its identity so selection cannot claim full coverage.
+  #queueStartup(chatId, entry) {
+    const queue = this.#startup.get(chatId);
+    if (queue === null) {
       return;
+    }
+    if (!queue && this.#startup.size >= startupLimit) {
+      this.#untrackedChats = true;
+      return;
+    }
+    if (!queue) {
+      this.#startup.set(chatId, [entry]);
+      return;
+    }
+    queue.push(entry);
+    this.#extraUpdates++;
+    if (this.#extraUpdates >= startupLimit) {
+      let busiest = chatId;
+      for (const [id, events] of this.#startup) {
+        if (events && events.length > this.#startup.get(busiest).length) {
+          busiest = id;
+        }
+      }
+      this.#extraUpdates -= this.#startup.get(busiest).length - 1;
+      this.#startup.set(busiest, null);
+    }
+  }
+
+  #capture = (update) => {
+    if (this.#closed || this.#signal?.aborted || !recordedUpdates.has(update._)) {
+      return;
+    }
+    const chatId = update.message?.chat_id ?? update.chat_id;
+    if (this.#chatId !== undefined && chatId !== this.#chatId) {
+      return;
+    }
+    if (
+      update._ === "updateNewMessage" &&
+      Number.isInteger(update.message?.date) &&
+      update.message.date < this.#freshSince
+    ) {
+      return;
+    }
+    const entry = { update, at: this.#clock() };
+    if (this.#startup) {
+      this.#queueStartup(chatId, entry);
+      return;
+    }
     // Capture the arrival time while the driver is awaiting a confirmation.
     // A timeout must still drain all chat updates received within the window.
-    this.#updates.push({ update, at: this.#clock() });
+    this.#updates.push(entry);
     this.#changed?.resolve();
   };
 
@@ -346,22 +228,61 @@ class TelegramRecorder {
 
   #drainReceived(deadline) {
     for (const { at, update } of this.#updates) {
-      if (at < deadline) this.#ingest(toTdJson(update));
+      if (at < deadline) {
+        this.#ingest(toTdJson(update));
+      }
     }
     this.#updates.length = 0;
   }
 
   close(drainBefore) {
+    if (!this.#client) {
+      return;
+    }
     this.#client.off("update", this.#capture);
     this.#client.off("close", this.#finish);
+    this.#client = undefined;
+    this.#startup = undefined;
     try {
-      if (drainBefore !== undefined) this.#drainReceived(drainBefore);
+      if (drainBefore !== undefined) {
+        this.#drainReceived(drainBefore);
+      }
     } finally {
-      closeSync(this.#fd);
+      this.#updates.length = 0;
+      if (this.#fd !== undefined) {
+        closeSync(this.#fd);
+      }
     }
   }
 
-  async observeUntil(deadline, signal, accept) {
+  async waitForBarriers(paths, deadline, signal) {
+    const ready = () => paths.every((path) => existsSync(path));
+    if (ready()) {
+      return;
+    }
+    // The parent publishes these files in one private directory. Recheck after
+    // subscribing so even an immediate restart cannot strand the next send.
+    const wake = () => this.#changed?.resolve();
+    const watcher = watch(dirname(paths[0]), wake);
+    let failure;
+    watcher.on("error", (error) => {
+      failure = error;
+      wake();
+    });
+    try {
+      await this.observeUntil(deadline, signal, undefined, () => failure || ready());
+      if (failure) {
+        throw new Error("Failed to watch the scenario barrier", { cause: failure });
+      }
+      if (!ready()) {
+        throw new Error("Scenario ended before the parent action completed");
+      }
+    } finally {
+      watcher.close();
+    }
+  }
+
+  async observeUntil(deadline, signal, accept, ready) {
     while (true) {
       signal?.throwIfAborted();
       const next = this.#updates[0];
@@ -370,13 +291,19 @@ class TelegramRecorder {
         const cursor = this.events.length;
         this.#ingest(toTdJson(next.update));
         if (accept && this.#clock() < deadline) {
-          const matched = this.events.slice(cursor).find(accept);
-          if (matched) return matched;
+          const matched = this.events
+            .slice(cursor)
+            .find((event) => accept(event, next.update.message));
+          if (matched) {
+            return matched;
+          }
         }
         continue;
       }
       const remaining = deadline - this.#clock();
-      if (remaining <= 0 || next || this.#closed) return;
+      if (remaining <= 0 || next || this.#closed || ready?.()) {
+        return undefined;
+      }
       this.#changed = Promise.withResolvers();
       const timer = new AbortController();
       try {
@@ -386,7 +313,9 @@ class TelegramRecorder {
             signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
           }),
         ]);
-        if (timedOut && !this.#updates.length) return;
+        if (timedOut && !this.#updates.length) {
+          return undefined;
+        }
       } finally {
         timer.abort();
         this.#changed = undefined;
@@ -416,29 +345,42 @@ class TelegramRecorder {
   #ingest(update) {
     const messageId = update.message_id ?? null;
     const known = this.#known.get(messageId);
+    const target = this.#targets.get(messageId);
     switch (update["@type"]) {
       case "updateNewMessage": {
         const message = update.message;
-        if (Number.isInteger(message.date) && message.date < Math.floor(this.startedAt / 1000) - 2)
-          return;
         const fields = {
           ...this.#sender(message.sender_id),
           isOutgoing: Boolean(message.is_outgoing),
           ...replyFields(message),
         };
         this.#known.set(message.id, fields);
-        this.#append(
-          "message",
-          message.id,
-          { ...fields, ...contentFields(message.content) },
-          update,
-        );
+        const content = contentFields(message.content);
+        this.#append("message", message.id, { ...fields, ...content }, update);
+        if (
+          fields.isSut &&
+          !fields.isOutgoing &&
+          Number.isSafeInteger(message.id) &&
+          message.id > 0
+        ) {
+          this.#targets.set(message.id, { ...content, markup: message.reply_markup });
+        }
         break;
       }
-      case "updateMessageContent":
-        this.#append("edit", messageId, { ...known, ...contentFields(update.new_content) }, update);
+      case "updateMessageContent": {
+        const content = contentFields(update.new_content);
+        this.#append("edit", messageId, { ...known, ...content }, update);
+        if (target) {
+          Object.assign(target, content);
+        }
         break;
+      }
       case "updateMessageEdited":
+        // TDLib omits null objects in JSON. An absent field in this edit
+        // clears the keyboard and must retire the old callback payload.
+        if (target) {
+          target.markup = update.reply_markup;
+        }
         this.#append(
           "edit-meta",
           messageId,
@@ -453,6 +395,7 @@ class TelegramRecorder {
       case "updateDeleteMessages":
         if (!update.from_cache) {
           for (const id of update.message_ids) {
+            this.#targets.delete(id);
             this.#append(
               "delete",
               id,
@@ -495,34 +438,255 @@ class TelegramRecorder {
       { actionIndex: index, ...fields, status: "failed", error: sendFailure(error) },
       null,
     );
-    if (barrierDir) publishState(join(barrierDir, "action-failure.json"), failure);
+    if (barrierDir) {
+      publishState(join(barrierDir, "action-failure.json"), failure);
+    }
     return new ScenarioError(failure.error, { cause: error });
   }
 
-  async observeSend({ index, action, send, replyTo, barrierDir, deadline, signal, previousIds }) {
+  #replyTarget(action, previousIds) {
+    const request = action.replyToSut;
+    if (!request) {
+      return { replyTo: action.replyToPrevious ? previousIds.at(-1) : undefined };
+    }
+    let latest;
+    for (const [id, target] of this.#targets) {
+      if (target.text.includes(request.text)) {
+        latest = { id, target };
+      }
+    }
+    if (!latest) {
+      throw new Error("No SUT message contains the requested text");
+    }
+    return { replyTo: latest.id, quote: inputQuote(latest.target, request) };
+  }
+
+  *#callbacks({ messageText, buttonText }) {
+    for (const [id, { text, markup }] of this.#targets) {
+      if (!text.includes(messageText) || markup?.["@type"] !== "replyMarkupInlineKeyboard") {
+        continue;
+      }
+      for (const row of markup.rows) {
+        const button = row.find(
+          ({ text: label, type }) =>
+            label === buttonText &&
+            type?.["@type"] === "inlineKeyboardButtonTypeCallback" &&
+            typeof type.data === "string",
+        );
+        if (button) {
+          yield { id, data: button.type.data };
+          break;
+        }
+      }
+    }
+  }
+
+  async observeClick(action, deadline, signal) {
+    const expires = Math.min(this.startedAt + action.atMs + action.timeoutMs, deadline);
+    const fields = { actionType: "click", buttonText: action.buttonText };
+    await this.observeUntil(expires, signal, undefined, () => !this.#callbacks(action).next().done);
+    signal?.throwIfAborted();
+    // A slow send can outlast the button wait. Apply queued edits and deletions
+    // to eligible messages without admitting a new keyboard after the cutoff.
+    const eligible = new Set(Array.from(this.#callbacks(action), ({ id }) => id));
+    this.#drainReceived(deadline);
+    let match;
+    for (const button of this.#callbacks(action)) {
+      if (eligible.has(button.id) && button.id > (match?.id ?? 0)) {
+        match = button;
+      }
+    }
+    const started = this.#clock();
+    if (!match || this.#closed || started >= deadline) {
+      this.#append(
+        "action",
+        null,
+        {
+          ...fields,
+          status: "failed",
+          error:
+            this.closureBefore(deadline)?.message ??
+            `No matching "${action.buttonText}" callback button appeared.`,
+        },
+        null,
+      );
+      return started >= deadline || (!match && !this.#closed && expires === deadline)
+        ? "recording-expired"
+        : "failed";
+    }
+    let response;
+    try {
+      response = await duringWindow(
+        () =>
+          this.#client.invoke({
+            _: "getCallbackQueryAnswer",
+            chat_id: this.#chatId,
+            message_id: match.id,
+            payload: { _: "callbackQueryPayloadData", data: match.data },
+          }),
+        Math.min(action.timeoutMs, deadline - started),
+        signal,
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      this.#append(
+        "action",
+        match.id,
+        {
+          ...fields,
+          status: "failed",
+          durationMs: this.#clock() - started,
+          error: sendFailure(error),
+        },
+        null,
+      );
+      return "failed";
+    }
+    this.#append(
+      "action",
+      match.id,
+      { ...fields, status: "completed", durationMs: this.#clock() - started },
+      toTdJson(response),
+    );
+    return "completed";
+  }
+
+  async #forwardSources(action, file, postForwardSources, known, deadline, signal) {
+    // Private message IDs differ across accounts. Match the Bot API receipts to
+    // incoming TDLib messages before forwarding the tester's own IDs.
+    const receipt = await duringWindow(
+      (stop) => postForwardSources({ text: action.text, photo: file, signal: stop }),
+      deadline - this.#clock(),
+      signal,
+    );
+    const { chatId, text, textDate, photoDate, photoIds } = receipt ?? {};
+    if (
+      chatId !== this.#chatId ||
+      typeof text !== "string" ||
+      !text ||
+      !Number.isInteger(textDate) ||
+      !Number.isInteger(photoDate) ||
+      !photoIds?.size
+    ) {
+      throw new Error("Expected a new text and photo receipt in the selected DM");
+    }
+    let textId, photoId;
+    const pair = await this.observeUntil(
+      Math.min(deadline, this.#clock() + 30_000),
+      signal,
+      (event, message) => {
+        const id = event.messageId;
+        if (
+          event.kind !== "message" ||
+          !event.isSut ||
+          event.isOutgoing ||
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          known.has(id)
+        ) {
+          return false;
+        }
+        if (
+          event.contentType === "messageText" &&
+          event.text === text &&
+          message.date === textDate
+        ) {
+          if (textId && textId !== id) {
+            throw new Error("Ambiguous forward source text");
+          }
+          textId = id;
+        } else if (
+          event.contentType === "messagePhoto" &&
+          message.date === photoDate &&
+          message.content.photo?.sizes?.some((size) => photoIds.has(size.photo?.remote?.unique_id))
+        ) {
+          if (photoId && photoId !== id) {
+            throw new Error("Ambiguous forward source photo");
+          }
+          photoId = id;
+        }
+        return textId < photoId;
+      },
+    );
+    if (!pair) {
+      throw new Error(
+        "Timed out waiting for the bot's forward source text and photo in the selected DM",
+      );
+    }
+    return [textId, photoId];
+  }
+
+  async observeSend({
+    index,
+    action,
+    files,
+    send,
+    username,
+    postForwardSources,
+    barrierDir,
+    deadline,
+    signal,
+    previousIds,
+  }) {
     // A previous send can settle after this action's scheduled time. Consume
     // everything already received before dispatch, including same-tick updates.
     this.#drainReceived(deadline);
     const knownIds = new Set([...this.#known.keys(), ...previousIds]);
-    let messages;
+    let messages, replyTo, sourceIds;
+    let sendOutcome = "not-sent";
     try {
+      let dispatch;
+      if (action.type === "forwardBurst") {
+        sourceIds = await this.#forwardSources(
+          action,
+          files[0],
+          postForwardSources,
+          knownIds,
+          deadline,
+          signal,
+        );
+        for (const id of sourceIds) {
+          knownIds.add(id);
+        }
+        dispatch = () => this.#client.invoke(forwardRequest(this.#chatId, sourceIds));
+      } else {
+        const target = this.#replyTarget(action, previousIds);
+        replyTo = target.replyTo;
+        dispatch = send
+          ? (stop) => send(action, replyTo, { signal: stop, deadline, quote: target.quote })
+          : () =>
+              this.#client.invoke(
+                messageRequest({ chatId: this.#chatId, username, action, files, ...target }),
+              );
+      }
+      const closed = this.closureBefore(deadline);
+      if (closed) {
+        throw closed;
+      }
       messages = await confirmedMessages({
         client: this.#client,
         chatId: this.#chatId,
-        count: action.photos?.length || 1,
+        count: sourceIds?.length || action.photos?.length || 1,
         forumTopicId: action.forumTopicId,
         knownIds,
-        send,
+        send(stop) {
+          sendOutcome = "unknown";
+          return dispatch(stop);
+        },
+        submissionMs: action.photos ? 60_000 : 30_000,
         clock: this.#clock,
         deadline,
         signal,
       });
+      if (sourceIds && messages.some((message) => !message.forward_info)) {
+        throw new Error("Telegram attached no forward origin");
+      }
     } catch (error) {
       signal?.throwIfAborted();
       throw this.actionFailure(
         index,
         barrierDir,
-        { actionType: "send", sendOutcome: "unknown" },
+        { actionType: action.type, sendOutcome },
         this.closureBefore(deadline) ?? error,
       );
     }
@@ -534,8 +698,9 @@ class TelegramRecorder {
       "action",
       first.id,
       {
-        actionType: "send",
+        actionType: action.type,
         actionIndex: index,
+        ...(sourceIds ? { messageIds: ids, sourceMessageIds: sourceIds } : {}),
         status: "completed",
         text: action.text,
         ...(action.photo ? { photo: action.photo } : {}),
@@ -545,7 +710,9 @@ class TelegramRecorder {
       null,
     );
     previousIds.push(...ids);
-    if (!action.awaitReply) return;
+    if (!action.awaitReply) {
+      return;
+    }
     const reply = await this.observeUntil(
       deadline,
       signal,
@@ -590,7 +757,9 @@ class TelegramRecorder {
       },
       null,
     );
-    if (barrierDir) publishState(join(barrierDir, String(index)), receipt);
+    if (barrierDir) {
+      publishState(join(barrierDir, String(index)), receipt);
+    }
   }
 
   summary() {
@@ -604,32 +773,40 @@ class TelegramRecorder {
     };
     for (const event of this.events) {
       result.totals[event.kind] = (result.totals[event.kind] ?? 0) + 1;
-      if (event.isSut) result.sutTotals[event.kind] = (result.sutTotals[event.kind] ?? 0) + 1;
+      if (event.isSut) {
+        result.sutTotals[event.kind] = (result.sutTotals[event.kind] ?? 0) + 1;
+      }
       result.timeline.push(
         Object.fromEntries(timelineFields.map((key) => [key, event[key] ?? null])),
       );
-      if (event.kind === "action") result.actions.push(event);
+      if (event.kind === "action") {
+        result.actions.push(event);
+      }
       if (event.kind === "message" || event.kind === "edit") {
         result.revisionTexts.push(event.text);
-        if (event.isSut) result.sutRevisionTexts.push(event.text);
+        if (event.isSut) {
+          result.sutRevisionTexts.push(event.text);
+        }
       }
     }
     return result;
   }
 }
 
-function publishState(path, data) {
+export function publishState(path, data, staging = dirname(path)) {
   mkdirSync(dirname(path), { recursive: true });
-  const pending = join(dirname(path), "." + basename(path) + "." + process.pid + ".tmp");
+  const contents = JSON.stringify(data) + "\n";
+  const pending = join(staging, "." + basename(path) + "." + randomUUID() + ".tmp");
   const fd = openSync(pending, "wx", 0o600);
   try {
     try {
-      writeFileSync(fd, JSON.stringify(data) + "\n");
+      writeFileSync(fd, contents);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
     renameSync(pending, path);
+    return contents;
   } finally {
     rmSync(pending, { force: true });
   }
@@ -637,6 +814,7 @@ function publishState(path, data) {
 
 export async function recordSelectedChat({
   client,
+  recording,
   chatId,
   sutUserId,
   sutUsername = "",
@@ -649,37 +827,24 @@ export async function recordSelectedChat({
   clock = Date.now,
   barrierDir,
   actions,
+  initial,
   send,
+  postForwardSources,
 }) {
   signal?.throwIfAborted();
-  if (requireDmPeer && !readyPath) throw new Error("Private peer proof requires a ready file");
-  if (actions?.some((action) => action.type !== "send")) {
-    throw new Error("This recorder requires a qualified action owner for the selected scenario");
+  if (requireDmPeer && !readyPath) {
+    throw new Error("Private peer proof requires a ready file");
   }
-  if (
-    !send &&
-    actions?.some(
-      (a) =>
-        typeof a.text !== "string" ||
-        a.photo ||
-        a.photos?.length ||
-        a.replyToSut ||
-        (a.forumTopicId != null && (!Number.isSafeInteger(a.forumTopicId) || a.forumTopicId < 1)),
-    )
-  ) {
-    throw new Error(
-      "Native text sends require text and a valid target. Media and SUT replies require a qualified action owner.",
-    );
-  }
+  const scheduled = schedule(actions, barrierDir, send, postForwardSources, requireDmPeer);
   const username = sutUsername.replace(/^@+/u, "");
-  const dispatch =
-    send ?? ((action, replyTo) => sendText(client, chatId, username, action, replyTo));
-  const recorder = new TelegramRecorder({ client, chatId, sutUserId, recordPath, signal, clock });
+  const recorder = recording ?? new TelegramRecorder({ client, signal, clock });
   const sentIds = [];
   let actionError;
   let admitted = false;
-  const deadline = recorder.startedAt + seconds * 1000;
+  let deadline;
   try {
+    recorder.select(chatId, sutUserId, recordPath);
+    deadline = recorder.startedAt + seconds * 1000;
     if (readyPath) {
       const data = { schemaVersion: 1, startedAtUnixMs: recorder.startedAt, chatId };
       if (requireDmPeer) {
@@ -696,28 +861,60 @@ export async function recordSelectedChat({
       }
       signal?.throwIfAborted();
       const closed = recorder.closureBefore(Infinity);
-      if (closed) throw closed;
+      if (closed) {
+        throw closed;
+      }
       publishState(readyPath, data);
     }
     admitted = true;
+    if (initial) {
+      const messages = await sendDirect({
+        client,
+        chatId,
+        username,
+        clock,
+        signal,
+        text: expandText(initial.text, username, clock).text,
+        files: initial.files,
+      });
+      sentIds.push(...messages.map((message) => message.id));
+      // Standalone recording starts its observation window after delivery.
+      // Scenario times instead stay relative to the ready receipt.
+      deadline = clock() + seconds * 1000;
+    }
+    const replyGated = scheduled.some(({ action }) => action.awaitReply);
     // Artifact indexes refer to the original scenario even when due times differ.
-    const scheduled = Array.from((actions ?? []).entries()).sort(([, a], [, b]) => a.atMs - b.atMs);
-    for (const [index, scheduledAction] of scheduled) {
+    for (const item of scheduled) {
+      const { index, action: scheduledAction, files, barriers } = item;
       const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
-      signal?.throwIfAborted();
-      const closed = recorder.closureBefore(deadline);
-      if (closed) {
+      const click = scheduledAction.type === "click";
+      try {
+        await recorder.waitForBarriers(barriers, deadline, signal);
+        signal?.throwIfAborted();
+        const closed = recorder.closureBefore(deadline);
+        if (closed) {
+          throw closed;
+        }
+        if (due < deadline && !click && clock() >= deadline) {
+          throw new Error("Recording deadline passed before the scheduled send");
+        }
+      } catch (error) {
+        signal?.throwIfAborted();
         actionError = recorder.actionFailure(
           index,
           barrierDir,
-          { actionType: "send", sendOutcome: "not-sent" },
-          closed,
+          { actionType: scheduledAction.type, sendOutcome: "not-sent" },
+          recorder.closureBefore(deadline) ?? error,
         ).message;
         break;
       }
-      if (due === deadline || clock() >= deadline) {
-        if (actions.some((a) => a.awaitReply)) {
+      const expired =
+        due === deadline ||
+        (click &&
+          (await recorder.observeClick(scheduledAction, deadline, signal)) === "recording-expired");
+      if (expired) {
+        if (replyGated) {
           actionError = recorder.actionFailure(
             index,
             barrierDir,
@@ -727,24 +924,28 @@ export async function recordSelectedChat({
         }
         break;
       }
-      const text = scheduledAction.text
-        ?.replaceAll("{run}", "USER-E2E-" + Math.trunc(clock() / 1000))
-        .replaceAll("{sut}", () => username);
+      if (click) {
+        continue;
+      }
+      const { text } = expandText(scheduledAction.text, username, clock);
       const action = text === scheduledAction.text ? scheduledAction : { ...scheduledAction, text };
-      const replyTo = action.replyToPrevious ? sentIds.at(-1) : undefined;
       try {
         await recorder.observeSend({
           index,
           action,
-          send: (sendSignal) => dispatch(action, replyTo, { signal: sendSignal, deadline }),
-          replyTo,
+          send,
+          files,
+          username,
+          postForwardSources,
           barrierDir,
           deadline,
           signal,
           previousIds: sentIds,
         });
       } catch (error) {
-        if (!(error instanceof ScenarioError)) throw error;
+        if (!(error instanceof ScenarioError)) {
+          throw error;
+        }
         actionError = error.message;
         break;
       }
@@ -761,7 +962,12 @@ export async function recordSelectedChat({
     chatId: String(chatId),
     sentMessageId: sentIds[0] ?? null,
     sentMessageIds: sentIds,
-    sentAction: actions ? { type: "scenario", count: sentIds.length, messageIds: sentIds } : null,
+    sentAction:
+      actions || initial?.files?.length
+        ? { type: actions ? "scenario" : "photoAlbum", count: sentIds.length, messageIds: sentIds }
+        : initial
+          ? { type: "text", messageId: sentIds[0] }
+          : null,
     recordPath,
     ...(actionError ? { actionError } : {}),
   };

@@ -46,6 +46,7 @@ import {
   createPluginReloadCleanup,
   createPluginReloadDiagnostics,
   PluginAdmittedWorkTimeoutError,
+  PluginSelfTurnReloadDeferredError,
 } from "./server-plugin-reload-cleanup.js";
 import { createPluginReloadLifecycle } from "./server-plugin-reload-lifecycle.js";
 import { reverifyReloadedPluginPayloads } from "./server-plugin-reload-quarantine.js";
@@ -893,7 +894,12 @@ export async function reloadGatewayPlugins(
             committed: facts.committed,
             ...(runtimeRestorationFailed ? { runtimeRestorationFailed: true } : {}),
           },
-          { cause: failure, retryAfterDrain: failure instanceof PluginAdmittedWorkTimeoutError },
+          {
+            cause: failure,
+            retryAfterDrain:
+              failure instanceof PluginAdmittedWorkTimeoutError ||
+              failure instanceof PluginSelfTurnReloadDeferredError,
+          },
         );
       }
     },

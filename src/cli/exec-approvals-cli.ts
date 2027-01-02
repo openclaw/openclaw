@@ -61,6 +61,7 @@ import {
 } from "./exec-approvals-cli.shared.js";
 import { loadSnapshotLocal, saveSnapshotLocal } from "./exec-approvals-local.js";
 import { registerNativeExecApprovalsCli } from "./exec-approvals-native-cli.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli } from "./gateway-rpc.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { nodesCallOpts, resolveCliNode } from "./nodes-cli/rpc.js";
@@ -930,6 +931,11 @@ export function registerExecApprovalsCli(program: Command) {
           opts,
           limit !== undefined ? { limit } : {},
         )) as ExecApprovalGrantsListResult; // SAFETY: matches ExecApprovalGrantsListResultSchema.
+        if (!Array.isArray(result?.grants)) {
+          throwExpectedCliError(
+            "Gateway exec.approval.grants.list reply did not include a grants array. Try again, or contact the Gateway admin if the problem persists.",
+          );
+        }
         if (opts.json) {
           defaultRuntime.writeJson(result, 0);
           return;
@@ -976,6 +982,15 @@ export function registerExecApprovalsCli(program: Command) {
         const result = (await callGatewayFromCli("exec.approval.grants.revoke", opts, {
           grantId,
         })) as ExecApprovalGrantsRevokeResult; // SAFETY: closed enum from the revoke result schema.
+        if (
+          result?.outcome !== "revoked" &&
+          result?.outcome !== "already-revoked" &&
+          result?.outcome !== "not-found"
+        ) {
+          throwExpectedCliError(
+            "Gateway exec.approval.grants.revoke reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.",
+          );
+        }
         if (opts.json) {
           defaultRuntime.writeJson(result, 0);
           return;

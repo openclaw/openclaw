@@ -191,6 +191,8 @@ internal fun ChatMessageList(
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
+  photoHealthState: ChatController.PhotoHealthState =
+    if (healthOk) ChatController.PhotoHealthState.Ready else ChatController.PhotoHealthState.Unready,
   newChat: @Composable (Modifier) -> Unit = {},
   onReplyMessage: (ChatReplyTarget) -> Unit,
   onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
@@ -386,6 +388,12 @@ internal fun ChatMessageList(
                 inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
                 embedScriptsAllowed = embedScriptsAllowed,
                 inlineWidgetResolverReady = healthOk,
+                photoHealthState =
+                  if (gatewayOffline && photoHealthState == ChatController.PhotoHealthState.Pending) {
+                    ChatController.PhotoHealthState.Unready
+                  } else {
+                    photoHealthState
+                  },
                 resolveInlineWidgetResource = resolveInlineWidgetResource,
                 loadImageArtifact = loadImageArtifact,
                 loadMediaArtifact = loadMediaArtifact,

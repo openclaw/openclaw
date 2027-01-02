@@ -85,6 +85,7 @@ import type {
   PluginInstallRecords,
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
+import { PluginSelfTurnReloadDeferredError } from "./server-plugin-reload-cleanup.js";
 import {
   assertConfigReloadWriteSnapshot,
   assertReloadPublicationCurrent,
@@ -1160,13 +1161,19 @@ export function startGatewayConfigReloader(
     const runWithLifecycleLease = capturePluginLifecycleLeaseScope();
     const runWithInvokerPluginScope = capturePluginInvocationGuardScope();
     const invokerRootWork = retainGatewayRootWorkAdmissionContinuationScope();
+    const assertInvokerOwned = params.assertInvokerOwned
+      ? () =>
+          invokerRootWork
+            ? invokerRootWork.runSync(() => params.assertInvokerOwned!())
+            : params.assertInvokerOwned!()
+      : undefined;
     const operation: Promise<PluginRuntimeApplication> = runInReloadContext(() =>
       runWithLifecycleLease(() =>
         pluginOperationTail.then(async () => {
           try {
-            params.assertInvokerOwned?.();
+            assertInvokerOwned?.();
             await prepared;
-            params.assertInvokerOwned?.();
+            assertInvokerOwned?.();
             for (;;) {
               const reload = watcherReload;
               if (!running || !reload) {
@@ -1174,7 +1181,7 @@ export function startGatewayConfigReloader(
               }
               await reload;
             }
-            params.assertInvokerOwned?.();
+            assertInvokerOwned?.();
             if (stopped) {
               throw new Error("Gateway plugin lifecycle is stopped.");
             }
@@ -1197,7 +1204,7 @@ export function startGatewayConfigReloader(
                   allowCurrentPluginMetadata: false,
                 }),
               );
-              params.assertInvokerOwned?.();
+              assertInvokerOwned?.();
               if (!snapshot.valid || !snapshot.exists) {
                 throw new Error("Plugin runtime application requires a valid persisted config.");
               }
@@ -1256,7 +1263,7 @@ export function startGatewayConfigReloader(
                   onRuntimeCommitted: () => {
                     committed = true;
                   },
-                  assertInvokerOwned: params.assertInvokerOwned,
+                  assertInvokerOwned,
                 });
               const applied = await (invokerRootWork
                 ? invokerRootWork.run(() => runWithWaitingWriters(runApply, candidate))
@@ -1273,14 +1280,19 @@ export function startGatewayConfigReloader(
               if (candidate === retriedCandidate && !pendingInProcessConfig && !retryCandidate) {
                 retryCandidate = candidate;
               }
+              const interrupted = earlierPending && !committed && !pluginDrainRetry && !reloadOff;
               if (error instanceof PluginRuntimeApplicationError && error.retryAfterDrain) {
+                const selfTurn =
+                  error.cause instanceof PluginSelfTurnReloadDeferredError
+                    ? error.cause.instances[0]
+                    : undefined;
                 if (reloadOff) {
                   settleCandidateApplications(candidate, "failed");
-                  throw new PluginRuntimeApplicationError(
-                    `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${params.pluginIds.join(" ")}\` after that work finishes.`,
-                    error.details,
-                    { cause: error },
-                  );
+                  const reloadIds = params.pluginIds.join(" ");
+                  const message = selfTurn
+                    ? `Plugin ${selfTurn.pluginId} cannot replace itself from its own active turn, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that turn finishes.`
+                    : `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that work finishes.`;
+                  throw new PluginRuntimeApplicationError(message, error.details, { cause: error });
                 }
                 pluginDrainRetry = reportConfigReloadFailure({
                   error,
@@ -1290,9 +1302,13 @@ export function startGatewayConfigReloader(
                   onIdle: retryDeferredPlugins,
                   log: opts.log,
                 });
+                if (interrupted && selfTurn) {
+                  pluginDrainRetry?.abort();
+                  retryDeferredPlugins();
+                }
               } else {
                 settleCandidateApplications(candidate, "failed");
-                if (earlierPending && !committed && !pluginDrainRetry && !reloadOff) {
+                if (interrupted) {
                   retryDeferredPlugins();
                 }
               }
