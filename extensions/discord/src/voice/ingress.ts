@@ -104,7 +104,9 @@ export async function resolveDiscordVoiceIngressContext(params: {
     "I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination.";
   const loadPolicySpeaker = async () => {
     const known = await loadVoiceSessionChannel(params.client, entry.agentSessionContext);
-    const session = await loadVoiceSessionChannel(params.client, known);
+    const session = known.groupChannel
+      ? known
+      : await loadVoiceSessionChannel(params.client, known);
     entry.agentSessionContext = session;
     const scope = resolveDiscordPolicyScope({ ...params, ...session });
     if (session.groupSpace && !session.groupChannel && scope.needsName) {

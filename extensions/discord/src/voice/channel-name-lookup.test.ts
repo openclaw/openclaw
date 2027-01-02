@@ -47,6 +47,7 @@ defineDiscordVoiceTests((h) => {
     });
     return {
       unavailable,
+      fetchChannel: client.fetchChannel,
       connect: () => manager.join({ guildId: "g1", channelId: "1001" }),
       speak: async () => {
         const entry = h.getSessionEntry(manager);
@@ -81,6 +82,23 @@ defineDiscordVoiceTests((h) => {
     expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
     expect(sendMessageDiscord).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    { name: "known", target: undefined, failing: "1001", joined: [], lookups: 1 },
+    { name: "missing", target: `channel:${THREAD}`, failing: PARENT, joined: [PARENT], lookups: 2 },
+    { name: "not needed", target: "user:2002", failing: "1001", joined: [], lookups: 0 },
+  ])(
+    "asks Discord $lookups time(s) when the lookup fails and the name is $name",
+    async ({ target, failing, joined, lookups }) => {
+      const voice = await join(target, {});
+      joined.forEach((id) => voice.unavailable.add(id));
+      expect((await voice.connect()).ok).toBe(true);
+      voice.unavailable.add(failing);
+      voice.fetchChannel.mockClear();
+      expect((await voice.speak()).admitted).toBe(true);
+      expect(voice.fetchChannel.mock.calls.filter(([id]) => id === failing)).toHaveLength(lookups);
+    },
+  );
 
   it("never uses a thread's title as its channel name", async () => {
     const voice = await join(`channel:${THREAD}`, { topic: deny }, "");
