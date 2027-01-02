@@ -131,14 +131,12 @@ export class DiscordVoiceReceive {
     try {
       let realtimeIngress: Promise<DiscordVoiceIngressContext | null> | undefined;
       if ((realtime || entry.pendingRealtime) && !capture) {
-        const allowed = createDeferred<void>();
+        const allowed = createDeferred<boolean>();
         realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId, allowed.resolve);
+        realtimeIngress.then((context) => allowed.resolve(context !== null), allowed.reject);
         const admitted = await waitForVoiceCaptureAdmission({
           capture: reservation,
-          conversationAuthorized: Promise.race([
-            allowed.promise.then(() => true),
-            realtimeIngress.then((context) => context !== null),
-          ]),
+          conversationAuthorized: allowed.promise,
           isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
         });
         if (!admitted) {
@@ -473,7 +471,7 @@ export class DiscordVoiceReceive {
   async resolveDiscordVoiceIngressContext(
     entry: VoiceSessionEntry,
     userId: string,
-    onVoiceAllowed?: () => void,
+    onVoiceAllowed?: (allowed: boolean) => void,
   ): Promise<DiscordVoiceIngressContext | null> {
     return await resolveDiscordVoiceIngressContextWithParticipants({
       ...this.params,

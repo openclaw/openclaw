@@ -521,13 +521,23 @@ defineDiscordVoiceTests((h) => {
     const voice = await joinRealtime("agent-proxy");
     await voice.speak();
     voice.roles.delete(ALICE);
-    voice.bridge.bridgeParams.onTranscript?.("user", "cancel that", true);
+    voice.bridge.bridgeParams.onTranscript?.("user", "cancel", true);
     await h.vi.waitFor(() =>
       expect(h.agentCommandMock.mock.calls.map(([turn]) => turn)).toEqual([
         expect.objectContaining({ sessionKey: own }),
       ]),
     );
     expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("asks to try again when a short control request meets a changed chat", async () => {
+    const voice = await joinRealtime("agent-proxy");
+    await voice.speak();
+    voice.roles.delete(ALICE);
+    voice.bridge.bridgeParams.onTranscript?.("user", "cancel that", true);
+    await h.vi.waitFor(() => h.expectUserMessageIncludes("Please try again."));
+    expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
+    expect(h.agentCommandMock).not.toHaveBeenCalled();
   });
 
   it("does not need a channel name for a direct message target", async () => {

@@ -124,7 +124,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
   admissionAllowFrom?: string[];
   client: Client;
   speakerContext: DiscordVoiceSpeakerContextResolver;
-  onVoiceAllowed?: () => void;
+  onVoiceAllowed?: (allowed: boolean) => void;
 }): Promise<DiscordVoiceIngressContext | null> {
   const { entry, userId } = params;
   if (!entry.guildName) {
@@ -153,7 +153,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
-  params.onVoiceAllowed?.();
+  params.onVoiceAllowed?.(true);
   const paused = (entry.voiceSession?.retryAt.get(userId) ?? 0) > performance.now();
   const inTarget = withTimeout(
     entry.voiceSession && !paused ? canUseTarget(params, speaker) : Promise.resolve(!paused),
