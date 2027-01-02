@@ -36,6 +36,8 @@ import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./cha
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
+import { findAdvancingChatInput } from "./chat-outbox-drain.ts";
+import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication, syncPublicationTasks } from "./chat-pane-publication.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
@@ -62,7 +64,6 @@ import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
-import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
 import { canSteerSessionTurn } from "./chat-send-queue-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
@@ -72,7 +73,12 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
+import {
+  chatFailureRunId,
+  hasAbortableSessionRun,
+  hasDirectSessionRun,
+  isChatStopping,
+} from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
@@ -83,6 +89,17 @@ const emptyTranscriptItems: [] = [];
 
 export class ChatPaneRuntime extends ChatPaneLayoutRender {
   private readonly resourceProps = createChatPaneResourceProps();
+  private publishedQueuedEditId?: string;
+
+  protected override syncQueuedEditRetention(): void {
+    super.syncQueuedEditRetention();
+    const state = this.state;
+    if (state && state.chatQueuedEdit?.id !== this.publishedQueuedEditId) {
+      const previous = this.publishedQueuedEditId;
+      this.publishedQueuedEditId = state.chatQueuedEdit?.id;
+      chatOutboxPaneBinding(state)?.owner.publishEditEligibility(state, previous);
+    }
+  }
 
   render(
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
@@ -454,6 +471,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? this.discardSessionPlacementStartup
         : undefined,
       canAbort: !sessionParticipationBlocked && canAbortRun,
+      stopping: isChatStopping(state),
       onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
       runStatus: state.chatRunStatus,
@@ -559,6 +577,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
       queue: state.chatQueue,
+      outboxAdvancing: state.chatQueue.length > 0 && Boolean(findAdvancingChatInput(state)),
       getQueue: () => state.chatQueue,
       realtimeTalkActive: state.realtimeTalk.snapshot.realtimeTalkActive,
       realtimeTalkStatus: state.realtimeTalk.snapshot.realtimeTalkStatus,
@@ -708,16 +727,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
-      onQueueResume: () => resumeChatQueue(state),
       providerPaused,
-      onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
         !pendingControls.canSteerNow || !canSteerSessionTurn(state) || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
-      queuedEdit: createChatPaneQueuedEditProps(state, sessionParticipationBlocked),
+      ...createChatPaneQueuedEditProps(
+        state,
+        sessionParticipationBlocked || !composerAvailability.canCompose,
+        nativeConversation && mutationAccess.composeScope.allowed && composerAvailability.canSend,
+      ),
       goalPending: chatGoalPending(state),
       onGoalAction: bindChatGoalActions(state, selectedSession?.goal, isCurrentAgent),
       goalDraftMode: state.chatGoalDraftMode ?? null,

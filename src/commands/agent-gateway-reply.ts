@@ -26,6 +26,7 @@ export type GatewayAgentResponse = {
   summary?: string;
   error?: string;
   reason?: string;
+  stopReason?: string;
   pendingInputId?: string;
   result?: {
     payloads?: AgentReplyPayloads;
@@ -59,9 +60,33 @@ export function formatGatewayAgentJsonEnvelope(reply: GatewayAgentResponse): obj
   return deliveryStatus === undefined ? reply : { ...reply, deliveryStatus };
 }
 
+function printDeliveryFailure(
+  reply: GatewayAgentResponse,
+  channel: string | undefined,
+  runtime: RuntimeEnv,
+) {
+  const delivery = asOptionalRecord(reply.result?.deliveryStatus);
+  const outcome =
+    delivery?.status === "failed"
+      ? "not delivered"
+      : delivery?.status === "partial_failed"
+        ? "only partly delivered"
+        : undefined;
+  const reason =
+    normalizeOptionalString(delivery?.errorMessage) ??
+    (delivery?.attempted === false
+      ? "no valid channel or recipient. Check --reply-channel and --reply-to."
+      : (normalizeOptionalString(delivery?.reason) ?? "unknown error"));
+  if (!outcome || reply.result?.payloads?.at(-1)?.text === reason) {
+    return;
+  }
+  const target = channel ? ` to ${channel}` : "";
+  runtime.error?.(sanitizeTerminalText(`Reply ${outcome}${target}: ${reason}`));
+}
+
 export async function printGatewayAgentReply(
   reply: GatewayAgentResponse,
-  opts: { json?: boolean },
+  opts: { json?: boolean; channel?: string },
   runtime: RuntimeEnv,
 ): Promise<void> {
   if (opts.json) {
@@ -87,9 +112,10 @@ export async function printGatewayAgentReply(
     } else if (acknowledgment) {
       runtime.log(acknowledgment);
     }
-    return;
+  } else {
+    await printAgentReplyPayloads(payloads, runtime);
   }
-  await printAgentReplyPayloads(payloads, runtime);
+  printDeliveryFailure(reply, opts.channel, runtime);
 }
 
 export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {

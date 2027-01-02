@@ -7,6 +7,7 @@ import {
 import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { DeliveryQueueStateContext } from "../../infra/delivery-queue-state-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { AGENT_REPLY_DELIVERY_RETENTION } from "../../infra/outbound/agent-reply-delivery.js";
 import {
   type OutboundDeliveryResult,
   isOutboundDeliveryError,
@@ -412,6 +413,13 @@ async function sendMessageBatch(
         durability: "required" as const,
       }
     : {};
+  const deliveryId = pendingFinalCompletion?.deliveryId ?? params.deliveryIntentId;
+  const agentReplyDelivery = deliveryId?.startsWith(AGENT_REPLY_DELIVERY_RETENTION.idPrefix)
+    ? {
+        completionRetention: AGENT_REPLY_DELIVERY_RETENTION,
+        ...(deliveryId.endsWith(":recorded") ? {} : { durability: "required" as const }),
+      }
+    : {};
   const ephemeralWriterAuthorities = pendingFinalCompletion
     ? []
     : params.payloads.flatMap((payload) => {
@@ -445,6 +453,7 @@ async function sendMessageBatch(
       {
         ...params,
         ...pendingFinalDelivery,
+        ...agentReplyDelivery,
         onPlatformSendDispatch,
         assertDirectAdapterHandoff,
       },

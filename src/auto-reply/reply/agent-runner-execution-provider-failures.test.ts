@@ -924,7 +924,7 @@ describe("executeAgentTurn: provider failures", () => {
     {
       rawError: '401 {"error":{"code":"api_key_expired","message":"This key expired"}}',
       status: 401,
-      copy: "Your API key has expired",
+      copy: "Your API key has expired. Create a new key with fixture and replace",
     },
     {
       rawError: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',

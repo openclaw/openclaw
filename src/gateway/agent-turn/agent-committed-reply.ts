@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { extractStoredAssistantText } from "../../agents/tools/chat-history-text.js";
-import type { agentCommandFromGatewayIngress } from "../../commands/agent.js";
 import { matchRunInput } from "../../config/sessions/session-run-input-match.js";
 import type { RpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
@@ -18,7 +17,7 @@ export async function readCommittedAgentReply(
   { agentId = "", sessionId, sessionKey, storePath = "" }: RpcSourceIdentity,
   runId: string,
   messageId: string,
-): ReturnType<typeof agentCommandFromGatewayIngress> {
+) {
   const scope = { agentId, sessionId, sessionKey, storePath };
   let reply: ReturnType<typeof asOptionalRecord>;
   let turn: ReturnType<typeof matchRunInput>;
@@ -60,5 +59,9 @@ export async function readCommittedAgentReply(
   const saved = extractStoredAssistantText(reply);
   const text = saved ? saved + attachment : `The reply has no text. Open ${sessionKey} to see it.`;
   const payloads = isSilentAssistantTranscriptMessage(reply) ? [] : [{ text, mediaUrl: null }];
-  return { payloads, meta: { durationMs: 0 } };
+  return {
+    result: { payloads, meta: { durationMs: 0 } },
+    runId: readSessionTranscriptRunId(reply) ?? runId,
+    complete: Boolean(saved && !attachment),
+  };
 }

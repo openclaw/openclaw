@@ -103,7 +103,7 @@ describe("shared toast", () => {
         message: "Still on",
         dedupeKey: chat,
         actionLabel: "Pause",
-        actionAccessibleName: `Pause: ${chat}`,
+        actionTargets: ["“Cookie: cleanup”", chat],
         onAction: () => {},
       });
     }
@@ -111,8 +111,12 @@ describe("shared toast", () => {
     const actions = [...host.querySelectorAll(".app-toast__action")];
     expect(actions.map((action) => action.textContent)).toEqual(["Pause", "Pause"]);
     const names = actions.map((action) => action.getAttribute("aria-label"));
-    expect(names).toEqual(["Pause: Operations", expect.stringMatching(/^Pause: Billing token=/)]);
+    expect(names).toEqual([
+      expect.stringMatching(/^Pause: “Cookie: .*, Operations$/),
+      expect.stringMatching(/^Pause: “Cookie: .*, Billing token=/),
+    ]);
     expect(names.join(" ")).not.toContain("example-secret-123456");
+    expect(names.join(" ")).not.toContain("cleanup");
     showToast({ severity: "warning", message: "Plain", actionLabel: "Undo", onAction: () => {} });
     await settleHost(host);
     expect(host.querySelector(".app-toast__action")?.hasAttribute("aria-label")).toBe(false);

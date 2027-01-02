@@ -8,6 +8,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
 import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
@@ -651,5 +652,167 @@ test("captures the physical source after its queued creation", async ({ state: {
   } finally {
     create.resolve();
     await Promise.allSettled([read, writer]);
+  }
+});
+
+test("waits behind a scoped writer on another key when an ordered read requests transcript or lifecycle facts", async ({
+  store,
+}) => {
+  const { database, options, env } = store;
+  const baseKey = "agent:main:cron:shared";
+  const runKey = "agent:main:cron:shared:run:1";
+  writeSessionEntry(database, baseKey, { sessionId: "shared-transcript", updatedAt: 1 });
+  writeSessionEntry(database, runKey, { sessionId: "shared-transcript", updatedAt: 1 });
+  const writerEntered = createDeferred();
+  const releaseWriter = createDeferred();
+  const order: string[] = [];
+  const writer = runOpenClawAgentWorkerWrite(
+    { ...options, admissionScope: { chatKeys: [runKey], sqlite: true } },
+    async () => {
+      writerEntered.resolve();
+      await releaseWriter.promise;
+      order.push("writer-run");
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "transcript-only",
+  );
+  await writerEntered.promise;
+  await withSessionEntriesFromStoresInWorker(
+    [{ agentId: options.agentId, storePath: database.path, sessionKeys: [baseKey], env }],
+    () => {
+      order.push("entry-before");
+    },
+    { ordered: true },
+  );
+  expect(order).toEqual(["entry-before"]);
+  const transcriptPrepared = createTestCheckpoint();
+  const transcriptRead = withSessionEntriesFromStoresInWorker(
+    [
+      {
+        agentId: options.agentId,
+        storePath: database.path,
+        sessionKeys: [baseKey],
+        transcript: { sessionKey: baseKey, entryIds: [], includeMessagePresence: true },
+        env,
+      },
+    ],
+    () => {
+      order.push("transcript-read");
+    },
+    { ordered: true, prepareSource: () => transcriptPrepared.resolve() },
+  );
+  const lifecyclePrepared = createTestCheckpoint();
+  const lifecycleRead = withSessionEntriesFromStoresInWorker(
+    [
+      {
+        agentId: options.agentId,
+        storePath: database.path,
+        sessionKeys: [baseKey],
+        lifecycleSessionKey: baseKey,
+        env,
+      },
+    ],
+    () => {
+      order.push("lifecycle-read");
+    },
+    { ordered: true, prepareSource: () => lifecyclePrepared.resolve() },
+  );
+  await transcriptPrepared.waitBefore(transcriptRead, "Transcript read was not prepared");
+  await lifecyclePrepared.waitBefore(lifecycleRead, "Lifecycle read was not prepared");
+  const entryAfter = withSessionEntriesFromStoresInWorker(
+    [{ agentId: options.agentId, storePath: database.path, sessionKeys: [baseKey], env }],
+    () => {
+      order.push("entry-after");
+    },
+    { ordered: true },
+  );
+  try {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(order).toEqual(["entry-before"]);
+    releaseWriter.resolve();
+    await Promise.all([writer, transcriptRead, lifecycleRead, entryAfter]);
+    expect(order).toEqual([
+      "entry-before",
+      "writer-run",
+      "transcript-read",
+      "lifecycle-read",
+      "entry-after",
+    ]);
+  } finally {
+    releaseWriter.resolve();
+    await Promise.allSettled([writer, transcriptRead, lifecycleRead, entryAfter]);
+  }
+});
+
+test("orders an exact ordered read behind a scoped writer when two key spellings resolve to the same SQLite row", async ({
+  store,
+}) => {
+  const { database, options, env } = store;
+  const storedKey = "agent:main:replacement-\ufffd";
+  const lookupKey = "agent:main:replacement-\ud800";
+  writeSessionEntry(database, storedKey, {
+    sessionId: "replacement",
+    label: "before",
+    updatedAt: 1,
+  });
+  const writerEntered = createDeferred();
+  const releaseWriter = createDeferred();
+  const order: string[] = [];
+  const writer = runOpenClawAgentWorkerWrite(
+    { ...options, admissionScope: { chatKeys: [storedKey], sqlite: true } },
+    async () => {
+      writerEntered.resolve();
+      await releaseWriter.promise;
+      writeSessionEntry(database, storedKey, {
+        sessionId: "replacement",
+        label: "after",
+        updatedAt: 2,
+      });
+      order.push("writer");
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "transcript-only",
+  );
+  await writerEntered.promise;
+  const readPrepared = createTestCheckpoint();
+  const orderedRead = withSessionEntriesFromStoresInWorker(
+    [{ agentId: options.agentId, storePath: database.path, sessionKeys: [lookupKey], env }],
+    ([read]) => {
+      order.push("ordered-read");
+      return read?.result.entries[0]?.entry.label;
+    },
+    {
+      ordered: true,
+      prepareSource: () => readPrepared.resolve(),
+      onReadAdmitted: () => {
+        order.push("read-admitted");
+      },
+    },
+  );
+  await readPrepared.waitBefore(orderedRead, "Ordered read was not prepared");
+  try {
+    await vi.waitFor(() => {
+      const queued = [...SQLITE_SESSION_WRITER_QUEUES.values()].reduce(
+        (sum, queue) => sum + queue.pending.length,
+        0,
+      );
+      expect(queued).toBeGreaterThanOrEqual(1);
+    });
+    expect(order).toEqual([]);
+    releaseWriter.resolve();
+    const [, label] = await Promise.all([writer, orderedRead]);
+    expect(order).toEqual(["writer", "read-admitted", "ordered-read"]);
+    expect(label).toBe("after");
+  } finally {
+    releaseWriter.resolve();
+    await Promise.allSettled([writer, orderedRead]);
   }
 });

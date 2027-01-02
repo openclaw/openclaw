@@ -769,6 +769,7 @@ function configureSqliteWalMaintenanceInternal(
     } = plan;
     let reclaimedPages = 0;
     let deferred = false;
+    let plannerStatisticsDeferred = false;
     let truncateDeferred = false;
     let recycle: DeferredMaintenance | undefined;
     const recordCompletion = (completed: boolean) => {
@@ -935,6 +936,7 @@ function configureSqliteWalMaintenanceInternal(
           if (!isSqliteLockError(error)) {
             throw error;
           }
+          plannerStatisticsDeferred = true;
         }
       }
       return checkpointed;
@@ -945,6 +947,7 @@ function configureSqliteWalMaintenanceInternal(
       reclaimedPages,
       checkpoint: checkpointOwner.snapshot,
       ...(deferred ? { deferred: true } : {}),
+      ...(plannerStatisticsDeferred ? { plannerStatisticsDeferred: true } : {}),
     };
   };
   let stopCheckpointTick: (() => void) | undefined;

@@ -123,13 +123,6 @@ export function readShellView(host: ShellViewHost) {
     historyRecovering,
   );
   const presentationScope = gatewayPresentationScope(context.gateway);
-  const initialConnection =
-    !runtime.warmBoot &&
-    !presentationScope.readyOnce &&
-    !gatewaySnapshot.offlineStable &&
-    (connectionStatus === "connecting" ||
-      connectionStatus === "starting" ||
-      connectionStatus === "restoring");
   const terminalAvailable = isTerminalAvailable(gatewaySnapshot, config.terminalEnabled ?? false);
   const desktopPanelAvailable = isDesktopPanelAvailable(gatewaySnapshot);
   const homePanelAvailable = isHomePanelAvailable(context.gateway);
@@ -352,6 +345,13 @@ export function readShellView(host: ShellViewHost) {
     !onboarding &&
     !settingsTakeover &&
     !mobileNavLayout;
+  const initialConnection =
+    (!runtime.warmBoot || settingsTakeover) &&
+    !presentationScope.readyOnce &&
+    !gatewaySnapshot.offlineStable &&
+    (connectionStatus === "connecting" ||
+      connectionStatus === "starting" ||
+      connectionStatus === "restoring");
   const shellConnectionStatus = !nativeEmbed && !initialConnection ? connectionStatus : null;
   const gatewayStatus: GatewayStatusProps = {
     kind: shellConnectionStatus ?? (!nativeEmbed && gatewayConnected ? "connected" : null),

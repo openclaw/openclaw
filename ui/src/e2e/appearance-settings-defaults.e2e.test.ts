@@ -2,6 +2,7 @@ import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { computeBaseConfigSchemaResponse } from "../../../src/config/schema-base.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledGatewayUrl,
   controlUiBundledSettingsStorageKey,
@@ -53,7 +54,7 @@ function appearanceGateway(
   options: Parameters<typeof installMockGateway>[1] = {},
 ) {
   return installMockGateway(page, {
-    methodResponses: { "config.get": configResponse(prefs, hash), "config.patch": { ok: true } },
+    methodResponses: { "config.get": configResponse(prefs, hash) },
     ...options,
   });
 }
@@ -421,10 +422,8 @@ suite.define(() => {
         .toBe("There was a problem importing the theme.tweakcn returned HTTP 503.");
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
 
-      await gateway.setMethodResponse(
-        "config.get",
-        configResponse({ theme: "custom", accent: "theme" }, "custom-theme-imported-2"),
-      );
+      await gateway.deferNext("config.patch");
+      const readsBeforeRetry = await gateway.deferNext("config.get");
       await importer.locator("input").fill("https://tweakcn.com/themes/retry-theme");
       await importer.locator("button.primary").click();
       await expectText(importer.locator(".settings-theme-import__meta-value"), "Light Green");
@@ -440,8 +439,26 @@ suite.define(() => {
       const [themePatch] = await gateway.getRequests("config.patch");
       expect(patchPrefs(themePatch!)).toEqual({ theme: "custom", accent: "theme" });
 
+      const readEditorSnapshot = () =>
+        evaluateControlUiContext(
+          page,
+          (application) => application.runtimeConfig.state.configSnapshot,
+        );
+      const saved = {
+        config: { ui: { prefs: { theme: "custom", accent: "theme" } } },
+        hash: "mock-config-hash-1",
+      };
+      expect(await readEditorSnapshot()).toMatchObject({ hash: "custom-theme-invalid-1" });
+      await gateway.resolveDeferred("config.patch");
+      await expect.poll(readEditorSnapshot).toMatchObject(saved);
+      expect((await gateway.getRequests("config.get")).length).toBeLessThanOrEqual(
+        readsBeforeRetry + 1,
+      );
+
       await page.reload();
       await waitForControlUiSettingsTakeover(page);
+      await gateway.waitForRequest("config.get");
+      await expect.poll(readEditorSnapshot).toMatchObject(saved);
       await expectAttribute(page.locator("html"), "data-theme", "custom");
       await expectText(importer.locator(".settings-theme-import__meta-value"), "Light Green");
       expect((await readPersistedSettings(page)).customTheme).toEqual(importedSettings.customTheme);

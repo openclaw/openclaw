@@ -17,6 +17,7 @@ import {
   MessageInjectionWithdrawnError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
+import { isDiskFull } from "../config/sessions/storage-wait.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptInputMedia } from "../media/prompt-image-input.js";
 import type {
@@ -53,7 +54,12 @@ export function resolveReplyBackendQueueMessageMismatch(
   if (options?.isInboundUserMessage === true) {
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
     if (
-      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.replyOwnedByPeerSession === true &&
+        !(
+          runContext.peerRunJoinable &&
+          options.mayJoinPeerRun &&
+          backend.supportsUserReplyPromotion
+        )) ||
       (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
     ) {
       return "input_visibility_mismatch";
@@ -122,7 +128,11 @@ export function resolveReplyMessageInjectionFailure(
       candidate instanceof MessageInjectionAcceptedUnconfirmedError,
   );
   if (unconfirmed) {
-    return { status: "indeterminate", errorMessage: unconfirmed.message };
+    return {
+      status: "indeterminate",
+      errorMessage: unconfirmed.message,
+      diskFull: isDiskFull(error) || undefined,
+    };
   }
   if (
     accepted &&
@@ -135,6 +145,7 @@ export function resolveReplyMessageInjectionFailure(
     return {
       status: "indeterminate",
       errorMessage: toErrorObject(completionError, "Message injection completion failed").message,
+      diskFull: isDiskFull(error) || undefined,
     };
   }
   try {

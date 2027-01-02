@@ -18,11 +18,20 @@ import {
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
+  createComposerContainer,
+  createComposerProps,
+  renderComposerInto,
+  resetComposerFixture,
+} from "./chat-composer.test-support.ts";
+import {
   createPaneHeaderWorkspaceFixture,
   createTestChatPane,
   runPaneHeaderAction,
 } from "./chat-pane.test-support.ts";
+import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { queued } from "./chat-thread-fixtures.test-support.ts";
 import {
   openNativeMenu,
   renderPaneHeaderInto,
@@ -110,6 +119,124 @@ async function createHeaderDraftPane(row: GatewaySessionRow) {
 }
 
 describe("chat pane session access", () => {
+  it("blocks an open shelf edit during provider review and read-only access, not offline", async () => {
+    const { pane, state } = createTestChatPane();
+    const item = enqueueChatMessage(state, "Queued original")!;
+    state.chatMessage = "Newer draft";
+    state.editQueuedChatMessage(item.id);
+    const send = vi.spyOn(state, "handleSendChat");
+    const container = createComposerContainer();
+    onTestFinished(() => resetComposerFixture());
+    const draw = () => {
+      const chat = pane.render().layout!.primary.chat;
+      renderComposerInto(
+        container,
+        createComposerProps({
+          queue: chat.queue,
+          queuedEdit: chat.queuedEdit,
+          draft: chat.draft,
+          canSend: chat.canSend,
+          connected: chat.connected,
+          providerPaused: chat.providerPaused,
+          disabledReason: chat.disabledReason,
+        }),
+      );
+    };
+    const editor = () => container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!;
+    const submit = () => container.querySelector<HTMLButtonElement>(".chat-queue__edit-submit")!;
+    const cancel = () => container.querySelector<HTMLButtonElement>(".chat-queue__edit-cancel")!;
+    draw();
+    await waitForSolid(() => expect(editor()?.value).toBe("Queued original"));
+    editor().value = "Correction";
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+    const check = (disabled: boolean) => {
+      draw();
+      expect(editor()).toMatchObject({ value: "Correction", disabled });
+      expect(submit().disabled).toBe(disabled);
+      expect(cancel().disabled).toBe(false);
+      if (disabled) {
+        submit().click();
+        expect(send).not.toHaveBeenCalled();
+      }
+    };
+    const snapshot = pane.context.gateway.snapshot;
+    state.connected = false;
+    snapshot.hello = null;
+    check(false);
+    state.connected = true;
+    snapshot.hello = hello("operator.write", ["chat.send"]);
+    state.sessionsResult = sessionsResult(
+      [
+        sessionRow({
+          providerReview: {
+            id: "review",
+            runId: "paused-run",
+            explanation: "Review required",
+            continuationMessage: "Continue",
+            canContinue: true,
+          },
+        }),
+      ],
+      1,
+    );
+    expect(holdProviderReviewQueuedInputs(state)).toBe(true);
+    check(true);
+    expect(editor().title).toBe("Review the provider’s findings to resume");
+    state.sessionsResult = sessionsResult([sessionRow()], 2);
+    snapshot.hello = hello("operator.read", ["chat.send"]);
+    check(true);
+    snapshot.hello = hello("operator.write", ["chat.send"]);
+    check(false);
+    cancel().click();
+    expect(state.chatQueuedEdit).toBeNull();
+    expect(state.chatQueue).toMatchObject([{ text: "Queued original", sendState: "held" }]);
+    expect(state.chatMessage).toBe("Newer draft");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps local-only recordings out of Edit without hiding sendable clips or failed text", () => {
+    const { pane, state } = createTestChatPane();
+    pane.context.gateway.snapshot.hello = hello("operator.write", ["chat.send"]);
+    const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };
+    const clip = {
+      ...unsent,
+      attachments: [{ id: "clip", mimeType: "audio/webm", dataUrl: "data:audio/webm;base64,AQID" }],
+    };
+    state.chatQueue = [
+      queued("local", "Notes for Thursday", 1, "failed", { ...clip, savedRecording: "local" }),
+      queued("sendable", "Notes for Thursday", 2, "failed", { ...clip, savedRecording: "send" }),
+      queued("text", "Correct this", 3, "failed", unsent),
+    ];
+
+    const edit = pane.render().layout!.primary.chat.failedMessageEdit;
+    expect(edit?.ids).toEqual(new Set(["sendable", "text"]));
+  });
+
+  it("offers transcript editing only for intact, unattempted messages with write access", () => {
+    const { pane, state } = createTestChatPane();
+    const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };
+    state.chatQueue = [
+      queued("attempted", "Already tried", 1, "failed", { ...unsent, sendAttempts: 1 }),
+      queued("held", "Check delivery", 2, "held", unsent),
+      queued("missing", "File missing", 3, "failed", {
+        ...unsent,
+        attachmentStorageError: "missing",
+      }),
+      queued("empty", "", 4, "failed", {
+        ...unsent,
+        attachments: [{ id: "file", mimeType: "text/plain", dataUrl: "data:,notes" }],
+      }),
+      queued("ready", "Correct this", 5, "failed", unsent),
+      queued("unknown", "Missing attempt count", 6, "failed", { sendSubmittedAtMs: 1 }),
+      queued("started", "Request started", 7, "failed", { ...unsent, sendRequestStartedAtMs: 2 }),
+    ];
+    const controls = () => pane.render().layout!.primary.chat.failedMessageEdit;
+    pane.context.gateway.snapshot.hello = hello("operator.write", ["chat.send"]);
+    expect(controls()?.ids).toEqual(new Set(["ready"]));
+    pane.context.gateway.snapshot.hello = hello("operator.read", ["chat.send"]);
+    expect(controls()).toBeUndefined();
+  });
+
   it.each([
     {
       scope: "operator.read",

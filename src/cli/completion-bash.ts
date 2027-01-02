@@ -56,6 +56,7 @@ ${optionCases}
     : "";
   return `
 _${rootCmd}_completion() {
+    local IFS=$' \\t\\n'
     local cur opts command_path candidate_path value_options word flag i j cword remaining_line word_prefix
     local character next_character quote prefix_length word_length
     local choice_flag choice_prefix choice_completion_prefix short_group short_flag short_index

@@ -89,6 +89,7 @@ export async function prepareSessionsSendCommunication(params: {
   ensureTarget?: (assertCurrent: () => void) => Promise<CommunicationEndpoint>;
   signal?: AbortSignal;
   expectTask?: boolean;
+  oneWay?: boolean;
   allowApproval?: boolean;
   assertSourceCurrent?: () => void;
   assertAccessCurrent?: () => void;
@@ -768,6 +769,7 @@ export async function prepareSessionsSendCommunication(params: {
               },
               sandboxed,
               message: dispatchMessage,
+              oneWay: params.oneWay,
             },
           },
           dispatch,

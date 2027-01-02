@@ -8,7 +8,7 @@ struct ChatMessagePhotoAlbum {
         let content: OpenClawChatMessageContent
 
         var previewID: String {
-            self.content.confirmedAlbumPreviewID ?? self.item.artifactId
+            self.content.photoPreviewID.map { "sent:\($0)" } ?? self.item.artifactId
         }
     }
 
@@ -29,10 +29,10 @@ struct ChatMessagePhotoAlbum {
         in incoming: inout [OpenClawChatMessageContent],
         from previous: [OpenClawChatMessageContent])
     {
-        guard incoming.count >= 5, previous.count >= 5 else { return }
+        guard previous.contains(where: { $0.photoPreviewID != nil }) else { return }
         let confirmed = incoming.indices.filter { incoming[$0].mediaKind == .image }
         let prior = previous.filter { $0.mediaKind == .image }
-        guard confirmed.count >= 5, confirmed.count == prior.count else { return }
+        guard !confirmed.isEmpty, confirmed.count == prior.count else { return }
 
         var sources = Set<String>()
         var previewIDs = Set<String>()
@@ -44,12 +44,12 @@ struct ChatMessagePhotoAlbum {
             else { return }
             let carriedID: String
             if let oldSource = OpenClawChatInboundMedia.canonicalSource(old.url) {
-                guard oldSource == source, let previewID = old.confirmedAlbumPreviewID else { return }
+                guard oldSource == source, let previewID = old.photoPreviewID else { return }
                 carriedID = previewID
             } else {
                 guard old.localImageData != nil, let name = old.fileName, !name.isEmpty,
                       name == new.fileName, let size = old.sizeBytes, size == new.sizeBytes,
-                      old.mimeType == new.mimeType, let previewID = ChatUserImageSource.pageID(old)
+                      old.mimeType == new.mimeType, let previewID = old.photoPreviewID
                 else { return }
                 carriedID = previewID
             }
@@ -57,7 +57,7 @@ struct ChatMessagePhotoAlbum {
             carriedIDs.append(carriedID)
         }
         for (index, previewID) in zip(confirmed, carriedIDs) {
-            incoming[index].confirmedAlbumPreviewID = previewID
+            incoming[index].photoPreviewID = previewID
         }
     }
 }
@@ -68,6 +68,7 @@ struct ChatMessagePhotoGrid: View {
     @Environment(\.imageComment) private var imageComment
     @State private var visits: [String: OpenClawChatImageVisit] = [:]
     @State private var previews: [String: UIImage] = [:]
+    @State private var skippedConfirmedPreviewIDs: Set<String> = []
     @State private var removedPreviews: Set<String> = []
     @State private var failedPreviews: Set<String> = []
     @State private var retryGenerations: [String: Int] = [:]
@@ -157,6 +158,10 @@ struct ChatMessagePhotoGrid: View {
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
         let id = page.item.artifactId
         guard !Task.isCancelled else { return }
+        if page.content.photoPreviewID != nil, self.previews[page.previewID] != nil {
+            if !ready { return }
+            if self.skippedConfirmedPreviewIDs.insert(id).inserted { return }
+        }
         let local = ChatUserImageSource(page.content)?.local
         if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
             guard !Task.isCancelled else { return }

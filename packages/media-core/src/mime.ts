@@ -170,11 +170,15 @@ export function isTextMime(normalized: string): boolean {
 
 const WEAKLY_SIGNED_MEDIA_MIMES = new Set(["image/bmp", "image/gif", "video/quicktime"]);
 
-function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
+export function isGifSignature(buffer: Buffer): boolean {
+  return /^GIF8[79]a$/.test(buffer.toString("latin1", 0, 6));
+}
+
+export function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
   if (!WEAKLY_SIGNED_MEDIA_MIMES.has(mime)) {
     return false;
   }
-  if (mime === "image/gif" && /^GIF8[79]a/.test(buffer.toString("latin1", 0, 6))) {
+  if (mime === "image/gif" && isGifSignature(buffer)) {
     return false;
   }
   return buffer
