@@ -16,6 +16,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   legacyScratchRequestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: readonly string[];
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
+  inheritedSecretNames?: ReadonlySet<string>;
   durable?: DurableExecOptions;
   githubProfileDir?: string;
   pathPrepend?: string[];

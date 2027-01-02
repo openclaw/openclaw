@@ -23,7 +23,13 @@ import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  activateTestChannelRegistry,
+  createOutboundTestPlugin,
+  createTestRegistry,
+} from "../test-utils/channel-plugins.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
@@ -185,6 +191,71 @@ describe("gateway-hosted exec approvals", () => {
     const { client: operator } = await connect("approval operator");
     return { config, configPath, operator, connect, port: claim.port, workspaceDir };
   }
+
+  it(
+    "delivers the protected override warning with the approved command output",
+    { timeout: EXEC_APPROVAL_E2E_TIMEOUT_MS },
+    async () => {
+      const completion = createDeferredCore<string>();
+      const name = "GOG_KEYRING_PASSWORD";
+      const { operator, workspaceDir, config } = await startApprovalGateway(
+        () => ({
+          secrets: { egressProxy: { enabled: true } },
+        }),
+        { extraEnvKeys: [name] },
+      );
+      const channel = "approval-proof";
+      const plugin = createOutboundTestPlugin({
+        id: channel,
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ text }) => {
+            completion.resolve(text);
+            return { channel, messageId: "completed" };
+          },
+        },
+      });
+      await activateTestChannelRegistry(
+        createTestRegistry([{ pluginId: channel, plugin, source: "test" }]),
+      );
+      setTestEnvValue(name, "synthetic-inherited");
+      await writeSecretStoreEntry({
+        scope: { kind: "team" },
+        name,
+        value: "synthetic-protected",
+        kind: "secret",
+        allowedHosts: ["api.example.com"],
+        updatedBy: "test",
+      });
+      const tool = createExecTool({
+        config,
+        host: "gateway",
+        security: "allowlist",
+        ask: "always",
+        approvalFollowupMode: "direct",
+        approvalRunningNoticeMs: 0,
+        messageProvider: channel,
+        currentChannelId: "operator",
+        cwd: workspaceDir,
+        sessionKey: "agent:main:collision",
+        agentId: "main",
+        operationalRunInstance: { instanceId: "approval-proof", runId: "collision" },
+      });
+      const pending = await tool.execute("collision", {
+        command: `node -p "process.env.GOG_KEYRING_PASSWORD?.startsWith('oc-sent-') ? 'SENTINEL_WON' : 'UNEXPECTED'"`,
+      });
+      const id = requireApprovalId(pending.details);
+      expect(JSON.stringify(pending.content)).not.toContain("overrides the inherited");
+      await operator.request("exec.approval.resolve", { id, decision: "allow-once" });
+      const delivered = await withTimeout(completion.promise, 15_000, {
+        message: "missing approved exec follow-up",
+      });
+      expect(delivered).toContain(
+        `SENTINEL_WON\nWarning: secret store entry "${name}" overrides the inherited "${name}"`,
+      );
+      expect(delivered).not.toMatch(/synthetic-inherited|synthetic-protected|oc-sent-v2\./u);
+    },
+  );
 
   it.skipIf(process.platform === "win32" || !existsSync("/usr/bin/printf"))(
     "gates dynamic predicates through real gateway approval and process owners",

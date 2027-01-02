@@ -104,6 +104,7 @@ export function buildGatewayExecApprovalFollowupSummary(params: {
   outcome: ExecApprovalFollowupOutcome;
   trigger?: string;
   approvalFollowupText?: string;
+  secretOverrideWarnings?: readonly string[];
 }): string {
   const exitLabel = params.outcome.timedOut ? "timeout" : `code ${params.outcome.exitCode ?? "?"}`;
   let summary: string;
@@ -132,6 +133,9 @@ export function buildGatewayExecApprovalFollowupSummary(params: {
     summary = output
       ? `Exec finished (gateway id=${params.approvalId}, session=${params.sessionId}, ${exitLabel})\n${output}`
       : `Exec finished (gateway id=${params.approvalId}, session=${params.sessionId}, ${exitLabel})`;
+  }
+  if (params.secretOverrideWarnings?.length) {
+    summary += `\n${params.secretOverrideWarnings.join("\n")}`;
   }
   return appendExecTimeoutRetryGuidance(summary, params.outcome.exitReason);
 }
