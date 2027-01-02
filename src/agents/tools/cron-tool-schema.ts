@@ -424,7 +424,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         messageEditTargets: Type.Optional(
           Type.Union([CronMessageEditTargetsSchema, Type.Null()], {
             description:
-              "Owner-authorized exact message edits for this agentTurn job. Telegram target uses numeric chat:topic:thread. Null or [] revokes. Does not authorize send/delete/pin.",
+              "Owner-authorized exact message edits for this agentTurn job. Use the channel's canonical target identifier. Null or [] revokes. Does not authorize send/delete/pin.",
           }),
         ),
         enabled: Type.Optional(
