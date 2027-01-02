@@ -1395,10 +1395,18 @@ async function resumeRestartStore(
             },
           };
           const clear = async (request: RestartQueueClear) => {
-            if (turn.namedStopRunId) {
-              await turn.revokeNamedStop?.(request.assertCurrent);
+            try {
+              if (turn.namedStopRunId) {
+                await turn.revokeNamedStop?.(request.assertCurrent);
+              }
+              return await clearSavedInputs(sessionKey, sessionId, request);
+            } catch (error) {
+              deferred.incomplete = true;
+              throw error;
+            } finally {
+              queue.release();
+              await queue.retire?.();
             }
-            return clearSavedInputs(sessionKey, sessionId, request);
           };
           const unregister = registerWaitingRestartTurn(
             {
@@ -1409,15 +1417,7 @@ async function resumeRestartStore(
               queueOnly: true,
               stop: async (request) => {
                 if (request.clearQueued) {
-                  await (queue.clearing ??= clear(request)
-                    .catch((error: unknown) => {
-                      deferred.incomplete = true;
-                      throw error;
-                    })
-                    .finally(async () => {
-                      queue.release();
-                      await queue.retire?.();
-                    }));
+                  await (queue.clearing ??= clear(request));
                 }
               },
             },
