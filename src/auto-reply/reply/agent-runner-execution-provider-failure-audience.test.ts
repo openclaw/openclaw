@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
@@ -395,6 +396,49 @@ describe("provider failures in configured shared rooms", () => {
     if (ctx === member) {
       expectMemberNotice(notice);
     }
+  });
+
+  it.each([
+    ["a member", member, ownerAllowFrom, false],
+    ["the owner", owner, ownerAllowFrom, false],
+    ["a group without configured owners", member, [], false],
+    ["a private chat", dm, ownerAllowFrom, true],
+  ] as const)("names the provider of an expired key only in private: %s", async (...row) => {
+    const [, ctx, owners, named] = row;
+    const error = new FailoverError("401 status code", {
+      reason: "auth",
+      provider: "openai",
+      model: "gpt-5.5",
+      status: 401,
+      code: "api_key_expired",
+    });
+    const { text } = await replyTo(error, ctx, owners);
+    expect(text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(text ?? "")).toBe(named);
+  });
+
+  it.each([
+    ["agent:main:discord:channel:123", false],
+    ["agent:main:main", true],
+  ] as const)("fits an expired key to an app message in %s", async (sessionKey, named) => {
+    const followupRun = await admit(dm);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("401 status code", {
+        reason: "auth",
+        provider: "openai",
+        model: "gpt-5.5",
+        status: 401,
+        code: "api_key_expired",
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute({
+      ...createMinimalRunAgentTurnParams({ followupRun, sessionCtx: dm }),
+      sessionKey,
+    });
+    assert(result.kind === "final");
+    expect(result.payload.text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(result.payload.text ?? "")).toBe(named);
   });
 
   describe("a credential gateway without the provider's key", () => {

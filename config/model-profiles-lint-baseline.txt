@@ -81,19 +81,12 @@ no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-3.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-4.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
-no-self-blob-url extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml	2
-no-self-blob-url extensions/amazon-bedrock/model-profiles/claude.yml	2
-no-self-blob-url extensions/amazon-bedrock/model-profiles/ergo.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/opus-5-5.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/opus-5-6.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/opus-5.yml	2
 no-self-blob-url extensions/azure-speech/model-profiles/speech.yml	2
 no-self-blob-url extensions/baseten/model-profiles/binary-template.yml	4
 no-self-blob-url extensions/baseten/model-profiles/deepseek-v4-1-flash.yml	4
 no-self-blob-url extensions/baseten/model-profiles/glm-5-2.yml	4
 no-self-blob-url extensions/clawrouter/model-profiles/openai-speech.yml	2
 no-self-blob-url extensions/deepgram/model-profiles/realtime-transcription.yml	4
-no-self-blob-url extensions/deepinfra/model-profiles/anthropic.yml	2
 no-self-blob-url extensions/deepinfra/model-profiles/speech.yml	4
 no-self-blob-url extensions/elevenlabs/model-profiles/realtime-transcription.yml	4
 no-self-blob-url extensions/elevenlabs/model-profiles/speech.yml	2
@@ -130,7 +123,6 @@ no-self-blob-url extensions/openrouter/model-profiles/speech.yml	4
 no-self-blob-url extensions/tencent/model-profiles/tokenhub-hy4.yml	2
 no-self-blob-url extensions/tencent/model-profiles/tokenplan-hy4.yml	2
 no-self-blob-url extensions/tts-local-cli/model-profiles/speech.yml	2
-no-self-blob-url extensions/vercel-ai-gateway/model-profiles/claude-opus-4-6.yml	4
 no-self-blob-url extensions/vllm/model-profiles/nemotron-3-super.yml	2
 no-self-blob-url extensions/vllm/model-profiles/realtime-conversation.yml	2
 no-self-blob-url extensions/volcengine/model-profiles/speech.yml	4
