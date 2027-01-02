@@ -30,14 +30,23 @@ import {
 } from "./doctor-usage-cost-cache.js";
 
 const note = vi.hoisted(() => vi.fn());
+const noteCommandBlock = vi.hoisted(() => vi.fn());
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
 
-vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
+// mock-isolation: Capture Doctor notices without writing to the real terminal.
+vi.mock("../../packages/terminal-core/src/note.js", () => ({ note, noteCommandBlock }));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
 
 const tempDirs = createTempDirTracker();
 
 afterEach(async () => {
+  cliProfile.selected = undefined;
   vi.restoreAllMocks();
   note.mockReset();
+  noteCommandBlock.mockReset();
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   tempDirs.cleanup();
@@ -406,3 +415,57 @@ describe("legacy runtime file pending check", () => {
 function fsError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: injected filesystem failure`), { code });
 }
+
+it.each([
+  [undefined, undefined, "openclaw doctor --fix"],
+  [undefined, "default", "openclaw doctor --fix"],
+  [undefined, "work", "openclaw doctor --fix"],
+  ["work", "work", "openclaw --profile work doctor --fix"],
+  ["default", "default", "openclaw --profile default doctor --fix"],
+  ["default", "work", "openclaw --profile default doctor --fix"],
+] as const)(
+  "keeps the selected CLI profile (selected=%s, inherited=%s) in legacy runtime cleanup notes",
+  async (selected, inherited, expectedCommand) => {
+    cliProfile.selected = selected;
+    const { env } = await uploadFixture();
+    const sidecarDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "main", "sessions");
+    await fs.mkdir(sidecarDir, { recursive: true });
+    await fs.writeFile(path.join(sidecarDir, ".usage-cost-cache.json"), "{}", "utf8");
+    const uiCache = path.join(env.OPENCLAW_STATE_DIR, "cache", "control-ui-assets");
+    await fs.mkdir(uiCache, { recursive: true });
+    await maybeRepairLegacyRuntimeFiles(false, {
+      ...env,
+      OPENCLAW_PROFILE: inherited,
+      OPENCLAW_CONTAINER_HINT: undefined,
+    });
+    noted(
+      "Run the following command to discard it; active uploads now live in SQLite",
+      "Skill uploads",
+    );
+    noted("Run the following command to remove it:", "Control UI assets");
+    noted("Run the following command to remove it:", "Usage cost cache");
+    expect(noteCommandBlock).toHaveBeenCalledTimes(3);
+    for (const call of noteCommandBlock.mock.calls) {
+      expect(call[0]).toBe(expectedCommand);
+    }
+  },
+);
+
+it("names the container in legacy runtime cleanup notes", async () => {
+  cliProfile.selected = undefined;
+  const { env } = await uploadFixture();
+  const sidecarDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "main", "sessions");
+  await fs.mkdir(sidecarDir, { recursive: true });
+  await fs.writeFile(path.join(sidecarDir, ".usage-cost-cache.json"), "{}", "utf8");
+  const uiCache = path.join(env.OPENCLAW_STATE_DIR, "cache", "control-ui-assets");
+  await fs.mkdir(uiCache, { recursive: true });
+  await maybeRepairLegacyRuntimeFiles(false, {
+    ...env,
+    OPENCLAW_PROFILE: undefined,
+    OPENCLAW_CONTAINER_HINT: "demo",
+  });
+  expect(noteCommandBlock).toHaveBeenCalledTimes(3);
+  for (const call of noteCommandBlock.mock.calls) {
+    expect(call[0]).toBe("openclaw --container demo doctor --fix");
+  }
+});

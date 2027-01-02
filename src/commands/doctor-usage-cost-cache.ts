@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { note } from "../../packages/terminal-core/src/note.js";
+import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import { resolveStateDir } from "../config/paths.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { hasRetiredSessionCostUsageCacheEntriesInDatabase } from "../infra/session-cost-usage-cache.kernel.js";
@@ -84,6 +86,13 @@ async function detectLegacyUsageCostCacheFiles(
   return files.toSorted();
 }
 
+function legacyRuntimeRepairCommand(env: NodeJS.ProcessEnv | undefined): string {
+  return formatRecoveryCommand("openclaw doctor --fix", {
+    ...(env ?? process.env),
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+  });
+}
+
 async function maybeRemoveLegacyUsageCostCacheFiles(params: {
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
@@ -106,9 +115,10 @@ async function maybeRemoveLegacyUsageCostCacheFiles(params: {
   }
   if (!params.shouldRepair) {
     note(
-      `${files.length} rebuildable usage-cost cache ${files.length === 1 ? "file remains" : "files remain"}. Run \`openclaw doctor --fix\` to remove ${files.length === 1 ? "it" : "them"}.`,
+      `${files.length} rebuildable usage-cost cache ${files.length === 1 ? "file remains" : "files remain"}. Run the following command to remove ${files.length === 1 ? "it" : "them"}:`,
       "Usage cost cache",
     );
+    noteCommandBlock(legacyRuntimeRepairCommand(params.env));
     return;
   }
   const failures: string[] = [];
@@ -145,9 +155,10 @@ async function maybeRemoveLegacySkillUploadTree(params: {
     await fs.lstat(uploadRoot);
     if (!params.shouldRepair) {
       note(
-        "Legacy skill-upload staging remains. Run `openclaw doctor --fix` to discard it; active uploads now live in SQLite and must be retried.",
+        "Legacy skill-upload staging remains. Run the following command to discard it; active uploads now live in SQLite and must be retried:",
         "Skill uploads",
       );
+      noteCommandBlock(legacyRuntimeRepairCommand(params.env));
       return;
     }
     await fs.rm(uploadRoot, { recursive: true, force: true });
@@ -175,9 +186,10 @@ async function maybeRemoveObsoleteControlUiAssetCache(params: {
     await fs.lstat(cacheRoot);
     if (!params.shouldRepair) {
       note(
-        `Obsolete Control UI asset cache remains at ${shortenHomePath(cacheRoot)}. Run \`openclaw doctor --fix\` to remove it.`,
+        `Obsolete Control UI asset cache remains at ${shortenHomePath(cacheRoot)}. Run the following command to remove it:`,
         "Control UI assets",
       );
+      noteCommandBlock(legacyRuntimeRepairCommand(params.env));
       return [];
     }
     await fs.rm(cacheRoot, { recursive: true, force: true });
