@@ -27,6 +27,7 @@ import {
   resolveTypefaces,
   syncTypefaceStylesheets,
   whenTypefacesReady,
+  type TypefacePair,
 } from "./typography.ts";
 
 function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme | null) {
@@ -138,6 +139,8 @@ export function createApplicationTheme(
         }
       : settings;
   let appliedPalette: ApplicationThemePalette | null = null;
+  let appliedTypefaces: TypefacePair | null = null;
+  let committedBranding = currentThemeBranding();
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
 
@@ -153,18 +156,28 @@ export function createApplicationTheme(
     cancelPendingTypefaces?.();
     cancelPendingTypefaces = undefined;
     let preferencesPublished = false;
-    const waitForTypefaces = appliedPalette !== null;
     const previousBranding = currentThemeBranding();
     const presentation = presentationPreferences();
     const catalogTheme = catalog?.select(presentation.theme);
     const branding = themeBranding(presentation, catalogTheme);
+    const typefaces = resolveTypefaces(
+      presentation.theme,
+      presentation.fontUi,
+      presentation.fontChat,
+    );
+    const waitForTypefaces =
+      appliedTypefaces !== null &&
+      (typefaces.ui !== appliedTypefaces.ui || typefaces.chat !== appliedTypefaces.chat);
     if (!waitForTypefaces) {
+      committedBranding = branding;
       setCurrentThemeBranding(branding);
     }
     const commit = () => {
       if (waitForTypefaces) {
+        committedBranding = branding;
         setCurrentThemeBranding(branding);
       }
+      appliedTypefaces = typefaces;
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
@@ -201,10 +214,7 @@ export function createApplicationTheme(
     };
     syncThemePaletteStylesheet(presentation.theme, complete);
     if (waitForTypefaces) {
-      const cancel = whenTypefacesReady(
-        resolveTypefaces(presentation.theme, presentation.fontUi, presentation.fontChat),
-        complete,
-      );
+      const cancel = whenTypefacesReady(typefaces, complete);
       if (generation === presentationGeneration && pending > 0) {
         cancelPendingTypefaces = cancel;
       }
@@ -319,8 +329,7 @@ export function createApplicationTheme(
 
   return {
     get branding() {
-      const presentation = presentationPreferences();
-      return themeBranding(presentation, catalog?.theme(presentation.theme));
+      return committedBranding;
     },
     get catalog() {
       if (!catalogRequested) {

@@ -6,7 +6,7 @@ import type { ThemeName } from "./theme.ts";
 
 export { normalizeTypefaceOverride } from "./settings-contract.ts";
 export type TypefaceId = (typeof UI_APPEARANCE_TYPEFACE_VALUES)[number];
-type TypefacePair = { ui: TypefaceId; chat: TypefaceId };
+export type TypefacePair = { ui: TypefaceId; chat: TypefaceId };
 
 const FONT_FALLBACKS = {
   sans: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
@@ -127,6 +127,8 @@ export function whenTypefacesReady(faces: TypefacePair, ready: () => void): () =
     ready();
     return () => {};
   }
+  const heading = document.querySelector("h1")?.textContent?.trim() ?? "";
+  const sample = `OpenClaw${document.title ?? ""}${heading}`;
   let cancelled = false;
   let pending = 0;
   const cleanups: Array<() => void> = [];
@@ -140,12 +142,12 @@ export function whenTypefacesReady(faces: TypefacePair, ready: () => void): () =
     }
   };
   const loadFace = (spec: string) => {
-    if (typeof fonts.check === "function" && fonts.check(spec, "OpenClaw")) {
+    if (typeof fonts.check === "function" && fonts.check(spec, sample)) {
       return false;
     }
     pending += 1;
     void fonts
-      .load(spec, "OpenClaw")
+      .load(spec, sample)
       .catch(() => [])
       .finally(finish);
     return true;
