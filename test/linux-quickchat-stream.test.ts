@@ -164,7 +164,7 @@ function createQuickChatHarness(
       gateway: { endpoint, ownership: "Remote" },
     },
   });
-  let defaultAgent = identity("work", "Work");
+  let defaultAgent: ReturnType<typeof identity> | null = identity("work", "Work");
   const refreshes: Pending<unknown>[] = [];
   let deferRefresh = false;
   const widgetSyncs: Array<Pending<void> & { args: Record<string, unknown> }> = [];
@@ -272,6 +272,7 @@ function createQuickChatHarness(
             return Promise.resolve([]);
           }
           if (method === "quickchat_select_agent") {
+            assert.ok(defaultAgent);
             assert.equal(args?.agentId, defaultAgent.id);
             return Promise.resolve(defaultAgent);
           }
@@ -404,8 +405,8 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
     event: (runId: string, state: string, details: Record<string, unknown> = {}) =>
       browserContext.harness.handleChatEvent(chatEvent(runId, state, details)),
     sendCount: () => sends.length,
-    setDefaultAgent: (id: string, name: string, endpoint?: string) => {
-      defaultAgent = identity(id, name, endpoint);
+    setDefaultAgent: (id: string | null, name: string, endpoint?: string) => {
+      defaultAgent = id === null ? null : identity(id, name, endpoint);
       return defaultAgent;
     },
     calls,
@@ -737,6 +738,40 @@ test.each(["confirmation", "picker choice"])(
     );
     harness.resolveSend({ ...chatTarget("confirmed"), agentId });
     await confirmed;
+  },
+);
+
+test.each([false, true])(
+  "a draft without a chosen agent stays unconfirmed after switching (edited: %s)",
+  async (edited) => {
+    const harness = createQuickChatHarness({ initialize: true });
+    harness.setDefaultAgent(null, "");
+    await harness.initialized();
+    harness.setGatewayUp();
+    await harness.drain();
+    assert.equal(harness.composerAgentName(), "Choose agent");
+    harness.setMessage("Before choosing an agent");
+    harness.emitGatewayState({ state: "down" });
+    const replacement = harness.setDefaultAgent("work", "Work", "wss://other.example.test/");
+    harness.setGatewayUp();
+    await harness.drain();
+    const draft = edited ? "Before choosing an agent, edited on B" : "Before choosing an agent";
+    if (edited) harness.setMessage(draft);
+    const first = harness.send(false);
+    assert.equal(harness.callsFor("quickchat_send")[0].args.displayedRecipient, undefined);
+    harness.rejectSend(replacement);
+    await first;
+    await harness.drain();
+    expectState(harness, { draft, composerAgentName: "Work" });
+    assert.equal(harness.error(), "Draft kept. Check the connection, then send again to Work.");
+    const confirmed = harness.send(false);
+    assert.equal(
+      harness.callsFor("quickchat_send")[1].args.displayedRecipient.gateway.endpoint,
+      "wss://other.example.test/",
+    );
+    harness.resolveSend(chatTarget("confirmed"));
+    await confirmed;
+    assert.equal(harness.draft(), "");
   },
 );
 

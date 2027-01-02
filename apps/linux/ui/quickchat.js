@@ -992,7 +992,6 @@ function handleChatEvent(payload) {
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
   activeIdentity = identity;
-  if (elements.input.value.trim()) draftRecipient ??= identity?.recipient;
   renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
   elements.agentChip.title = identity === null ? "Choose agent" : name;
   elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
@@ -1069,7 +1068,7 @@ async function selectAgent(agentId) {
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
     if (activeIdentity?.id !== identity.id) clearReply();
-    draftRecipient = undefined;
+    draftRecipient = elements.input.value.trim() ? identity.recipient : undefined;
     renderIdentity(identity);
     sendError = "";
     renderStatus();
@@ -1338,11 +1337,10 @@ async function send(openDashboard) {
       draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
     }
     const displayedRecipient = activeIdentity?.recipient;
-    const recipientChanged = draftRecipient !== undefined && (
-      draftRecipient.agentId !== displayedRecipient?.agentId ||
-      draftRecipient.gateway.endpoint !== displayedRecipient?.gateway?.endpoint ||
-      draftRecipient.gateway.ownership !== displayedRecipient?.gateway?.ownership
-    );
+    const recipientChanged =
+      draftRecipient?.agentId !== displayedRecipient?.agentId ||
+      draftRecipient?.gateway?.endpoint !== displayedRecipient?.gateway?.endpoint ||
+      draftRecipient?.gateway?.ownership !== displayedRecipient?.gateway?.ownership;
     const result = await invoke("quickchat_send", {
       message,
       displayedRecipient: recipientChanged ? undefined : displayedRecipient,
@@ -1430,7 +1428,8 @@ async function showDashboard(runId = null) {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
-  draftRecipient = elements.input.value.trim() ? draftRecipient ?? activeIdentity?.recipient : undefined;
+  if (!elements.input.value.trim()) draftRecipient = undefined;
+  else if (draftRecipient === undefined) draftRecipient = activeIdentity?.recipient ?? null;
   draftStopTarget = null;
   sendError = "";
   renderStatus();
