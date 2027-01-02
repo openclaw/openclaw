@@ -666,7 +666,7 @@ export class SessionManager extends SessionManagerBranching {
               }
             }
             entry.firstKeptEntryId = rewrittenEntryIds.get(start) ?? start;
-            if (range && !suffix?.omitted.has(original.id)) {
+            if (range && (suffix || !range.truncated) && !suffix?.omitted.has(original.id)) {
               const visible =
                 suffix &&
                 !suffix.omitted.has(start) &&
@@ -698,6 +698,26 @@ export class SessionManager extends SessionManagerBranching {
           }
           for (const [id, parent] of this.logicalParentsById) {
             publication.logicalParentsById.set(id, parent);
+          }
+          // A clipped start belongs to the branch that crossed its stored edge.
+          // Copying the visible turn onto another root does not copy that prefix.
+          for (const [boundary, sourceId] of replayedBoundaries) {
+            const range = this.boundedFirstKeptById.get(sourceId);
+            if (!range?.truncated || sources.get(boundary)?.id !== sourceId) {
+              continue;
+            }
+            const parent = this.boundedParentIds.get(range.entryId);
+            const copy = rewrittenEntryIds.get(range.entryId);
+            const [entryId] = publication.projectBranch(boundary, ({ id }) =>
+              (id === range.entryId || id === copy) &&
+              parent !== undefined &&
+              publication.boundedParentIds.get(id) === parent
+                ? id
+                : undefined,
+            );
+            if (entryId) {
+              publication.boundedFirstKeptById.set(boundary, { entryId, truncated: true });
+            }
           }
         }
         const last = entries.at(-1);

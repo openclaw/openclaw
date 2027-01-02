@@ -664,7 +664,12 @@ it("respects an SDK rewrite that clears the reset anchor", () => {
   expect(owner.buildSessionContext().messages).toEqual([]);
 });
 
-it("keeps the stored start when a bounded SDK writer replays just the checkpoint", async () => {
+it.each([
+  { mode: "checkpoint", expected: ["last"] },
+  { mode: "reattach", expected: ["copy"] },
+  { mode: "detach", expected: [] },
+  { mode: "extend", expected: ["last", "copy"] },
+])("clips an SDK checkpoint only along its stored prefix ($mode)", async ({ mode, expected }) => {
   const { target, directory } = await persistedTarget("rewrite-sdk-clipped-start");
   const seed = await SessionManager.openAsync(target, directory);
   const first = expectDefined(
@@ -680,15 +685,47 @@ it("keeps the stored start when a bounded SDK writer replays just the checkpoint
   const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
   expect(view.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: second });
   const staged = await view.prepareTranscriptRewriteAsync();
-  await staged.sessionManager.branchAsync(second);
-  await staged.commit(new Map([[checkpoint, await staged.replayBoundary(checkpoint)]]));
-  expect(view.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: second });
+  const writer = staged.sessionManager;
+  const ids = new Map<string, string>();
+  const detached = mode === "detach";
+  if (detached || mode === "reattach") {
+    await writer.resetLeafAsync();
+    if (detached) {
+      await writer.appendCustomEntryAsync("other-root");
+    }
+  } else {
+    await writer.branchAsync(second);
+  }
+  if (mode !== "checkpoint") {
+    ids.set(
+      second,
+      expectDefined(await writer.appendMessageAsync(makeUserMessage("copy", 3)), "copy"),
+    );
+  }
+  ids.set(checkpoint, await staged.replayBoundary(checkpoint));
+  await staged.commit(ids);
   await waitForSessionTranscriptProjection(target);
+  const users = (reader: SessionManager) =>
+    reader
+      .buildSessionContext()
+      .messages.filter((entry) => entry.role === "user")
+      .map((entry) => entry.content);
+
   const full = await SessionManager.openAsync(target, directory);
   expect(full.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: first });
-  expect(
-    full.buildSessionContext().messages.filter((entry) => entry.role === "user"),
-  ).toMatchObject([{ content: "kept" }, { content: "last" }]);
+  expect(users(full)).toEqual(detached ? [] : ["kept", ...expected]);
+  expect(users(view)).toEqual(expected);
+  if (detached) {
+    const reopened = await SessionManager.openAsync(target, directory, {
+      maxEvents: 2,
+      maxBytes: 4096,
+    });
+    expect(users(reopened)).toEqual([]);
+  } else {
+    expect(view.getBranch().at(-1)).toMatchObject({
+      firstKeptEntryId: mode === "reattach" ? ids.get(second) : second,
+    });
+  }
 });
 
 it("keeps the stored compaction start even when the window starts later", async () => {
