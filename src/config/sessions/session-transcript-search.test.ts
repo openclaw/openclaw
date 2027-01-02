@@ -501,6 +501,12 @@ describe("searchSessionTranscripts", () => {
         query,
       ).toEqual(sessionIds);
     }
+
+    const message = `restic ${"backup notes ".repeat(5)}retry tomorrow`;
+    await appendUserMessage("context", "agent:main:context", message);
+    expect(search("ret", { match: "prefix" }).hits).toEqual([
+      expect.objectContaining({ sessionId: "context", snippet: message }),
+    ]);
   });
 
   it("ignores standalone punctuation and symbol words that the index never stores", async () => {

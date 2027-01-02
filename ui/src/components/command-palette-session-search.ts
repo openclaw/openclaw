@@ -1,4 +1,9 @@
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import { isTranscriptSearchSubstringTerm } from "../../../src/config/sessions/session-transcript-search-policy.ts";
+import {
+  phraseOffsets,
+  transcriptSearchPhrases,
+} from "../../../src/config/sessions/session-transcript-search-tokens.ts";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
   normalizeSessionSearchLiteral,
@@ -10,6 +15,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
+import { matchQuery } from "../lib/text-match.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
@@ -18,6 +24,9 @@ const SESSION_CANDIDATE_LIMIT = 25;
 export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
+const EXCERPT_LEAD_COLUMNS = 40;
+const EXCERPT_ROW_COLUMNS = { wide: 200, narrow: 64 };
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export type PaletteSessionListSource = "live" | "archived";
 type SessionList = ApplicationContext["sessions"]["list"];
@@ -48,7 +57,10 @@ export function listCommandPaletteSessions(
   };
 }
 
-type TranscriptPage = SessionsSearchResult & { sessions: readonly GatewaySessionRow[] };
+type TranscriptPage = SessionsSearchResult & {
+  sessions: readonly GatewaySessionRow[];
+  recovered?: boolean;
+};
 
 function matchesWord(word: string, term: string) {
   if (word.startsWith(term)) {
@@ -121,7 +133,90 @@ export async function searchPaletteWords(
       sessions: pages.flatMap((page) => page.sessions ?? []).filter((row) => keys.has(row.key)),
       indexing: pages.some((page) => page.indexing),
       truncated: results.length > 0 && pages.some((page) => page.truncated),
+      recovered: true,
     },
+  };
+}
+
+function columns(grapheme: string) {
+  const code = grapheme.codePointAt(0)!;
+  return code >= 0x2e80 || (code >= 0x1100 && code < 0x1200) ? 2 : 1;
+}
+
+function textColumns(text: string) {
+  let width = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    width += columns(segment);
+  }
+  return width;
+}
+
+function firstRecoveredMatch(text: string, query: string) {
+  const terms = normalizeSessionSearchText(query).split(" ");
+  for (const { index, 0: word } of text.matchAll(/[^\p{P}\s]+/gu)) {
+    const normalized = normalizeSessionSearchText(word);
+    const term = terms.find((candidate) => matchesWord(normalized, candidate));
+    if (term) {
+      return { start: index, end: index + Math.min(word.length, term.length + 1) };
+    }
+  }
+  return undefined;
+}
+
+function firstMessageMatch(text: string, query: string) {
+  const tokens = tokenizeTranscriptSearchText(text);
+  const matches: { start: number; end: number }[] = [];
+  for (const phrase of transcriptSearchPhrases(query, "prefix")) {
+    const [offset] = phraseOffsets(tokens, phrase);
+    if (offset !== undefined) {
+      const { start } = tokens[offset]!;
+      const { end } = tokens[offset + phrase.terms.length - 1]!;
+      matches.push({ start, end: Math.min(end, start + phrase.text.length) });
+    }
+    if (isTranscriptSearchSubstringTerm(phrase.text)) {
+      for (const form of ["NFC", "NFD"]) {
+        const match = matchQuery(text, phrase.text.normalize(form));
+        if (match) {
+          matches.push({ start: match.index, end: match.index + match[0].length });
+        }
+      }
+    }
+  }
+  return matches.toSorted((left, right) => left.start - right.start)[0];
+}
+
+function messageExcerpts(snippet: string, query: string, recovered?: boolean) {
+  const text = snippet.replace(/\s+/gu, " ").trim();
+  const opening = clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  const match = (recovered ? firstRecoveredMatch : firstMessageMatch)(text, query);
+  const excerpt = (room: number) => {
+    const shown = opening === text ? text.length : opening.length - 1;
+    if (!match || (match.end <= shown && textColumns(text.slice(0, match.end)) <= room)) {
+      return opening;
+    }
+    let lead = Math.min(
+      EXCERPT_LEAD_COLUMNS,
+      room - textColumns(text.slice(match.start, match.end)),
+    );
+    let start = match.start;
+    for (const { segment, index } of [...graphemes.segment(text.slice(0, start))].toReversed()) {
+      lead -= columns(segment);
+      if (lead < 0 || match.end - index > SESSION_SEARCH_SNIPPET_MAX_CHARS - 2) {
+        break;
+      }
+      start = index;
+    }
+    const space = text.indexOf(" ", Math.max(0, start - 1));
+    if (start > 0 && space >= 0 && space < match.start) {
+      start = space + 1;
+    }
+    return start > 0
+      ? clampText(`…${text.slice(start)}`, SESSION_SEARCH_SNIPPET_MAX_CHARS)
+      : opening;
+  };
+  return {
+    description: excerpt(EXCERPT_ROW_COLUMNS.wide),
+    narrowDescription: excerpt(EXCERPT_ROW_COLUMNS.narrow),
   };
 }
 
@@ -133,19 +228,17 @@ type SessionItem = CommandPaletteItem & {
 function sessionItem(
   session: GatewaySessionRow,
   category: "chats" | "archived" | "messages",
-  messageHit?: SessionItem["messageHit"],
+  message?: { hit: NonNullable<SessionItem["messageHit"]>; query: string; recovered?: boolean },
 ): SessionItem {
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
     label: resolveSessionDisplayName(session.key, session),
     icon: "messageSquare",
     category,
-    messageHit,
+    messageHit: message?.hit,
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
-    description: messageHit
-      ? clampText(messageHit.snippet.replace(/\s+/gu, " ").trim(), SESSION_SEARCH_SNIPPET_MAX_CHARS)
-      : undefined,
+    ...(message && messageExcerpts(message.hit.snippet, message.query, message.recovered)),
   };
 }
 
@@ -232,7 +325,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit));
+    .map(({ row, hit }) => sessionItem(row, "messages", { hit, query, recovered: page.recovered }));
 }
 
 export function buildCommandPaletteSessionItems(params: {
