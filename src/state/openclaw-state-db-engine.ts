@@ -25,6 +25,7 @@ import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { VERSION } from "../version.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
@@ -169,6 +170,17 @@ function statePostgresVersionSql(version: number): string {
           CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint))
         ON CONFLICT (state_key) DO UPDATE
           SET value_json = EXCLUDED.value_json, updated_at_ms = EXCLUDED.updated_at_ms;`;
+}
+
+const withdrawnStatePostgresIndexes = `
+CREATE INDEX "idx_meeting_transcript_sessions_id" ON "meeting_transcript_sessions" (("session_id") ASC, ("started_at") DESC);
+CREATE INDEX "idx_state_leases_expiry" ON "state_leases" (("expires_at") ASC, ("scope") ASC, ("lease_key") ASC) WHERE "expires_at" IS NOT NULL;`;
+
+export function withoutWithdrawnStateIndexes(schema: string): string {
+  return schema.replace(
+    /CREATE INDEX (?:"idx_state_leases_expiry"|"idx_meeting_transcript_sessions_id"|IF NOT EXISTS idx_meeting_transcript_sessions_id)\s[^;]*;\n*/gu,
+    "",
+  );
 }
 
 function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
@@ -444,6 +456,17 @@ export const stateEngineSchema: StoreSchema & {
 } = {
   id: "state",
   version: OPENCLAW_STATE_SCHEMA_VERSION,
+  postgresWithdrawal: {
+    version: WITHDRAWN_STATE_SCHEMA_VERSION,
+    minReader: OPENCLAW_STATE_SCHEMA_VERSION,
+    sql: `${withdrawnStatePostgresIndexes} ${statePostgresVersionSql(OPENCLAW_STATE_SCHEMA_VERSION)}`,
+    get fromSchema() {
+      return {
+        postgres: withoutWithdrawnStateIndexes(stateEngineSchema.postgres),
+        postgresFragments: stateEngineSchema.postgresFragments,
+      };
+    },
+  },
   sqlite: "",
   get postgres() {
     const value = runtime.eagerSql;

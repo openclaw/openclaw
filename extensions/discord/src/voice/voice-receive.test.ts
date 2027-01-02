@@ -115,7 +115,7 @@ defineDiscordVoiceTests((h) => {
       await vi.advanceTimersByTimeAsync(2_500);
       expect(entry.capture.size).toBe(1);
 
-      admission.resolve({ speakerLabel: "Speaker", senderIsOwner: false });
+      admission.resolve({ speakerLabel: "Speaker", senderIsOwner: false, session: entry });
       await Promise.all([first, resumed]);
       expect(connection.receiver.subscribe).toHaveBeenCalledOnce();
       expect(h.decodeOpusStreamChunksMock).toHaveBeenCalledOnce();
@@ -147,7 +147,7 @@ defineDiscordVoiceTests((h) => {
         if (reason === "failed") {
           admission.reject(new Error("admission failed"));
         } else {
-          admission.resolve({ speakerLabel: "Speaker", senderIsOwner: false });
+          admission.resolve({ speakerLabel: "Speaker", senderIsOwner: false, session: entry });
         }
         await outcome;
         await vi.advanceTimersByTimeAsync(2_500);

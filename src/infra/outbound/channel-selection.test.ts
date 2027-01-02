@@ -101,6 +101,14 @@ function resolveFixtureOutboundChannelPlugin({ channel }: { channel: string }) {
     : undefined;
 }
 
+function resetChannelPlugins() {
+  mocks.listChannelPlugins.mockReset();
+  mocks.listChannelPlugins.mockReturnValue([]);
+  mocks.listRuntimeVisibleChannelPlugins.mockReset();
+  mocks.resolveOutboundChannelPlugin.mockReset();
+  mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+}
+
 function makePlugin(params: {
   id: string;
   accountIds?: string[];
@@ -132,11 +140,7 @@ describe("listConfiguredMessageChannels", () => {
 
   beforeEach(() => {
     errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
   });
 
   afterEach(() => {
@@ -194,13 +198,42 @@ describe("listConfiguredMessageChannels", () => {
 
 describe("resolveMessageChannelSelection", () => {
   beforeEach(() => {
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
     mocks.missingOfficialExternalChannels.clear();
   });
+
+  it.each([
+    {
+      selected: "sweep",
+      profile: "sweep",
+      container: undefined,
+      command: "openclaw --profile sweep",
+    },
+    {
+      selected: "default",
+      profile: "default",
+      container: undefined,
+      command: "openclaw --profile default",
+    },
+    { selected: undefined, profile: "work", container: undefined, command: "openclaw" },
+    {
+      selected: undefined,
+      profile: undefined,
+      container: "sample",
+      command: "openclaw --container sample",
+    },
+  ])(
+    "uses $command for both no-channel hints",
+    async ({ selected, profile, container, command }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      const cliProfile = await import("../../cli/profile.js");
+      using _ = vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
+      await expect(
+        resolveMessageChannelSelection({ cfg: {}, accountResolution: "read_only" }),
+      ).rejects.toThrow(new RegExp(`${command} channels add.*${command} channels list --all`));
+    },
+  );
 
   it("excludes a disabled channel without redirecting explicit or fallback sends", async () => {
     const { NoConfiguredMessageChannelError } = await import("./channel-selection.js");
@@ -298,6 +331,7 @@ describe("resolveMessageChannelSelection", () => {
     if (scenario.expected) {
       await expect(resolveMessageChannelSelection(params)).resolves.toMatchObject({
         channel: "delta",
+        channelInferred: true,
       });
     } else {
       await expect(resolveMessageChannelSelection(params)).rejects.toThrow(
@@ -367,11 +401,7 @@ describe("resolveMessageChannelSelection", () => {
 
 describe("resolveMessageChannelSelection (registry-scoped channel plugins)", () => {
   beforeEach(() => {
-    mocks.listChannelPlugins.mockReset();
-    mocks.listChannelPlugins.mockReturnValue([]);
-    mocks.listRuntimeVisibleChannelPlugins.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockReset();
-    mocks.resolveOutboundChannelPlugin.mockImplementation(resolveFixtureOutboundChannelPlugin);
+    resetChannelPlugins();
   });
 
   it("defaults to the single configured channel seen only through the runtime-visible list", async () => {

@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
@@ -23,6 +24,54 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
       { archivedFilter: "snoozed", limit: 1 },
     ),
   ).toBe(false);
+});
+
+it("refreshes an archived list for a side chat archived on its own", () => {
+  const applies = (archived: boolean, excludeSideChats = true) => {
+    const mainChat = row("held", { updatedAt: 20 });
+    const sideChat = row("side", {
+      createdSurface: "side-chat",
+      parentSessionKey: mainChat.key,
+      updatedAt: 30,
+      archived,
+    });
+    return canApplySessionListSnapshot(
+      sessionsResult([mainChat]),
+      { session: sideChat, ancestorSessions: [mainChat] },
+      { archivedFilter: "all", excludeSideChats },
+    );
+  };
+  expect(applies(false)).toBe(true);
+  expect(applies(false, false)).toBe(false);
+  expect(applies(true)).toBe(false);
+});
+
+it("reuses held keys, parent links and ranking for off-window receipts", () => {
+  let reads = 0;
+  const held = Array.from({ length: 200 }, (_, index) => ({
+    ...row(`held-${index}`),
+    get updatedAt() {
+      reads++;
+      return 300 - index;
+    },
+    get childSessions() {
+      reads++;
+      return index === 12 ? ["agent:main:linked"] : undefined;
+    },
+  }));
+  const result = { ...sessionsResult(held), hasMore: true, nextOffset: 200 };
+  const accepts = (key: string, updatedAt: number) =>
+    canApplySessionListSnapshot(
+      result,
+      { session: row(key, { updatedAt }), ancestorSessions: [] },
+      {},
+    );
+  expect(accepts("older", 5)).toBe(true);
+  reads = 0;
+  expect(accepts("another", 10)).toBe(true);
+  expect(accepts("linked", 10)).toBe(false);
+  expect(accepts("newer", 110)).toBe(false);
+  expect(reads).toBeLessThan(10);
 });
 
 it("stops ranking a session once it is inside the shared window", () => {
@@ -68,6 +117,9 @@ it("reads the primary snapshot once per list check and rechecks later events", (
     },
     ancestorSessions: [],
   };
+  expect(canApplySessionListSnapshot(null, payload, {})).toBe(false);
+  expect(canApplySessionListSnapshot(null, payload, { unreadAgentsOnly: true })).toBe(false);
+  expect(reads).toBe(0);
   expect(canApplySessionListSnapshot(result, payload, {})).toBe(true);
   expect(reads).toBe(1);
   const missing = { ...payload, ancestorSessions: [row("missing")] };
@@ -132,6 +184,50 @@ it("checks complete child membership in one pass on a parent update", () => {
   expect(canApply([first, null, "main"])).toBe(false);
   expect(canApply([first, keys[1], " "])).toBe(false);
   expect(canApply([...keys, "main"])).toBe(false);
+});
+
+it("separates global requester windows from worker filters and rechecks cross-agent events", async () => {
+  const base = { spawnedBy: "global", subagentView: "working", limit: 5 } as const;
+  const requester = { ...base, subagentRequesterAgentId: "research" };
+  const local = { ...base, agentId: "research" };
+  const worker = { ...base, agentId: "worker" };
+  const delegated = sessionRow("agent:worker:subagent:review", {
+    agentId: "worker",
+    spawnedBy: "global",
+    childOwnerSessionKeys: ["global"],
+  });
+  const other = sessionRow("agent:worker:subagent:other", {
+    agentId: "worker",
+    spawnedBy: "global",
+  });
+  const { sessions, watch, listRows, request } = rosterReadFixture((params) => {
+    const rows =
+      params.agentId === "worker"
+        ? [other, delegated]
+        : params.subagentRequesterAgentId === "research"
+          ? [delegated]
+          : [];
+    return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+  });
+  for (const query of [local, worker, requester]) {
+    watch(query);
+    await sessions.refreshList(query);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(listRows(local)).toEqual([]);
+  expect(listRows(worker)).toEqual([other, delegated]);
+  expect(listRows(requester)).toEqual([delegated]);
+  const event = {
+    reason: "run-end",
+    sessionKey: delegated.key,
+    session: delegated,
+    ancestorSessions: [],
+  };
+  const matches = sessionListEventMatcher(event);
+  expect(matches(local)).toBe(false);
+  expect(matches(worker)).toBe(true);
+  expect(matches(requester)).toBe(true);
+  expect(canApplySessionListSnapshot(sessionsResult([delegated]), event, requester)).toBe(false);
 });
 
 it("skips certified unrelated child changes while revalidating working and finished membership", () => {
@@ -325,11 +421,7 @@ it("replaces the retained filtered window when a remote personal pin enters or l
     };
   }, "viewer-alias");
   const notify = (key: string) =>
-    emitEvent({
-      type: "event",
-      event: "users.prefs.changed",
-      payload: { profileId: "viewer", keys: [key] },
-    });
+    emitEvent(gatewayEventFrame("users.prefs.changed", { profileId: "viewer", keys: [key] }));
   watch(query);
   await sessions.refreshList(query);
   await sessions.refreshList({ ...query, append: true, offset: 2 });
@@ -563,4 +655,31 @@ it("refreshes a cross-agent owner's count on worker promotion when the gateway o
   ).toBe(true);
   const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
   expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
+});
+
+it("refreshes only the destination sidebar window when an independent chat moves in", () => {
+  const parent = row("parent"),
+    moved = row("incoming", { sidebarParentKey: parent.key, childOwnerSessionKeys: [] });
+  const event = { reason: "patch", sessionKey: moved.key, session: moved, ancestorSessions: [] };
+  const result = { ...sessionsResult([row("held")]), hasMore: false, totalCount: 1 };
+  const match = sessionListEventMatcher(event);
+  const query = { spawnedBy: parent.key };
+  const sidebar = { ...query, source: "sidebar" as const };
+  expect(match(query, result)).toBe(false);
+  expect(match(sidebar, result)).toBe(true);
+  expect(canApplySessionListSnapshot(result, event, sidebar)).toBe(false);
+});
+
+it("refreshes a held placement parent omitted from a worker completion", () => {
+  const parent = row("dashboard:parent", { hasActiveSubagentRun: true }),
+    chat = row("dashboard:chat", { sidebarParentKey: parent.key, hasActiveSubagentRun: true }),
+    worker = row("subagent:worker", { spawnedBy: chat.key });
+  const result = { ...sessionsResult([parent, chat]), hasMore: false, totalCount: 2 };
+  const event = {
+    reason: "patch",
+    sessionKey: worker.key,
+    session: worker,
+    ancestorSessions: [{ ...chat, hasActiveSubagentRun: false }],
+  };
+  expect(canApplySessionListSnapshot(result, event, { excludeSubagents: true })).toBe(false);
 });

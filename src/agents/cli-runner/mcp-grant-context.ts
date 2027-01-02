@@ -178,6 +178,7 @@ export function buildCliMcpGrantContext(params: {
     resolveGatewayMessageChannel(params.run.messageChannel ?? params.run.messageProvider) ??
     (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
+  const currentMessagingTarget = normalizeOptionalString(params.run.currentMessagingTarget);
   const nativeChannelId = normalizeOptionalString(params.run.chatId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
@@ -194,6 +195,9 @@ export function buildCliMcpGrantContext(params: {
     sessionKey,
     ...(Object.keys(requester).length > 0 ? { requester } : {}),
     requesterOrigin: captureRequesterOrigin({ ...params.run, sessionKey }),
+    ...(params.run.toolPolicyCeilingOrigin
+      ? { toolPolicyCeilingOrigin: structuredClone(params.run.toolPolicyCeilingOrigin) }
+      : {}),
     operatorProfileId: params.run.operatorProfileId,
     conversationId: params.run.conversationId,
     chatType: params.run.chatType,
@@ -210,6 +214,7 @@ export function buildCliMcpGrantContext(params: {
         ? { recordedInputProvenance: factoryInputProvenance }
         : {}),
     runtimePolicySessionKey,
+    sessionReadScopeKey: normalizeOptionalString(params.run.sessionReadScopeKey),
     // The grant's eventual toolsAllow can be a generated inventory. Only the
     // original run policy can explicitly preserve optional tools in Lean mode.
     localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({
@@ -259,7 +264,11 @@ export function buildCliMcpGrantContext(params: {
     clientCaps: clientCaps.length > 0 ? clientCaps : undefined,
     gatewayUiCommandTarget: params.run.gatewayUiCommandTarget,
     ...(params.run.pinnedWidgetAuthoring === true ? { pinnedWidgetAuthoring: true } : {}),
+    ...(params.run.progressCardVisibleInChat !== undefined
+      ? { progressCardVisibleInChat: params.run.progressCardVisibleInChat }
+      : {}),
     currentChannelId,
+    ...(currentMessagingTarget ? { currentMessagingTarget } : {}),
     ...(nativeChannelId ? { nativeChannelId } : {}),
     currentThreadTs: normalizeOptionalString(params.run.currentThreadTs),
     currentMessageId:
@@ -283,6 +292,11 @@ export function buildCliMcpGrantContext(params: {
     ...(execOverrides ? { execOverrides } : {}),
     ...(bashElevated ? { bashElevated } : {}),
     ...(params.run.trigger ? { trigger: params.run.trigger } : {}),
+    ...(params.run.bootstrapContextRunKind === "cron" ||
+    params.run.admittedRunContext?.admissionSource !== undefined ||
+    params.run.scheduledToolPolicy !== undefined
+      ? { scheduledRun: true as const }
+      : {}),
     ...(normalizeOptionalString(params.run.approvalReviewerDeviceId)
       ? { approvalReviewerDeviceId: params.run.approvalReviewerDeviceId?.trim() }
       : {}),

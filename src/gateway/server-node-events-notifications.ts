@@ -2,6 +2,11 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { NODE_MESSAGE_PROVIDER_TOOLS } from "../agents/agent-tools.message-provider-policy.js";
+import {
+  formatAgentEnvelopeTimestamp,
+  resolveEnvelopeFormatOptions,
+} from "../auto-reply/envelope.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -15,6 +20,7 @@ import {
 } from "../infra/system-events.js";
 import { wrapExternalContent } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import {
   captureNodeEventConfig,
   compactNodeEventText,
@@ -91,7 +97,8 @@ export async function handleNodeNotificationEvent(
     MAX_NOTIFICATION_EVENT_TEXT_CHARS,
   );
 
-  const header = `Notification ${change} (node=${nodeId})`;
+  const buildHeader = (time?: string) =>
+    `Notification ${change} (node=${nodeId}${time ? `, posted=${time}` : ""})`;
   let details = `key=${JSON.stringify(key)}`;
   if (packageName) {
     details += ` package=${JSON.stringify(packageName)}`;
@@ -100,8 +107,12 @@ export async function handleNodeNotificationEvent(
   if (message) {
     details += `: ${message}`;
   }
-  const summary = `${header}:\n${wrapExternalContent(details, { source: "device_notification" })}`;
-  const dedupeText = `${header}: ${details}`;
+  const postedAt =
+    change === "posted" && typeof obj.postTimeMs === "number"
+      ? formatAgentEnvelopeTimestamp(obj.postTimeMs, resolveEnvelopeFormatOptions(config.cfg))
+      : undefined;
+  const summary = `${buildHeader(postedAt)}:\n${wrapExternalContent(details, { source: "device_notification" })}`;
+  const dedupeText = `${buildHeader()}: ${details}`;
 
   const assertAcceptanceCurrent = () => {
     config.assertCurrent();
@@ -109,6 +120,7 @@ export async function handleNodeNotificationEvent(
     opts?.assertSessionEventCurrent?.();
   };
   const expectedTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
+    producerPolicy: { toolsAllow: exactToolGrant([...NODE_MESSAGE_PROVIDER_TOOLS]) },
     assertCaptureCurrent: assertAcceptanceCurrent,
     assertCurrent: source?.assertCurrent,
   });

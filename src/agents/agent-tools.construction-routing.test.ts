@@ -44,6 +44,7 @@ vi.mock("./openclaw-tools.js", () => ({
 
 import "./test-helpers/fast-bash-tools.js";
 import "./test-helpers/fast-coding-tools.js";
+import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { expectOwnerGated } from "./agent-tools.turn-authority.test-support.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
@@ -105,6 +106,18 @@ describe("createOpenClawCodingTools cron scope", () => {
       }
     },
   );
+
+  it.each([
+    { toolName: "read", params: { path: "README.md" }, waits: false },
+    { toolName: "exec", params: { command: "ls" }, waits: true },
+    { toolName: "third_party_tool", params: {}, waits: true },
+  ])("holds $toolName for workspace attribution: $waits", async ({ toolName, params, waits }) => {
+    const awaitSessionDiffBaseline = vi.fn(async () => {});
+
+    await runBeforeToolCallHook({ toolName, params, ctx: { awaitSessionDiffBaseline } });
+
+    expect(awaitSessionDiffBaseline).toHaveBeenCalledTimes(waits ? 1 : 0);
+  });
 
   it("lets the owner reach a retained owner-only tool and stops a non-owner before preparation", async () => {
     for (const senderIsOwner of [true, false]) {

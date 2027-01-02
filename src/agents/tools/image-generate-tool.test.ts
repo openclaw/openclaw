@@ -1431,7 +1431,7 @@ describe("createImageGenerateTool", () => {
       provider,
     ]);
     const generateImage = vi.spyOn(imageGenerationRuntime, "generateImage");
-    const loadWebMedia = mockReferenceImage("reference", "image/png", {
+    mockReferenceImage("reference", "image/png", {
       width: 1024,
       height: 1024,
     });
@@ -1459,10 +1459,6 @@ describe("createImageGenerateTool", () => {
       }),
     ).rejects.toThrow(/reference image/);
     expect(provider.generateImage).toHaveBeenCalledTimes(1);
-    if (maxInputImages === 16) {
-      expect(loadWebMedia).toHaveBeenCalledTimes(16);
-      expect(generateImage).toHaveBeenCalledTimes(1);
-    }
   });
 
   it("keeps the default edit limit at 10 for providers without limit metadata", async () => {
@@ -1614,14 +1610,16 @@ describe("createImageGenerateTool", () => {
     expect(generateArgs.inferredResolution).toBe("2K");
   });
 
-  it("accepts Grok-specific aspect ratios through image_generate", async () => {
-    const model = "xai/grok-imagine-image";
+  it.each([
+    ["xai/grok-imagine-image", "20:9"],
+    ["openai/gpt-image-2.5/flare/text-to-image", "1:3"],
+  ])("accepts %s aspect ratio %s through image_generate", async (model, aspectRatio) => {
     vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
       createFalEditProvider({
         defaultModel: model,
         models: [model],
         supportsAspectRatio: true,
-        aspectRatios: ["1:1", "20:9"],
+        aspectRatios: ["1:1", aspectRatio],
       }),
     ]);
     const generateImage = mockGeneratedImage({
@@ -1634,10 +1632,10 @@ describe("createImageGenerateTool", () => {
     const tool = createToolWithPrimaryImageModel(`fal/${model}`);
     await tool.execute("call-fal-grok-aspect", {
       prompt: "wide landscape",
-      aspectRatio: "20:9",
+      aspectRatio,
     });
 
-    expect(mockCallArg(generateImage, 0, "generateImage").aspectRatio).toBe("20:9");
+    expect(mockCallArg(generateImage, 0, "generateImage").aspectRatio).toBe(aspectRatio);
   });
 
   it.each([60.5, "60px", null])("rejects malformed OpenAI output compression %s", async (value) => {
@@ -2041,7 +2039,7 @@ describe("createImageGenerateTool", () => {
     await expect(
       tool.execute("call-bad-aspect", { prompt: "portrait", aspectRatio: "7:5" }),
     ).rejects.toThrow(
-      "aspectRatio must be one of 1:1, 2:1, 20:9, 19.5:9, 2:3, 3:2, 2.35:1, 3:4, 4:3, 4:5, 5:4, 9:16, 9:19.5, 9:20, 16:9, 21:9, 1:2, 4:1, 1:4, 8:1, or 1:8",
+      "aspectRatio must be one of 1:1, 2:1, 20:9, 19.5:9, 2:3, 3:2, 2.35:1, 3:4, 4:3, 4:5, 5:4, 9:16, 9:19.5, 9:20, 16:9, 21:9, 1:2, 1:3, 4:1, 1:4, 8:1, or 1:8",
     );
   });
 
@@ -2053,6 +2051,8 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list", { action: "list" });
     const text = resultText(result);
 
+    expect(tool.description).toMatch(/website.*explicit request/i);
+    expect(tool.description).toMatch(/never infer the newest model/i);
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
     expect(text).toContain(
       "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",

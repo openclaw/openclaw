@@ -235,6 +235,26 @@ describe("embedded attempt abort", () => {
     });
   });
 
+  it.each([
+    { name: "a chat turn", run: {}, abandoned: 0 },
+    { name: "an automation", run: { jobId: "job-1" }, abandoned: 1 },
+    { name: "a sub-agent", run: { sessionKey: "agent:main:subagent:worker" }, abandoned: 1 },
+  ])("after $name goes silent, abandons the requester $abandoned times", ({ run, abandoned }) => {
+    const fixture = createAbortFixture();
+    fixture.state.terminal = { kind: "timeout", phase: "prompt", source: "idle" };
+    const abortRun = createEmbeddedAttemptRunAbort({
+      ...fixture,
+      attempt: { ...fixture.attempt, ...run },
+      getQueueHandle: () => ({}) as EmbeddedAgentQueueHandle,
+    });
+
+    abortRun(true, new Error("model idle"));
+
+    expect(projectAgentRunAttemptTerminal(fixture.state.terminal).idleTimedOut).toBe(true);
+    expect(fixture.abort).toHaveBeenCalledOnce();
+    expect(mocks.markActiveEmbeddedRunAbandoned).toHaveBeenCalledTimes(abandoned);
+  });
+
   it("preserves a manual abort reason", () => {
     const abortReason = new Error("manual abort");
     const fixture = createAbortFixture();

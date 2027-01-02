@@ -25,7 +25,7 @@ import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { resolveNodeRuntimeExecutable } from "../../src/infra/node-runtime-executable.ts";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { createMacScriptTest } from "./mac-script-fixture.test-support.js";
+import { createMacScriptTest, installDiskImageRuntime } from "./mac-script-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scriptPath = "scripts/package-mac-app.sh";
@@ -826,6 +826,7 @@ function runSnapshotCreation(
   env: Record<string, string> = {},
 ) {
   const { root, buildPath, mount, operations, expectedCommit } = fixture;
+  installDiskImageRuntime(root);
   return runHelper(
     `
     set -euo pipefail
@@ -847,13 +848,20 @@ function runSnapshotCreation(
 }
 
 function snapshotImageInfoPlist(imagePath?: string): string {
+  const devices = ["/dev/disk8", "/dev/disk8s1", "/dev/disk11", "/dev/disk11s1"];
+  if (process.platform !== "darwin") {
+    const entities = devices.map((device) => ({ "dev-entry": device }));
+    return JSON.stringify({
+      images: imagePath ? [{ "image-path": imagePath, "system-entities": entities }] : [],
+    });
+  }
   const image = imagePath
     ? `<dict>
   <key>image-path</key>
   <string>${imagePath.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</string>
   <key>system-entities</key>
   <array>
-    ${["/dev/disk8", "/dev/disk8s1", "/dev/disk11", "/dev/disk11s1"]
+    ${devices
       .map((device) => `<dict><key>dev-entry</key><string>${device}</string></dict>`)
       .join("\n    ")}
   </array>
@@ -1183,6 +1191,47 @@ function runSwiftPackageResolutionHarness() {
 
   return { result, resolvedFile };
 }
+
+describe.runIf(process.platform === "darwin")("package-mac-app release executables", () => {
+  it("drops debug maps but keeps local symbols in every shipped executable", () => {
+    const script = readFileSync(scriptPath, "utf8");
+    const copyBlock = script.slice(
+      script.indexOf('echo "🚚 Copying binary"'),
+      script.indexOf("SPARKLE_FRAMEWORK_PRIMARY="),
+    );
+    const root = tempDirs.make("openclaw-package-strip-");
+    writeFileSync(
+      path.join(root, "main.c"),
+      "__attribute__((noinline, used)) static int local_marker(int x) { return x * 3; }\nint main(int argc, char **argv) { return local_marker(argc); }\n",
+    );
+    for (const args of [
+      ["-g", "-c", "main.c", "-o", "main.o"],
+      ["main.o", "-o", "built"],
+    ]) {
+      expect(spawnSync("xcrun", ["clang", ...args], { cwd: root }).status).toBe(0);
+    }
+    const result = runShell(
+      `set -euo pipefail
+      APP_ROOT="$1/OpenClaw.app"; BIN_PRIMARY="$1/built"; BUILD_ARCHS=(arm64); PRIMARY_ARCH=arm64
+      BUILD_CONFIG=release; SKIP_MLX_TTS=0; MLX_TTS_HELPER_PRODUCT=openclaw-mlx-tts
+      mac_cli_bin_for_arch() { printf '%s\\n' "$BIN_PRIMARY"; }
+      helper_bin_for_arch() { printf '%s\\n' "$BIN_PRIMARY"; }
+      mkdir -p "$APP_ROOT/Contents/MacOS"
+      ${copyBlock}`,
+      [root],
+    );
+    expect(result.status, result.stderr).toBe(0);
+    for (const name of ["OpenClaw", "openclaw-mac", "openclaw-mlx-tts"]) {
+      const symbols = spawnSync(
+        "nm",
+        ["-ap", path.join(root, "OpenClaw.app/Contents/MacOS", name)],
+        { encoding: "utf8" },
+      ).stdout;
+      expect(symbols).toContain(" t _local_marker");
+      expect(symbols).not.toContain(" OSO ");
+    }
+  });
+});
 
 describe("package-mac-app plist stamping", () => {
   it.skipIf(process.platform === "win32").each(["debug", "release"] as const)(
@@ -2481,6 +2530,7 @@ esac
         "empty.plist": snapshotImageInfoPlist(),
       });
       symlinkSync(work, alias, "dir");
+      installDiskImageRuntime(root);
       const hdiutil = path.join(root, "hdiutil");
       writeExecutable(
         hdiutil,

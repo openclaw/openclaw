@@ -76,6 +76,7 @@ export type EmbeddingBatchChunk = {
 };
 
 export type EmbeddingBatchOptions = {
+  signal?: AbortSignal;
   agentId: string;
   chunks: EmbeddingBatchChunk[];
   documentFormatApplied?: boolean;

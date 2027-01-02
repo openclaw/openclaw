@@ -11,7 +11,7 @@ import {
   subscribeBrowserAuthRestored,
 } from "./browser-http.ts";
 import { resolveControlUiPaths } from "./browser.ts";
-import { canReloadControlUiDocument } from "./document-reload-guard.ts";
+import { canReloadControlUiDocument, type ReloadReason } from "./document-reload-guard.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
 
 const RELOAD_GUARD_STORAGE_KEY = "openclaw.controlUi.staleChunkReloadBuildId";
@@ -27,6 +27,7 @@ const MODULE_IMPORT_ERROR_PATTERN =
 type StaleChunkReloadDeps = {
   buildId?: string;
   reloadOnce?: boolean;
+  reason?: ReloadReason;
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   reload?: () => void;
   canReload?: () => boolean;
@@ -174,7 +175,9 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (pendingAuth) {
     await pendingAuth;
   }
-  if (deps.canReload?.() === false || !canReloadControlUiDocument()) {
+  const allowed = () =>
+    deps.canReload?.() !== false && canReloadControlUiDocument(false, deps.reason);
+  if (!allowed()) {
     return false;
   }
   const storage = deps.storage === undefined ? getSafeSessionStorage() : deps.storage;
@@ -230,7 +233,7 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
         () =>
           recoveryByStorage.get(storageIdentity) === target &&
           target.buildId === buildId &&
-          canReloadControlUiDocument(),
+          canReloadControlUiDocument(false, deps.reason),
         controller.signal,
       );
     const delayMs = Math.max(
@@ -250,12 +253,13 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (deps.preloadError && optionalImportFailures.has(deps.preloadError)) {
     return false;
   }
+  if (!allowed()) {
+    return false;
+  }
   recovery.attemptedAt = Date.now();
   const reload = deps.reload ?? reloadControlUiDocument;
   if (
     !shouldReload ||
-    !canReloadControlUiDocument() ||
-    deps.canReload?.() === false ||
     recoveryByStorage.get(storageIdentity) !== recovery ||
     recovery.buildId !== buildId ||
     !persistGuardBuildId(storage, buildId)
@@ -350,28 +354,35 @@ function refreshFailedAssets(): Promise<void> {
   for (const entry of failedAssets?.takeRecords() ?? []) {
     recordFailedAsset(entry);
   }
-  const urls = [...failedAssetUrls];
+  const refreshes = Array.from(failedAssetUrls, async (url) => {
+    const response = await fetch(url, {
+      cache: "reload",
+      signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
+    });
+    await response.arrayBuffer();
+  });
   failedAssetUrls.clear();
-  const refresh = Promise.allSettled(
-    urls.map(async (url) => {
-      const response = await fetch(url, {
-        cache: "reload",
-        signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
-      });
-      await response.arrayBuffer();
-    }),
-  ).then(() => {});
-  assetRefresh = Promise.all([assetRefresh, refresh]).then(() => {});
+  assetRefresh = Promise.allSettled([assetRefresh, ...refreshes]).then(() => {});
   return assetRefresh;
 }
 
 function recordFailedAsset(entry: PerformanceEntry): void {
   // SAFETY: the observer subscribes only to "resource" entries.
   const resource = entry as PerformanceResourceTiming;
+  const failedResponse =
+    resource.responseStatus >= 400 && ["script", "link", "css"].includes(resource.initiatorType);
+  const emptyWebKitImport =
+    resource.responseStatus === undefined &&
+    resource.initiatorType === "other" &&
+    resource.transferSize === 0 &&
+    resource.decodedBodySize === 0;
+  if (!failedResponse && !emptyWebKitImport) {
+    return;
+  }
+  const url = new URL(resource.name);
   if (
-    resource.responseStatus >= 400 &&
-    ["script", "link", "css"].includes(resource.initiatorType) &&
-    new URL(resource.name).origin === location.origin
+    url.origin === location.origin &&
+    (failedResponse || (!url.search && /\/assets\/[^/]+-[\w-]{8,}\.js$/u.test(url.pathname)))
   ) {
     failedAssetUrls.add(resource.name);
   }
@@ -482,8 +493,7 @@ export function installMissingStylesheetRecovery(): () => void {
     }
     banner = document.createElement("div");
     banner.role = "alert";
-    banner.style.cssText =
-      "position:fixed;inset:0 0 auto;z-index:2147483647;padding:12px;text-align:center;background:#1f2937;color:#fff;font:14px system-ui";
+    banner.id = "openclaw-style-error";
     const reloadButton = document.createElement("button");
     reloadButton.textContent = t("common.reload");
     listen(reloadButton, "click", () => void retryStaleChunkReloadWhenReachable({ timeoutMs: 0 }));

@@ -4,10 +4,14 @@ import type { MessageGroup, NormalizedMessage } from "../../../lib/chat/chat-typ
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { formatSenderLabel, type SenderIdentity } from "../../../lib/chat/sender-label.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { isDirectAnswer } from "../chat-turn-boundary.ts";
+import { isOwnSenderGroup, ownChannelProfile, type ChatViewer } from "./chat-message-sender.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 
-export type ReplyLine = {
-  state: "hidden" | "reserved" | "named" | "unavailable";
+export type ReplyLine = (
+  | { state: "hidden" | "reserved" | "named" | "unavailable"; externalReply?: never }
+  | { state: "external"; externalReply: NonNullable<NormalizedMessage["externalReply"]> }
+) & {
   name?: string;
   text?: string;
   sender?: SenderIdentity;
@@ -113,9 +117,12 @@ function resolveTarget(
 export function resolveMessageReplyLine(
   message: NormalizedMessage,
   lookup: ReplyPreviewLookup | undefined,
-  userId: string | null | undefined,
+  viewer: ChatViewer,
   shared: boolean | undefined,
 ): ReplyLine {
+  if (message.externalReply) {
+    return { state: "external", externalReply: message.externalReply };
+  }
   const target = message.replyTarget;
   if (target?.kind !== "id") {
     return NO_REPLY_LINE;
@@ -126,8 +133,12 @@ export function resolveMessageReplyLine(
     lookup,
     shared ? { replyShared: true } : undefined,
   );
+  const author = ownChannelProfile(line.sender, viewer);
+  if (author) {
+    return { ...line, sender: author, name: author.name };
+  }
   const identity = line.sender?.identity;
-  if (identity?.type === "profile" && identity.id === userId) {
+  if (identity?.type === "profile" && identity.id === viewer.userId) {
     line.name = resolveLocalUserName();
   }
   return line;
@@ -141,6 +152,7 @@ export function resolveGroupReplyLine(
     >,
   lookup?: ReplyPreviewLookup,
   replyMessages: MessageGroup["messages"] = group.messages,
+  viewer?: ChatViewer,
 ): ReplyLine {
   if (group.role !== "assistant") {
     return NO_REPLY_LINE;
@@ -161,13 +173,25 @@ export function resolveGroupReplyLine(
   if (targets.some((target) => target?.kind === "current")) {
     const source = group.replyCurrentSource;
     const sender = source && normalizeMessage(source.message).sender;
+    if (
+      source &&
+      viewer &&
+      sender?.identity?.type === "observation" &&
+      isOwnSenderGroup({ sender }, viewer) &&
+      isDirectAnswer({ ...group, replyToMessage: source })
+    ) {
+      return NO_REPLY_LINE;
+    }
     return source &&
       (sender || !group.replyShared) &&
       (group.replyShared || source.key !== group.replyTurnSource?.key)
       ? resolveSource(source.message, sender, lookup, group.replyPreviousMessageId)
       : NO_REPLY_LINE;
   }
-  return group.replyToSender
+  if (isDirectAnswer(group)) {
+    return NO_REPLY_LINE;
+  }
+  return group.replyToSender || group.replyToMessage
     ? resolveSource(
         group.replyToMessage?.message,
         group.replyToSender,

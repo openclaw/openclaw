@@ -11,7 +11,11 @@ import {
   readCodexVersionFromUserAgent,
 } from "./client-initialize.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
-import { INSTALLED_CODEX_PROBE_TIMEOUT_MS as HANDSHAKE_TIMEOUT_MS } from "./managed-binary.js";
+import {
+  INSTALLED_CODEX_PROBE_TIMEOUT_MS as HANDSHAKE_TIMEOUT_MS,
+  InstalledCodexProbeError,
+  resolveManagedCodexInterpreter,
+} from "./managed-binary.js";
 import {
   resolveCodexAppServerSpawnEnv,
   resolveCodexAppServerSpawnInvocation,
@@ -43,6 +47,12 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
       ],
       metadataOptions,
     );
+    if (result.termination === "timeout") {
+      throw new InstalledCodexProbeError(
+        "timed-out",
+        "locating managed Codex requirements timed out before the selection probe",
+      );
+    }
     const programData = result.stdout.trim();
     if (
       result.termination !== "exit" ||
@@ -65,7 +75,10 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
       },
     );
     if (exists) {
-      throw new Error("managed Codex configuration prevents an isolated selection probe");
+      throw new InstalledCodexProbeError(
+        "managed-requirements",
+        "managed Codex configuration prevents an isolated selection probe",
+      );
     }
   }
   if (process.platform === "darwin") {
@@ -78,13 +91,19 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
         result.stderr.includes("does not exist") ||
         result.stderr.includes(`Could not find key '${key}'`) ||
         result.stderr.includes("Domain 'com.openai.codex' not found.");
+      if (result.termination === "timeout") {
+        throw new InstalledCodexProbeError(
+          "timed-out",
+          "reading managed Codex preferences timed out before the selection probe",
+        );
+      }
       if (
         result.termination !== "exit" ||
         result.code !== 1 ||
         result.outputLimitExceeded ||
         !missing
       ) {
-        throw new Error("managed Codex preferences cannot be excluded from the selection probe");
+        throw new Error("cannot read managed Codex preferences for an isolated selection probe");
       }
     }
   }
@@ -100,11 +119,18 @@ export async function probeCodexAppServerHandshake(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-codex-probe-"),
   );
   try {
+    const interpreter = await resolveManagedCodexInterpreter(
+      [command],
+      deadline - performance.now(),
+    );
     const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
-      throw new Error("selection probe timed out before initialize");
+      throw new InstalledCodexProbeError(
+        "timed-out",
+        "selection probe timed out before initialize",
+      );
     }
-    return await exchangeInitialize(command, codexHome, remainingMs);
+    return await exchangeInitialize(command, codexHome, remainingMs, interpreter);
   } finally {
     await rm(codexHome, { recursive: true, force: true });
   }
@@ -114,11 +140,13 @@ async function exchangeInitialize(
   command: string,
   codexHome: string,
   timeoutMs: number,
+  interpreter: Pick<CodexAppServerStartOptions, "managedNodePath">,
 ): Promise<string | undefined> {
   const options: CodexAppServerStartOptions = {
     transport: "stdio",
     command,
     commandSource: "resolved-managed",
+    ...interpreter,
     args: ["-c", `sqlite_home=${JSON.stringify(codexHome)}`, "app-server", "--listen", "stdio://"],
     headers: {},
     env: { CODEX_HOME: codexHome, CODEX_SQLITE_HOME: codexHome },
@@ -158,7 +186,10 @@ async function readInitializeReply(
   let pending = "";
   let received = 0;
   let stderrTail = "";
-  const timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+  const timer = setTimeout(
+    () => reject(new InstalledCodexProbeError("timed-out", `timed out after ${timeoutMs} ms`)),
+    timeoutMs,
+  );
   child.once("error", reject);
   child.once("exit", (code, signal) => {
     const stderr = stderrTail.trim();

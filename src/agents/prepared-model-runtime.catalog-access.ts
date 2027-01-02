@@ -208,6 +208,7 @@ export function createPersistentModelCatalogAccess(
   const publishCatalog = (
     candidate: PreparedModelCatalogCandidate,
     source: "provider" | "native",
+    nativeInventoryKey?: string,
   ) => {
     assertCurrent();
     const previous = published;
@@ -224,6 +225,7 @@ export function createPersistentModelCatalogAccess(
           : providers.catalog;
       const inventory = {
         ...providers,
+        key: nativeInventoryKey ?? providers.key,
         catalog: native ? mergePreparedNativeCatalog(native, apiCatalog) : apiCatalog,
       };
       setCatalogAuth(
@@ -556,6 +558,7 @@ export function createPersistentModelCatalogAccess(
       const change = publishCatalog(
         { ...latest, inventory: nextInventory, nativeCatalogAcquired: acquiredNative },
         "native",
+        completed && !failures.length && !selection && !providerIds ? inventoryKey : undefined,
       );
       notifyPreparedModelCatalogPublication(change);
       if (!completed && failures.length && (selection || refresh)) {
@@ -743,14 +746,17 @@ export function createPersistentModelCatalogAccess(
     () => (pending ? undefined : published.inventory),
     (options) => acquireCatalog(options, "expiry"),
   );
-  const loadNativeModelCatalog = async (selection?: PreparedNativeModelSelection) =>
+  const loadNativeModelCatalog = async (
+    selection?: PreparedNativeModelSelection,
+    options?: Pick<PreparedModelCatalogRefreshOptions, "wait">,
+  ) =>
     await retry.waitForDiscovery(
       acquireNativeCatalog(
         selection ? [normalizeProvider(selection.provider)] : undefined,
         selection,
       ),
       () => published.catalog ?? staticCatalog,
-      Boolean(selection),
+      Boolean(selection) || options?.wait === true,
     );
   return {
     accountCatalog,

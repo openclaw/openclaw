@@ -4,9 +4,12 @@ import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import {
@@ -22,6 +25,10 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "qwen-token-plan";
@@ -104,13 +111,15 @@ function initial(candidate: Model, preparedModelProfile: PreparedCandidateModelP
     .mockImplementation((params, options) =>
       originalThinkingResolver(params, { ...options, registry }),
     );
-  const level = resolveInitialThinkLevel({
-    provider: candidate.provider,
-    modelId,
-    model: candidate,
-    agentRuntime: "openclaw",
-    preparedModelProfile,
-  });
+  const level = resolveAttemptThinkLevel(
+    prepareThinkingAttemptFixture({
+      provider: candidate.provider,
+      modelId,
+      model: candidate,
+      agentRuntime: "openclaw",
+      preparedModelProfile,
+    }),
+  );
   expect(binding).toHaveBeenCalled();
   return level;
 }
@@ -267,12 +276,7 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
         wireModelId: candidate.id,
         level: "max",
       });
-      expect(select(candidate, alternate)).toEqual({
-        requestedLevel: "max",
-        level: "max",
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(select(candidate, alternate)).toEqual(expectedProfileThinking("max", "max", true));
       const level = initial(candidate, alternate);
       expect(level).toBe("max");
       expect(await request(hook, candidate, level)).toMatchObject({
@@ -299,22 +303,13 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
   it("preserves row exclusions and non-reasoning routes", async () => {
     const candidate = model({ thinkingLevelMap: { high: null } });
     const selected = select(candidate, prepare(candidate));
-    expect(selected).toEqual({
-      requestedLevel: "high",
-      level: "medium",
-      supported: false,
-      requestedProfileDefault: true,
-    });
+    expect(selected).toEqual(expectedProfileThinking("high", "medium", false));
     expect(await request(hook, candidate, selected.level)).toMatchObject({
       enable_thinking: true,
       reasoning_effort: "high",
     });
     const disabled = model({ reasoning: false });
-    expect(select(disabled, prepare(disabled))).toEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-    });
+    expect(select(disabled, prepare(disabled))).toEqual(expectedThinking("off", "off", true));
     expect(await request(hook, disabled, "off")).not.toHaveProperty("enable_thinking");
   });
 });

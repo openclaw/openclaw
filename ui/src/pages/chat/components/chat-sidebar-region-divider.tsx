@@ -17,7 +17,13 @@ export function SidebarRegionDivider(
   },
 ) {
   const resizeCommit = {};
+  let pending: { columnId: string; size: number } | undefined;
   const finishResize = () => {
+    if (pending) {
+      const { columnId, size } = pending;
+      pending = undefined;
+      props.callbacks?.resizePanel(columnId, size);
+    }
     scheduleLayout(resizeCommit, () => {
       const shell = props.elements?.shell;
       shell?.getBoundingClientRect();
@@ -77,10 +83,11 @@ export function SidebarRegionDivider(
           (measured.panelBeforeMain ? event.detail.splitRatio : 1 - event.detail.splitRatio);
         const minimum = dock() === "bottom" ? SIDEBAR_MIN_HEIGHT_PX : SIDEBAR_MIN_WIDTH_PX;
         const maximum = Math.max(minimum, regionSize * 0.6);
-        props.callbacks?.resizePanel(
-          props.column.id,
-          Math.max(minimum, Math.min(requested, maximum)),
-        );
+        pending = {
+          columnId: props.column.id,
+          size: Math.max(minimum, Math.min(requested, maximum)),
+        };
+        props.callbacks?.resizePanel(pending.columnId, pending.size, { persist: false });
       }}
     />
   );

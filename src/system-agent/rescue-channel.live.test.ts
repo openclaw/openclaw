@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CommandContext } from "../auto-reply/reply/commands-types.js";
-import { clearConfigCache } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
@@ -52,7 +51,6 @@ async function runRescue(params: {
 describeLive("OpenClaw live rescue channel smoke", () => {
   afterEach(() => {
     resetPluginStateStoreForTests();
-    clearConfigCache();
     if (originalStateDir === undefined) {
       deleteTestEnvValue("OPENCLAW_STATE_DIR");
     } else {

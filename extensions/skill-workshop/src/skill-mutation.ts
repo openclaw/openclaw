@@ -32,6 +32,7 @@ export type WorkshopMutationContext = {
   runId?: string;
   undoReviewChange?: { runId: string; id: string };
   assertLive?: () => void;
+  onInstructions?: (bytes: string | Buffer | null) => void;
 };
 
 const skillLocks = new KeyedAsyncQueue();
@@ -92,7 +93,7 @@ export function firstReviewChangeForCurrentSkill(
 
 export type ApplySkillMutation = (
   paths: MutationPaths,
-) => Promise<{ summary: string; versionId?: string }>;
+) => Promise<{ summary: string; versionId?: string; changeId?: string }>;
 
 export function prepareSkillMutation(
   ctx: WorkshopMutationContext,
@@ -129,9 +130,9 @@ export function prepareSkillMutation(
         await pruneVersions(paths.versionsDir);
         return applied;
       },
-      beforeDispatch: async ({ summary, versionId }) => {
+      beforeDispatch: async ({ summary, versionId, changeId }) => {
         change = {
-          id: randomUUID(),
+          id: changeId ?? randomUUID(),
           agentId: ctx.agentId,
           skillName: name,
           action,
@@ -152,6 +153,8 @@ export function prepareSkillMutation(
   };
   return {
     commit: () => withSkillLocks(lockKeys, commit),
+    decide: <T>(check: (save: typeof commit) => Promise<T>) =>
+      withSkillLocks(lockKeys, () => check(commit)),
     commitIfInactiveSince: (cutoffMs: number) =>
       withSkillLocks(lockKeys, async () => {
         if (await hasRecentSkillChange(ctx, name, paths, cutoffMs)) {

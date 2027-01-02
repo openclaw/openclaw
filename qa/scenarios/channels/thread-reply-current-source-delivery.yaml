@@ -16,6 +16,7 @@ scenario:
       groupChat:
         visibleReplies: automatic
     tools:
+      toolSearch: false
       alsoAllow:
         - message
     agents:
@@ -30,7 +31,7 @@ scenario:
     - The Gateway emits exactly one outbound message and no automatic fallback.
     - A distinct automatic final remains visible after the native thread reply.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/channels/groups.md
   codeRefs:
     - extensions/qa-channel/src/channel-actions.ts
@@ -78,7 +79,7 @@ flow:
             message: missing QA thread id
         - set: sessionKey
           value:
-            expr: "`agent:qa:qa-channel:channel:${threadPayload.target}`"
+            expr: "`agent:qa:qa-channel:channel:${threadPayload.target}:thread:${threadId}`"
         - set: requestCursorBefore
           value:
             expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor : 0"

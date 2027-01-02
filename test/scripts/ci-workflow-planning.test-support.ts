@@ -62,6 +62,17 @@ export function createCiWorkflowPlanningFixtures(
     return result;
   }
 
+  function planningContext<
+    Event extends Parameters<typeof evaluateWorkflowExpression>[1]["eventName"],
+  >(eventName: Event, preflightOutputs?: Record<string, string>) {
+    return {
+      eventName,
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+      ...(preflightOutputs && { preflightOutputs }),
+    };
+  }
+
   const volumeFullPlan = (
     changedPaths: string[],
     runnerBackend?: "blacksmith",
@@ -110,6 +121,7 @@ export function createCiWorkflowPlanningFixtures(
         "ios-configure",
         "ios-simulator",
         "ios-app-build",
+        "ios-simulator-boot",
       ].map((id) => [id, { outputs: {}, outcome: "success" as const }]),
     );
   }
@@ -256,14 +268,15 @@ export function createCiWorkflowPlanningFixtures(
   function runCiChangedScopeFixture(
     changedPaths: string[],
     workflowEventName = "",
+    addedOrModified = changedPaths,
   ): Record<string, string> {
     const outputPath = path.join(tempDirs.make("openclaw-ci-scope-"), "scope.out");
     writeGitHubOutput(
-      detectChangedScope(changedPaths),
+      detectChangedScope(changedPaths, workflowEventName),
       outputPath,
       detectNodeFastScope(changedPaths),
       shouldRunNativeI18n(changedPaths),
-      changedPaths,
+      { paths: changedPaths, addedOrModified: new Set(addedOrModified) },
       workflowEventName,
     );
     return Object.fromEntries(
@@ -309,7 +322,7 @@ export function createCiWorkflowPlanningFixtures(
     configuredProfile?: string;
     author?: string;
     starter?: string;
-    eventName: "pull_request" | "push" | "schedule" | "workflow_dispatch";
+    eventName: "pull_request" | "pull_request_target" | "push" | "schedule" | "workflow_dispatch";
     headRepository?: string;
     repository?: string;
     runAttempt?: number;
@@ -742,6 +755,10 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
                 readFullCheckOutputs(options.frozenTarget).core_type_matrix,
                 "full core type matrix",
               ),
+              pair_core_type_stripes: expectDefined(
+                readFullCheckOutputs(options.frozenTarget).pair_core_type_stripes,
+                "full core type stripe layout",
+              ),
             }
           : {}),
         ...options.types?.preflightOutputs,
@@ -910,6 +927,7 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
     compilerTempDir,
     runCiManifestFixture,
     runBundledManifest,
+    planningContext,
     volumeFullPlan,
     readJsonOutput,
     installCollectChecks,

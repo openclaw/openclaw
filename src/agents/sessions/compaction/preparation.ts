@@ -55,7 +55,14 @@ type WorkSource<E, P> = {
     budget?: CompactionRequestBudget,
   ) => Result<P | undefined, CompactionError>;
   emptyReplacementTokens: (preparation: P, budget: CompactionRequestBudget) => number;
+  storedEntryBytes?: ReadonlyMap<string, number>;
 };
+
+export function measureStoredEntryBytes(entries: readonly SessionEntry[]): Map<string, number> {
+  return new Map(
+    entries.map((entry) => [entry.id, Buffer.byteLength(JSON.stringify(entry), "utf8") + 1]),
+  );
+}
 
 export function prepareAgentCompactionWork(
   pathEntries: SessionEntry[],
@@ -70,6 +77,12 @@ export function prepareAgentCompactionWork(
       ? { ...options, settings: { ...options.settings, keepRecentTokens: 0 } }
       : options,
     {
+      ...(options.historyGuard
+        ? {
+            storedEntryBytes:
+              options.historyGuard.entryBytes ?? measureStoredEntryBytes(pathEntries),
+          }
+        : {}),
       isPendingUser: (entry, key) =>
         entry.type === "message" &&
         entry.message.role === "user" &&
@@ -116,6 +129,22 @@ function prepareAgentCompactionSource<
   source: WorkSource<E, P>,
 ): SkippedWork | PreparedWork<P> {
   const { requestBudget } = options;
+  const maxStoredBytes = options.historyGuard
+    ? Math.ceil(options.historyGuard.maxBytes * 0.8) - 1 - options.historyGuard.checkpointBytes
+    : 0;
+  const storedHistory =
+    options.historyGuard && source.storedEntryBytes
+      ? {
+          maxBytes: maxStoredBytes,
+          targetBytes: Math.min(maxStoredBytes, Math.floor(options.historyGuard.maxBytes * 0.2)),
+          maxEvents: Math.ceil(options.historyGuard.maxEvents * 0.8) - 1 - 4,
+          entryBytes: source.storedEntryBytes,
+          emptyTailEntryId: options.itemId,
+        }
+      : undefined;
+  if (storedHistory && (storedHistory.maxBytes < 0 || storedHistory.maxEvents < 0)) {
+    throw new Error("The checkpoint cannot fit within the stored history guard.");
+  }
   const pendingUserIdempotencyKey = requestBudget?.pendingTokens
     ? requestBudget.pendingUserIdempotencyKey
     : undefined;
@@ -152,8 +181,9 @@ function prepareAgentCompactionSource<
     const result = source.prepare(
       options.settings,
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
-      requestBudget || requestBoundaryEntryId
+      requestBudget || requestBoundaryEntryId || options.historyGuard
         ? {
+            ...(storedHistory ? { storedHistory } : {}),
             ...(requestBoundaryEntryId
               ? {
                   requestBoundary: {
@@ -172,6 +202,15 @@ function prepareAgentCompactionSource<
     }
     preparation = result.value;
   }
+  if (preparation && options.historyGuard) {
+    const summaryTokenLimit = Math.floor(
+      (options.historyGuard.maxBytes * 0.8 - options.historyGuard.checkpointBytes - 1024) / 24,
+    );
+    preparation.summaryTokenBudget = Math.min(
+      preparation.summaryTokenBudget ?? Infinity,
+      summaryTokenLimit,
+    );
+  }
   if (!preparation) {
     assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, false);
     return { status: "skipped", reason: "Nothing to compact (session too small)" };
@@ -181,7 +220,10 @@ function prepareAgentCompactionSource<
     const emptyRequestTokens = source.emptyReplacementTokens(preparation, requestBudget);
     requestTokenLimit = retention.replacementLimit(emptyRequestTokens);
     const remaining = requestTokenLimit - emptyRequestTokens;
-    preparation.summaryTokenBudget = Math.floor(remaining / SAFETY_MARGIN) - 1;
+    preparation.summaryTokenBudget = Math.min(
+      preparation.summaryTokenBudget ?? Infinity,
+      Math.floor(remaining / SAFETY_MARGIN) - 1,
+    );
   }
   return {
     status: "prepared",

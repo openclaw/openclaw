@@ -82,6 +82,8 @@ describe("edit tool", () => {
   const notFound = /Could not find the exact text/;
   it.each([
     ["port = 8080\n", "port = 80 ", "port = 443", notFound],
+    ["alt_port = 80\nport = 80\t# main\n", "port = 80 ", "port = 443", /Found 2 occurrences/],
+    ["port = 80\t# main\n", "port = 80 ", "port = 443", notFound],
     ["server:\n  port = 8080\n", "server:\n  port = 80 ", "port = 443", notFound],
     ["“foo” \n“foo” bar\n", '"foo" ', '"bar" ', /Found 2 occurrences/],
     ["a\u00a0b\n", " ", "X", /trimmed-whitespace boundary/],

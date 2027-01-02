@@ -39,9 +39,11 @@ export type AgentRunMessageContext = Pick<
   | "mcpRequesterProfileId"
   | "sourceReplyDeliveryMode"
   | "taskSuggestionDeliveryMode"
+  | "typedInChatWindow"
 > & {
   messageActionTurnCapability?: string;
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   currentThreadTs?: string;
   currentConversationOrigin?: import("../../gateway/mcp-grant-store.js").McpCurrentConversationOrigin;
   currentMessageId?: string | number;
@@ -49,6 +51,7 @@ export type AgentRunMessageContext = Pick<
   replyToMode?: ReplyToMode;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
+  finalAnswerOnly?: boolean;
 };
 
 export type AgentRunChannelContext = Pick<
@@ -56,6 +59,7 @@ export type AgentRunChannelContext = Pick<
   "messageProvider" | "chatType" | "channelContext" | "approvalReviewerDeviceId" | "messageThreadId"
 > & {
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   conversationId?: string | null;
   messageChannel?: string;

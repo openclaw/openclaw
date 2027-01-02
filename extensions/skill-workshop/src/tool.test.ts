@@ -1,13 +1,21 @@
 import fs from "node:fs/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolContext,
+  OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as drafts from "./drafts.js";
 import * as library from "./library.js";
 import { setWorkshopRuntime } from "./runtime.js";
 import * as skillsRoot from "./skills-root.js";
 import { useWorkshopPluginScope } from "./test-support.js";
+import { registerSkillWorkshopTool } from "./tool-factory.js";
 import { createSkillWorkshopTool, type SkillWorkshopToolOptions } from "./tool.js";
 
 const { run, scoped } = useWorkshopPluginScope();
@@ -187,5 +195,148 @@ describe("skill_workshop", () => {
     expect(result).toContain('Created "staging-deploy"');
     expect(result).toContain("- deploy: Deploy staging");
     expect(result).not.toContain("- staging-deploy:");
+  });
+
+  it("registers skill_workshop as read-only for subagent, cron, and hook runs while allowing primary, account-named DM, ACP, and Workshop review runs", async () => {
+    const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
+    const api = createTestPluginApi({ id: "skill-workshop", registerTool });
+    registerSkillWorkshopTool(api);
+    const registered = registerTool.mock.calls[0]?.[0] as OpenClawPluginToolFactory<2> | undefined;
+    expect(registered?.contextVersion).toBe(2);
+
+    const callFactory = (ctx: Partial<OpenClawPluginToolContext<2>>) => {
+      const tool = run(() =>
+        registered!.create({
+          config: runtimeConfig,
+          agentId: "main",
+          assertInvocationCurrent: () => {},
+          ...ctx,
+        }),
+      );
+      if (!tool || Array.isArray(tool)) {
+        throw new Error("Expected a single skill_workshop tool instance");
+      }
+      return async (action: string, params: Record<string, unknown> = {}) => {
+        const result = await run(() =>
+          tool.execute("call-1", {
+            action,
+            ...(action === "list" ? {} : { name: "deploy" }),
+            ...params,
+          }),
+        );
+        return (result.content as Array<{ text?: string }>)[0]?.text ?? "";
+      };
+    };
+
+    for (const [ctx, label] of [
+      [{ sessionKey: "agent:main:subagent:child-1" }, "subagent"],
+      [{ sessionKey: "agent:main:cron:job-1:run:run-1" }, "cron"],
+      [{ sessionKey: "agent:main:main", scheduledRun: true, runTrigger: "cron" }, "cron"],
+      [{ sessionKey: "agent:main:hook:webhook-1" }, "hook"],
+      [{ sessionKey: "agent:main:main", scheduledRun: true, runTrigger: "event" }, "hook"],
+    ] as const) {
+      const restricted = callFactory(ctx);
+      expect(await restricted("list")).toContain("- deploy:");
+      expect(await restricted("view")).toContain("1. Run make deploy.");
+      await expect(restricted("patch", patch)).rejects.toThrow(`not ${label} runs`);
+      await expect(restricted("archive", { reason: "cleanup" })).rejects.toThrow(
+        `not ${label} runs`,
+      );
+    }
+
+    const dmAccountNamedSubagent = callFactory({
+      sessionKey: "agent:main:telegram:subagent:direct:123",
+      runTrigger: "user",
+    });
+    expect(
+      await dmAccountNamedSubagent("patch", { old_text: "make deploy", new_text: "make dm-ship" }),
+    ).toContain('Patched "deploy"');
+
+    const acpTool = callFactory({ sessionKey: "agent:main:acp:live-1" });
+    expect(
+      await acpTool("patch", { old_text: "make dm-ship", new_text: "make acp-ship" }),
+    ).toContain('Patched "deploy"');
+
+    const workshopReview = callFactory({
+      sessionKey: "agent:main:main",
+      scheduledRun: true,
+      backgroundRun: { sourceSessionKey: "agent:main:main", ownerPluginId: "skill-workshop" },
+    });
+    expect(await workshopReview("view")).toContain("make acp-ship");
+    expect(
+      await workshopReview("patch", { old_text: "make acp-ship", new_text: "make reviewed-ship" }),
+    ).toContain('Patched "deploy"');
+  });
+});
+
+describe("Workshop draft revisions", () => {
+  const { applyWorkshopDraft, listWorkshopDrafts } = scoped(drafts);
+  const ctx = { config: {}, agentId: "main", actor: "user" as const };
+  const content = "---\nname: deploy\ndescription: Deploy staging\n---\n\n1. Run make ship.\n";
+  async function save(runId: string, proposal = content) {
+    await workshop({ runId })("draft", { content: proposal });
+    const [draft] = await listWorkshopDrafts({}, "main");
+    if (!draft) {
+      throw new Error("Expected a draft");
+    }
+    return draft.id;
+  }
+
+  it.each(["patch", "write_file"])("uses the result of %s, not the previous view", async (edit) => {
+    const runId = "own-" + edit;
+    const tool = workshop({ runId });
+    await tool("view");
+    await tool(edit, edit === "patch" ? patch : { file_path: "SKILL.md", content });
+    await applyWorkshopDraft(ctx, await save(runId, content + "Check it.\n"));
+    expect(await tool("view")).toContain("Check it.");
+  });
+
+  it("keeps a later restore even when it matches the agent's first view", async () => {
+    const tool = workshop({ runId: "external-restore" });
+    await tool("view");
+    await tool("patch", patch);
+    const id = await save("external-restore", content + "Check it.\n");
+    await workshop()("restore");
+    await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("save a new draft");
+    expect(await workshop()("view")).toContain("make deploy");
+    expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id }]);
+  });
+
+  it("applies a draft of the earlier edit after the same agent restores the original", async () => {
+    const tool = workshop({ runId: "own-restore" });
+    await tool("patch", patch);
+    await tool("view");
+    await tool("restore");
+    expect(await applyWorkshopDraft(ctx, await save("own-restore"))).toHaveLength(1);
+    expect(await tool("view")).toContain("make ship");
+  });
+
+  it("does not replace an observed revision with another editor's text at save", async () => {
+    await workshop({ runId: "seen" })("view");
+    await workshop()("patch", patch);
+    await expect(applyWorkshopDraft(ctx, await save("seen", content + "Later.\n"))).rejects.toThrow(
+      "discard this draft",
+    );
+  });
+
+  it("keeps a skill recreated by someone else after this run archived it", async () => {
+    const tool = workshop({ runId: "other-recreate" });
+    await tool("view");
+    await tool("archive");
+    const replacement = content + "New instructions.\n";
+    await workshop()("create", { content: replacement });
+    const id = await save("other-recreate");
+    await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("changed");
+    expect(await workshop()("view")).toContain("New instructions.");
+    expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id }]);
+  });
+
+  it("forgets archived text and tracks a new creation by the same agent", async () => {
+    const tool = workshop({ runId: "recreate" });
+    await tool("view");
+    await tool("archive");
+    await tool("create", { content });
+    await workshop()("patch", { old_text: "make ship", new_text: "make deploy" });
+    await expect(applyWorkshopDraft(ctx, await save("recreate"))).rejects.toThrow("changed");
   });
 });

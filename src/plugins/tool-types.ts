@@ -93,15 +93,23 @@ type OpenClawPluginToolContextBase = {
   assertInputCommitAllowed?: () => void;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   sandboxed?: boolean;
+  sandboxWorkspaceWritable?: boolean;
   assertCompleteResult?: (text: string) => void;
   sandbox?: OpenClawPluginToolSandbox;
   modelExecution?: OpenClawPluginToolModelExecution;
   oneShotCliRun?: boolean;
+  runTrigger?: string;
+  scheduledRun?: boolean;
 };
 
 export type OpenClawPluginToolContext<Version extends 1 | 2 = 1> = Version extends 2
   ? OpenClawPluginToolContextBase & {
       assertInvocationCurrent: () => void;
+      sessionExec?: (input: {
+        argv: readonly string[];
+        timeoutSeconds?: number;
+        signal?: AbortSignal;
+      }) => ReturnType<AnyAgentTool["execute"]>;
       runtimeContext?: { models?: PluginRequesterModels };
     }
   : OpenClawPluginToolContextBase;
@@ -120,6 +128,7 @@ export type OpenClawPluginToolOptions = {
   verifyRead?: (result: object) => boolean;
   workspaceAccess?: boolean | "execute";
   promptGuidance?: string;
+  nodeToolOffer?: { commands: readonly string[]; platform?: string };
 };
 
 export type OpenClawPluginHookOptions = {

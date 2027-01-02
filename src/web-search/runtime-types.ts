@@ -11,13 +11,13 @@ export type ResolveWebSearchDefinitionParams = {
   config?: OpenClawConfig;
   agentDir?: string;
   authStore?: AuthProfileStore;
-  sandboxed?: boolean;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   providerId?: string;
   preferInputConfig?: boolean;
 };
 
 export type RunWebSearchParams = ResolveWebSearchDefinitionParams & {
+  sandboxed?: boolean;
   args: Record<string, unknown>;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -25,6 +25,7 @@ export type RunWebSearchParams = ResolveWebSearchDefinitionParams & {
 };
 
 export type RunWebSearchResult = {
+  retryable?: boolean;
   provider: string;
   result: Record<string, unknown>;
 };

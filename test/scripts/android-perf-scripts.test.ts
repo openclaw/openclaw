@@ -10,7 +10,7 @@ describe("Android performance scripts", () => {
   it.each(PERF_SCRIPTS)("installs the Play debug variant in %s", (scriptPath) => {
     const script = readFileSync(scriptPath, "utf8");
 
-    expect(script).toContain(":app:installPlayDebug");
+    expect(script).toMatch(/^[ \t]*\.\/gradlew[ \t]+:app:installPlayDebug(?:[ \t]|$)/m);
     expect(script).not.toContain(":app:installDebug");
   });
 });

@@ -4,11 +4,10 @@ import {
   readSessionResetRecallCutoffInWorker,
   SessionTranscriptColdError,
 } from "./openclaw-runtime-session.js";
-import type { SessionResetRecallScope } from "./session-reset-recall-read.worker.js";
 import type { SessionResetRecallCutoff } from "./session-reset-recall.js";
 
 export async function readSessionResetRecallCutoff(
-  scope: SessionResetRecallScope,
+  scope: Parameters<typeof readSessionResetRecallCutoffInWorker>[0],
 ): Promise<SessionResetRecallCutoff> {
   const source = captureIncognitoMemoryReader(scope);
   if (source) {

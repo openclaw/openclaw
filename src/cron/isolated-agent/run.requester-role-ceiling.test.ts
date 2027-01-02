@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -328,13 +329,7 @@ async function observeRun(
       trigger: params.trigger,
       jobId: params.jobId,
       senderIsOwner: params.senderIsOwner,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     const call = async (name: string, args: Record<string, unknown>) => {
       const tool = expectDefined(
@@ -487,9 +482,7 @@ const UNCAPPED_ROW = {
   "run client": expect.stringContaining('"actor":"system","profile":null,"runAuthority":false'),
 };
 const OWNER_REMOVED =
-  "OpenClaw did not run this automation. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.";
-const admissionFailure = (cause: string) => `Error: ${cause}`;
-
+  "OpenClaw did not run this automation. The automation's human owner no longer exists. An administrator can take it over on the Automations page.";
 it.each(["main", "isolated"] as const)(
   "a member's %s run takes the member's role and stays a system caller",
   async (target) => {
@@ -572,8 +565,8 @@ it.each([
   const row = await run();
   console.log(`ROLE_CEILING_ROW refused ${role} ${JSON.stringify(row)}`);
   expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
-  expect(row.lastError).toBe(admissionFailure(cause));
-  expect(row.history).toContain(JSON.stringify(admissionFailure(cause)).slice(1, -1));
+  expect(row.lastError).toBe(cause);
+  expect(row.history).toContain(JSON.stringify(cause).slice(1, -1));
 });
 
 it("a transient access failure refuses one occurrence and the next one admits fresh", async () => {
@@ -583,7 +576,7 @@ it("a transient access failure refuses one occurrence and the next one admits fr
   const next = await run();
   const backoffSeconds = errorBackoffMs(failed.consecutiveErrors ?? 0) / 1000;
   console.log(`ROLE_CEILING_ROW transient ${JSON.stringify({ failed, backoffSeconds, next })}`);
-  const error = admissionFailure("Gateway access policy is unavailable; retry the operation.");
+  const error = "Gateway access policy is unavailable; retry the operation.";
   expect(failed).toMatchObject({ status: "error", enabled: true, observed: undefined });
   expect(failed.lastError).toBe(error);
   expect(failed.history).toContain(error);
@@ -646,13 +639,7 @@ it("a member's interactive turn cannot read another person's session", async () 
               operationalRunInstance: run.operationalRunInstance,
               workspaceDir: stateDir,
               senderIsOwner: false,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             });
             const invoke = async (name: string, args: Record<string, unknown>) => {
               const tool = expectDefined(

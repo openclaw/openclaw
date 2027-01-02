@@ -13,7 +13,7 @@ import type { PreparedConfigRecovery } from "../config/io.types.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { isExistingLegacySessionStore } from "../config/sessions/legacy-store-source.js";
 import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
-import type { ConfigFileSnapshot } from "../config/types.js";
+import type { ConfigFileSnapshot, ConfigValidationIssue } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectWithPlugins } from "../config/validation.js";
 import {
@@ -44,6 +44,7 @@ import {
 } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import {
   isStartupConfigStateRead,
@@ -64,6 +65,7 @@ import {
 } from "./doctor-startup-migration-refusal.js";
 
 export type ConfigPreflightSnapshotRead = {
+  configRepairSource?: ConfigFileSnapshot;
   databaseEngineSelection?: DatabaseEngineSelection;
   snapshot: ConfigFileSnapshot;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -148,6 +150,7 @@ async function readConfigPreflightSnapshot(
       async () => {
         if (params.includePluginMetadata && !params.skipPluginValidation) {
           let result = await readConfigFileSnapshotWithPluginMetadata(readOptions);
+          let configRepairSource: ConfigFileSnapshot | undefined;
           const automaticRepair =
             params.purpose === "startup" &&
             isStartupConfigStateRead() &&
@@ -185,14 +188,27 @@ async function readConfigPreflightSnapshot(
               projectedHeartbeat && !isDeepStrictEqual(projectedHeartbeat, heartbeat.sourceConfig)
                 ? {
                     config: projectedHeartbeat,
-                    changes: heartbeat.changes,
+                    changes: [...heartbeat.changes, ...heartbeat.warnings],
                     pendingStateMigration: true as const,
                   }
                 : undefined;
+            const onValidationFailure = (issues: ConfigValidationIssue[]) => {
+              result = {
+                ...result,
+                snapshot: {
+                  ...result.snapshot,
+                  issues: dedupeByKey([...issues, ...result.snapshot.issues], (issue) =>
+                    JSON.stringify([issue.path, issue.message]),
+                  ),
+                },
+              };
+            };
             const repair = await automaticRepair.planAutomaticConfigRepair(
               captured.snapshot,
               heartbeatMigration,
               env,
+              undefined,
+              onValidationFailure,
             );
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
@@ -206,6 +222,8 @@ async function readConfigPreflightSnapshot(
                     }),
                     captured.snapshot,
                     captured.writeOptions,
+                    undefined,
+                    onValidationFailure,
                   )
                 : undefined;
             const projected =
@@ -223,6 +241,7 @@ async function readConfigPreflightSnapshot(
                   }
                 : undefined);
             if (projected) {
+              configRepairSource = captured.snapshot;
               const pluginMetadataSnapshot = withEngineStoreAdmission(() =>
                 completePluginMetadataSnapshot({
                   snapshot: loadPluginMetadataSnapshot({
@@ -270,6 +289,7 @@ async function readConfigPreflightSnapshot(
                     await (doctorIssuesModule ??= import("./doctor/shared/legacy-config-issues.js"))
                   ).addDoctorLegacyIssues(result.snapshot, pluginMetadataSnapshot)
                 : result.snapshot,
+            ...(configRepairSource ? { configRepairSource } : {}),
             ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
           };
         }
@@ -484,6 +504,7 @@ export async function readAdmittedConfigSnapshot(params: {
                     mode: admitted.snapshot.config.gateway?.mode,
                   }).length === 0,
                 deferGatewayRunRecoveryCleanup,
+                "configRepairSource" in admitted ? admitted.configRepairSource : undefined,
               ),
             );
             if (upgrade?.status === "upgraded") {

@@ -696,6 +696,19 @@ describe("capability cli", () => {
     );
   });
 
+  it.each(["客服", "main!"])(
+    "rejects an invalid explicit provider agent %j before inspecting main",
+    async (agent) => {
+      mocks.loadConfig.mockReturnValue({
+        agents: { ownership: "explicit", entries: { main: {}, beta: {} } },
+      });
+      await expect(runCapability("model", "providers", "--agent", agent, "--json")).rejects.toThrow(
+        "Invalid --agent id",
+      );
+      expect(mocks.loadModelCatalog).not.toHaveBeenCalled();
+    },
+  );
+
   it("requires an explicit owner for agent-backed provider state in explicit fleets", async () => {
     mocks.loadConfig.mockReturnValue({
       agents: {
@@ -974,7 +987,24 @@ describe("capability cli", () => {
     await runCapability("tts", "status", "--json");
 
     expect(firstGatewayCall()?.method).toBe("tts.status");
-    expect(firstJsonOutput()?.transport).toBe("gateway");
+    expect(firstJsonOutput()).toEqual({ transport: "gateway", enabled: true, provider: "openai" });
+  });
+
+  it("preserves disabled TTS status", async () => {
+    mocks.callGateway.mockResolvedValueOnce({ enabled: false, provider: "openai" });
+    await runCap("infer", "tts", "status", "--json");
+    expect(firstJsonOutput()).toEqual({ transport: "gateway", enabled: false, provider: "openai" });
+  });
+
+  it.each([null, undefined, {}, [], { enabled: "false" }])("bad tts.status %#", async (reply) => {
+    const { callGateway } = await import("../gateway/call.js");
+    vi.mocked(callGateway).mockResolvedValueOnce(reply);
+    const run = runCap("infer", "tts", "status", "--json");
+    const message =
+      "Gateway tts.status reply did not include a boolean enabled field. Try again, or contact the Gateway admin if the problem persists.";
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toMatchObject({ message, machineOutput: message });
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
 
   it("rejects conflicting TTS persona selectors before dispatch", async () => {
@@ -1213,6 +1243,22 @@ describe("capability cli", () => {
       }
     },
   );
+
+  it.each([
+    ["without --model", []],
+    ["with --model", ["--model", "openai/gpt-4o"]],
+  ])("rejects image describe when image understanding is disabled %s", async (_label, extra) => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { image: { enabled: false } } } });
+    await expect(
+      runCapability("image", "describe", "--file", "photo.jpg", ...extra, "--json"),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains(
+      "Image understanding is disabled (tools.media.image.enabled is false). Set tools.media.image.enabled to true, or ask the person who manages this installation to enable it.",
+    );
+    expect(mocks.describeImageFile).not.toHaveBeenCalled();
+    expect(mocks.prepareImageDescriptionInput).not.toHaveBeenCalled();
+    expect(mocks.describePreparedImageWithModel).not.toHaveBeenCalled();
+  });
 
   it("rewrites mismatched explicit image output extensions to the detected file type", async () => {
     const jpegBase64 =
@@ -1456,6 +1502,52 @@ describe("capability cli", () => {
       ]);
     },
   );
+
+  it("reports video duration and resolution normalization", async () => {
+    const normalization = {
+      durationSeconds: {
+        requested: 12,
+        applied: 10,
+        supportedValues: [2, 3, 4, 5, 6, 7, 8, 9, 10],
+      },
+      resolution: { requested: "1080P", applied: "720p" },
+    };
+    mocks.generateVideo.mockResolvedValue({
+      provider: "fal",
+      model: "fal-ai/wan/v2.2-a14b/text-to-video",
+      attempts: [],
+      normalization,
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(
+      ...cliOptions({
+        model: "fal/fal-ai/wan/v2.2-a14b/text-to-video",
+        duration: 12,
+        resolution: "1080P",
+      }),
+    );
+
+    expect(firstJsonOutput()?.normalization).toEqual(normalization);
+  });
+
+  it.each([
+    ["google/gemini-omni-1.2-flash", "4k", "4K"],
+    ["fal/fal-ai/wan/v2.2-a14b/text-to-video", "580p", "580P"],
+    ["fal/fal-ai/custom/text-to-video", "Portrait-HD", "Portrait-HD"],
+  ])("passes %s resolution %s through to the runtime", async (model, resolution, expected) => {
+    mocks.generateVideo.mockResolvedValue({
+      provider: "google",
+      model: "gemini-omni-1.2-flash",
+      attempts: [],
+      ignoredOverrides: [],
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(...cliOptions({ model, resolution }));
+
+    expect(firstVideoGenerationCall()?.resolution).toBe(expected);
+  });
 
   it("fails video generate when a provider returns an undeliverable asset", async () => {
     mocks.generateVideo.mockResolvedValue({
@@ -1745,7 +1837,7 @@ describe("capability cli", () => {
         }
         await writeFile(...args);
       });
-      const requested = `${fixture.outputBase}.mp3`;
+      const requested = fixture.outputBase;
       const running = scope.track(() =>
         convertTts("--gateway", "--voice", "alloy", "--output", requested),
       );
@@ -1776,6 +1868,83 @@ describe("capability cli", () => {
       await scope.drain();
     },
   );
+
+  it("refuses to overwrite existing files when TTS output rewrites an explicit extension", async () => {
+    const fixture = await outputFixture(".wav", "existing-speech");
+    const sourcePath = path.join(tempDirs.make("tts-source-"), "source.wav");
+    const wav = Buffer.alloc(64);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(56, 4);
+    wav.write("WAVEfmt ", 8, "ascii");
+    await fs.writeFile(sourcePath, wav);
+
+    const primeGatewayTts = () =>
+      mocks.callGateway.mockResolvedValueOnce({
+        audioPath: sourcePath,
+        provider: "google",
+        outputFormat: "wav",
+        voiceCompatible: false,
+      });
+
+    primeGatewayTts();
+    const requestedMp3 = `${fixture.outputBase}.mp3`;
+    await expect(convertTts("--gateway", "--output", requestedMp3)).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("Refusing to overwrite existing file at derived output path");
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    await expectOutputFile(fixture, "existing-speech");
+
+    vi.clearAllMocks();
+    primeGatewayTts();
+    const freshMp3 = path.join(fixture.dir, "fresh.mp3");
+    const freshWav = path.join(fixture.dir, "fresh.wav");
+    await convertTts("--gateway", "--output", freshMp3);
+    expect(await fs.readFile(freshWav)).toEqual(wav);
+
+    vi.clearAllMocks();
+    primeGatewayTts();
+    await convertTts("--gateway", "--output", fixture.outputPath);
+    expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
+  });
+
+  it("lists available embedding providers without selecting one for keyword-only memory", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "none",
+    });
+    await runCapability("embedding", "providers", "--json");
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "openai", available: true, selected: false }),
+    ]);
+  });
+
+  it("uses the selected agent's configured embedding width only with its memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    mocks.createEmbeddingProvider.mockClear();
+    await runCapability(
+      "embedding",
+      "create",
+      "--model",
+      "openai/text-embedding-3-small",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
 
   registerEmbeddingCapabilityCliTests({
     embedBatch: mocks.embedBatch,
@@ -2061,6 +2230,35 @@ describe("capability cli", () => {
     ]);
   });
 
+  it("does not offer a local fallback when audio transcription is disabled", async () => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { audio: { enabled: false } } } });
+    mocks.inspectLocalAudioSelection.mockResolvedValueOnce({
+      candidates: [
+        {
+          id: "whisper",
+          command: "whisper",
+          available: true,
+          ready: true,
+          selected: true,
+          evidence: "on PATH",
+        },
+      ],
+      entries: [],
+    });
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toMatchObject([
+      {
+        id: "local/whisper",
+        available: false,
+        configured: false,
+        localFallbackSelected: false,
+        reason: "Audio transcription is disabled",
+      },
+    ]);
+  });
+
   it("lists audio providers in the order automatic transcription tries them", async () => {
     mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
       new Map([
@@ -2200,5 +2398,38 @@ describe("capability cli", () => {
       expect.objectContaining({ id: "alpha", available: true, selected: true }),
       expect.objectContaining({ id: "zeta", available: true, selected: false }),
     ]);
+  });
+
+  it.each(["", "help"])("prints help for infer web %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    const argv = ["node", "openclaw", "infer", "web", ...(subcommand ? [subcommand] : [])];
+    await registerCapabilityCli(program, argv);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["infer", "web", subcommand] : ["infer", "web"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw infer web [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

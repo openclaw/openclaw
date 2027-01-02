@@ -15,12 +15,19 @@ import {
 import { parseValue } from "./validation.js";
 import type { ResearchObservation } from "./view-contract.js";
 
+export class SearchRefused extends Error {}
+export class TemporarySearchFailure extends Error {}
+
 export type ResearchIO = {
   complete: (
     prompt: string,
     signal: AbortSignal,
   ) => Promise<{ text: string; tokens?: number; model?: string; route?: ResearchResult["route"] }>;
-  search: (query: string, signal: AbortSignal) => Promise<Array<{ url: string; title: string }>>;
+  search: (
+    query: string,
+    signal: AbortSignal,
+    retry?: boolean,
+  ) => Promise<Array<{ url: string; title: string }>>;
   fetch: (
     url: string,
     signal: AbortSignal,
@@ -103,13 +110,13 @@ const verificationSchema = Type.Object(
             Type.Literal("unsupported"),
             Type.Literal("contradicted"),
           ]),
-          reason: Type.String({ maxLength: 500 }),
+          reason: Type.String(),
         },
         { additionalProperties: false },
       ),
       { maxItems: 12 },
     ),
-    unanswered: Type.Array(Type.String({ maxLength: 500 }), { maxItems: 8 }),
+    unanswered: Type.Array(Type.String(), { maxItems: 8 }),
   },
   { additionalProperties: false },
 );
@@ -258,6 +265,9 @@ export async function runPortableResearch(
     }
   };
   const addSource = (source: Omit<ResearchSource, "id" | "fingerprint">) => {
+    if (source.url && sources.some((item) => item.url === source.url)) {
+      return;
+    }
     const remaining = 60_000 - retainedBytes;
     const originalBytes = Buffer.byteLength(source.text);
     if (originalBytes > remaining) {
@@ -328,24 +338,41 @@ export async function runPortableResearch(
       return undefined;
     }
   };
-  const webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
-  const explore = async (queries: string[]) => {
+  let webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
+  const explore = async (queries: string[], retryGapIndex?: number) => {
     if (!webEnabled) {
-      return;
+      return undefined;
     }
+    const retry = retryGapIndex !== undefined;
+    let retryQuery: { query: string; gapIndex: number } | undefined;
     const urls: string[] = [];
     for (const query of queries) {
-      if (seenQueries.has(query)) {
+      if (!retry && seenQueries.has(query)) {
         continue;
       }
       seenQueries.add(query);
       admit("searches");
       try {
-        const hits = await io.search(query, signal);
+        const hits = await io.search(query, signal, retry);
         current();
         urls.push(...hits.map((hit) => hit.url));
-      } catch {
+        if (retry) {
+          gaps.splice(retryGapIndex, 1);
+        }
+      } catch (error) {
         current();
+        if (error instanceof SearchRefused) {
+          webEnabled = false;
+          usage.searches--;
+          gaps.push(error.message);
+          break;
+        }
+        if (retry) {
+          continue;
+        }
+        if (!retryQuery && error instanceof TemporarySearchFailure) {
+          retryQuery = { query, gapIndex: gaps.length };
+        }
         gaps.push(`Search unavailable: ${query}`);
       }
     }
@@ -370,6 +397,7 @@ export async function runPortableResearch(
     if (failed?.status === "rejected") {
       throw failed.reason;
     }
+    return retryQuery;
   };
   try {
     current();
@@ -412,7 +440,16 @@ export async function runPortableResearch(
       }
       await progress("gathering", `Gathering evidence (round ${round + 1})`);
 
-      await explore(queries.slice(0, budget.searches - usage.searches));
+      const retryQuery = await explore(queries.slice(0, budget.searches - usage.searches));
+      if (
+        retryQuery &&
+        !sources.length &&
+        webEnabled &&
+        usage.searches < budget.searches &&
+        usage.fetches < budget.fetches
+      ) {
+        await explore([retryQuery.query], retryQuery.gapIndex);
+      }
       if (!sources.length) {
         gaps.push("No readable sources were retrieved.");
         break;

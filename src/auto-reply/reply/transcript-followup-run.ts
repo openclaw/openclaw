@@ -34,7 +34,7 @@ export function buildTranscriptFollowupRun(
     enqueuedAt: Date.now(),
     transcriptPrompt: undefined,
     userTurnTranscriptRecorder: undefined,
-    createPersonalCronEditor: undefined,
+    readmitCronAuthority: undefined,
     sourceTurnId: undefined,
     currentInboundContext: undefined,
     images: undefined,

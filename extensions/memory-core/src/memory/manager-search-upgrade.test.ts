@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   decodeMemoryEmbedding,
   encodeMemoryEmbedding,
@@ -17,6 +18,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { runMemoryIndex } from "../cli-index-search.runtime.js";
 import { runMemoryStatus } from "../cli-status.runtime.js";
+import { searchMemoryForCli } from "../memory-search-operation.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -107,6 +109,187 @@ async function publishIndex(
   }
   return dbPath;
 }
+it.each(["unchanged", "paused-chats", "endpoint", "sources", "scope"])(
+  "rebuilds only an exact predecessor on ordinary search (settings %s)",
+  async (change) => {
+    const requested = "embedding@desk";
+    const settings = {
+      model: requested,
+      cacheEnabled: true,
+      vectorEnabled: false,
+      ...(change === "paused-chats" ? { rememberAcrossConversations: true } : {}),
+    };
+    const cfg = fixture.createConfig(settings);
+    const create = embeddings.createEmbeddingProvider;
+    let upgraded = false;
+    const factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await create(...args);
+        const backend = result.provider;
+        if (!backend) {
+          return result;
+        }
+        const model = upgraded ? "embedding-owner" : requested;
+        const key = (name: string) => ({
+          provider: backend.id,
+          baseUrl: upgraded && change === "endpoint" ? "endpoint-b" : "endpoint-a",
+          model: name,
+        });
+        return {
+          ...result,
+          provider: {
+            ...backend,
+            model,
+            embedBatch: async (...inputs) => {
+              const vectors = await backend.embedBatch(...inputs);
+              return upgraded ? vectors.map(() => [1, 0, 0, 1]) : vectors;
+            },
+          },
+          runtime: {
+            ...result.runtime,
+            id: backend.id,
+            cacheKeyData: key(model),
+            ...(upgraded
+              ? { indexRebuildFrom: { model: requested, cacheKeyData: key(requested) } }
+              : {}),
+          },
+        };
+      });
+    try {
+      const dbPath = await publishIndex(cfg);
+      const old = withDatabase(dbPath, readMeta);
+      expect(old.model).toBe(requested);
+      const batches = provider.embedBatchCalls;
+      upgraded = true;
+      const currentConfig = fixture.createConfig({
+        ...settings,
+        sources: change === "sources" ? ["memory", "sessions"] : undefined,
+        sessionMemory: change === "sources",
+        ...(change === "scope" ? { extraPaths: [fixture.paths.memory] } : {}),
+      });
+      const manager = await fixture.getFreshManager(currentConfig, "default");
+      const hits = await manager.search("alpha");
+      if (change !== "unchanged" && change !== "paused-chats") {
+        expect(manager.status().custom?.indexIdentity).toMatchObject({
+          status: "mismatched",
+          owner: "configuration",
+          code: "model",
+        });
+        expect(hits).toEqual([]);
+        expect(provider.embedBatchCalls).toBe(batches);
+        expect(withDatabase(dbPath, readMeta)).toEqual(old);
+        await closeManager(manager);
+        return;
+      }
+      expect(hits).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+      await closeManager(manager);
+      const current = withDatabase(dbPath, readMeta);
+      expect(current.model).toBe("embedding-owner");
+      expect(current.providerKey).not.toBe(old.providerKey);
+      const chunks = withDatabase(dbPath, (db) =>
+        db.prepare("SELECT embedding FROM memory_index_chunks").all(),
+      );
+      expect(chunks.length).toBeGreaterThan(0);
+      for (const chunk of chunks) {
+        if (!(chunk.embedding instanceof Uint8Array)) {
+          throw new Error("missing embedding");
+        }
+        expect(decodeMemoryEmbedding(chunk.embedding)).toEqual([1, 0, 0, 1]);
+      }
+      const reopened = await fixture.getFreshManager(cfg, "default");
+      expect(await reopened.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      await closeManager(reopened);
+    } finally {
+      factory.mockRestore();
+    }
+  },
+);
+
+it.each([
+  { width: 256, rememberAcrossConversations: true },
+  { width: 384, rememberAcrossConversations: false },
+])(
+  "rebuilds a previously ignored $width-wide setting before the first query (recall: $rememberAcrossConversations)",
+  async ({ width, rememberAcrossConversations }) => {
+    const cfg = fixture.createConfig({
+      outputDimensionality: width,
+      cacheEnabled: true,
+      vectorEnabled: false,
+      rememberAcrossConversations,
+    });
+    let declared: number | undefined;
+    const create = embeddings.createEmbeddingProvider;
+    const factory = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await create(...args);
+        const backend = result.provider;
+        if (!backend) {
+          throw new Error("missing embedding fixture");
+        }
+        const vector = Array.from({ length: declared ?? 1024 }, (_, i) => Number(i === 0));
+        return {
+          ...result,
+          provider: {
+            ...backend,
+            dimensions: declared,
+            embed: async () => vector,
+            embedBatch: async (...input) => (await backend.embedBatch(...input)).map(() => vector),
+          },
+          runtime: {
+            id: backend.id,
+            cacheKeyData: { provider: backend.id, model: backend.model, dimensions: width },
+          },
+        };
+      });
+    try {
+      const dbPath = await publishIndex(cfg);
+      const snapshot = () =>
+        withDatabase(dbPath, (db) => ({
+          meta: readMeta(db),
+          cached: db.prepare("SELECT dims FROM memory_embedding_cache").all(),
+        }));
+      // Successful publication can retire duplicate cache rows. Seed a surviving
+      // entry with the original provider key to exercise both reuse paths.
+      withDatabase(dbPath, (db) => {
+        const meta = readMeta(db);
+        if (!meta.providerKey) {
+          throw new Error("fixture provider key is missing");
+        }
+        db.prepare(`INSERT OR REPLACE INTO memory_embedding_cache
+          (provider, model, provider_key, hash, embedding, dims, updated_at)
+          SELECT ?, ?, ?, hash, embedding, 1024, 1 FROM memory_index_chunks`).run(
+          meta.provider,
+          meta.model,
+          meta.providerKey,
+        );
+      });
+      const old = snapshot();
+      expect(old.meta.vectorDims).toBe(1024);
+      expect(old.cached).toEqual([{ dims: 1024 }]);
+      const batches = provider.embedBatchCalls;
+      declared = width;
+      const manager = await fixture.getFreshManager(cfg, "default");
+      expect(await manager.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+      expect(snapshot()).toMatchObject({
+        meta: { vectorDims: width, providerKey: old.meta.providerKey },
+      });
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+      await closeManager(manager);
+      const reopened = await fixture.getFreshManager(cfg, "default");
+      expect(await reopened.search("alpha")).toEqual(alphaResult);
+      expect(provider.embedBatchCalls).toBe(batches + 1);
+    } finally {
+      factory.mockRestore();
+    }
+  },
+);
+
 it("rebuilds unchanged version 6 content on the first default search", async () => {
   const cfg = createConfig();
   const dbPath = await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
@@ -165,8 +348,12 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
 
   const manager = await fixture.getFreshManager(cfg, "default");
   expect(await manager.search("alpha", { lexicalOnly: true })).toEqual(alphaResult);
+  await vi.waitFor(() => expect(withDatabase(dbPath, readMeta).scopeHash).toBe(configuredHash), {
+    timeout: 30_000,
+    interval: 50,
+  });
+  expect(await manager.search("alpha", { lexicalOnly: true })).toEqual(alphaResult);
   expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-  expect(withDatabase(dbPath, readMeta).scopeHash).toBe(configuredHash);
   expect(
     withDatabase(
       dbPath,
@@ -265,40 +452,201 @@ it("keeps an existing media index until partial indexing is explicitly enabled",
   }
 });
 
-it("rebuilds changed extra-path scope without serving stale rows", async () => {
-  const oldPath = path.join(fixture.paths.workspace, "notes", "old");
-  const newPath = path.join(fixture.paths.workspace, "notes", "new");
-  await fs.mkdir(oldPath, { recursive: true });
-  await fs.mkdir(newPath, { recursive: true });
-  await fs.writeFile(path.join(oldPath, "entry.md"), "Retired quokka token.");
-  await fs.writeFile(path.join(newPath, "entry.md"), "Current wibble token.");
-  const oldConfig = fixture.createConfig({
-    extraPaths: [oldPath],
-    multimodal: stableMultimodal,
-    vectorEnabled: false,
-  });
-  const dbPath = await publishIndex(oldConfig);
-  const newConfig = fixture.createConfig({
-    extraPaths: [newPath],
-    multimodal: stableMultimodal,
-    vectorEnabled: false,
-  });
-
-  const manager = await fixture.getFreshManager(newConfig, "default");
-  expect(await manager.search("quokka", { lexicalOnly: true })).toEqual([]);
-  expect(await manager.search("wibble", { lexicalOnly: true })).toEqual(
-    expect.arrayContaining([expect.objectContaining({ path: "notes/new/entry.md" })]),
+it("serves only in-scope notes while a changed folder scope rebuilds", async () => {
+  const folder = (name: string) => path.join(fixture.paths.workspace, "notes", name);
+  const write = async (dir: string, text: string) => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "entry.md"), text);
+  };
+  await write(folder("kept"), "Alpha kept note.");
+  await write(folder("removed"), "Alpha removed note.");
+  await write(folder("added"), "Alpha added note.");
+  await write(path.join(fixture.paths.memory, "private"), "Alpha excluded note.");
+  await fs.writeFile(
+    path.join(fixture.paths.workspace, "USER.md"),
+    "- Alpha excluded profile. <!-- trigger: alpha profile -->\n",
   );
-  expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-  expect(withDatabase(dbPath, readMeta).scopeHash).toBe(
-    resolveConfiguredScopeHash({
-      workspaceDir: fixture.paths.workspace,
-      extraPaths: [newPath],
-      multimodal: stableMultimodal,
-    }),
+  const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+  const dbPath = await publishIndex(
+    fixture.createConfig({ ...settings, extraPaths: [folder("kept"), folder("removed")] }),
   );
-  await closeManager(manager);
+  const publishedScope = withDatabase(dbPath, readMeta).scopeHash;
+  const extraPaths = [folder("kept"), folder("added")];
+  const excludePaths = ["memory/private/**", "USER.md"];
+  const started = createDeferred<void>();
+  const release = createDeferred<void>();
+  provider.beforeEmbedBatch = () => {
+    started.resolve();
+    return release.promise;
+  };
+  try {
+    const manager = await fixture.getFreshManager(
+      fixture.createConfig({ ...settings, extraPaths, excludePaths }),
+      "default",
+    );
+    const paths = async () =>
+      (await manager.search("alpha")).map((result) => result.path).toSorted();
+    const stillInScope = ["memory/2026-01-12.md", "notes/kept/entry.md"];
+    expect(await paths()).toEqual(stillInScope);
+    await started.promise;
+    expect(await paths()).toEqual(stillInScope);
+    expect(await manager.listTriggerCandidates()).toEqual([]);
+    expect(withDatabase(dbPath, readMeta).scopeHash).toBe(publishedScope);
+    release.resolve();
+    await vi.waitFor(
+      async () =>
+        expect(await paths()).toEqual([
+          "memory/2026-01-12.md",
+          "notes/added/entry.md",
+          "notes/kept/entry.md",
+        ]),
+      { timeout: 30_000, interval: 50 },
+    );
+    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    expect(withDatabase(dbPath, readMeta).scopeHash).toBe(
+      resolveConfiguredScopeHash({
+        workspaceDir: fixture.paths.workspace,
+        extraPaths,
+        excludePaths,
+        multimodal: stableMultimodal,
+      }),
+    );
+    await closeManager(manager);
+  } finally {
+    release.resolve();
+    provider.beforeEmbedBatch = null;
+  }
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "serves indexed notes when an added folder has an unreadable subfolder",
+  async () => {
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(fixture.createConfig(settings));
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({ ...settings, extraPaths: [shared] }),
+        "default",
+      );
+      try {
+        expect((await manager.search("alpha")).map((result) => result.path)).toEqual([
+          "memory/2026-01-12.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file"] as const)(
+  "indexes the readable notes of an added folder with an unreadable %s",
+  async (kind) => {
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(fixture.createConfig(settings));
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, kind === "folder" ? "locked" : "locked.md");
+    await fs.mkdir(shared, { recursive: true });
+    if (kind === "folder") {
+      await fs.mkdir(locked);
+    } else {
+      await fs.writeFile(locked, "Alpha locked note.");
+    }
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({ ...settings, extraPaths: [shared] }),
+        "cli",
+      );
+      try {
+        await manager.sync({ reason: "cli" });
+        const dbPath = manager.status().dbPath;
+        if (!dbPath) {
+          throw new Error("fixture database path is missing");
+        }
+        expect(
+          withDatabase(dbPath, (db) =>
+            db
+              .prepare(
+                "SELECT path FROM memory_index_sources WHERE source = 'memory' ORDER BY path",
+              )
+              .all()
+              .map((row) => row.path),
+          ),
+        ).toEqual(["memory/2026-01-12.md", "shared/entry.md"]);
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          "shared/entry.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file", "parent"] as const)(
+  "keeps indexed notes of an unreadable %s while indexing its readable siblings",
+  async (kind) => {
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(locked, "entry.md"), "Alpha locked note.");
+    const cfg = fixture.createConfig({
+      multimodal: stableMultimodal,
+      vectorEnabled: false,
+      extraPaths: [kind === "parent" ? locked : shared],
+    });
+    await publishIndex(cfg);
+    const unreadable =
+      kind === "parent" ? shared : kind === "folder" ? locked : path.join(locked, "entry.md");
+    const relative = kind === "file" ? "shared/locked/entry.md" : "shared/locked";
+    const sourceKind = kind === "file" ? "file" : "folder";
+    const readable = kind === "parent" ? "memory/new.md" : "shared/entry.md";
+    await fs.chmod(unreadable, 0o000);
+    try {
+      await fs.writeFile(path.join(fixture.paths.workspace, readable), "Alpha readable note.");
+      const manager = await fixture.getFreshManager(cfg, "cli");
+      try {
+        await manager.sync({ reason: "cli" });
+        expect(
+          (await searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" })).warning,
+        ).toContain(`memory ${sourceKind} "${relative}" (EACCES) cannot be read`);
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          readable,
+          "shared/locked/entry.md",
+        ]);
+        await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
+          `memory ${sourceKind} "${relative}" cannot be read (EACCES) and has indexed notes${sourceKind === "folder" ? " such as shared/locked/entry.md" : ""}`,
+        );
+        expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
+          "memory/2026-01-12.md",
+          readable,
+          "shared/locked/entry.md",
+        ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(unreadable, 0o755);
+    }
+  },
+);
 
 it.each(
   versionKeys.flatMap((versionKey) =>

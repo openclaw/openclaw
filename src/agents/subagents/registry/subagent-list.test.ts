@@ -491,6 +491,12 @@ describe("buildSubagentList", () => {
       pendingChildren: 2,
       expectedStatus: "timeout (waiting on 2 children)",
     },
+    {
+      name: "a parent stopped with the Gateway",
+      outcome: { status: "error", error: "Gateway stopped" } as const,
+      pendingChildren: 1,
+      expectedStatus: "interrupted (waiting on 1 child)",
+    },
   ])(
     "preserves the status of $name while descendants remain pending",
     async ({ outcome, pendingChildren, expectedStatus }) => {

@@ -17,12 +17,16 @@ import {
   getActiveGatewayRootWorkCount,
 } from "../process/gateway-work-admission.js";
 import * as sessionLifecycle from "../sessions/session-controller.lifecycle.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   observeGatewayRunExecution,
   waitForAgentCommandCall,
 } from "./agent-command.test-helpers.js";
 import { openTrackedWs, pairDeviceIdentity } from "./device-authz.test-helpers.js";
+import { resolveEventNotificationIntent } from "./notification-intent.js";
+import { captureNotificationRunFacts } from "./notification-run-facts.js";
+import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
 import { createRegistry } from "./server.e2e-registry-helpers.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
@@ -92,9 +96,8 @@ async function setVisionModel(models = [VISION_AGENT_MODEL]) {
 }
 async function setExplicitOwnership() {
   testState.agentsConfig = { ownership: "explicit", entries: { ops: {}, research: {} } };
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/io.js");
+  const { clearRuntimeConfigSnapshot } = await import("../config/io.js");
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
 }
 
 async function setGatewayModelCatalogForTest(
@@ -170,6 +173,92 @@ describe("gateway server agent", () => {
       sessionId: "sess-ops-global",
       sourceReplyDeliveryMode: "message_tool_only",
     });
+  });
+
+  test.each([
+    { name: "hidden helper", key: "subagent", fields: { deliver: false }, alert: "none" },
+    {
+      name: "hidden helper on the subagent lane",
+      key: "subagent",
+      fields: { lane: "subagent", deliver: false },
+      alert: "none",
+    },
+    {
+      name: "helper that answers in its own thread",
+      key: "subagent",
+      fields: { deliver: true, bestEffortDeliver: true },
+      alert: "agent-finished",
+    },
+    {
+      name: "helper started as its own chat",
+      key: "dashboard",
+      fields: { deliver: false, sessionEffects: "visible" },
+      alert: "agent-finished",
+    },
+    {
+      name: "message written in a helper's chat",
+      key: "subagent",
+      fields: { deliver: false },
+      ordinary: true,
+      alert: "agent-finished",
+    },
+  ])("completion alert for a $name: $alert", async ({ name, key, fields, ordinary, alert }) => {
+    await prepareGatewayReplyRuntimeForTest();
+    await setTestSessionStore({});
+    const runId = `idem-alert-${name.replace(/[^a-z]+/g, "-")}`;
+    const sessionKey = `agent:main:${key}:${runId}`;
+    let category = "run not started";
+    agentCommandMock.mockImplementationOnce(async () => {
+      const intent = resolveEventNotificationIntent(
+        "chat",
+        {
+          state: "final",
+          runId,
+          sessionKey,
+          message: { role: "assistant", content: [{ type: "text", text: "Final answer." }] },
+        },
+        {
+          agentId: "main",
+          sessionKeys: [sessionKey],
+          notificationRun: captureNotificationRunFacts(runId),
+        },
+      );
+      category = intent?.category ?? "none";
+      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+    });
+    const { kernel } = gatewaySuite;
+    await kernel.connectionWork.track(() =>
+      dispatchGatewayMethodInProcess(
+        "agent",
+        { sessionKey, message: "task", idempotencyKey: runId, ...fields },
+        {
+          ...(ordinary ? {} : { agentRunTracking: "native_subagent" as const }),
+          resolveGatewayContext: kernel.gatewayRequestContext.resolveGatewayContext,
+        },
+      ),
+    );
+    await waitForAgentCommandCall(runId);
+    expect(category).toBe(alert);
+  });
+
+  test.each([
+    { name: "no delivery choice", fields: {}, answerInChat: true },
+    { name: "delivery off", fields: { deliver: false }, answerInChat: true },
+    {
+      name: "delivery on",
+      fields: { deliver: true, bestEffortDeliver: true },
+      answerInChat: false,
+    },
+  ])("remembers where the answer belongs with $name", async ({ name, fields, answerInChat }) => {
+    await setTestSessionStore({});
+    const runId = `idem-answer-${name.replaceAll(" ", "-")}`;
+    let remembered: boolean | undefined;
+    agentCommandMock.mockImplementationOnce(async () => {
+      remembered = getRpcSource(runId)?.adapter.answerInChat;
+      return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
+    });
+    await acceptedAgent(runId, { sessionKey: `agent:main:dashboard:${runId}`, ...fields });
+    expect(remembered).toBe(answerInChat);
   });
 
   test("agent rejects an ownerless bare key before session preparation", async () => {

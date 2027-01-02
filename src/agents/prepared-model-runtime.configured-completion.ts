@@ -1,4 +1,7 @@
-import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
+import {
+  buildModelCatalogMergeKey,
+  buildModelCatalogRef,
+} from "@openclaw/model-catalog-core/model-catalog-refs";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -10,7 +13,6 @@ import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveManifestModelCatalogProviderAliasMetadata } from "./embedded-agent-runner/model.static-catalog.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
-import { modelKey } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import {
   createModelVisibilityPolicyWithFallbacks,
@@ -145,7 +147,7 @@ export function prepareConfiguredModelAliases(
         fallbackModels: [],
       });
       const prepared = new Map(
-        models.map((entry) => [modelKey(entry.provider, entry.modelId), entry.model]),
+        models.map((entry) => [buildModelCatalogRef(entry.provider, entry.modelId), entry.model]),
       );
       return [...policy.selectionAliasIndex.byAlias.values()].flatMap(({ alias, ref }) => {
         if (!policy.allows(ref)) {
@@ -160,7 +162,7 @@ export function prepareConfiguredModelAliases(
         const resolved = resolveExplicitModelWithRegistry({
           provider: ref.provider,
           modelId: ref.model,
-          preparedCatalogModel: prepared.get(modelKey(ref.provider, ref.model)),
+          preparedCatalogModel: prepared.get(buildModelCatalogRef(ref.provider, ref.model)),
           modelRegistry,
           cfg: config,
           agentDir,

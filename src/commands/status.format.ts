@@ -1,6 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatConfigRecoveryCommand } from "../cli/config-recovery-hints.js";
 import type { BestEffortConfigSnapshot } from "../config/io.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
@@ -14,13 +14,19 @@ export const formatStatusConfigDiagnosticEntries = (
 ): string[] => [
   `- Config file is invalid: ${sanitizeTerminalText(diagnostics.path)}`,
   ...formatConfigIssueLines(diagnostics.issues, "-", { normalizeRoot: true }),
-  `- Fix: ${formatCliCommand("openclaw doctor --fix")}`,
+  `- Fix: ${formatConfigRecoveryCommand("openclaw doctor --fix")}`,
 ];
 
 export const formatTokensCompact = (
   sess: Pick<
     SessionStatus,
-    "inputTokens" | "totalTokens" | "contextTokens" | "percentUsed" | "cacheRead" | "cacheWrite"
+    | "inputTokens"
+    | "totalTokens"
+    | "contextTokens"
+    | "percentUsed"
+    | "cacheRead"
+    | "cacheWrite"
+    | "cacheUnmeasuredInput"
   >,
 ) => {
   const used = sess.totalTokens;
@@ -45,7 +51,10 @@ export const formatTokensCompact = (
 };
 
 export const formatPromptCacheCompact = (
-  sess: Pick<SessionStatus, "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite">,
+  sess: Pick<
+    SessionStatus,
+    "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite" | "cacheUnmeasuredInput"
+  >,
 ) => {
   const cacheStats = resolvePromptCacheStats(sess);
   if (!cacheStats || (cacheStats.cacheRead === 0 && cacheStats.cacheWrite === 0)) {

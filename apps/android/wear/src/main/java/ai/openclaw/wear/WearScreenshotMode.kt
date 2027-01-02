@@ -100,7 +100,7 @@ internal fun OpenClawWearScreenshotApp(scene: WearScreenshotScene) {
         realtimeCapturing = false,
         realtimePlaying = false,
         realtimeMouthLevel = 0f,
-        realtimePlaybackFailed = false,
+        realtimePlaybackFailure = null,
         realtimeThinkingOverride = false,
         actionBusy = false,
         inputEnabled = true,

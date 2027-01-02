@@ -59,41 +59,69 @@ async function startCheckpointAttempt(params: ReturnType<typeof createParams>) {
 }
 
 describe("runCodexAppServerAttempt", () => {
-  it("persists completed commentary and final once when native item IDs change after streaming", async () => {
-    const params = await checkpointParams();
-    const { harness, run, completed } = await startCheckpointAttempt(params);
-    for (const phase of ["commentary", "final_answer"] as const) {
-      const text = phase === "commentary" ? "Checking the workspace." : "The work is complete.";
+  it.each(["none", "confirmed", "withdrawn"] as const)(
+    "persists commentary across item ID changes and publishes only the current answer (handoff: %s)",
+    async (handoff) => {
+      const params = await checkpointParams();
+      const onAgentEvent = vi.fn<NonNullable<typeof params.onAgentEvent>>();
+      params.onAgentEvent = onAgentEvent;
+      let wanted = handoff !== "none";
+      params.pluginRuntimeRefreshPending = () => wanted;
+      const { harness, run, completed } = await startCheckpointAttempt(params);
+      for (const phase of ["commentary", "final_answer"] as const) {
+        const text = phase === "commentary" ? "Checking the workspace." : "The work is complete.";
+        await harness.notify(
+          itemNotification("item/started", agentMessage(`${phase}-preview`, phase, "")),
+        );
+        await harness.notify({
+          method: "item/agentMessage/delta",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            itemId: `${phase}-preview`,
+            delta: text,
+          },
+        });
+        await completed(agentMessage(`${phase}-completed`, phase, text));
+      }
+      if (handoff === "withdrawn") {
+        wanted = false;
+      }
       await harness.notify(
-        itemNotification("item/started", agentMessage(`${phase}-preview`, phase, "")),
+        turnCompleted({
+          id: "turn-1",
+          status: "completed",
+          items: [agentMessage("final_answer-completed", "final_answer", "The work is complete.")],
+        }),
       );
-      await harness.notify({
-        method: "item/agentMessage/delta",
-        params: { threadId: "thread-1", turnId: "turn-1", itemId: `${phase}-preview`, delta: text },
-      });
-      await completed(agentMessage(`${phase}-completed`, phase, text));
-    }
-    await harness.notify(
-      turnCompleted({
-        id: "turn-1",
-        status: "completed",
-        items: [agentMessage("final_answer-completed", "final_answer", "The work is complete.")],
-      }),
-    );
-    await run;
-    const messages = await readTranscriptMessagesByIdentity(params);
-    expect(
-      messages.filter((message) => message.role === "assistant").map((message) => message.content),
-    ).toEqual([
-      [{ type: "text", text: "Checking the workspace." }],
-      [{ type: "text", text: "The work is complete." }],
-    ]);
-    expect(messages).not.toContainEqual(
-      expect.objectContaining({
-        __openclaw: expect.objectContaining({ mirrorIdentity: expect.stringContaining("preview") }),
-      }),
-    );
-  });
+      const result = await run;
+      const confirmed = handoff === "confirmed";
+      expect(result.assistantTexts).toEqual(["The work is complete."]);
+      expect(Boolean(result.assistantTranscriptOwned)).toBe(!confirmed);
+      const replacements = onAgentEvent.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.stream === "assistant" && event.data.replace === true);
+      expect(replacements.map((event) => event.data.text)).toEqual(
+        confirmed ? [] : ["The work is complete."],
+      );
+      const messages = await readTranscriptMessagesByIdentity(params);
+      expect(
+        messages
+          .filter((message) => message.role === "assistant")
+          .map((message) => message.content),
+      ).toEqual([
+        [{ type: "text", text: "Checking the workspace." }],
+        ...(confirmed ? [] : [[{ type: "text", text: "The work is complete." }]]),
+      ]);
+      expect(messages).not.toContainEqual(
+        expect.objectContaining({
+          __openclaw: expect.objectContaining({
+            mirrorIdentity: expect.stringContaining("preview"),
+          }),
+        }),
+      );
+    },
+  );
 
   it("checkpoints individual reasoning occurrences around work and retains them once after settlement", async () => {
     const params = await checkpointParams();
@@ -181,6 +209,30 @@ describe("runCodexAppServerAttempt", () => {
       { content: [{ type: "thinking", thinking: "Interrupted check." }] },
       { content: [{ type: "text", text: "Done." }] },
     ]);
+  });
+
+  it("saves a finished answer as a step once something follows it", async () => {
+    const params = await checkpointParams();
+    const { harness, run, completed } = await startCheckpointAttempt(params);
+    await completed(agentMessage("answer-1", "final_answer", "First answer."));
+    expect(await readTranscriptMessagesByIdentity(params)).toHaveLength(1);
+    await completed(agentMessage("note", "commentary", "Checking."));
+    await completed(agentMessage("answer-2", "final_answer", "Second answer."));
+    await completed({ type: "reasoning", id: "reason", summary: ["Thinking."], content: [] });
+    await completed(commandExecution("command", "output"));
+    expect((await readTranscriptMessagesByIdentity(params))[1]?.stopReason).toBe("toolUse");
+    expect(
+      (await readTranscriptMessagesByIdentity(params)).slice(1).map(({ content }) => content),
+    ).toMatchObject([
+      [{ type: "text", text: "First answer." }],
+      [{ type: "text", text: "Checking." }],
+      [{ type: "text", text: "Second answer." }],
+      [{ type: "thinking", thinking: "Thinking." }],
+      [{ type: "toolCall" }],
+      [{ type: "text", text: "output" }],
+    ]);
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
   });
 
   it("checkpoints the complete native response, not the earlier execution preview", async () => {

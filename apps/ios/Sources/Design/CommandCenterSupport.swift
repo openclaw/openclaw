@@ -13,7 +13,6 @@ struct CommandSessionActionsModifier: ViewModifier {
     let categories: [String]
     let isArchived: Bool
     let isEnabled: Bool
-    let canArchive: Bool
     let canDelete: Bool
     let archivesSession: () -> Bool
     let refresh: () async -> Void
@@ -106,7 +105,12 @@ struct CommandSessionActionsModifier: ViewModifier {
                 systemImage: "archivebox",
                 action: .undo { self.patch(archived: false) })
             : nil
-        self.run(failure, resetActiveSessionKey: archived == true ? self.session.key : nil, success: success) {
+        self.run(
+            failure,
+            resetActiveSessionKey: archived == true ? self.session.key : nil,
+            archives: archived == true,
+            success: success)
+        {
             if let pinned {
                 try await self.appModel.setPersonalSidebarPin(self.session.key, pinned: pinned)
                 return
@@ -120,6 +124,17 @@ struct CommandSessionActionsModifier: ViewModifier {
                 pinned: nil,
                 archived: archived,
                 unread: unread)
+            for chat in unread == false ? self.session.unreadSideChats : [] {
+                try await $0.patchSession(
+                    key: chat.key,
+                    expectedSessionID: chat.sessionId,
+                    label: nil,
+                    category: nil,
+                    color: nil,
+                    pinned: nil,
+                    archived: nil,
+                    unread: false)
+            }
         }
     }
 
@@ -154,6 +169,7 @@ struct CommandSessionActionsModifier: ViewModifier {
     private func run(
         _ failure: String,
         resetActiveSessionKey: String?,
+        archives: Bool = false,
         success: OpenClawToast? = nil,
         _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
     {
@@ -173,6 +189,7 @@ struct CommandSessionActionsModifier: ViewModifier {
                 if let success { toasts?.post(success) }
                 if resetActiveSessionKey == appModel.chatSessionKey {
                     appModel.focusChatSession(nil)
+                    if archives { appModel.openChatWasArchived() }
                 }
                 await refresh()
             }
@@ -260,12 +277,12 @@ struct CommandSessionActionsModifier: ViewModifier {
                 self.snoozeMenu
             }
             self.actionButton(
-                self.session.unread == true
+                self.session.canMarkRead
                     ? OpenClawTextValue.localized("Mark as Read")
                     : OpenClawTextValue.localized("Mark as Unread"),
-                systemImage: self.session.unread == true ? "envelope.open" : "envelope.badge")
+                systemImage: self.session.canMarkRead ? "envelope.open" : "envelope.badge")
             {
-                self.patch(unread: self.session.unread != true)
+                self.patch(unread: !self.session.canMarkRead)
             }
             self.actionButton("Rename…", systemImage: "pencil") {
                 self.beginRename()
@@ -275,13 +292,16 @@ struct CommandSessionActionsModifier: ViewModifier {
             }
             self.groupMenu
         }
-        if self.canArchive {
+        if ChatSessionSidebarModel.offersArchive(self.session, mainSessionKey: self.mainSessionKey) {
             self.actionButton(
                 self.isArchived ? .localized("Unarchive") : .localized("Archive"),
                 systemImage: "archivebox")
             {
                 self.patch(archived: self.archivesSession())
             }
+            .disabled(!ChatSessionSidebarModel.canArchiveSession(
+                self.session,
+                mainSessionKey: self.mainSessionKey))
         }
         if self.canDelete {
             self.deleteButton
@@ -392,7 +412,6 @@ extension View {
         categories: [String],
         isArchived: Bool = false,
         isEnabled: Bool = true,
-        canArchive: Bool = true,
         canDelete: Bool = true,
         archivesSession: @escaping () -> Bool = { true },
         refresh: @escaping () async -> Void,
@@ -405,7 +424,6 @@ extension View {
             categories: categories,
             isArchived: isArchived,
             isEnabled: isEnabled,
-            canArchive: canArchive,
             canDelete: canDelete,
             archivesSession: archivesSession,
             refresh: refresh,

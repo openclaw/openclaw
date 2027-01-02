@@ -19,6 +19,7 @@ import type {
   ForgetIndexReadInput,
 } from "./memory-forget-index-task.js";
 import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
+import { hasSelectedSessionImport } from "./session-import-item.js";
 
 export async function readMemoryForgetIndexInWorker(
   request: ForgetIndexReadInput,
@@ -35,6 +36,7 @@ export async function readMemoryForgetIndexInWorker(
     excludedSessionIds: new Set(request.excludedSessionIds),
     entryKeys: new Set(request.entryKeys),
     corpusSnippets: new Set(request.corpusSnippets),
+    quotations: new Map(request.quotations.map(([length, hashes]) => [length, new Set(hashes)])),
   };
   const result = withFreshOpenClawAgentDatabaseReadOnly(({ db }) => {
     const postgres = isPostgresSqlConnection(db);
@@ -102,7 +104,8 @@ export async function readMemoryForgetIndexInWorker(
       pathChunks.push(metadata);
       if (
         chunk.source === "memory" &&
-        scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text
+        (hasSelectedSessionImport(chunk.text, params.agentId, params.sessionIds) ||
+          scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text)
       ) {
         changedPaths.add(chunk.path);
       }
@@ -114,7 +117,15 @@ export async function readMemoryForgetIndexInWorker(
     const removedSessionPaths = new Set(
       chunks.filter((chunk) => chunk.source === "sessions").map((chunk) => chunk.path),
     );
-    const sourcePaths = new Set([...params.removedPaths, ...removedSessionPaths]);
+    const indexOnlyPaths = new Set(changedPaths);
+    for (const path of request.changedPaths) {
+      indexOnlyPaths.delete(path);
+    }
+    const sourcePaths = new Set([
+      ...params.removedPaths,
+      ...removedSessionPaths,
+      ...indexOnlyPaths,
+    ]);
     const sources =
       sourcePaths.size > 0
         ? executeSqliteQuerySync(
@@ -126,6 +137,7 @@ export async function readMemoryForgetIndexInWorker(
           ).rows.filter(
             (source) =>
               params.removedPaths.has(source.path) ||
+              (source.source === "memory" && indexOnlyPaths.has(source.path)) ||
               (source.source === "sessions" && removedSessionPaths.has(source.path)),
           )
         : [];

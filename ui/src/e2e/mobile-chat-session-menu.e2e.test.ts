@@ -228,6 +228,8 @@ suite.define(() => {
           }
         });
         let failedRequests = 0;
+        const failSharing = Promise.withResolvers<void>();
+        onTestFinished(() => failSharing.resolve());
         const sharingModule =
           colorScheme === "dark" ? await holdModuleResponse(page, sharingRequest) : undefined;
         if (sharingModule) {
@@ -246,6 +248,7 @@ suite.define(() => {
           await page.route(sharingRequest, async (route) => {
             if (!sharingAvailable) {
               failedRequests += 1;
+              await failSharing.promise;
               await route.abort("internetdisconnected");
               return;
             }
@@ -324,6 +327,8 @@ suite.define(() => {
           await trigger.click();
           await menu.getByRole("menuitem", { name: "Sharing options", exact: true }).click();
         } else {
+          await sharing.getByRole("status", { name: "Loading…", exact: true }).waitFor();
+          failSharing.resolve();
           const failure = sharing.getByRole("alert");
           await failure.waitFor();
           expect(await failure.textContent()).toContain(

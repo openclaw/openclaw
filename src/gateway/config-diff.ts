@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveGatewayPort } from "../config/paths.js";
 import * as talk from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
@@ -23,7 +24,17 @@ function collectConfigDiffPaths(
   ) {
     const prevRecord = prevIsPlainObject ? prev : {};
     const nextRecord = nextIsPlainObject ? next : {};
-    const keys = new Set([...Object.keys(prevRecord), ...Object.keys(nextRecord)]);
+    const previousKeys = Object.keys(prevRecord);
+    const nextKeys = Object.keys(nextRecord);
+    const keys = new Set([...previousKeys, ...nextKeys]);
+    if (
+      prefix === "models.providers" &&
+      previousKeys.length === keys.size &&
+      nextKeys.length === keys.size &&
+      previousKeys.some((key, index) => key !== nextKeys[index])
+    ) {
+      paths.push(prefix);
+    }
     if (keys.size === 0 && prevIsPlainObject !== nextIsPlainObject) {
       emptyParents?.push(prefix || "<root>");
     }
@@ -73,6 +84,26 @@ function projectGatewayReloadBoundaries(config: OpenClawConfig) {
   };
 }
 
+function keepsGatewayListener(
+  path: string,
+  prevConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): boolean {
+  if (path === "gateway.port") {
+    const env = { ...process.env, OPENCLAW_GATEWAY_PORT: undefined };
+    return resolveGatewayPort(prevConfig, env) === resolveGatewayPort(nextConfig, env);
+  }
+  if (path === "gateway.tailscale" || path === "gateway.tailscale.mode") {
+    const prev = prevConfig.gateway?.tailscale;
+    const next = nextConfig.gateway?.tailscale;
+    return isDeepStrictEqual(
+      { ...prev, mode: prev?.mode ?? "off" },
+      { ...next, mode: next?.mode ?? "off" },
+    );
+  }
+  return false;
+}
+
 export function diffGatewayReloadPaths(
   prevConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
@@ -87,7 +118,15 @@ export function diffGatewayConfigPaths(
   reloadPrefixes: Iterable<string>,
 ) {
   const refinementPrefixes = new Set(reloadPrefixes);
+  const refineChannelModels = [...refinementPrefixes].some((prefix) =>
+    prefix.startsWith("channels.modelByChannel.*."),
+  );
   for (const config of [prevConfig, nextConfig]) {
+    if (refineChannelModels) {
+      for (const channel of Object.keys(config.channels?.modelByChannel ?? {})) {
+        refinementPrefixes.add(`channels.modelByChannel.${channel}.*`);
+      }
+    }
     for (const pluginId of Object.keys(config.plugins?.entries ?? {})) {
       refinementPrefixes.add(`plugins.entries.${pluginId}`);
     }
@@ -124,14 +163,12 @@ export function diffGatewayConfigPaths(
     projectGatewayReloadBoundaries(prevConfig),
     projectGatewayReloadBoundaries(nextConfig),
   );
-  const reloadPaths = [
+  const allPaths = [
     ...changedPaths,
     ...[...rosterPaths, ...boundaryPaths].filter((path) => !changedPaths.includes(path)),
   ];
   return {
-    reloadPaths,
-    changedPaths: emptyParents.length
-      ? [...new Set([...reloadPaths, ...emptyParents])]
-      : reloadPaths,
+    reloadPaths: allPaths.filter((path) => !keepsGatewayListener(path, prevConfig, nextConfig)),
+    changedPaths: emptyParents.length ? [...new Set([...allPaths, ...emptyParents])] : allPaths,
   };
 }

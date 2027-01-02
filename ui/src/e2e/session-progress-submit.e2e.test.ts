@@ -47,7 +47,8 @@ function observeDetailsSubmit(page: Page, expectCard: boolean) {
           outputsPending: outputs?.textContent?.includes("Updating outputs…") ?? false,
           composerHeight: input.height,
           composerTop: input.top,
-          queueRows: pane.querySelectorAll(".chat-queue__item").length,
+          queueRows: pane.querySelectorAll('.chat-queue__item, .chat-bubble[data-steering="true"]')
+            .length,
         };
       };
       const samples: ReturnType<typeof sample>[] = [];
@@ -161,6 +162,21 @@ suite.define(() => {
         const request = await gateway.waitForRequest("chat.send");
         const runId = (request.params as { idempotencyKey: string }).idempotencyKey;
         await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+        if (name === "active run default mode") {
+          await page.locator('.chat-group.user .chat-bubble[data-steering="true"]').waitFor();
+          await gateway.emitGatewayEvent("session.message", {
+            sessionKey: scenario.sessionKey,
+            hasActiveRun: true,
+            messageId: "read-steer",
+            messageSeq: 21,
+            message: {
+              role: "user",
+              content: [{ type: "text", text: "Please continue the review." }],
+              timestamp: Date.now(),
+              __openclaw: { id: "read-steer", seq: 21, idempotencyKey: `${runId}:user` },
+            },
+          });
+        }
         await gateway.emitGatewayEvent("chat", {
           sessionKey: scenario.sessionKey,
           runId,
@@ -196,7 +212,10 @@ suite.define(() => {
             sample.reveal === initial.reveal &&
             sample.detailsOpen === detailsOpen,
         );
-        every((sample) => close(sample.height, initial.height) && sample.queueRows === 0);
+        every((sample) => close(sample.height, initial.height));
+        const queueRows = samples.map((sample) => sample.queueRows);
+        expect(Math.max(...queueRows)).toBe(name === "active run default mode" ? 1 : 0);
+        expect(queueRows.at(-1)).toBe(0);
         every(
           (sample) =>
             close(sample.detailsTop, initial.detailsTop) &&

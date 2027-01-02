@@ -13,10 +13,7 @@ import {
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { vi } from "vitest";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -41,7 +38,6 @@ export async function cleanupSessionStartupCatchupFixtures(
   startupHarnessDatabases.clear();
   await testState.restoreEnv();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   resetPluginStateStoreForTests();
   await testState.cleanup();
 }
@@ -81,6 +77,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     extraPaths: [],
     multimodal: { enabled: false, modalities: [], maxFileBytes: 0 },
     provider: "none",
+    sources: ["sessions"],
     store: {
       databasePath: path.join(resolveStateDir(), "memory-index.sqlite"),
       fts: { tokenizer: "unicode61" },
@@ -124,7 +121,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     await harness.publishedDatabase.writeMetadata({
       model: "fts-only",
       provider: "none",
-      sources: ["sessions"],
+      sources: harness.settings.sources,
       scopeHash: resolveConfiguredScopeHash({
         workspaceDir: harness.workspaceDir,
         extraPaths: harness.settings.extraPaths,

@@ -307,12 +307,13 @@ export function startManagedGatewayConfigReloader(
     initialCompareConfig: params.initialCompareConfig,
     initialSnapshotRawHash: params.initialSnapshotRawHash,
     initialAuthoredConfig: params.initialAuthoredConfig,
+    initialSshSource: params.initialSshSource,
     initialIncludedPaths: params.initialIncludedPaths ?? [],
     initialSnapshotValid: params.initialSnapshotValid,
     initialSnapshotIssues: params.initialSnapshotIssues,
     initialPluginInstallRecords: params.initialPluginInstallRecords,
     onConfigCandidateCommitted: (info) => {
-      invalidateConfigGetResponseCache();
+      invalidateConfigGetResponseCache(params.configRevisionProjector);
       params.broadcast(
         "config.changed",
         {
@@ -358,11 +359,21 @@ export function startManagedGatewayConfigReloader(
     readSnapshot: params.readSnapshot,
     promoteSnapshot: async (snapshot, _reason) => await params.promoteSnapshot(snapshot),
     subscribeToWrites: params.subscribeToWrites,
+    canRetireDeferredRestart: () => {
+      const plan = acceptedRestart?.plan;
+      return (
+        params.sharedGatewaySessionGenerationState.required === null &&
+        plan !== undefined &&
+        plan.restartReasons.every((reason) => plan.changedPaths.includes(reason))
+      );
+    },
     onConfigCandidateObserved: () => {
       configCandidatePending = true;
-      invalidateConfigGetResponseCache();
+      invalidateConfigGetResponseCache(params.configRevisionProjector);
       pauseGatewayRestartForConfigCandidate();
     },
+    onConfigCandidateFailed: (hash) =>
+      invalidateConfigGetResponseCache(params.configRevisionProjector, hash),
     onConfigChange: (plan, nextConfig) => {
       assertIrreversibleReloadPlanHasRecoveryOwner(plan, restartRecoveryAvailable);
       params.prepareTerminalConfig(plan, applyRuntimeConfigOverrides(nextConfig));
@@ -370,8 +381,9 @@ export function startManagedGatewayConfigReloader(
     onConfigAccepted: async (nextConfig, transactionOwnership, sourceConfig, acceptance) => {
       const sameRestart =
         acceptedRestart && isDeepStrictEqual(acceptedRestart.sourceConfig, sourceConfig);
-      const restart =
-        acceptedRestart && (!sameRestart || !acceptance.runtimeApplied)
+      let restart =
+        acceptedRestart &&
+        (acceptance.revertsDeferredRestart || !sameRestart || !acceptance.runtimeApplied)
           ? { retireRejectedRestart: false }
           : acceptRestartConfig();
       if (
@@ -395,7 +407,10 @@ export function startManagedGatewayConfigReloader(
       acceptedMcpServers = sourceConfig.mcp?.servers;
       await transactionOwnership.checkpoint();
       assertReloadPublicationCurrent(transactionOwnership.isCurrent(), false);
-      if (acceptedRestart && !sameRestart && acceptance.runtimeApplied) {
+      if (acceptance.revertsDeferredRestart) {
+        restart = acceptRestartConfig(nextConfig);
+        acceptedRestart = undefined;
+      } else if (acceptedRestart && !sameRestart && acceptance.runtimeApplied) {
         params.logReload.warn(
           "previously accepted config still requires a Gateway restart; reapply that config or restart the Gateway manually",
         );
