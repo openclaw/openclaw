@@ -542,30 +542,52 @@ function parserOwnedCommandSpanRanges(node: TreeSitterNode): CommandSpanSourceRa
   return ranges;
 }
 
-function restoreHeredocBoundary(source: string, start: TreeSitterNode, gitBash = false): string {
+function restoreHeredocBoundary(
+  source: string,
+  start: TreeSitterNode,
+  output: MutableExplanation,
+): string {
   const newline = source.indexOf("\n", start.endIndex);
   if (newline < 0 || !source.startsWith("\\", newline + 1)) {
     return source;
   }
-  const word = start.parent?.descendantForIndex(newline);
-  const end = start.parent?.lastNamedChild;
-  if (end?.type !== "heredoc_end" || end.text.startsWith("\\")) {
+  let index = newline;
+  while (source[index - 1] === "\\") {
+    index--;
+  }
+  if ((newline - index) % 2 !== 0) {
     return source;
   }
-  const escape =
-    gitBash && source.startsWith("\\\n", newline + 1)
-      ? "\\"
-      : word?.type === "word" && word.startIndex === newline
-        ? /^\n(\\[^\n])/u.exec(word.text)?.[1]
-        : undefined;
+  const word = start.parent?.descendantForIndex(newline);
+  const end = start.parent?.lastNamedChild;
+  const body = end?.previousNamedSibling;
+  if (
+    end?.type !== "heredoc_end" ||
+    end.text.startsWith("\\") ||
+    body?.type !== "heredoc_body" ||
+    body.startIndex <= newline + 1
+  ) {
+    return source;
+  }
+  const escape = source.startsWith("\\\n", newline + 1)
+    ? "\\"
+    : word?.type === "word" && word.startIndex === newline
+      ? /^\n(\\[^\n])/u.exec(word.text)?.[1]
+      : undefined;
   if (!escape) {
     return source;
   }
+  output.recoveredSyntax = true;
   const prefix = (end.text.startsWith("x") ? "o" : "x").repeat(escape.length);
   return source.slice(0, newline + 1) + prefix + source.slice(newline + 1 + escape.length);
 }
 
-function parseShellInput(source: string, state: WalkState, structure?: string) {
+function parseShellInput(
+  source: string,
+  state: WalkState,
+  output: MutableExplanation,
+  structure?: string,
+) {
   const tree = state.parse(source, structure);
   const original = { tree, structure: structure ?? source };
   if (
@@ -577,21 +599,23 @@ function parseShellInput(source: string, state: WalkState, structure?: string) {
     return original;
   }
   const start = tree.rootNode.descendantsOfType("heredoc_start")[0];
+  const opener = start?.previousSibling;
   if (
     !start ||
-    !/[ \t]-[ \t]+<<[ \t]*$/u.test(source.slice(0, start.startIndex)) ||
-    source.indexOf("<<") !== start.previousSibling?.startIndex
+    !opener ||
+    source.indexOf("<<") !== opener.startIndex + Number(opener.text.startsWith("-"))
   ) {
     return original;
   }
-  const restored = start.parent?.hasError
-    ? source
-    : restoreHeredocBoundary(source, start, state.gitBash);
+  const restored = start.parent?.hasError ? source : restoreHeredocBoundary(source, start, output);
   if (restored !== source) {
     tree.delete();
     return { tree: state.parse(source, restored), structure: restored };
   }
-  if (source.indexOf("\n") !== start.endIndex) {
+  if (
+    source.indexOf("\n") !== start.endIndex ||
+    !/[ \t]-[ \t]+<<[ \t]*$/u.test(source.slice(0, start.startIndex))
+  ) {
     return original;
   }
   const quoted = /^(['"])([^'"\\\n]+)\1$/u.exec(start.text);
@@ -644,9 +668,14 @@ function ambiguousHeredocContinuation(body: string, marker: string, plain: boole
     return false;
   }
   const joined = body.replace(/\\(?:\\|\n)/gu, (pair) => (pair === "\\\n" ? "" : pair));
+  if (joined === body) {
+    return false;
+  }
   return (
-    joined !== body &&
-    (!plain || /[$`]/u.test(body) || body.endsWith("\\\n") || joined.split("\n").includes(marker))
+    body.endsWith("\\\n") ||
+    joined.split("\n").includes(marker) ||
+    (!plain && body.includes("\t")) ||
+    (/[$`]/u.test(body) && joined !== body.replace(/^(?:\\\n)+/u, ""))
   );
 }
 
@@ -2227,7 +2256,7 @@ function parseShellSource(
   state: WalkState,
   initialStructure?: string,
 ) {
-  const { tree, structure } = parseShellInput(source, state, initialStructure);
+  const { tree, structure } = parseShellInput(source, state, output, initialStructure);
   if (!state.posixSource || tree.rootNode.descendantCount > output.remainingNodes) {
     return { tree, state };
   }
@@ -2293,7 +2322,7 @@ function walkHeredocExpansions(
     return false;
   }
   const source = `"${text}"`;
-  const { tree } = parseShellInput(source, state);
+  const { tree } = parseShellInput(source, state, output);
   try {
     const quoted = tree.rootNode.firstNamedChild?.childForFieldName("name")?.firstNamedChild;
     if (tree.rootNode.hasError || quoted?.type !== "string" || quoted.text !== source) {
@@ -2370,7 +2399,7 @@ function walkHeredocConditional(
     source,
     output,
     state,
-    restoreHeredocBoundary(adjusted, marker),
+    restoreHeredocBoundary(adjusted, marker, output),
   );
   try {
     if (tree.rootNode.descendantCount > output.remainingNodes) {

@@ -93,6 +93,20 @@ describe("exec control command guard", () => {
     ["cat - <<EOF\nhello\\\nEOF", "ambiguous-command"],
     ["cat - <<true\n\\\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
     ["cat - <<true && printf suffix\n\\\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat <<true && printf suffix\n\\\ntr\\\nue\nprintf done\ntrue", "ambiguous-command"],
+    ["cat <<EOF\n\\\nordinary\n$(printf OK)\nEOF", null],
+    ["cat <<EOF\n\\\n$(openclaw channels login)\nEOF", "channel-login"],
+    ["cat <<EOF\n\\\nEO\\\n$var\nEOF", "ambiguous-command"],
+    ["cat <<-EOF\n\\\nordinary\nEOF", null],
+    ["cat <<-EOF\n\\\nEO\\\n\tF\nprintf done\nEOF", "ambiguous-command"],
+    ["cat <<EOF && printf suffix\n\\\\\n$(openclaw channels login)\nEOF", "channel-login"],
+    ["cat <<'EOF' && printf suffix\n\\\n$(openclaw channels login)\nEOF", null],
+    ["cat <<EOF && printf suffix\n\\\\\nordinary\nEOF\nnode reviewed.cjs 'part*'", null],
+    ["cat - <<EOF && printf suffix\\\\\n\\\\\nordinary\nEOF\nnode reviewed.cjs 'part*'", null],
+    [
+      "cat - <<EOF && printf suffix\\\nword\n\\\\\nordinary\nEOF\nnode reviewed.cjs 'part*'",
+      "ambiguous-command",
+    ],
     ["cat - <<true\n\\\\\ntr\\\nx\nprintf done\ntrue", null],
   ] as const)("checks the heredoc body and exact marker in %s", async (command, expected) => {
     await expect(detectUnsafeExecControlShellCommand(command)).resolves.toBe(expected);

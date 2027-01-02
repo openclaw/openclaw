@@ -757,17 +757,23 @@ printf "%s" '\''part*'\'''`;
     },
   );
 
-  it.each(["", " && printf suffix"])(
-    "keeps leading heredoc escapes out of argv after a pipeline with header suffix %j",
-    async (tail) => {
-      const payload = `echo one | cat | head\ncat - <<EOF${tail}\n\\\\\nordinary\nEOF`;
+  it.each([
+    ["cat -", "", "\\\\"],
+    ["cat -", " && printf suffix", "\\\\"],
+    ["cat -", " && printf suffix", "\\"],
+    ["cat", " && printf suffix", "\\\\"],
+    ["cat", " && printf suffix", "\\"],
+  ])(
+    "keeps the leading escape out of argv for %s <<EOF%s with first line %j",
+    async (command, tail, escape) => {
+      const payload = `echo one | cat | head\n${command} <<EOF${tail}\n${escape}\nordinary\nEOF`;
       const source = `bash -c '${payload}'`;
       const { nestedCommands, operators, risks } = await explainShellCommand(source);
       expect(nestedCommands.map((step) => step.argv)).toEqual([
         ["echo", "one"],
         ["cat"],
         ["head"],
-        ["cat", "-"],
+        command.split(" "),
         ...(tail ? [["printf", "suffix"]] : []),
       ]);
       expect(operators?.map((op) => op.kind)).toEqual([
@@ -779,7 +785,7 @@ printf "%s" '\''part*'\'''`;
       expect(risks.map((risk) => risk.kind)).not.toContain("ambiguous-token-separator");
       const last = nestedCommands.at(-1)!;
       expect(source.slice(last.span.startIndex, last.span.endIndex)).toBe(
-        tail ? "printf suffix" : "cat -",
+        tail ? "printf suffix" : command,
       );
     },
   );
