@@ -34,6 +34,7 @@ export async function runProviderPluginAuthMethodUnpersisted(
     config: params.config,
     existingProfiles: params.existingProfiles,
     credentialOnly: params.credentialOnly,
+    ...(params.selectSetupModel ? { selectSetupModel: true } : {}),
     assertCurrent,
     env: params.env,
     agentDir: params.agentDir,
@@ -46,6 +47,7 @@ export async function runProviderPluginAuthMethodUnpersisted(
     allowSecretRefPrompt: params.allowSecretRefPrompt,
     isRemote: params.isRemote ?? isRemoteEnvironment(),
     openUrl: openBrowser,
+    nodes: params.nodes,
     oauth: {
       createVpsAwareHandlers: (options) => createVpsAwareOAuthHandlers(options),
       ...(authorize ? { authorize } : {}),

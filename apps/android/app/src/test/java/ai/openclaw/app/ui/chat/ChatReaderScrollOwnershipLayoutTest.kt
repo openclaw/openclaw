@@ -175,7 +175,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val initialLayout = reader.listState.layoutInfo
-    assertEquals("Only the prompt, Thinking and actual streaming row are present", 3, initialLayout.totalItemsCount)
+    assertEquals("Only the prompt and actual streaming row are present", 2, initialLayout.totalItemsCount)
     assertEquals("The starting overflow distinguishes the two intent cases", heldResize, reader.listState.canScrollBackward || reader.listState.canScrollForward)
     try {
       click("Read here")
@@ -757,13 +757,14 @@ class ChatReaderScrollOwnershipLayoutTest {
     shortViewport: Boolean = false,
   ) {
     var viewportHeight by mutableStateOf(480.dp)
-    showReader(initialStreamingLines = 8, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
+    if (shortViewport) olderReadingLines = 4
+    showReader(initialStreamingLines = if (shortViewport) 6 else 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val clip = transcript.fetchSemanticsNode().boundsInRoot
     val caption =
       composeRule
-        .onNodeWithText("OpenClaw · Live", useUnmergedTree = true)
+        .onNodeWithText("Stream caption", useUnmergedTree = true)
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .boundsInRoot
@@ -780,16 +781,15 @@ class ChatReaderScrollOwnershipLayoutTest {
     val layout = reader.listState.layoutInfo
     val first = layout.visibleItemsInfo.single { it.index == reader.listState.firstVisibleItemIndex }
     assertEquals("stream", first.key)
-    composeRule.onNodeWithText("OpenClaw · Live", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Stream caption", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNode(hasText("S001 Synthetic", substring = true), useUnmergedTree = true).assertIsNotDisplayed()
-    assertTrue("The real timeline keeps Thinking between stream and older reply", layout.visibleItemsInfo.any { it.key == "thinking" })
     val olderKey = if (collapsedUserPrompt) "message:old user" else "message:assistant 59"
     val textMarker = if (collapsedUserPrompt) "U001" else "O001 Earlier"
     val older = layout.visibleItemsInfo.single { it.key == olderKey }
     val before = renderedReaderText(textMarker)
     if (collapsedUserPrompt) {
       assertEquals("The actual user renderer must remain collapsed", ChatUserMessageDisclosurePolicy.collapsedPreview(collapsedPromptText()), before.second.layoutInput.text.text)
-      assertEquals("Only the original user message and the two transient rows belong to this timeline", 3, layout.totalItemsCount)
+      assertEquals("Only the original user message and the streaming row belong to this timeline", 2, layout.totalItemsCount)
     }
     val marker =
       if (collapsedUserPrompt) {
@@ -867,8 +867,8 @@ class ChatReaderScrollOwnershipLayoutTest {
   }
 
   @Test
-  fun finishingHistoryLoadDoesNotCancelAMovingNewUserTurn() {
-    showReader(initialHistoryLoading = true)
+  fun finishingHistoryLoadDoesNotCancelAMovingLocalUserTurn() {
+    showReader(initialHistoryLoading = true, localSend = true)
     composeRule.waitForIdle()
     click("Read earlier")
     composeRule.waitForIdle()
@@ -877,7 +877,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     val originalAutoAdvance = composeRule.mainClock.autoAdvance
     composeRule.mainClock.autoAdvance = false
     try {
-      click("Append user turn")
+      click("Send user turn")
       composeRule.mainClock.advanceTimeByFrame()
       drainCurrentWork()
       val newTurnStart = viewport()
@@ -928,7 +928,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       }
 
       // This visible fixture control uses the same provided navigation owner as
-      // View all and Start/End of code; it does not reach into reader implementation state.
+      // View all; it does not reach into reader implementation state.
       click("Read here")
       drainCurrentWork()
       val stopped = viewport()
@@ -989,6 +989,7 @@ class ChatReaderScrollOwnershipLayoutTest {
 
   private fun showReader(
     initialHistoryLoading: Boolean = false,
+    localSend: Boolean = false,
     readLatestOnNavigation: Boolean = false,
     initialStreamingLines: Int? = null,
     growEarlierRow: Boolean = false,
@@ -1015,6 +1016,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.setContent {
       ClawDesignTheme {
         var messages by remember { mutableStateOf(initialMessages) }
+        var localSendAdmission by remember { mutableStateOf<String?>(null) }
         var historyLoading by remember { mutableStateOf(initialHistoryLoading) }
         var streamingLines by remember { mutableStateOf(initialStreamingLines) }
         var prefixVisible by remember { mutableStateOf(false) }
@@ -1038,7 +1040,7 @@ class ChatReaderScrollOwnershipLayoutTest {
               }
             prepareChatHistory(messages, "agent:main:telegram:direct:projection", mainSessionKey = "agent:main:main").buildTimeline(if (streamingLines == null) 0 else 1, pending, stream)
           }
-        val current = rememberChatReaderScrollController("animation-owner", timeline, historyLoading = historyLoading)
+        val current = rememberChatReaderScrollController("animation-owner", timeline, historyLoading = historyLoading, localSendAdmission = localSendAdmission)
         SideEffect { reader = current }
         LaunchedEffect(Unit) { observedScale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor }
         CompositionLocalProvider(
@@ -1064,7 +1066,10 @@ class ChatReaderScrollOwnershipLayoutTest {
                 }
               }) { Text(if (readLatestOnNavigation) "Read latest" else "Read here") }
             }
-            TextButton(onClick = { messages = initialMessages + message("new user", "user", 1000) }) { Text("Append user turn") }
+            TextButton(onClick = {
+              messages = initialMessages + message("new user", "user", 1000)
+              if (localSend) localSendAdmission = "new-user-admission"
+            }) { Text(if (localSend) "Send user turn" else "Append user turn") }
             if (readLatestOnNavigation) {
               TextButton(onClick = { messages = messages + message("assistant ${messages.count { it.role == "assistant" }}", "assistant", messages.size + 1) }) { Text("Append assistant") }
             }
@@ -1097,7 +1102,10 @@ class ChatReaderScrollOwnershipLayoutTest {
                     is ChatTimelineItem.StreamingAssistant -> {
                       // Unlike the fixed-height fixture siblings, this is the app's genuinely growing renderer.
                       if (captionedStream) {
-                        ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
+                        Column {
+                          Text("Stream caption")
+                          ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
+                        }
                       } else {
                         ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
                       }
@@ -1109,7 +1117,13 @@ class ChatReaderScrollOwnershipLayoutTest {
 
                     is ChatTimelineItem.ToolActivity -> {
                       // Controlled sibling geometry; this test exercises timeline insertion, not tool UI.
-                      Box(Modifier.fillMaxWidth().height(120.dp)) { Text(item.tools.single().name) }
+                      Box(Modifier.fillMaxWidth().height(120.dp)) {
+                        Text(
+                          item.tools
+                            .single()
+                            .activity.name,
+                        )
+                      }
                     }
 
                     is ChatTimelineItem.Message -> {
@@ -1182,7 +1196,6 @@ class ChatReaderScrollOwnershipLayoutTest {
       role = role,
       live = live,
       content = content,
-      timestampMs = null,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},
@@ -1199,7 +1212,9 @@ class ChatReaderScrollOwnershipLayoutTest {
 
   private fun streamText(lines: Int): String = (1..lines).joinToString("\n") { "S%03d Synthetic reader text describes ordinary objects without tools or provider execution.".format(it) }
 
-  private fun olderReadingText(): String = (1..8).joinToString("\n") { "O%03d Earlier response stays readable while the later reply grows.".format(it) }
+  private var olderReadingLines = 8
+
+  private fun olderReadingText(): String = (1..olderReadingLines).joinToString("\n") { "O%03d Earlier response stays readable while the later reply grows.".format(it) }
 
   private fun renderedStream(): Pair<SemanticsNode, TextLayoutResult> = renderedReaderText("S001 Synthetic")
 

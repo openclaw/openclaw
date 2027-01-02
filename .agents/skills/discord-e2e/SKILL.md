@@ -5,8 +5,6 @@ description: "Test Discord with Convex-leased QA bots: check credentials without
 
 # Discord E2E
 
-Choose the smallest boundary that proves the requested behavior:
-
 | Goal                                  | Entry point                      | What it proves                                                            |
 | ------------------------------------- | -------------------------------- | ------------------------------------------------------------------------- |
 | Check the shared bot pair and channel | Read-only command below          | Bot identities, pinned SUT, guild text channel, and history access        |
@@ -14,10 +12,7 @@ Choose the smallest boundary that proves the requested behavior:
 | Prove OpenClaw behavior               | Existing QA Lab flow             | Real Discord events, an isolated SUT Gateway, and the selected model lane |
 | Prove human interactions or rendering | Authorized manual Discord client | Actual user action or inspected client capture                            |
 
-The API probe starts no Gateway, event recorder, or model. QA Lab remains the
-owner for product E2E: it controls its lease, temporary Gateway, provider,
-cancellation, and cleanup. Neither path changes app permissions or provisions
-credentials.
+QA Lab owns product E2E, including lease, temporary Gateway, provider, cancellation and cleanup. Neither route changes app permissions or provisions credentials.
 
 ## 1. Choose the evidence
 
@@ -49,13 +44,7 @@ For a fast check without QA Lab:
 node .agents/skills/discord-e2e/scripts/bot-readiness.mjs
 ```
 
-The check is read-only **in Discord**, but it acquires, renews, and releases a
-Convex lease. It creates no Discord objects and has no mutation mode. Read
-[bot API readiness](bot-api.md) for the payload, permission limits, private
-result, and failure handling.
-
-This probe does not verify Gateway intents, event delivery, model behavior, or
-all native fixture permissions. For an OpenClaw claim, continue with QA Lab:
+The probe only reads Discord but acquires, renews and releases a Convex lease. Read [bot API readiness](bot-api.md) for requirements and recovery. For Gateway or fixture proof, continue with QA Lab:
 
 ```bash
 pnpm openclaw qa discord --list-scenarios
@@ -93,13 +82,7 @@ choosing a real provider, diagnosing cancellation, or reconciling failed cleanup
 
 ## 4. Judge and report
 
-For the API probe, require `status: ready` and `leaseReleased: true`.
-An empty history list is `inconclusive` (exit 2): it can mean an empty channel
-or missing Read Message History permission. Use QA Lab doctor to distinguish
-those cases; do not call either one a proven permission failure.
-Report a ready result as bot identity and observed read-access proof, not
-mutation or Gateway E2E. Private `result.json` contains leased identities and
-check statuses, not tokens or history.
+For REST identity and observed read access, require `status: ready` and `leaseReleased: true`. Empty history is `inconclusive` (exit 2); use QA Lab doctor to distinguish an empty channel from missing Read Message History permission.
 
 For QA Lab, inspect `qa-suite-summary.json`, `qa-suite-report.md`, the Gateway/provider
 artifacts, and each private `discord-e2e-*/events.ndjson` under the output directory.

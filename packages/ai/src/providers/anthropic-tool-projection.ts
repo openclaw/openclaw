@@ -59,12 +59,10 @@ const CLAUDE_CODE_TOOL_LOOKUP = new Map(
   CLAUDE_CODE_TOOL_NAMES.map((name) => [name.toLowerCase(), name]),
 );
 
-/** Preserve Claude Code's canonical tool casing for subscription OAuth requests. */
 export function toClaudeCodeToolName(name: string): string {
   return CLAUDE_CODE_TOOL_LOOKUP.get(name.toLowerCase()) ?? name;
 }
 
-/** Anthropic rejects forced tools while extended thinking is enabled. */
 export function normalizeAnthropicToolChoice(
   thinkingEnabled: boolean,
   toolChoice: NonNullable<AnthropicOptions["toolChoice"]>,
@@ -78,7 +76,6 @@ export function normalizeAnthropicToolChoice(
   return typeof toolChoice === "string" ? { type: toolChoice } : toolChoice;
 }
 
-/** Anthropic tool identifiers accept only ASCII word characters and dashes. */
 export function normalizeAnthropicToolCallId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 }
@@ -87,7 +84,6 @@ function isProviderSupportedViolation(violation: string): boolean {
   return violation.endsWith(".$dynamicRef") || violation.endsWith(".$dynamicAnchor");
 }
 
-/** Normalize the detached JSON projection and report tuple changes to enclosing schemas. */
 function normalizeAnthropicJsonSchema(schema: unknown): boolean {
   if (!isRecord(schema)) {
     return false;
@@ -129,7 +125,6 @@ function normalizeAnthropicJsonSchema(schema: unknown): boolean {
   }
 
   if (changed) {
-    // Converted tuples use 2020-12 syntax, including inside referenced schema resources.
     delete schema.$schema;
   }
   return changed;
@@ -140,7 +135,6 @@ const publishedAnthropicSchemas = new WeakMap<
   AnthropicProjectedTool["inputSchema"] | null
 >();
 
-/** Prepare a detached JSON projection for Anthropic's tuple dialect. */
 export function prepareAnthropicInputSchema(
   schema: Record<string, unknown>,
 ): AnthropicProjectedTool["inputSchema"] | null {
@@ -149,7 +143,6 @@ export function prepareAnthropicInputSchema(
   if (cached !== undefined) {
     return cached;
   }
-  // Tuple normalization mutates its input; published JSON stays detached from that work.
   const normalized: Record<string, unknown> = published ? JSON.parse(published.json) : schema;
   normalizeAnthropicJsonSchema(normalized);
   const properties = normalized.properties;
@@ -180,7 +173,6 @@ export function prepareAnthropicInputSchema(
   return result;
 }
 
-/** Snapshots direct/custom tool descriptors before Anthropic payload construction. */
 export function projectAnthropicTools(
   tools: readonly {
     readonly name: string;
@@ -193,15 +185,23 @@ export function projectAnthropicTools(
   const originalNameByWireName = new Map<string, string>();
   const unavailableOriginalNames = new Set<string>();
   for (const tool of tools) {
-    const name = tool.name;
-    if (!name) {
+    let name: string | undefined;
+    let parameters: unknown;
+    let descriptionValue: unknown;
+    try {
+      name = tool.name;
+      if (!name) {
+        continue;
+      }
+      parameters = tool.parameters;
+      descriptionValue = tool.description;
+    } catch {
+      if (name) {
+        unavailableOriginalNames.add(name);
+      }
       continue;
     }
-    const schemaProjection = projectRuntimeToolInputSchema(
-      tool.parameters,
-      `${name}.parameters`,
-      name,
-    );
+    const schemaProjection = projectRuntimeToolInputSchema(parameters, `${name}.parameters`, name);
     if (
       !isRecord(schemaProjection.schema) ||
       schemaProjection.violations.some((violation) => !isProviderSupportedViolation(violation))
@@ -214,7 +214,6 @@ export function projectAnthropicTools(
       unavailableOriginalNames.add(name);
       continue;
     }
-    const descriptionValue = tool.description;
     const description = typeof descriptionValue === "string" ? descriptionValue : undefined;
     const projectedTool: AnthropicProjectedTool = {
       originalName: name,
@@ -234,13 +233,10 @@ export function projectAnthropicTools(
   return {
     inputToolCount: tools.length,
     unavailableOriginalNames,
-    // Anthropic caches through the last wire tool, so discovery order must not
-    // move the cache breakpoint or change otherwise identical request bytes.
     tools: sortPromptCacheToolsByName(projectedTools),
   };
 }
 
-/** Keeps forced Anthropic tool choices aligned with the projected wire names. */
 export function reconcileAnthropicToolChoice(
   choice: AnthropicProjectedToolChoice,
   projection: AnthropicToolProjection,
@@ -275,7 +271,6 @@ export function reconcileAnthropicToolChoice(
   return choice;
 }
 
-/** Maps Claude Code wire names without trusting every direct/custom descriptor. */
 export function resolveOriginalAnthropicToolName(
   name: string,
   projection: AnthropicToolProjection | undefined,

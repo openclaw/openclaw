@@ -282,7 +282,6 @@ it("does not defer a restart for an open remote subscription until drain retires
   const options = { finishOnAbort: false };
   const { access, subscriptions, remoteParams } = await remoteFixture(options);
   const watch = access.watchSkills.getMockImplementation()!;
-  // In-process node.invoke dispatch admits the subscription's invocation as a Gateway root.
   access.watchSkills.mockImplementation(async (...args) => {
     const root = tryBeginGatewayRootWorkAdmission("ws:node.invoke")!;
     try {
@@ -294,10 +293,8 @@ it("does not defer a restart for an open remote subscription until drain retires
   try {
     await remoteRefresh.ensureRemoteSkillsWatcher(remoteParams);
     expect(access.watchSkills).toHaveBeenCalledTimes(1);
-    // An idle node subscription is not pending work: config restarts and suspension proceed.
     expect(createGatewayActiveWorkSnapshot().counts.rootRequests).toBe(0);
 
-    // Drain retires the subscription, then waits for its invocation to close.
     markGatewayRestartDraining("restart");
     expect(subscriptions[0]!.signal.aborted).toBe(true);
     expect(getActiveGatewayRootWorkHolders()).toEqual(["ws:node.invoke"]);
@@ -450,7 +447,6 @@ it("keeps canonical Gateway roots local through discovery, refresh, and host cha
   await refresh.refreshSkillsDiscovery({ workspaceDir: params.workspaceDir });
   saved = await snapshot({ ...canonicalParams, existingSnapshot: saved });
   expect(saved.prompt).toContain("Changed project instructions");
-  // A remote explicit path with identical text is a different source identity.
   const remote = await resolveSnapshot({
     ...params,
     executionWorkspaceDir: canonical,

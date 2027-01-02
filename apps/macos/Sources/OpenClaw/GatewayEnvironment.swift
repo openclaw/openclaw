@@ -197,7 +197,7 @@ enum GatewayEnvironment {
             expected: expected,
             connectedVersion: connectedVersion,
             seedMatchesBundle: seedMatchesBundle,
-            recoveryPending: pending.map { $0.coreUpdatePending || $0.hasPendingRuntimeMigration } ?? false)
+            recoveryPending: pending?.needsRuntimeRecovery == true)
     }
 
     static func bundledEnvironmentStatus(
@@ -231,8 +231,11 @@ enum GatewayEnvironment {
         } else if case .missing = installed {
             kind = .missingGateway
             message = "The bundled Gateway has not been prepared."
-        } else if !installed.isReady || recoveryPending || (!newerGateway && !seedMatchesBundle) {
+        } else if !installed.isReady || (!newerGateway && !seedMatchesBundle) {
             message = "The managed runtime does not match the updated Mac app."
+            kind = .error(message)
+        } else if recoveryPending {
+            message = PostUpdateModel.gatewayUpdateFailureTitle
             kind = .error(message)
         } else {
             kind = .ok

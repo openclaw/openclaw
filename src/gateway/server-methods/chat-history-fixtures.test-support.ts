@@ -38,6 +38,7 @@ export async function requestHistory(
   respond = vi.fn<RespondFn>(),
   isWebchatConnect = false,
   signal?: AbortSignal,
+  acceptsSerializedJson?: boolean,
 ) {
   await expectDefined(
     { ...chatHistoryHandlers, ...chatMessageGetHandlers }[method],
@@ -48,6 +49,7 @@ export async function requestHistory(
     client,
     respond,
     signal,
+    acceptsSerializedJson,
     req: { type: "req", id: "history-test", method },
     isWebchatConnect: () => isWebchatConnect,
   });

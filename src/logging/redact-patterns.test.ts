@@ -1,10 +1,246 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { createDiagnosticSourceValuePredicate } from "../../packages/ai/src/utils/diagnostic-source.js";
 import { compileConfigRegex } from "../security/config-regex.js";
+import * as loggingConfig from "./config.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
-import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
-import { redactSensitiveFieldValue, redactSensitiveText, resolveRedactOptions } from "./redact.js";
+import {
+  AWS_SECRET_ACCESS_KEY_MATCHER,
+  createBackendRedactPatterns,
+  DEFAULT_REDACT_PATTERNS,
+} from "./redact-patterns.js";
+import {
+  redactDiagnosticSupportBundleFile,
+  redactSensitiveFieldValue,
+  redactSensitiveText,
+  resolveRedactOptions,
+} from "./redact.js";
 
 describe("default pattern table", () => {
+  it("keeps an explicit CONFIG source on the configured masking path", () => {
+    const { configAssignment } = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
+    const source = "class State(NamedTuple):\n    token: int\n";
+    expect(redactSensitiveText(source, { mode: "tools" })).toBe(source);
+    for (const pattern of [
+      configAssignment.source,
+      new RegExp(...parseRedactPatternSource(configAssignment.source)),
+    ]) {
+      expect(redactSensitiveText(source, { mode: "tools", patterns: [pattern] })).not.toContain(
+        "token: int",
+      );
+    }
+  });
+
+  it("bounds comparison checks across padded input", () => {
+    const loaderUrl = new URL("../../scripts/tsx.mjs", import.meta.url).href;
+    const sourceUrl = new URL("./redact.ts", import.meta.url).href;
+    const script = `
+      process.stderr.write("body-entered\\n");
+      const { redactSensitiveText } = await import(${JSON.stringify(sourceUrl)});
+      process.stderr.write("import-complete\\n");
+      const input = " ".repeat(128 * 1_024) + "token = opaque-padded-credential";
+      const started = performance.now();
+      const output = redactSensitiveText(input, { mode: "tools" });
+      process.stderr.write("redaction-complete " + (performance.now() - started) + "\\n");
+      process.stdout.write(output.includes("opaque-padded-credential") ? "failed" : "masked");
+    `;
+    const result = spawnSync(
+      process.execPath,
+      [
+        ...(process.versions.bun ? ["--no-install"] : ["--import", loaderUrl]),
+        "--input-type=module",
+        "-e",
+        script,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+      },
+    );
+    expect(
+      result.error,
+      JSON.stringify({
+        stdout: result.stdout,
+        stderr: result.stderr,
+        status: result.status,
+        signal: result.signal,
+      }),
+    ).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("masked");
+  }, 10_000);
+
+  it("bounds annotation parsing inside a dictionary default", () => {
+    const entries = 1_000;
+    const input = `token = 0\ndef decode(value={${"token: int, ".repeat(entries)}}): pass`;
+    // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
+    const original = String.prototype.startsWith;
+    let typeChecks = 0;
+    // Count parser work through the real logger instead of timing machine speed.
+    const scan = vi.spyOn(String.prototype, "startsWith").mockImplementation(function (
+      this: string,
+      search,
+      position,
+    ) {
+      if (search === "int") {
+        typeChecks++;
+      }
+      return original.call(this, search, position);
+    });
+    try {
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain("token: int");
+    } finally {
+      scan.mockRestore();
+    }
+    expect(typeChecks).toBeLessThanOrEqual(entries * 8);
+  });
+
+  it.each(["\n", "\r\n"])("bounds line scans across repeated assignments with %j", (newline) => {
+    for (const line of [
+      "token = opaque-credential-1234567890",
+      "token = lexicon.tokens[token_id]",
+    ]) {
+      const input = `${line}${newline}`.repeat(1_000);
+      // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
+      const original = String.prototype.lastIndexOf;
+      let scannedUnits = 0;
+      const scan = vi.spyOn(String.prototype, "lastIndexOf").mockImplementation(function (
+        this: string,
+        search,
+        position,
+      ) {
+        const result = original.call(this, search, position);
+        if (this === input && (search === "\n" || search === "\r")) {
+          scannedUnits += Math.max(
+            0,
+            Math.min(position ?? input.length, input.length - 1) - result,
+          );
+        }
+        return result;
+      });
+      let output: string;
+      try {
+        output = redactSensitiveText(input, { mode: "tools" });
+      } finally {
+        scan.mockRestore();
+      }
+      expect(scannedUnits).toBeLessThanOrEqual(input.length * 4);
+      expect(output.split(newline)).toHaveLength(1_001);
+      if (line.includes("lexicon")) {
+        expect(output).toBe(input);
+      } else {
+        expect(output).not.toContain("opaque-credential-1234567890");
+      }
+    }
+  });
+
+  it.each([
+    { mediaType: "application/json", extraPatterns: 0 },
+    { mediaType: "application/x-ndjson", extraPatterns: 0 },
+    { mediaType: "application/json", extraPatterns: 300 },
+    { mediaType: "application/x-ndjson", extraPatterns: 300 },
+  ])(
+    "applies configured contextual masks before built-ins in $mediaType with $extraPatterns other rules",
+    ({ mediaType, extraPatterns }) => {
+      const pattern = String.raw`token = opaque-first-secret\\nmarker: (opaque-context-secret)`;
+      const config = vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+        redactPatterns: [
+          pattern,
+          ...Array.from({ length: extraPatterns }, (_, index) => `unused-${index}`),
+        ],
+      });
+      try {
+        const content = JSON.stringify({
+          message: "token = opaque-first-secret\nmarker: opaque-context-secret",
+        });
+        const exported = redactDiagnosticSupportBundleFile({
+          path: "fixture.json",
+          mediaType,
+          content,
+        });
+        expect(JSON.parse(exported.content).message).not.toContain("opaque-context-secret");
+        expect(JSON.parse(exported.content).message).not.toContain("opaque-first-secret");
+      } finally {
+        config.mockRestore();
+      }
+    },
+  );
+
+  it.each(["\n", "\r\n"])("preserves indexed source assignments across %j exports", (newline) => {
+    const message = `    token = lexicon.id_to_token[int(token_id)]${newline}    return token${newline}`;
+    expect(redactSensitiveText(message, { mode: "tools" })).toBe(message);
+    for (const mediaType of ["application/json", "application/x-ndjson"]) {
+      const content = JSON.stringify({ message });
+      const exported = redactDiagnosticSupportBundleFile({
+        path: "fixture.json",
+        mediaType,
+        content,
+      });
+      expect(JSON.parse(exported.content).message).toBe(message);
+    }
+    expect(
+      redactSensitiveText(message, {
+        mode: "tools",
+        patterns: [String.raw`token = (lexicon\.id_to_token\[int\(token_id\)\])`],
+      }),
+    ).not.toBe(message);
+  });
+
+  it("still masks literal and ambiguous source assignment values", () => {
+    for (const assignment of ["token = int", "password = str"]) {
+      expect(
+        redactSensitiveText(`class State(NamedTuple):\n    ${assignment}`, { mode: "tools" }),
+      ).not.toContain(assignment);
+    }
+    for (const value of [
+      '"lexicon.id_to_token[token_id]"',
+      "opaque-credential-1234567890",
+      "=opaque-credential-1234567890",
+      "lexicon.id_to_token['secret']",
+    ]) {
+      const input = `token = ${value}\nreturn token`;
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(value);
+    }
+  });
+
+  it("preserves spaced equality comparisons while masking credential assignments", () => {
+    for (const input of ["token == self.unk_token", "token === other"]) {
+      expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);
+    }
+    for (const input of [
+      "token = opaque-secret-1234567890",
+      "token = =opaque-secret-1234567890",
+      "token ==opaque-secret-1234567890",
+      "token ===opaque-secret-1234567890",
+      "token\t=opaque-secret-1234567890",
+      "token==opaque-secret-1234567890",
+    ]) {
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(
+        "opaque-secret-1234567890",
+      );
+    }
+  });
+
+  it.each([
+    { mediaType: "application/json", indent: undefined },
+    { mediaType: "application/json", indent: 2 },
+    { mediaType: "application/x-ndjson", indent: undefined },
+  ])("preserves prose in support $mediaType (indent=$indent)", ({ mediaType, indent }) => {
+    const message = "The checks now pass: all outputs match.";
+    const secret = "opaque-credential-1234567890";
+    const payload = { message, detail: `user=bot pass: ${secret}`, password: secret };
+    const content = JSON.stringify(payload, null, indent);
+    const exported = redactDiagnosticSupportBundleFile({
+      path: "fixture.json",
+      mediaType,
+      content,
+    });
+    const parsed = JSON.parse(exported.content);
+    expect(parsed.message).toBe(message);
+    expect(parsed.detail).toBe("user=bot pass: opaque…7890");
+    expect(parsed.password).not.toContain(secret);
+  });
+
   it.each(["--token", "--password", "--api-key", "--security-code"])(
     "masks a standalone spaced %s argument without another field delimiter",
     (flag) => {
@@ -14,8 +250,6 @@ describe("default pattern table", () => {
       expect(redactSensitiveFieldValue("content", input, { mode: "tools" })).toBe(expected);
     },
   );
-  // A default pattern the safe-regex guard rejects is dropped silently at runtime, which disables
-  // that whole redaction family; fail here with the offending source instead.
   it("compiles every default string pattern under the safe-regex guard", () => {
     for (const raw of DEFAULT_REDACT_PATTERNS) {
       if (typeof raw !== "string") {
@@ -29,7 +263,6 @@ describe("default pattern table", () => {
   it("distinguishes bare pass assignments from prose across record and chunk boundaries", () => {
     const value = "opaque-pass-secret-1234567890";
     const token = "a".repeat(200_000);
-    // A chunk start must not turn mid-sentence prose into a record start.
     const prefix = "prose ".repeat(4096).slice(0, 16_384 - "the tests now ".length);
     const chunked = `${prefix}the tests now pass: older clients receive compatible speed values. ${"more prose ".repeat(2000)}`;
     expect(chunked.length).toBeGreaterThan(32_768);
@@ -68,7 +301,6 @@ describe("default pattern table", () => {
       ["host:db.example.test pass: ", ""],
       ["login (pass: ", ")"],
       ["smtp:\n  pass:\n    ", "\n  user: bot"],
-      // JSC abandoned the old nested prefilter lookbehind on key runs above roughly 70k.
       [`${token}=v pass: `, ""],
     ];
     const cases: [string, string][] = assignments.map(([start, end]) => [
@@ -107,7 +339,6 @@ describe("default pattern table", () => {
 
 describe("AWS candidate prefilter", () => {
   it("agrees with the original value rule on seeded credential and noncredential text", () => {
-    // Freeze the pre-optimization predicate as the differential oracle.
     const original =
       /(?=[A-Za-z0-9/+=]{0,39}[A-Z])(?=[A-Za-z0-9/+=]{0,39}[a-z])(?=[A-Za-z0-9/+=]{0,39}[0-9/+=])(?=[A-Za-z0-9/+=]{0,39}[G-Zg-z/+=])[A-Za-z0-9/+=]{40}/u;
     let seed = 0x5eed;
@@ -141,7 +372,6 @@ describe("AWS candidate prefilter", () => {
 
 describe("base64-safe vendor token patterns", () => {
   it("keeps a large plus-joined run linear through the data-URL guard", () => {
-    // Every `+` is a token boundary; the spliced key only trips the obfuscated-key prefilter.
     const input = `${"a+".repeat(50_000)}pass\u200Bword=opaque-value-1234567890`;
     const started = performance.now();
     expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);
@@ -151,45 +381,32 @@ describe("base64-safe vendor token patterns", () => {
 
 describe("owner-boundary counterexamples", () => {
   it("keeps configured vendor regexes on their own path so data-URL content stays masked", () => {
-    // A configured expression that is not one of the exact guarded built-in sources must keep
-    // its original regex path: the data-URL exemption belongs to the guarded scanner, not to
-    // every expression that happens to match the same shape.
     const configured = /(^|[^A-Za-z0-9])(AKIA[A-Z0-9]{16})/g;
     const dataUrl = `data:text/plain;base64,AKIA${"A".repeat(16)}`;
     const output = redactSensitiveText(dataUrl, { mode: "tools", patterns: [configured] });
     expect(output).not.toBe(dataUrl);
-    // The guarded built-in scanner keeps its data-URL exemption on the exact guarded source.
     const guarded = redactSensitiveText(dataUrl, { mode: "tools" });
     expect(guarded).toBe(dataUrl);
   });
 
   it("masks a built-in token crossing the former chunk boundary under combined policies", () => {
-    // A custom logging.redactPatterns entry composes with the default arrays; the default
-    // glpat- rule keeps whole-text scanning, so a value straddling offset 16,384 still masks.
     const prefix = "x".repeat(16_380);
     const text = `${prefix} glpat-${"a".repeat(24)}`;
     const output = redactSensitiveText(text, {
       mode: "tools",
       patterns: [...DEFAULT_REDACT_PATTERNS, /unrelated-config-key-[a-z]+/g],
     });
-    // The mask keeps the glpat- prefix as a hint; the secret value itself must not survive.
     expect(output).not.toContain("a".repeat(24));
   });
 });
 
 describe("repeat rewrite atom boundaries", () => {
   it("leaves non-unicode astral quantifiers unchanged so their language is preserved", () => {
-    // Without the u flag JavaScript quantifies only the trailing code unit of a literal
-    // astral character; rewriting it as a whole-code-point atom changes the language.
-    // Routed through the production boundary so the assertion covers the real rewriter.
     const configured = "^(😀{1,})$";
     const options = resolveRedactOptions({
       mode: "tools",
       patterns: [configured],
     });
-    // Without the u flag JavaScript quantifies only the trailing code unit of a literal
-    // astral character. The configured string is resolved through parsePattern (the real
-    // rewriter), and the resolved pattern must still match the legacy-language input.
     const resolved = options.patterns[0];
     expect(resolved).toBeDefined();
     expect(resolved instanceof RegExp).toBe(true);
@@ -205,8 +422,6 @@ describe("configured source language preservation", () => {
     ["octal numeric escape", "^\\1234{1,}$"],
     ["incomplete unicode escape", "^\\u12{1,}$"],
   ])("preserves the legacy language of %s", (_name, configured) => {
-    // Operator-configured sources compile unmodified: the rewriter optimizes only canonical
-    // built-in sources, so the resolved pattern keeps the exact configured source string.
     const resolved = resolveRedactOptions({ mode: "tools", patterns: [configured] });
     const pattern = resolved.patterns[0];
     expect(pattern instanceof RegExp).toBe(true);
@@ -214,7 +429,6 @@ describe("configured source language preservation", () => {
   });
 
   it("preserves verified legacy matching semantics for escape-shaped sources", () => {
-    // Split from the source-equality cases above so each assertion is unconditional.
     const matching: Array<[string, string]> = [
       ["^\\p{L}{1,}$", "p{L}}"],
       ["^\\k<word>{1,}$", "k<word>"],
@@ -233,6 +447,26 @@ describe("configured source language preservation", () => {
       throw new Error("diagnostic sink unavailable");
     });
     try {
+      const config = vi.spyOn(loggingConfig, "readLoggingConfig");
+      try {
+        for (const redactPatterns of ["malformed", { invalid: true }]) {
+          config.mockReturnValue({
+            // @ts-expect-error Simulate persisted settings before schema validation.
+            redactPatterns,
+          });
+          for (const mediaType of ["application/json", "application/x-ndjson"]) {
+            const content = JSON.stringify({ message: "token = opaque-config-secret" });
+            const exported = redactDiagnosticSupportBundleFile({
+              path: "fixture.json",
+              mediaType,
+              content,
+            });
+            expect(JSON.parse(exported.content).message).not.toContain("opaque-config-secret");
+          }
+        }
+      } finally {
+        config.mockRestore();
+      }
       for (const patterns of [
         "[1]",
         "[null]",

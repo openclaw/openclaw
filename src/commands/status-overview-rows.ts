@@ -29,6 +29,7 @@ import {
   countActiveStatusAgents,
   formatHostDesktopStatus,
 } from "./status-overview-values.ts";
+import { buildStatusResourceRows } from "./status-resources.js";
 import type { AgentLocalStatus } from "./status.agent-local.js";
 import type { MemoryStatusSnapshot } from "./status.scan.shared.js";
 
@@ -38,12 +39,14 @@ type StatusDegradationSummary = Pick<
   | "degradedPlugins"
   | "failedPlugins"
   | "startupMigrationWarning"
+  | "sessionMaintenanceWarnings"
   | "modelReasoningWarning"
   | "installationReplacementWarning"
   | "utilityModelWarnings"
   | "childRuntime"
   | "secretEgressProxy"
   | "pluginReload"
+  | "resources"
 >;
 
 function buildStatusDegradationRows(
@@ -57,6 +60,9 @@ function buildStatusDegradationRows(
     }
   };
   addWarning("Startup migrations", summary.startupMigrationWarning);
+  for (const warning of summary.sessionMaintenanceWarnings ?? []) {
+    addWarning("Session maintenance", warning);
+  }
   addWarning("Model reasoning", summary.modelReasoningWarning);
   addWarning(
     "Gateway runtime",
@@ -126,7 +132,7 @@ export function buildStatusCommandOverviewRows(params: {
   };
   memory: MemoryStatusSnapshot | null;
   memoryPlugin: MemoryPluginStatus;
-  pluginCompatibility: PluginCompatibilityNotice[];
+  pluginCompatibility: PluginCompatibilityNotice[] | null;
   updateValue?: string;
   updateRows?: Array<{ Item: string; Value: string }>;
 }) {
@@ -162,7 +168,6 @@ export function buildStatusCommandOverviewRows(params: {
   const heartbeatValue = heartbeatParts.length > 0 ? heartbeatParts.join(", ") : "disabled";
   let lastHeartbeatValue: string | null;
   if (!params.opts.deep) {
-    // Fast status omits the row entirely instead of implying heartbeat is missing.
     lastHeartbeatValue = null;
   } else if (startupDeferredValue) {
     lastHeartbeatValue = startupDeferredValue;
@@ -215,8 +220,7 @@ export function buildStatusCommandOverviewRows(params: {
     if (params.memory.vector) {
       const vector =
         params.memory.backend === "builtin" && params.memory.vector.storeAvailable !== undefined
-          ? // Built-in memory reports store availability under a backend-specific field.
-            { ...params.memory.vector, available: params.memory.vector.storeAvailable }
+          ? { ...params.memory.vector, available: params.memory.vector.storeAvailable }
           : params.memory.vector;
       const state = resolveMemoryVectorState(vector);
       const prefix = params.memory.backend === "builtin" ? "vector store" : "vector";
@@ -235,7 +239,9 @@ export function buildStatusCommandOverviewRows(params: {
     memoryValue = parts.join(" · ");
   }
   let pluginCompatibilityValue: string;
-  if (params.pluginCompatibility.length === 0) {
+  if (params.pluginCompatibility === null) {
+    pluginCompatibilityValue = theme.muted("not checked (use --all)");
+  } else if (params.pluginCompatibility.length === 0) {
     pluginCompatibilityValue = theme.success("none");
   } else {
     const pluginCount = new Set(params.pluginCompatibility.map((notice) => notice.pluginId)).size;
@@ -274,6 +280,7 @@ export function buildStatusCommandOverviewRows(params: {
     updateValue: params.updateValue,
     agentsValue,
     suffixRows: [
+      ...buildStatusResourceRows(params.summary.resources),
       ...(params.updateRows ?? []),
       ...((params.surface.cfg.database || params.surface.databaseEngines?.stores.length) &&
       params.surface.databaseEngines?.source !== "unavailable"
@@ -375,6 +382,7 @@ export function buildStatusAllOverviewRows(params: {
     ],
     agentsValue: `${params.agentStatus.agents.length} total · ${params.agentStatus.bootstrapPendingCount} bootstrapping · ${countActiveStatusAgents({ agentStatus: params.agentStatus })} active · ${params.agentStatus.totalSessions} sessions`,
     suffixRows: [
+      ...buildStatusResourceRows(params.summary.resources),
       ...(params.surface.databaseEngines?.source !== "unavailable"
         ? [
             {

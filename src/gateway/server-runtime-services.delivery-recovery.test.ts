@@ -16,6 +16,7 @@ import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js
 import {
   createUpdateRun,
   finishUpdateRun,
+  getUpdateRun,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -32,7 +33,7 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { activateGatewayScheduledServices } from "./server-runtime-services.js";
 import * as updateRunNotices from "./update-run-notice.runtime.js";
-import { startUpdateRunWatcher } from "./update-run-watcher.js";
+import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
 
 vi.mock("../sessions/session-upstream-monitor.js", () => ({
   startSessionUpstreamMonitor: () => ({ stop() {} }),
@@ -153,7 +154,10 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     trigger: "chat",
     before: { version: "2026.9.4" },
     target: { version: "2026.9.5" },
-    origin: { sessionKey },
+    origin: {
+      sessionKey,
+      deliveryContext: { channel: "matrix", to: recipient, accountId: "default" },
+    },
   });
   recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
   const initiallyObserved = createDeferredCore();
@@ -163,7 +167,6 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
   finishUpdateRun(run.runId, { status: "succeeded", after: { version: "2026.9.5" } });
   await advance(2_000);
   await vi.dynamicImportSettled();
-  // Import settlement does not join the watcher's reads or the notifier's durable handoff.
   await noticeStarted.promise;
   await notifyPhase.mock.results[0]?.value;
   const queueId = `update-run-finished:${run.runId}`;
@@ -177,12 +180,11 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     lastError: expect.stringContaining("Synthetic transport did not dispatch"),
   });
   expect(attempts).toEqual([
-    { text: expect.stringContaining("✅ OpenClaw updated"), stateDir: rootA },
+    { text: expect.stringContaining("OpenClaw updated"), stateDir: rootA },
   ]);
   const firstAttempt = expectDefined(attempts[0], "Expected failed transport attempt");
   expect(receipts).toEqual([]);
 
-  // The worker records real time; drive the joined wake from its persisted attempt.
   const retryAt =
     expectDefined(pending.lastAttemptAt, "Expected recorded attempt time") +
     computeBackoffMs(pending.retryCount);
@@ -201,6 +203,18 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     recoveryState: "completed_permanent",
   });
   expect(await findDeliveryIntentOwner(queueId, rootB)).toBeNull();
+  await advance(5_000);
+  expect(attempts).toHaveLength(2);
+  expect(receipts).toHaveLength(1);
+
+  await watcher.stop();
+  vi.stubEnv("OPENCLAW_STATE_DIR", rootA);
+  expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBeUndefined();
+  const notified = notifyPhase.mock.calls.length;
+  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log });
+  wakeUpdateRunWatcher(run.runId);
+  await vi.waitFor(() => expect(notifyPhase.mock.calls.length).toBe(notified + 1));
+  await notifyPhase.mock.results.at(-1)?.value;
   await advance(5_000);
   expect(attempts).toHaveLength(2);
   expect(receipts).toHaveLength(1);

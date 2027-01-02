@@ -1,4 +1,3 @@
-// Setup gateway config tests cover gateway prompt choices and config output.
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -30,7 +29,10 @@ vi.mock("../infra/tailscale.js", () => ({
 }));
 
 import { configureGatewayForSetup } from "./setup.gateway-config.js";
-import { resolveQuickstartGatewayDefaults } from "./setup.shared.js";
+import {
+  formatQuickstartGatewaySummary,
+  resolveQuickstartGatewayDefaults,
+} from "./setup.shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeOpenClawStateDatabaseAsync());
@@ -74,7 +76,7 @@ describe("configureGatewayForSetup", () => {
     };
   }
 
-  function configure(overrides: Partial<Parameters<typeof configureGatewayForSetup>[0]> = {}) {
+  function configure(overrides: Partial<Parameters<typeof configureGatewayForSetup>[0]>) {
     return configureGatewayForSetup({
       flow: "advanced",
       baseConfig: {},
@@ -128,6 +130,47 @@ describe("configureGatewayForSetup", () => {
     expect(result.nextConfig.gateway?.controlUi).toBeUndefined();
   });
 
+  it.each([
+    { displayBind: "lan" as const, allowedOrigins: undefined, label: "LAN (0.0.0.0)" },
+    { displayBind: "lan" as const, allowedOrigins: [], label: "LAN (0.0.0.0)" },
+    {
+      displayBind: "lan" as const,
+      allowedOrigins: ["https://explicit.example.test"],
+      label: "LAN (0.0.0.0)",
+    },
+    {
+      displayBind: "loopback" as const,
+      storedBind: "lan" as const,
+      allowedOrigins: ["https://explicit.example.test"],
+      label: "Loopback (127.0.0.1)",
+    },
+    { displayBind: undefined, allowedOrigins: undefined, label: "Loopback (127.0.0.1)" },
+  ])(
+    "displays the launcher bind without changing settings: %j",
+    async ({ displayBind, storedBind, allowedOrigins, label }) => {
+      const bind = storedBind ?? ("loopback" as const);
+      const baseConfig = {
+        gateway: {
+          bind,
+          ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
+        },
+      };
+      const defaults = resolveQuickstartGatewayDefaults(baseConfig);
+      expect(formatQuickstartGatewaySummary(defaults, false, displayBind)).toContain(
+        `Gateway bind: ${label}`,
+      );
+      const result = await configure({
+        flow: "quickstart",
+        baseConfig,
+        nextConfig: baseConfig,
+        quickstartGateway: defaults,
+      });
+      expect(result.settings.bind).toBe(bind);
+      expect(result.nextConfig.gateway?.bind).toBe(bind);
+      expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
+    },
+  );
+
   it("preserves an existing password-mode config without an auth prompt", async () => {
     const baseConfig = {
       gateway: { auth: { mode: "password" as const, password: "saved-password" } },
@@ -149,8 +192,6 @@ describe("configureGatewayForSetup", () => {
   it.each(["quickstart", "advanced"] as const)(
     "%s preserves an existing trusted-proxy config without an auth prompt",
     async (flow) => {
-      // Rerunning onboarding must not downgrade an identity-bearing gateway to
-      // token auth, and must not mint a token beside the kept trustedProxy block.
       const baseConfig = {
         gateway: {
           auth: {
@@ -184,8 +225,6 @@ describe("configureGatewayForSetup", () => {
   );
 
   it("refuses to rewrite a trusted-proxy gateway to password for tailscale funnel", async () => {
-    // A local-only password must not become a remote shared secret merely
-    // because Funnel was selected.
     const baseConfig = {
       gateway: {
         auth: {

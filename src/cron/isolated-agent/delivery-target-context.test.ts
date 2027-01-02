@@ -61,9 +61,7 @@ it("batches fallback delivery reads without hiding individual target results", (
           : preview(index === 0 ? "source-recipient" : "main-recipient", index !== 0, sessionKey),
       ),
     );
-    expect(
-      reads.mock.calls.filter(([input]) => input.sessionKeys?.includes("agent:main:main")),
-    ).toHaveLength(1);
+    expect(reads).toHaveBeenCalledTimes(1);
     expect(
       parse.mock.calls.filter(([json]) => json.includes("unrelated-session-payload")),
     ).toHaveLength(0);
@@ -74,7 +72,6 @@ it("batches fallback delivery reads without hiding individual target results", (
     assert(firstDelivery?.kind === "external" && secondDelivery?.kind === "external");
     firstDelivery.context!.to = "caller-edit";
     expect(secondDelivery.context!.to).toBe("main-recipient");
-    // A route can change without advancing either timestamp or lifecycle revision.
     save("agent:main:source", "new-source-recipient");
     save("agent:main:main", "new-main-recipient");
     expect(await readCronDeliveryTargetContexts(cfg, requests.slice(0, 3))).toMatchObject([

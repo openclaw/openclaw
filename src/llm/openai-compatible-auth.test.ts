@@ -5,7 +5,6 @@ import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { captureEnv } from "../test-utils/env.js";
-// Importing the facade installs the OpenClaw AI transport host ports.
 import "./stream.js";
 
 const mocks = vi.hoisted(() => ({ fetchWithSsrFGuard: vi.fn() }));

@@ -1,11 +1,3 @@
-// Owner-only streamed delivery benchmark; run on each source revision with:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/async-work-scope-measure.ts
-// Add --allocations for a separate sampled-allocation pass (never gate its timing).
-// --events 1000000 --stores 24 models long streams inside a populated async frame.
-// --nested-runs measures synchronous callbacks within already-owned work instead.
-// Use a future --start-at epoch (ms) for concurrent, swapped-CPU pairs. Require identical deliveries, detached
-// work ownership and inherited context. Gateway load proof remains separate:
-// use scripts/perf/team-shape-stress.ts against already-built revisions.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Session } from "node:inspector/promises";

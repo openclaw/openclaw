@@ -13,6 +13,36 @@ export function quoteLanceSqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+const STORED_REPLY_RETRIES = [
+  {
+    start:
+      "[System] Your previous reply was not delivered to the conversation because you did not call " +
+      'message(action=send). Your reply text was:\n\n"',
+    end:
+      '"\n\nPlease deliver this reply now by calling message(action=send). ' +
+      "Do not add any extra commentary; just deliver the original reply.",
+  },
+  {
+    start:
+      "[System] Your previous reply was not delivered because you did not call " +
+      'message(action=send). Your reply text was: "',
+    end:
+      '". If the user should see a reply, send it now with message(action=send). ' +
+      "If no reply is needed, answer exactly NO_REPLY.",
+  },
+];
+
+export function isStoredReplyRetry(text: string): boolean {
+  return STORED_REPLY_RETRIES.some(
+    ({ start, end }) => text.startsWith(start) && text.endsWith(end),
+  );
+}
+
+export const WITHOUT_REPLY_RETRIES_PREDICATE = `NOT (${STORED_REPLY_RETRIES.map(
+  ({ start, end }) =>
+    `(starts_with(text, ${quoteLanceSqlString(start)}) AND ends_with(text, ${quoteLanceSqlString(end)}))`,
+).join(" OR ")})`;
+
 export function memoryAgentPredicate(agentId: string): string {
   return `${MEMORY_AGENT_ID_COLUMN} = ${quoteLanceSqlString(agentId)}`;
 }

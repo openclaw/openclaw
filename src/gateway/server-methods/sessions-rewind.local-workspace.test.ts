@@ -114,9 +114,6 @@ it.each([
                   .mockReturnValue(false)
               : undefined;
           try {
-            // A lagging projection must not turn an invalid selection into a retired
-            // runtime: the preflight reconciles through the projection owner and still
-            // refuses first. The first selection below runs against the dirty one.
             if (failure === "invalid worker") {
               runOpenClawAgentWriteTransaction(
                 (current) =>
@@ -217,7 +214,7 @@ it.each([
           cut.respond,
           method === "sessions.rewind" ? { editorText: "What did I say?" } : {},
         );
-        expect(() => original.assertCurrent()).toThrow("authority changed");
+        expect(() => original.assertCurrent()).toThrow("Local sandbox workspace changed");
         let committed = expectDefined(
           await readSessionEntryReadOnlyInWorker(scope),
           "committed session",
@@ -242,7 +239,6 @@ it.each([
             await readSessionEntryReadOnlyInWorker(scope),
             "committed session",
           );
-          // The second cut's handoff transfers from the first cut's incarnation.
           expect(committed.localWorkspaceHandoff?.fromSessionId).toBe(scope.sessionId);
           expect(committed.localWorkspaceHandoff?.lifecycleRevision).toBe(firstSuccessor);
         } else if (failure === "reset before adoption") {
@@ -275,8 +271,6 @@ it.each([
           await resolveLocalWorkspaceOwner({ cfg, ...scope }),
           "managed workspace owner",
         );
-        // An in-place cut keeps the transcript id; custody moves to the new
-        // lifecycle revision, which is what retires the pre-cut owner.
         expect(resumed.sessionId).toBe(scope.sessionId);
         expect(resumed.lifecycleRevision).not.toBe(original.lifecycleRevision);
         expect(

@@ -22,6 +22,7 @@ import {
   setLegacyGatewayLaunchAgentPlist,
   setLaunchAgentPlist,
   setGatewayPlist,
+  setRemovalLaunchAgent,
   expectServiceCalls,
 } from "./launchd-ancestry.test-support.js";
 import {
@@ -50,6 +51,28 @@ const {
 const install = () => installLaunchAgent(defaultLaunchAgentFixture(ENV));
 const control = (overrides?: Parameters<typeof launchAgentControlFixture>[1]) =>
   launchAgentControlFixture(ENV, overrides);
+
+const PLIST = resolveLaunchAgentPlistPath(ENV);
+it.each([
+  ["program = /old/node", ["bootstrap", DOMAIN, PLIST]],
+  ["", ["kickstart", "-k", SERVICE_ID]],
+] as const)("restarts a staged Program when launchctl reports %j", async (program, expected) => {
+  setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>Program</key><string>/new/node</string>"]);
+  state.printOutput = [program, "arguments = {", "\tnode", "\tgateway.js", "}"].join("\n");
+  await restartLaunchAgent(control({ preserveDefinition: true }));
+  expect(state.launchctlCalls).toContainEqual(expected);
+});
+
+it.each([
+  ["WorkingDirectory", "<string>/new</string>", "working directory = /old"],
+  ["KeepAlive", "<true/>", "properties = inferred program"],
+  ["RunAtLoad", "<false/>", "properties = runatload | inferred program"],
+])("reloads a preserved LaunchAgent when only %s changes", async (key, value, loaded) => {
+  setLegacyGatewayLaunchAgentPlist(PLIST, [`<key>${key}</key>${value}`]);
+  state.printOutput = `${loaded}\narguments = {\n\tnode\n\tgateway.js\n}`;
+  await restartLaunchAgent(control({ preserveDefinition: true }));
+  expect(state.launchctlCalls).toContainEqual(["bootstrap", DOMAIN, PLIST]);
+});
 
 it("does not mistake a co-located Gateway port for the node-host port during restart", async () => {
   const env = {
@@ -368,7 +391,11 @@ describe("launchd process ancestry guards", () => {
   it.each(["install", "uninstall"] as const)(
     "allows external %s with inherited service markers",
     async (action) => {
-      setGatewayPlist();
+      if (action === "uninstall") {
+        setRemovalLaunchAgent();
+      } else {
+        setGatewayPlist();
+      }
       markService("ai.openclaw.gateway", "ai.openclaw.gateway");
       await expect(installOrUninstall(action)).resolves.not.toThrow();
     },
@@ -394,12 +421,12 @@ describe("launchd process ancestry guards", () => {
         mode: "kickstart",
         waitForPid: process.pid,
       });
-      expectServiceCalls("print");
+      expectServiceCalls("print", "print");
       expect(cleanStaleGatewayProcessesSync).not.toHaveBeenCalled();
     } else {
       expect(result).toEqual({ outcome: "completed" });
       expect(handoff).not.toHaveBeenCalled();
-      expectServiceCalls("print", "enable", ["kickstart", "-k"]);
+      expectServiceCalls("print", "print", "enable", ["kickstart", "-k"]);
     }
   });
 
@@ -413,17 +440,43 @@ describe("launchd process ancestry guards", () => {
     expectServiceCalls("print");
   });
 
-  it("parks without env markers when the Gateway is an ancestor", async () => {
-    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+  const SCRATCH = { OPENCLAW_STATE_DIR: "/tmp/scratch-gateway" };
 
-    using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
+  it.each([
+    ["an ancestor Gateway", "ancestor", SCRATCH],
+    ["an ancestor Gateway with the same state folder", "ancestor", {}],
+    ["an earlier run of the service", "coalition", SCRATCH],
+  ] as const)(
+    "does not park the service from a second Gateway in %s",
+    async (_name, via, extra) => {
+      setGatewayPlist(undefined, { HOME: ENV.HOME! });
+      if (via === "ancestor") {
+        getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      } else {
+        nativeServiceMembership.mockReturnValue("inside");
+      }
+
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue({ ...ENV, ...extra });
+      await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(false);
+
+      expect(state.launchctlCalls.map(([command]) => command)).not.toContain("disable");
+      expect(park).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["the job itself", process.pid, {}],
+    ["the launcher's Gateway", process.ppid, { OPENCLAW_LAUNCHER_IPC: "1" }],
+    ["started by the service's wrapper", 4242, { OPENCLAW_WRAPPER: "/tmp/wrapper" }],
+  ] as const)("parks its own service when it is %s", async (_process, pid, extra) => {
+    state.printOutput = ["state = running", `pid = ${pid}`].join("\n");
+    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, pid]));
+
+    using _ = vi.spyOn(process, "env", "get").mockReturnValue({ ...ENV, ...extra });
     await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
 
     expectServiceCalls("print", "disable");
-    expect(park).toHaveBeenCalledWith({
-      env: ENV,
-      waitForPid: process.pid,
-    });
+    expect(park).toHaveBeenCalledWith({ env: { ...ENV, ...extra }, waitForPid: process.pid });
   });
 
   it.each(["install", "uninstall"] as const)(
@@ -499,7 +552,8 @@ describe("LaunchAgent service membership", () => {
   );
 
   it("re-enables the LaunchAgent when the maintenance handoff cannot spawn", async () => {
-    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+    state.printOutput = ["state = running", `pid = ${process.pid}`].join("\n");
+    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, process.pid]));
     state.disableCode = 0;
     park.mockReturnValueOnce({
       ok: true,
@@ -510,7 +564,7 @@ describe("LaunchAgent service membership", () => {
     await expect(parkCurrentLaunchAgentForMaintenance()).rejects.toThrow(
       "helper failed to spawn; restored launchd enable state",
     );
-    expectServiceCalls(["print"], ["disable"], ["enable"]);
+    expectServiceCalls("print", "disable", "enable");
   });
 
   it("hands plist reload off when current LaunchAgent needs rewritten paths", async () => {

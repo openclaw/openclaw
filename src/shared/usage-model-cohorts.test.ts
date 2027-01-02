@@ -139,7 +139,7 @@ it("preserves tied order and first-selected metadata when cohorts interleave", (
       { toolUsage: { totalCalls: 1, uniqueTools: 1, tools: [{ name: "first", count: 1 }] } },
     ),
     row(
-      "a-later",
+      "c-later",
       { A: 10 },
       { toolUsage: { totalCalls: 1, uniqueTools: 1, tools: [{ name: "later", count: 1 }] } },
     ),
@@ -154,7 +154,6 @@ it("preserves tied order and first-selected metadata when cohorts interleave", (
   rows[1]!.model = "A";
   rows[2]!.model = "B";
   rows[3]!.model = "A";
-  // The A cohort starts first, but its "later" tool follows the B cohort's "first".
   rows[1]!.usage!.toolUsage = { totalCalls: 0, uniqueTools: 0, tools: [] };
   rows[1]!.creatorKey = "unrelated";
   rows[2]!.createdActor = { type: "human", id: "first" };
@@ -209,6 +208,7 @@ it("leaves day, hour, session, recent and non-model predicates on the general pa
     { query: "provider:synthetic" },
     { query: "has:context" },
     { query: "unknown:value" },
+    { creatorModel: { model: "Alpha", provider: "synthetic" } },
     { selectedDays: [date] },
     { selectedHours: [12] },
     { selectedSessions: ["a"] },

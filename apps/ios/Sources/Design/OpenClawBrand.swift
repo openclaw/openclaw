@@ -1,5 +1,6 @@
 import Observation
 import OpenClawChatUI
+import OpenClawKit
 import SwiftUI
 
 enum AppAppearancePreference: String, CaseIterable, Identifiable {
@@ -63,72 +64,163 @@ enum OpenClawBrand {
     static let carapaceElevated = Color(red: 32 / 255.0, green: 32 / 255.0, blue: 36 / 255.0)
     static let carapaceCoral = Color(red: 245 / 255.0, green: 101 / 255.0, blue: 74 / 255.0)
     static let carapaceSea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
-    // Accent fills stay dark enough for white content; foreground accents adapt
-    // separately so small labels retain 4.5:1 contrast on dark surfaces and tinted pills.
-    static let uiAccentFill = adaptiveUIColor(light: (183, 56, 51), dark: (198, 62, 56))
-    static let uiAccent = adaptiveUIColor(light: (183, 56, 51), dark: (255, 107, 102))
-    static let uiAccentHot = adaptiveUIColor(light: (204, 75, 69), dark: (232, 92, 86))
-    static let uiAccentHotForeground = adaptiveUIColor(light: (166, 55, 50), dark: (255, 123, 115))
-    static let uiVoid = adaptiveUIColor(light: (246, 247, 249), dark: (11, 12, 17))
-    static let uiObsidian = adaptiveUIColor(light: (255, 255, 255), dark: (19, 21, 28))
-    static let uiTextSecondary = adaptiveUIColor(light: (90, 94, 110), dark: (168, 170, 191))
-    static let uiOK = adaptiveUIColor(light: (19, 122, 62), dark: (48, 209, 88))
-    static let uiWarn = adaptiveUIColor(light: (154, 87, 0), dark: (255, 214, 10))
-    static let uiDanger = adaptiveUIColor(light: (185, 28, 28), dark: (252, 165, 165))
-    static let uiInfo = adaptiveUIColor(light: (0, 91, 196), dark: (100, 168, 255))
-    // Carapace status foreground tokens. Keep these separate from the broader
-    // app feedback palette so compact state indicators match the web system.
-    static let uiStatusSuccess = adaptiveUIColor(light: (22, 163, 74), dark: (34, 197, 94))
-    static let uiStatusWarning = adaptiveUIColor(light: (217, 119, 6), dark: (251, 191, 36))
-    static let uiStatusError = adaptiveUIColor(light: (220, 38, 38), dark: (239, 68, 68))
+    static var uiAccent: UIColor {
+        OpenClawIOSBrand.accent
+    }
 
-    static let accent = Color(uiColor: Self.uiAccent)
-    static let accentFill = Color(uiColor: Self.uiAccentFill)
-    static let accentHot = Color(uiColor: Self.uiAccentHot)
-    static let accentHotForeground = Color(uiColor: Self.uiAccentHotForeground)
-    static let void = Color(uiColor: Self.uiVoid)
-    static let obsidian = Color(uiColor: Self.uiObsidian)
-    static let textSecondary = Color(uiColor: Self.uiTextSecondary)
+    static var uiAccentFill: UIColor {
+        OpenClawIOSBrand.accentFill
+    }
+
+    static var uiVoid: UIColor {
+        OpenClawIOSBrand.canvas
+    }
+
+    static var uiObsidian: UIColor {
+        OpenClawIOSBrand.raisedSurface
+    }
+
+    static var uiTextSecondary: UIColor {
+        OpenClawIOSBrand.secondaryText
+    }
+
+    static let uiOK = adaptiveUIColor(light: (22, 101, 52), dark: (95, 191, 127))
+    static let uiWarn = adaptiveUIColor(light: (146, 64, 14), dark: (245, 158, 11))
+    static let uiDanger = OpenClawIOSBrand.danger
+    static let uiInfo = adaptiveUIColor(light: (29, 78, 216), dark: (96, 165, 250))
+
+    static var accent: Color {
+        Color(uiColor: uiAccent)
+    }
+
+    /// The app's default tint is primary ink, so a system button, toolbar item, alert action, link, list label or
+    /// selection mark that names no color stays neutral. The accent is opt-in: Talk, Send, Stop, switches
+    /// (`switchOn`) and unread marks ask for it by name, and destructive or failed states ask for `danger`.
+    static let uiDefaultTint = UIColor.label
+    static let defaultTint = Color(uiColor: Self.uiDefaultTint)
+    /// Filled primary buttons (glass prominent, bordered prominent, the onboarding primary action) use ink.
+    static var prominentFill: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentFill)
+    }
+
+    static var prominentForeground: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentForeground)
+    }
+
+    static var switchOn: Color {
+        Color(uiColor: OpenClawIOSBrand.switchOn)
+    }
+
+    static var accentFill: Color {
+        Color(uiColor: uiAccentFill)
+    }
+
+    /// Content drawn on `accentFill`.
+    static var accentFillForeground: Color {
+        Color(uiColor: OpenClawIOSBrand.accentFillForeground)
+    }
+
+    static var canvas: Color {
+        Color(uiColor: uiVoid)
+    }
+
+    static var surfaceRaised: Color {
+        Color(uiColor: uiObsidian)
+    }
+
+    static var surfaceMuted: Color {
+        Color(uiColor: OpenClawIOSBrand.mutedSurface)
+    }
+
+    static var sidebarSurface: Color {
+        Color(uiColor: OpenClawIOSBrand.sidebarSurface)
+    }
+
+    static var selection: Color {
+        Color(uiColor: OpenClawIOSBrand.selection)
+    }
+
+    static var border: Color {
+        Color(uiColor: OpenClawIOSBrand.border)
+    }
+
+    static var textStrong: Color {
+        Color(uiColor: OpenClawIOSBrand.strongText)
+    }
+
+    static var text: Color {
+        Color(uiColor: OpenClawIOSBrand.text)
+    }
+
+    static var textSecondary: Color {
+        Color(uiColor: uiTextSecondary)
+    }
+
+    static var textTertiary: Color {
+        Color(uiColor: OpenClawIOSBrand.tertiaryText)
+    }
+
     static let danger = Color(uiColor: Self.uiDanger)
     static let ok = Color(uiColor: Self.uiOK)
     static let warn = Color(uiColor: Self.uiWarn)
-    static let info = Color(uiColor: Self.uiInfo)
-    static let statusSuccess = Color(uiColor: Self.uiStatusSuccess)
-    static let statusWarning = Color(uiColor: Self.uiStatusWarning)
-    static let statusError = Color(uiColor: Self.uiStatusError)
-    // Keep provider colors aligned with the Control UI brand tokens.
-    static let providerOpenAI = Color(red: 16 / 255.0, green: 163 / 255.0, blue: 127 / 255.0)
-    static let providerAnthropic = Color(red: 217 / 255.0, green: 119 / 255.0, blue: 87 / 255.0)
-    static let providerGoogle = Color(red: 66 / 255.0, green: 133 / 255.0, blue: 244 / 255.0)
-    static let activationCanvas = Color(uiColor: adaptiveUIColor(light: (255, 255, 255), dark: (18, 14, 15)))
-    static let activationSurface = Color(uiColor: adaptiveUIColor(light: (255, 253, 252), dark: (33, 29, 30)))
-    static let activationInsetSurface = Color(uiColor: adaptiveUIColor(light: (246, 241, 238), dark: (44, 37, 38)))
-    static let activationNeutralSurface = Color(uiColor: adaptiveUIColor(light: (242, 242, 247), dark: (34, 34, 37)))
-    static let activationNeutralInsetSurface = Color(uiColor: adaptiveUIColor(
-        light: (247, 247, 249),
-        dark: (42, 42, 45)))
-    static let activationNeutralStroke = Color(uiColor: adaptiveUIColor(
-        light: (0, 0, 0),
-        dark: (255, 255, 255)).withAlphaComponent(0.08))
-    static let activationNeutralDivider = Color(uiColor: adaptiveUIColor(
-        light: (0, 0, 0),
-        dark: (255, 255, 255)).withAlphaComponent(0.09))
-    static let activationPrimaryAction = Color(uiColor: adaptiveUIColor(light: (209, 54, 51), dark: (238, 82, 76)))
-    static let activationPrimaryActionText = Color.white
-    static let activationHairline = Color(uiColor: adaptiveUIColor(
-        light: (136, 44, 40),
-        dark: (255, 210, 205)).withAlphaComponent(0.13))
-    static let activationGlow = Color(uiColor: adaptiveUIColor(light: (228, 78, 67), dark: (255, 111, 96)))
+    static var activationCanvas: Color {
+        canvas
+    }
 
-    static var sheetBackground: LinearGradient {
-        LinearGradient(
-            colors: [
-                void,
-                obsidian.opacity(0.96),
-                Color(uiColor: .systemBackground),
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing)
+    static var activationSurface: Color {
+        surfaceRaised
+    }
+
+    static var activationInsetSurface: Color {
+        surfaceMuted
+    }
+
+    static var activationNeutralSurface: Color {
+        surfaceRaised
+    }
+
+    static var activationNeutralInsetSurface: Color {
+        surfaceMuted
+    }
+
+    static var activationNeutralStroke: Color {
+        border
+    }
+
+    static var activationNeutralDivider: Color {
+        border
+    }
+
+    static var activationPrimaryAction: Color {
+        accentFill
+    }
+
+    /// Glyphs on `activationPrimaryGradient`.
+    static var activationPrimaryActionText: Color {
+        Color(uiColor: OpenClawIOSBrand.accentFillGlyph)
+    }
+
+    static var activationHairline: Color {
+        border
+    }
+
+    static var activationGlow: Color {
+        OpenClawIOSBrand.isNative ? self.nativeActivationGlow : self.accent
+    }
+
+    /// The authored waveform and onboarding colors of the app's own look; themes and chosen accents replace them.
+    private static let nativeActivationGlow = Color(uiColor: adaptiveUIColor(
+        light: (228, 78, 67),
+        dark: (255, 111, 96)))
+    fileprivate static let voiceWaveformAccent = Color(uiColor: adaptiveUIColor(
+        light: (183, 56, 51),
+        dark: (255, 107, 102)))
+    private static let activationGradientAccent = Color(uiColor: adaptiveUIColor(
+        light: (209, 54, 51),
+        dark: (238, 82, 76)))
+
+    static var sheetBackground: Color {
+        canvas
     }
 
     static var activationCanvasGradient: LinearGradient {
@@ -164,12 +256,12 @@ enum OpenClawBrand {
 
     static var activationPrimaryGradient: LinearGradient {
         LinearGradient(
-            colors: [
+            colors: OpenClawIOSBrand.isNative ? [
                 Color(red: 1.0, green: 0.42, blue: 0.34),
-                activationGlow,
-                activationPrimaryAction,
+                nativeActivationGlow,
+                activationGradientAccent,
                 Color(red: 0.66, green: 0.12, blue: 0.12),
-            ],
+            ] : [accentFill],
             startPoint: .topLeading,
             endPoint: .bottomTrailing)
     }
@@ -192,17 +284,22 @@ enum OpenClawBrand {
 extension TalkWaveformPalette {
     /// iOS app branding for shared voice contours. This lives with the palette
     /// owner so removing a presentation surface cannot remove the app theme.
-    static let openClawBrand = TalkWaveformPalette(
-        active: [
-            OpenClawBrand.carapaceCoral,
-            OpenClawBrand.carapaceSea,
-            OpenClawBrand.accent,
-        ],
-        inactive: [
-            Color(uiColor: .systemGray2),
-            Color(uiColor: .systemGray3),
-            Color(uiColor: .systemGray4),
-        ])
+    static var openClawBrand: TalkWaveformPalette {
+        TalkWaveformPalette(
+            active: OpenClawIOSBrand.isNative ? [
+                OpenClawBrand.carapaceCoral,
+                OpenClawBrand.carapaceSea,
+                OpenClawBrand.voiceWaveformAccent,
+            ] : [
+                OpenClawBrand.accent,
+                OpenClawBrand.accent.mix(with: OpenClawBrand.text, by: 0.4, in: .device),
+            ],
+            inactive: [
+                Color(uiColor: .systemGray2),
+                Color(uiColor: .systemGray3),
+                Color(uiColor: .systemGray4),
+            ])
+    }
 }
 
 struct OpenClawActivationGlyph: View {
@@ -226,7 +323,8 @@ struct OpenClawActivationGlyph: View {
 extension View {
     func openClawSheetChrome() -> some View {
         self
-            .tint(OpenClawBrand.accent)
+            .openClawSheetHeaderEdge()
+            .tint(.primary)
             .background {
                 OpenClawBrand.sheetBackground
                     .ignoresSafeArea()
@@ -277,7 +375,7 @@ private struct OpenClawButtonSurfaceModifier: ViewModifier {
     }
 
     private var glass: Glass {
-        self.isFilled ? .regular.tint(OpenClawBrand.accentFill).interactive() : .regular.interactive(self.isEnabled)
+        self.isFilled ? .regular.tint(OpenClawBrand.prominentFill).interactive() : .regular.interactive(self.isEnabled)
     }
 }
 
@@ -289,10 +387,11 @@ extension View {
         self.modifier(OpenClawButtonSurfaceModifier(kind: kind, isEnabled: isEnabled))
     }
 
-    /// System prominent button filled with the accent. The app tint is the readable
-    /// foreground accent, so prominent fills must opt into the darker fill accent.
+    /// System prominent button with the ink fill.
     func openClawProminentButton() -> some View {
-        self.buttonStyle(.borderedProminent).tint(OpenClawBrand.accentFill)
+        self.buttonStyle(.borderedProminent)
+            .tint(OpenClawBrand.prominentFill)
+            .foregroundStyle(OpenClawBrand.prominentForeground)
     }
 }
 
@@ -303,9 +402,9 @@ struct OpenClawPrimaryActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(OpenClawType.subheadSemiBold)
-            .foregroundStyle(self.isEnabled ? OpenClawBrand.activationPrimaryActionText : Color.secondary)
-            // Spinners inside the label must not inherit the red app tint over the red fill.
-            .tint(self.isEnabled ? OpenClawBrand.activationPrimaryActionText : Color.secondary)
+            .foregroundStyle(self.isEnabled ? OpenClawBrand.prominentForeground : Color.secondary)
+            // Spinners inside the label take the label color, not the tint, over the ink fill.
+            .tint(self.isEnabled ? OpenClawBrand.prominentForeground : Color.secondary)
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.8)
@@ -323,7 +422,8 @@ struct OpenClawSecondaryActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(OpenClawType.subheadSemiBold)
-            .foregroundStyle(self.isEnabled ? OpenClawBrand.accent : Color.secondary)
+            // Neutral ink: the accent belongs to the one primary action on the screen.
+            .foregroundStyle(self.isEnabled ? Color.primary : Color.secondary)
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.8)
@@ -331,25 +431,5 @@ struct OpenClawSecondaryActionButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: self.height)
             .openClawButtonSurface(.secondary, isEnabled: self.isEnabled)
             .contentShape(Capsule(style: .continuous))
-    }
-}
-
-struct OpenClawCloseButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    var minWidth: CGFloat = 36
-    var height: CGFloat = 36
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(OpenClawType.subheadSemiBold)
-            .foregroundStyle(self.isEnabled ? OpenClawBrand.accent : Color.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: self.minWidth, minHeight: self.height)
-            .padding(.horizontal, 7)
-            .openClawButtonSurface(.secondary, isEnabled: self.isEnabled)
-            // Visual stays 36pt; the vertical padding brings the hit area to 44pt.
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
     }
 }

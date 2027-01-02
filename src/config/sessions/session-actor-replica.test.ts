@@ -10,6 +10,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-contract.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { patchSessionEntry as patchSdkSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -47,9 +48,11 @@ import type {
   SessionActorReceipt,
 } from "./session-actor-contract.js";
 import { hydrateSessionActorState } from "./session-actor-hydration.worker.js";
+import { sampleSessionActorReplicaRetention } from "./session-actor-replica-pool.js";
 import * as replicaReceipts from "./session-actor-replica-receipts.js";
 import {
   createSessionActorReplica,
+  readSessionActorEmptyPendingInputHistory,
   readSessionActorEntryFacts,
   readSessionActorRowFacts,
   readSessionActorTranscriptReplica,
@@ -177,6 +180,8 @@ const it = baseIt.extend<{ fixture: Fixture }>({
   fixture: async ({ task: _task }, use) => withReplica(use),
 });
 
+const replicaBudgetEighth = 8 * 1024 * 1024;
+
 it("shares identical stored skills across entries without sharing mutable reads", async ({
   fixture,
 }) => {
@@ -242,9 +247,9 @@ it("shares identical stored skills across entries without sharing mutable reads"
   expect(Object.isFrozen(decoded)).toBe(true);
 });
 
-function hydrate({ replica, load }: Fixture, epoch = "first", sequence = 0) {
+function hydrate({ replica, load }: Fixture, epoch = "first") {
   const selected = replica.beginRead();
-  const snapshot = load(epoch, sequence);
+  const snapshot = load(epoch, 0);
   expect(selected(snapshot)).toBe(true);
   return snapshot;
 }
@@ -275,6 +280,7 @@ it("keeps transcript replacement charges within the shared byte and entry budget
     const original = fixture.load();
     fixture.replica.close();
     fixture.replica.invalidate();
+    expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
     const cells: Array<{ replica: Replica; state: SessionActorHotState }> = [];
     const create = (entryFirst = false, keepOpen = false, sharedPrompt = "") => {
       const state: SessionActorHotState = {
@@ -307,10 +313,12 @@ it("keeps transcript replacement charges within the shared byte and entry budget
       const first = create(false, true);
       const second = create(true, true);
       const third = create();
-      const firstTranscript = retain(first, 1024 * 1024);
-      retain(second, 1024 * 1024);
-      const thirdTranscript = retain(third, 1024 * 1024);
-      // A copy-on-write append charges shared payloads again and evicts the next oldest.
+      const firstTranscript = retain(first, replicaBudgetEighth);
+      retain(second, replicaBudgetEighth);
+      const thirdTranscript = retain(third, replicaBudgetEighth);
+      const beforeGrowth = sampleSessionActorReplicaRetention();
+      expect(beforeGrowth.entries).toBe(3);
+      expect(beforeGrowth.estimatedBytes).toBeGreaterThan(6 * replicaBudgetEighth);
       const grown: SessionActorTranscriptReplica = {
         ...firstTranscript,
         tail: {
@@ -328,15 +336,15 @@ it("keeps transcript replacement charges within the shared byte and entry budget
       ]).toEqual([undefined, second.state.entry]);
       expect(readSessionActorTranscriptReplica(third.state)).toBe(thirdTranscript);
       expect(readSessionActorTranscriptReplica(first.state)).toBe(grown);
-      retain(first, 512 * 1024);
+      retain(first, replicaBudgetEighth / 2);
       first.replica.invalidate();
       expect(first.replica.beginRead()(first.state)).toBe(true);
-      retain(first, 1024 * 1024);
+      retain(first, replicaBudgetEighth);
       const fourth = create();
-      retain(fourth, 2 * 1024 * 1024);
+      retain(fourth, 2 * replicaBudgetEighth);
       expect(readSessionActorTranscriptReplica(third.state)).toBeUndefined();
       expect(readSessionActorTranscriptReplica(first.state)).toBeDefined();
-      const oversized = retain(fourth, 5 * 1024 * 1024);
+      const oversized = retain(fourth, 5 * replicaBudgetEighth);
       expect(readSessionActorTranscriptReplica(first.state)).toBeUndefined();
       expect(readSessionActorTranscriptReplica(fourth.state)).toBe(oversized);
       retain(fourth, 16);
@@ -344,7 +352,7 @@ it("keeps transcript replacement charges within the shared byte and entry budget
         cell.replica.close();
         cell.replica.invalidate();
       }
-      // Retired shared values must release their pool charge before the next cohort.
+      expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
       for (let index = 0; index < 40; index++) {
         create(false, false, String(index).padStart(2, "0").repeat(60000)).replica.invalidate();
       }
@@ -374,7 +382,7 @@ it.each(["entry", "plugin keys"] as const)(
       const database = first.target.database;
       const siblingTarget = { database, sessionKey: "agent:main:budget-sibling" };
       using sibling = replicaFor(siblingTarget, () => "budget-sibling");
-      const large = "x".repeat(5 * 1024 * 1024);
+      const large = "x".repeat(5 * replicaBudgetEighth);
       const install = (label: string) => {
         const next = load();
         next.entry = entry(label);
@@ -658,7 +666,6 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
   );
   expect(fixture.replica.read()).toEqual(snapshot);
 
-  // A second logical key can point at the actor's existing physical window.
   replaceSessionEntrySync(other, entry("shared", 3));
   expect(fixture.replica.read()).toBeUndefined();
   expect(
@@ -673,7 +680,6 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
     assignedBy: { type: "agent", id: "main" },
     assignedAt: 4,
   });
-  // Ownership belongs to the other logical row, not its shared window.
   expect(fixture.replica.read()).toEqual(shared);
 });
 
@@ -705,7 +711,6 @@ it("invalidates partial native publications before disclosure and count-only par
   hydrate(fixture);
   expect(replica.read()?.participants[0]?.contributionCount).toBe(1);
   recordSessionParticipant(scope, { ...participant, promptedAt: 4 });
-  // This writer intentionally omits a display delta for contribution-only changes.
   expect(reloadInvalidated(fixture).participants[0]).toMatchObject({
     contributionCount: 2,
     lastPromptedAt: 4,
@@ -765,7 +770,6 @@ it("invalidates unaccounted native writes and retains accepted postimages across
 });
 
 it("reuses list facts and invalidates summary watermarks after transcript writes", async () => {
-  // Worker retirement revokes resident facts, so settle earlier fixtures before asserting reuse.
   await drainGlobalSingletonLifecycleState("restart");
   await withReplica(async (fixture) => {
     const { scope, replica } = fixture;
@@ -903,9 +907,7 @@ it("bounds exact row lookups by matching keys while retaining physical store iso
   }, "agent:main:bounded-row-lookup");
 });
 
-it("invalidates pending custody for staging, promotion, terminal completion and withdrawal", ({
-  fixture,
-}) => {
+it("reports empty pending history only when no input lacks a consumed event", ({ fixture }) => {
   const { scope, database } = fixture;
   const options = { agentId: scope.agentId, path: database.path, env: scope.env };
   const mutate = (input: PendingInputMutation) =>
@@ -944,33 +946,51 @@ it("invalidates pending custody for staging, promotion, terminal completion and 
     return identity;
   };
 
+  const reportsEmpty = () => {
+    reloadInvalidated(fixture);
+    return readsEmpty();
+  };
+  const readsEmpty = () =>
+    readSessionActorEmptyPendingInputHistory(
+      readDatabasePathIdentitySync(database.path),
+      scope.sessionKey,
+      "replica-session",
+    ) !== undefined;
+  const consume = (inputId: string, sourceInputIds?: string[]) =>
+    runOpenClawAgentWriteTransaction(
+      (current) =>
+        consumeSessionPendingInput(current, {
+          inputId,
+          sourceInputIds,
+          message: { role: "user", content: inputId, timestamp: 1 },
+          alreadyPromoted: false,
+        }),
+      options,
+    );
+
   hydrate(fixture);
+  expect(readsEmpty()).toBe(true);
   stage("promote");
-  expect(reloadInvalidated(fixture).pendingInputs).toMatchObject([
-    { input_id: "promote", state: "queued" },
-  ]);
-  runOpenClawAgentWriteTransaction(
-    (current) =>
-      consumeSessionPendingInput(current, {
-        inputId: "promote",
-        message: { role: "user", content: "promote", timestamp: 1 },
-        alreadyPromoted: false,
-      }),
-    options,
-  );
-  expect(reloadInvalidated(fixture).pendingInputs).toEqual([]);
+  expect(reportsEmpty()).toBe(false);
+  consume("promote");
+  expect(reportsEmpty()).toBe(true);
+
+  stage("collected");
+  expect(reportsEmpty()).toBe(false);
+  consume("aggregate", ["collected"]);
+  expect(reportsEmpty()).toBe(true);
 
   const complete = stage("complete");
-  hydrate(fixture);
+  expect(reportsEmpty()).toBe(false);
   mutate({ ...complete, kind: "complete", outcome: { reason: "completed", status: "ok" } });
-  expect(reloadInvalidated(fixture).pendingInputs).toEqual([]);
+  expect(reportsEmpty()).toBe(true);
   expect(readSessionInputCompletion(database, complete)?.outcome).toMatchObject({
     reason: "completed",
     status: "ok",
   });
 
   const withdraw = stage("withdraw");
-  hydrate(fixture);
+  expect(reportsEmpty()).toBe(false);
   mutate({
     ...withdraw,
     kind: "finish",
@@ -978,9 +998,7 @@ it("invalidates pending custody for staging, promotion, terminal completion and 
     disposition: "cancelled",
     endCause: "failed",
   });
-  expect(reloadInvalidated(fixture).pendingInputs).toMatchObject([
-    { input_id: "withdraw", state: "cancelled", end_cause: "failed" },
-  ]);
+  expect(reportsEmpty()).toBe(false);
 });
 
 it("retires hot facts across the released SDK owner", async ({ fixture }) => {

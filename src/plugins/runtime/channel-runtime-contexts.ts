@@ -74,8 +74,6 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       }
       const token = Symbol(normalized.mapKey);
       const dispose = () => {
-        // Detach before the token check: stale leases disposed after a replacement
-        // registered must still release their listener on long-lived signals.
         params.abortSignal?.removeEventListener("abort", dispose);
         const current = runtimeContexts.get(normalized.mapKey);
         if (!current || current.token !== token) {

@@ -1,21 +1,20 @@
-// Proves saved history reaches a fresh CLI session unless a different account already ran it.
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { afterAll, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { appendTranscriptEventSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../sessions/session-manager.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
 import { loadCliSessionPromptContext } from "./session-history.js";
 
-const sessionDirs = useAutoCleanupTempDirTracker(afterEach);
+const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-history-");
 
 async function createSession(sessionId = "history") {
   setRuntimeConfigSnapshot({});
-  const dir = sessionDirs.make("openclaw-cli-history-");
+  const dir = sessionDirs.make();
   const target = {
     agentId: "main",
     sessionId,
@@ -31,7 +30,6 @@ async function createSession(sessionId = "history") {
     timestamp: new Date(0).toISOString(),
   });
   let runs = 0;
-  /** One CLI turn: admit its account, then read the history its prompt would carry. */
   const turn = async (credential?: AuthProfileCredential, sessionTarget = target) => {
     const runId = `cli-run-${++runs}`;
     const admission = prepareSystemAgentRunAdmission({}, runId, "main", "history-test");
@@ -75,7 +73,6 @@ describe("CLI history account", () => {
     const session = await createSession();
     session.say("GOAL_TOKEN aurora-7 from Gemini");
     expect(await session.turn(key("account-a"))).toContain("GOAL_TOKEN aurora-7");
-    // An unidentified login before any account is recorded is ordinary session history too.
     const unidentified = await createSession("unidentified");
     unidentified.say("native login canary");
     expect(await unidentified.turn()).toContain("native login canary");
@@ -89,7 +86,6 @@ describe("CLI history account", () => {
     expect(await session.turn(key("account-a"))).toContain("A private canary");
     expect(await session.turn(key("account-b"))).not.toContain("A private canary");
     session.say("B private canary");
-    // Returning to A cannot launder B's turn into A's prompt.
     expect(await session.turn(key("account-a"))).not.toContain("canary");
     expect(await session.turn()).not.toContain("canary");
   });
@@ -146,7 +142,6 @@ describe("CLI history account", () => {
     const session = await createSession();
     session.say("A private canary");
     expect(await session.turn(oauth("account-a"))).toContain("A private canary");
-    // A rotated access token for the same named account keeps its history.
     expect(await session.turn(oauth("account-a", "access-2"))).toContain("A private canary");
     expect(await session.turn(oauth())).not.toContain("A private canary");
   });

@@ -21,7 +21,7 @@ import {
 } from "../../src/gateway/methods/registry.js";
 import { resolveGatewayOperatorAccessAuthority } from "../../src/gateway/operator-access-policy.js";
 import { invalidateOperatorRolePolicy } from "../../src/gateway/operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../../src/gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../src/gateway/operator-run-authority.js";
 import { createDirectChatContext } from "../../src/gateway/server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../../src/gateway/server-methods.js";
 import { toolsInvokeHandlers } from "../../src/gateway/server-methods/tools-invoke.js";
@@ -61,7 +61,6 @@ import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.
 
 const compareJobIds = (left: string, right: string) => left.localeCompare(right);
 
-// Drain global owners only after withOpenClawTestState closes scoped writers/leases.
 afterEach(() => drainGlobalSingletonLifecycleState());
 
 it.each(["policy", "router-refusal", "host-abort"] as const)(
@@ -70,8 +69,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
-      // Keep real Gateway runtime, registration and authority; select current source
-      // with the native loader option instead of a previous build's plugin artifacts.
       const loadSource = pluginLoader.loadOpenClawPluginsAsync;
       const sourceLoader = vi
         .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
@@ -121,7 +118,7 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
       );
       context.resolveGatewayContext = () => context;
       const source = new AbortController();
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client,
         context,
         sourceAuthority: {
@@ -191,8 +188,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
               ? request.action
               : undefined;
           if (action === "start" && scenario !== "policy") {
-            // Simulate remote acceptance, but retain the real host dispatcher and signal.
-            // Provider HTTP/auth contracts are exercised separately by Google's fixtures.
             acceptedHandlerSettlement = startSettled.promise;
             startEntered.resolve(options.signal);
             if (scenario === "host-abort") {
@@ -326,8 +321,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
           setRuntimeConfigSnapshot(cfg);
           await projection.ensureMaterialized();
           denyAfterDescribe = false;
-          // A new invocation may inspect the accepted non-dispatched operation;
-          // the revoked invocation cannot return it using a retired borrow.
           const refused = await withGatewayToolCallerIdentity(caller, () =>
             tool.execute("retry", startInput),
           );
@@ -379,8 +372,6 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
           expect(network).not.toHaveBeenCalled();
           return;
         }
-        // The already-built tool retains its admitted policy. Current resource policy
-        // must still deny the cross-plugin RPC before the provider handler runs.
         cfg = { ...cfg, tools: { deny: ["deep_research"] } };
         setRuntimeConfigSnapshot(cfg);
         await projection.ensureMaterialized();
@@ -687,7 +678,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       expect(paused[1].job.state).toBe("paused");
       expect(paused[1].job.actions).toContain("resume");
       expect(provider).toHaveBeenCalledTimes(1);
-      // Drop only the local scheduler. The accepted job and durable wake survive.
       await stopService!();
       scheduler = createTestPluginServiceScheduler(gatewayScheduler);
       const scheduled = vi.spyOn(scheduler, "schedule");
@@ -818,8 +808,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       const modelStart = await invokeTool("start", modelInput);
       expect(modelStart).toMatchObject({ ok: true, output: { details: { state: "paused" } } });
       const modelJobId = modelStart.output.details.jobId;
-      // A standalone tool request cannot fabricate an admitted agent caller for
-      // provider dispatch; its retained start stays inspectable with no effect.
       expect(modelStart.output.details.progress).toContain("Recovery deferred:");
       expect(provider).toHaveBeenCalledTimes(3);
       const pending = await invoke("start", { ...input, idempotencyKey: "retired-wake" });
@@ -829,7 +817,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       expect((await invoke("read", { jobId: pausedJobId }))[1].job.state).toBe("paused");
       expect(provider).toHaveBeenCalledTimes(4);
       const replaced = await patchSessionEntryCore(scope, () => ({
-        // An edit or rewind replaces only the lifecycle; the transcript and its jobs stay.
         lifecycleRevision: "replacement-incarnation",
         updatedAt: Date.now(),
       }));
@@ -849,7 +836,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
       const replayedStart = await invoke("start", input);
       expect(replayedStart[0], JSON.stringify(replayedStart)).toBe(true);
       expect(replayedStart[1].job.jobId).toBe(jobId);
-      // The real model-tool boundary keeps the same transcript's jobs, not only views.
       expect(await invokeTool("result", { jobId })).toMatchObject({
         ok: true,
         output: { details: { result: { report: "Retained browser-started report" } } },
@@ -865,7 +851,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
         output: { details: { jobId: modelJobId } },
       });
       expect(provider).toHaveBeenCalledTimes(4);
-      // The retained incarnation can still start and cancel new work, with no provider cancellation.
       pauseDiscovery = true;
       const currentStart = await invoke("start", {
         ...input,
@@ -904,7 +889,6 @@ it("admits browser research through the real Gateway session gate, recovers acce
         lifecycleRevision: "reset",
       });
       await projection.ensureMaterialized();
-      // A reset to a new session id is a new job store: the old jobs are gone from every boundary.
       const reset = await invoke("read", { jobId });
       expect(reset[0]).toBe(false);
       expect(JSON.stringify(reset)).not.toContain("Retained browser-started report");

@@ -31,8 +31,6 @@ export async function withSecureTestNodeExecPath<T>(run: () => Promise<T>): Prom
     if (!original) {
       throw new Error("process.execPath descriptor is unavailable");
     }
-    // Plugin ${node} materialization reads process.execPath directly. Keep that global swap
-    // bounded to one awaited test and always restore it before deleting the wrapper.
     Object.defineProperty(process, "execPath", { ...original, value: command });
     try {
       return await run();

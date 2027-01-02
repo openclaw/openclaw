@@ -38,7 +38,6 @@ it.each(["backend", "delivery"] as const)(
             type: failure === "backend" ? "tool_call" : "status",
             text: "Reading the result",
           };
-          // Premature stream closure must lose the queued output and fail this case.
           if (failure === "backend" && !streamClosed) {
             yield { type: "text_delta" as const, text: "Final deliverable" };
           }

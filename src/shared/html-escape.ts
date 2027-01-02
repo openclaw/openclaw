@@ -1,4 +1,3 @@
-/** Escapes text for safe insertion into HTML text and quoted attribute values. */
 export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")

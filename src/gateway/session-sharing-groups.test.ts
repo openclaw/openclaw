@@ -374,7 +374,6 @@ describe("session sharing group mutations", () => {
           .mockImplementation((admit, attachment) => {
             let isTargetCatalogAdmission = false;
             return createAdmission((request, grant) => {
-              // Deferred session maintenance uses this factory too.
               if (
                 request.stage === "transaction" &&
                 isRecord(request.facts) &&

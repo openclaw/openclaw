@@ -1,6 +1,3 @@
-// Private ACPX runtime backend implementation.
-// The public ACP runtime and shipped compatibility facade project this narrow owner surface.
-
 import { getBoundLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import type {
   PluginHookReplyDispatchContext,
@@ -9,7 +6,7 @@ import type {
 } from "../plugins/types.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 
-export { AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
+export { ACPX_STALE_HANDLE, AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
 export type { AcpRuntimeErrorCode } from "../acp/runtime/errors.js";
 export {
   getAcpRuntimeBackend,
@@ -34,13 +31,11 @@ export type {
   AcpSessionUpdateTag,
 } from "@openclaw/acp-core/runtime/types";
 
-// Standalone SDK calls retain their shipped process-native lazy runtime.
 const dispatch = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("../auto-reply/reply/dispatch-acp-sdk.js")),
   (runtime) => runtime.tryDispatchAcpReplyHookCore,
 );
 
-/** Dispatch an ACP hook through its exact request host before loading native stateful code. */
 export async function tryDispatchAcpReplyHook(
   event: PluginHookReplyDispatchEvent,
   ctx: PluginHookReplyDispatchContext,

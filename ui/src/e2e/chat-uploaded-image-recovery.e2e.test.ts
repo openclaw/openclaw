@@ -75,7 +75,7 @@ suite.define(() => {
           await page.clock.fastForward(15_000);
           expect([metadataRequests, imageRequests]).toEqual([1, 1]);
           retry = true;
-          await card.getByRole("button", { name: "Retry", exact: true }).click();
+          await card.getByRole("button", { name: "Retry a.png", exact: true }).click();
           await expect.poll(() => metadataRequests).toBe(2);
           if (denied) {
             await expect.poll(() => card.textContent()).toContain("Unavailable");

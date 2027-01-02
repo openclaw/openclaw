@@ -7,12 +7,14 @@ const TRAITS = [
   ["settingsPage", "content--settings-page"],
   ["settingsWide", "content--settings-wide"],
   ["settingsWorkspace", "content--settings-workspace"],
+  ["modelProvidersFirstRun", "content--model-providers-first-run"],
   ["cronEditor", "content--cron-editor"],
   ["memoryPage", "content--memory-page"],
   ["logsPage", "content--logs-page"],
   ["activityPage", "content--activity-page"],
   ["terminalPage", "content--terminal-page"],
   ["portalsPage", "content--portals-page"],
+  ["portalExpanded", "content--portal-expanded"],
 ] as const;
 
 export type ShellLayoutTraits = Partial<Record<(typeof TRAITS)[number][0], boolean>>;
@@ -24,7 +26,6 @@ export function shellLayoutOwnerForHost(host: Element): ShellLayoutOwner | undef
   return content ? contentOwners.get(content) : undefined;
 }
 
-/** Both renderers publish to this synchronous owner before measuring descendants. */
 export class ShellLayoutOwner {
   private readonly reporters = new Map<object, { host: Element; traits: ShellLayoutTraits }>();
   private readonly footerControls = new Set<HTMLElement>();
@@ -48,7 +49,6 @@ export class ShellLayoutOwner {
   };
 
   record(token: object, host: Element, traits: ShellLayoutTraits) {
-    // Native shells assemble their page descendants before connecting to the document.
     if (!this.content?.contains(host) || !TRAITS.some(([key]) => traits[key])) {
       this.clear(token);
       return;
@@ -70,7 +70,6 @@ export class ShellLayoutOwner {
     }
   }
 
-  /** The floating header's slot for page buttons; absent wherever the header does not float. */
   readonly headerActionsSlot = (): HTMLElement | undefined => this.headerActions[0]();
 
   readonly registerHeaderActions = (slot: HTMLElement): (() => void) => {

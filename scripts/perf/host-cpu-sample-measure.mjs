@@ -1,15 +1,3 @@
-/**
- * Measures the exact host CPU read/delta functions from an event-loop-health.ts
- * revision, including real os.cpus() costs. This is an owner microbenchmark,
- * not the scheduler, worker CPU sampler, or a whole-Gateway load measurement.
- *
- * node --expose-gc scripts/perf/host-cpu-sample-measure.mjs \
- *   --source <revision>/src/gateway/server/event-loop-health.ts --iterations 5000
- * Repeat with --allocations for a separate allocation pass. Run both revisions
- * in AB/BA order on the same host (128 logical CPUs matches the Team workload).
- * The retained snapshot batch amplifies the one-window metadata retention cost;
- * it runs outside timing/allocation capture. No production state is accessed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -42,8 +30,6 @@ const metricSource = readFileSync(
   "utf8",
 ).replace("export function roundDiagnosticMetric", "function roundMetric");
 const code = stripTypeScriptTypes(`${metricSource}\n${hostConstants}\n${source.slice(start, end)}`);
-// Only the named production functions are extracted; no rewritten algorithm or
-// test-only production export substitutes for the source under measurement.
 const ownerModule = `import { cpus } from "node:os";\nimport { openSync, readSync, closeSync, readFileSync } from "node:fs";\nimport { open, readFile } from "node:fs/promises";\n${code}\nconst buffer = typeof HOST_CPU_STAT_BUFFER_BYTES === "number" ? Buffer.alloc(HOST_CPU_STAT_BUFFER_BYTES) : undefined;\nexport { readHostCpuTimes, hostCpuUtilization, buffer };`;
 const { readHostCpuTimes, hostCpuUtilization, buffer } = await import(
   `data:text/javascript;base64,${Buffer.from(ownerModule).toString("base64")}`

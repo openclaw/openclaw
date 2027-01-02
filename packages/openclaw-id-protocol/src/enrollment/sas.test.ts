@@ -62,7 +62,6 @@ describe("SAS approval", () => {
     const plain = await sasCommitment(n.publicKey, start);
     const bound = await sasCommitment(n.publicKey, withNode);
     expect(bound).not.toBe(plain);
-    // A browser's start (no node) commits exactly as before.
     expect(plain).toBe(await sasCommitment(n.publicKey, { ...start }));
     const swapped: SasStart = { ...start, node: { ...node, peer_key: `iroh:${"44".repeat(32)}` } };
     expect(await verifySasCommitment(bound, n.publicKey, swapped)).toBe(false);

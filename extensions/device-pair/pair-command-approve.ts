@@ -1,13 +1,16 @@
+import { isGatewayClientRequestError } from "openclaw/plugin-sdk/gateway-runtime";
+import type { PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { approveDevicePairing, listDevicePairing } from "./api.js";
 import { formatPendingRequests } from "./notify.js";
 
-type PendingPairingEntry = Awaited<ReturnType<typeof listDevicePairing>>["pending"][number];
-type ApprovePairingResult = Awaited<ReturnType<typeof approveDevicePairing>>;
-type ApprovedPairingEntry = Exclude<ApprovePairingResult, null | { status: "forbidden" }>;
+type ManualPairing = NonNullable<
+  NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"]
+>;
+type PendingPairingEntry = Awaited<ReturnType<ManualPairing["list"]>>["pending"][number];
+type ApprovedPairingEntry = Awaited<ReturnType<ManualPairing["approve"]>>;
 
 function buildMultiplePendingApprovalReply(pending: PendingPairingEntry[]): { text: string } {
   return {
@@ -59,30 +62,19 @@ function formatApprovedPairingReply(approved: ApprovedPairingEntry): { text: str
 
 export async function approvePendingPairingRequest(params: {
   requestId: string;
-  callerScopes?: readonly string[];
-  assertCurrent?: () => void;
+  pairing: ManualPairing;
 }): Promise<{ text: string }> {
-  const assertCurrent = params.assertCurrent;
-  const isApprovalCurrent = assertCurrent
-    ? () => {
-        assertCurrent();
-        return true;
+  try {
+    return formatApprovedPairingReply(await params.pairing.approve(params.requestId));
+  } catch (error) {
+    if (isGatewayClientRequestError(error) && error.gatewayCode === "INVALID_REQUEST") {
+      if (error.message === "device pairing approval denied") {
+        return {
+          text: "⚠️ Device pairing approval was denied. Ask an administrator to review the pending request.",
+        };
       }
-    : undefined;
-  const approved =
-    params.callerScopes === undefined && !isApprovalCurrent
-      ? await approveDevicePairing(params.requestId)
-      : await approveDevicePairing(params.requestId, {
-          callerScopes: params.callerScopes,
-          ...(isApprovalCurrent ? { isApprovalCurrent } : {}),
-        });
-  if (!approved) {
-    return { text: "Pairing request not found." };
+      return { text: `⚠️ ${error.message}` };
+    }
+    throw error;
   }
-  if (approved.status === "forbidden") {
-    return {
-      text: `⚠️ This command requires ${approved.scope ?? approved.role ?? "additional approval"} to approve this pairing request.`,
-    };
-  }
-  return formatApprovedPairingReply(approved);
 }

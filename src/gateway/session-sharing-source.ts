@@ -1,4 +1,5 @@
 import {
+  bindExactSessionEntryCheck,
   bindPublishedSessionSourceAdmission,
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
@@ -9,10 +10,10 @@ import {
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { bindSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
@@ -23,12 +24,12 @@ import {
   type SessionMutationAuthorizationParams,
 } from "./session-sharing-authorization.js";
 import { captureSessionSharingMemoryFacts } from "./session-sharing-incognito.js";
-import {
-  authorizeOwnSessionMutation,
-  type SessionSharingTarget,
-} from "./session-sharing-policy.js";
+import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import { captureSessionMutationRouting } from "./session-sharing-preparation.js";
-import type { createSessionSharingConsumption } from "./session-sharing-read.js";
+import type {
+  createSessionSharingConsumption,
+  PreparedSessionSharingTargetFacts,
+} from "./session-sharing-read.js";
 import { captureSessionSharingStore } from "./session-sharing-source-store.js";
 import type {
   SessionMutationTarget,
@@ -36,7 +37,6 @@ import type {
 } from "./session-sharing-target-input.js";
 import type { PreparedTalkSessionTarget } from "./talk/session-target.types.js";
 
-/** Hold the existing reader only until the prepared writer operation settles. */
 export async function prepareSessionSharingSource(
   target: Pick<
     SessionSharingTarget,
@@ -77,6 +77,9 @@ export async function prepareSessionSharingSource(
       get members() {
         return [...read.readCurrent().membership];
       },
+      get memberAccess() {
+        return read.readCurrent().memberAccess;
+      },
       assertCurrent,
       async release() {
         active = false;
@@ -111,13 +114,13 @@ export async function prepareSessionSharingSource(
       throw new Error("Session sharing source changed");
     }
     const entry = result.entries.find(({ sessionKey }) => sessionKey === target.storeKey)?.entry;
+    const membership = result.sharing?.members.find((row) => row.sessionKey === target.storeKey);
     return {
       actorSource: false as const,
       source,
       target: entry ? { ...target, readSource: source, storeKeys: [target.storeKey], entry } : null,
-      members:
-        result.sharing?.members.find((row) => row.sessionKey === target.storeKey)?.identityIds ??
-        [],
+      members: membership?.identityIds ?? [],
+      memberAccess: membership?.memberAccess,
       assertCurrent,
       release: retained.release,
     };
@@ -127,14 +130,15 @@ export async function prepareSessionSharingSource(
   }
 }
 
-/** Storage facts are prepared here; the sharing owner supplies every access decision. */
 export function withPreparedSessionSharingSource(params: {
   targets: AuthorizedSessionMutationTarget[];
   sourceConfig: OpenClawConfig;
-  request: Pick<SessionMutationAuthorizationParams, "client" | "method" | "preparedTargets"> & {
+  request: Pick<
+    SessionMutationAuthorizationParams,
+    "method" | "preparedTargets" | "assertPrincipalTargetCurrent"
+  > & {
     context: Pick<SessionMutationAuthorizationParams["context"], "getRuntimeConfig">;
   };
-  ownSessionProfileId?: string;
   talk: ReturnType<typeof resolveTalkSessionTargetInput>;
   assertTalkTargetCurrent: (cfg: OpenClawConfig) => PreparedTalkSessionTarget | undefined;
   assertTargetCurrent: (
@@ -142,7 +146,7 @@ export function withPreparedSessionSharingSource(params: {
     expected: AuthorizedSessionMutationTarget | undefined,
     cfg: OpenClawConfig,
     ensuredSessionId?: string,
-    prepared?: { target: SessionSharingTarget | null; members: readonly string[] },
+    prepared?: PreparedSessionSharingTargetFacts,
     currentTalkTarget?: PreparedTalkSessionTarget,
     bindSessionIdentity?: boolean,
   ) => void;
@@ -152,17 +156,7 @@ export function withPreparedSessionSharingSource(params: {
     NonNullable<ReturnType<typeof captureSessionSharingMemoryFacts>>
   >();
   const targetChanged = (key: string) => sessionMutationTargetChanged(params.request.method, key);
-  const assertSource = () => {
-    const error = authorizeOwnSessionMutation({
-      client: params.request.client,
-      target: null,
-      expectedProfileId: params.ownSessionProfileId,
-    });
-    if (error) {
-      throw new SessionMutationAuthorizationChangedError(error);
-    }
-    return params.request.context.getRuntimeConfig();
-  };
+  const assertSource = () => params.request.context.getRuntimeConfig();
   const assertCurrent = () => {
     const cfg = assertSource();
     const currentTalkTarget = params.assertTalkTargetCurrent(cfg);
@@ -176,6 +170,7 @@ export function withPreparedSessionSharingSource(params: {
         bound && {
           target: bound.target,
           members: [...bound.membership],
+          memberAccess: bound.memberAccess,
         },
         currentTalkTarget,
       );
@@ -240,6 +235,7 @@ export function withPreparedSessionSharingSource(params: {
               : null
             : read.target,
           members: facts?.members ?? read.members,
+          memberAccess: facts ? undefined : read.memberAccess,
         });
       };
       const assertPreparedCurrent = () => {
@@ -292,17 +288,29 @@ export function withPreparedSessionSharingSource(params: {
       throw error;
     }
   };
+  const single = params.targets.length === 1 ? params.targets[0]?.resolved : undefined;
+  if (
+    single &&
+    !params.talk &&
+    !params.request.assertPrincipalTargetCurrent &&
+    !boundSources.size &&
+    (params.request.method === "sessions.goal.update" ||
+      params.request.method === "sessions.goal.clear")
+  ) {
+    bindExactSessionEntryCheck(assertCurrent, {
+      path: single.readSource?.path ?? single.storePath,
+      sessionKey: single.storeKey,
+    });
+  }
   return Object.assign(assertCurrent, {
     prepareSessionSource: prepare,
     ...(boundSources.size ? { prepareSessionSourceScope: prepare } : {}),
   });
 }
 
-/** Accepted input follows only its own committed lifecycle and keeps that effect's custody. */
 export function createAdmittedSessionSharingAuthority(params: {
   target: AuthorizedSessionMutationTarget | undefined;
   request: SessionMutationAuthorizationParams;
-  ownSessionProfileId?: string;
   consumeSharing: ReturnType<typeof createSessionSharingConsumption>["consume"];
   assertTargetCurrent: Parameters<
     typeof withPreparedSessionSharingSource
@@ -312,7 +320,6 @@ export function createAdmittedSessionSharingAuthority(params: {
   withStorage: <T>(consume: () => T) => T;
 }) {
   const target = params.target;
-  // The creation recorder owns the absent-to-created handoff; only rollover diverges.
   let admittedTarget = target;
   let isAdoptingEffectActive: (() => boolean) | undefined;
   let effectTarget: ReturnType<typeof captureSessionTarget> | undefined;
@@ -332,7 +339,6 @@ export function createAdmittedSessionSharingAuthority(params: {
           admittedTarget &&
           previous?.sessionId === admittedTarget.sessionId &&
           previous?.lifecycleRevision === admittedTarget.lifecycleRevision &&
-          // Metadata-only initialization must not transfer custody to a nested effect.
           (current.sessionId !== previous.sessionId ||
             current.lifecycleRevision !== previous.lifecycleRevision)
         ) {
@@ -346,7 +352,6 @@ export function createAdmittedSessionSharingAuthority(params: {
       },
     );
   };
-  // Compaction can rotate a revision-bound transcript; legacy rows still bind their session id.
   const assertAdmittedTargetCurrent = (
     selected: AuthorizedSessionMutationTarget,
     cfg: OpenClawConfig,
@@ -368,7 +373,7 @@ export function createAdmittedSessionSharingAuthority(params: {
   const withCurrentSessionSource = target
     ? <T>(
         consume: () => T,
-        assertCurrent = () => params.assertTargetCurrent(target, target, params.getConfig()),
+        assertCurrent = () => assertAdmittedTargetCurrent(target, params.getConfig()),
       ): Promise<T> =>
         params.withStorage(() =>
           withCurrentSessionSharingSource({
@@ -381,22 +386,20 @@ export function createAdmittedSessionSharingAuthority(params: {
           }),
         )
     : undefined;
-  const assertAdmittedInputCurrent =
-    target && !isIncognitoSessionKey(target.sessionKey)
-      ? withPreparedSessionSharingSource({
-          targets: [target],
-          sourceConfig: params.getConfig(),
-          request: params.request,
-          ownSessionProfileId: params.ownSessionProfileId,
-          talk: undefined,
-          assertTalkTargetCurrent: () => undefined,
-          assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
-            params.withStorage(() => {
-              assertAdmittedTargetCurrent(target, cfg, prepared);
-              bindCurrentEffect();
-            }),
-        })
-      : undefined;
+  const assertAdmittedInputCurrent = target
+    ? withPreparedSessionSharingSource({
+        targets: [target],
+        sourceConfig: params.getConfig(),
+        request: params.request,
+        talk: undefined,
+        assertTalkTargetCurrent: () => undefined,
+        assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
+          params.withStorage(() => {
+            assertAdmittedTargetCurrent(target, cfg, prepared);
+            bindCurrentEffect();
+          }),
+      })
+    : undefined;
   return {
     bindCurrentEffect,
     assertAdmittedTargetCurrent,
@@ -464,7 +467,7 @@ export function resolveSessionSharingMembership(
   projection: SessionRowProjection | undefined,
 ): boolean | undefined {
   return members
-    ? Boolean(identityId && members.includes(identityId))
+    ? readSessionMemberProfile(identityId, members).present
     : projection &&
         Boolean(
           identityId && projection.hasMembership(target.storePath, target.storeKey, identityId),

@@ -38,7 +38,6 @@ export async function acquireManagedWorktree(
         },
       },
       (guard) =>
-        // A run cannot adopt this lock until activity publication or its rollback settles.
         withGitLockTransition(id, async () => {
           const record = requireActiveWorktreeRecord(
             id,

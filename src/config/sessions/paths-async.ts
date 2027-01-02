@@ -3,7 +3,6 @@ import { resolveOrdinaryRealpathInWorker } from "../../infra/exec-realpath-worke
 import { canAccess } from "../../infra/path-existence.js";
 import { resolveSessionFilePathCoreSteps } from "./paths.js";
 
-/** Async I/O uses the same path policy without adding worker dependencies to sync callers. */
 export async function resolveSessionFilePathCoreAsync(
   ...args: Parameters<typeof resolveSessionFilePathCoreSteps>
 ): Promise<string> {

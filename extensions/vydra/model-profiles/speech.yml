@@ -1,0 +1,15 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: vydra-speech
+extends: openclaw/base
+appliesTo:
+  providers: [vydra]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: 21m00Tcm4TlvDq8ikWAM

@@ -13,32 +13,26 @@ public struct AnyCodable: Codable, @unchecked Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let boolVal = try? container.decode(Bool.self) {
-            self.value = boolVal
-            return
-        }
-        if let intVal = try? container.decode(Int.self) {
-            self.value = intVal
-            return
-        }
-        if let int64Val = try? container.decode(Int64.self) {
-            self.value = int64Val
-            return
-        }
-        if let uint64Val = try? container.decode(UInt64.self) {
-            self.value = uint64Val
-            return
-        }
-        if let doubleVal = try? container.decode(Double.self) {
-            self.value = doubleVal
+        if container.decodeNil() {
+            self.value = NSNull()
             return
         }
         if let stringVal = try? container.decode(String.self) {
             self.value = stringVal
             return
         }
-        if container.decodeNil() {
-            self.value = NSNull()
+        if let boolVal = try? container.decode(Bool.self) {
+            self.value = boolVal
+            return
+        }
+        if let signed = try? container.decode(Int64.self) {
+            self.value = Int(exactly: signed) ?? signed
+            return
+        }
+        if let double = try? container.decode(Double.self) {
+            // Only probe for a wide unsigned integer on a number. Keep its exact wire
+            // value instead of converting the rounded Double back to an integer.
+            self.value = (try? container.decode(UInt64.self)) ?? double
             return
         }
         if let dict = try? container.decode([String: AnyCodable].self) {
@@ -97,11 +91,11 @@ public struct AnyCodable: Codable, @unchecked Sendable, Hashable {
     private var canonicalValue: Any {
         switch self.value {
         // Equal integer magnitudes share one hash domain, including Int on 32-bit watchOS.
-        case let int as Int:
-            return Int64(int)
-        case let uint as UInt64:
-            if let int64 = Int64(exactly: uint) { return int64 }
-            return uint
+        case let integer as any BinaryInteger:
+            if let signed = Int64(exactly: integer) { return signed }
+            return UInt64(exactly: integer) ?? self.value
+        case let number as any BinaryFloatingPoint:
+            return Double(exactly: number) ?? self.value
         case is [String: AnyCodable], is [AnyCodable]:
             return self.value
         case let dict as [String: Any]:

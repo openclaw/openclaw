@@ -2,6 +2,39 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { assertCandidateInstalled } from "./published-upgrade-artifact.mjs";
 
+export function bindingCleanupConfirmed(fixture, cleanup, { allowNoop = false } = {}) {
+  if (
+    cleanup?.ok !== true ||
+    cleanup.retainedLease === true ||
+    (cleanup.runId !== undefined && cleanup.runId !== fixture?.runId) ||
+    typeof fixture?.owned !== "boolean"
+  ) {
+    return false;
+  }
+  if (fixture.owned) {
+    return (
+      cleanup.groupDeleted === true ||
+      (allowNoop &&
+        fixture.chatId === null &&
+        cleanup.deleted === 0 &&
+        ["creation-intent-never-written", "creation-refused"].includes(cleanup.reason))
+    );
+  }
+  if (cleanup.groupDeleted === true) {
+    return false;
+  }
+  return (
+    (Number.isInteger(cleanup.deleted) &&
+      cleanup.deleted > 0 &&
+      cleanup.deleted <= 16 &&
+      cleanup.permanentDeletionObserved === true &&
+      cleanup.readback404 === true) ||
+    (allowNoop &&
+      cleanup.deleted === 0 &&
+      ["recorder-never-started", "no-run-messages"].includes(cleanup.reason))
+  );
+}
+
 export function requireNormalGatewayStop(stopped, runtime, phase) {
   if (
     stopped.phase !== phase ||
@@ -19,7 +52,7 @@ export function requireNormalGatewayStop(stopped, runtime, phase) {
   }
 }
 
-function readPublicUpgradeEvidence(proof, stage) {
+function readPublicUpgradeEvidence(proof, stage, allowNoop = false) {
   const read = (name) => {
     try {
       return JSON.parse(readFileSync(join(proof, name), "utf8"));
@@ -39,10 +72,10 @@ function readPublicUpgradeEvidence(proof, stage) {
       : undefined;
   const update = read("updater-readback.json");
   const cleanup = read("cleanup.json");
+  const fixtureConfirmed = bindingCleanupConfirmed(read("fixture.json"), cleanup, { allowNoop });
   const reason = read("failure.json")?.message;
   const failureCodes = new Set([
     "CANDIDATE_ARCHIVE_INSPECTION_FAILED",
-    "PINNED_TDLIB_PREPARATION_FAILED",
     "PUBLISHED_BASELINE_IDENTITY_OR_LIFECYCLE_INVALID",
     "DISTINCT_VALID_CANDIDATE_REQUIRED",
     "TDLIB_PREPARE_FAILED",
@@ -187,8 +220,8 @@ function readPublicUpgradeEvidence(proof, stage) {
     checkpoints,
     cleanup: cleanup
       ? {
-          confirmed: cleanup.ok === true && cleanup.leaseReleased === true,
-          fixtureConfirmed: cleanup.ok === true,
+          confirmed: fixtureConfirmed && cleanup.leaseReleased === true,
+          fixtureConfirmed,
           leaseReleased: cleanup.leaseReleased === true ? true : null,
           retainedLease: cleanup.retainedLease === true ? true : null,
           ownedGroupDeleted: cleanup.groupDeleted === true,
@@ -202,7 +235,7 @@ export function publicUpgradeFailure(proof, stage) {
     ok: false,
     scenario: "telegram-published-upgrade-bindings",
     code: "PUBLISHED_UPGRADE_PROOF_FAILED",
-    ...readPublicUpgradeEvidence(proof, stage),
+    ...readPublicUpgradeEvidence(proof, stage, true),
   };
 }
 
@@ -455,7 +488,7 @@ export function judgeBindingUpgrade({
     const stopped = read(`gateway-stop-${phase}.json`);
     requireNormalGatewayStop(stopped, runtime, phase);
   }
-  if (cleanup?.ok !== true) {
+  if (!bindingCleanupConfirmed(fixture, cleanup) || cleanup.leaseReleased !== true) {
     throw new Error("CLEANUP_NOT_CONFIRMED");
   }
   return {

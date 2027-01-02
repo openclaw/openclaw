@@ -8,7 +8,7 @@ import type { ClawHubFetchOptions } from "../infra/clawhub-client.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
 import type { StatelessTemplateAddOptions } from "./add-stateless-contract.js";
 import type { ClawHubCoordinate } from "./clawhub-source.js";
-import type { TemplateSetupReport } from "./conversation.js";
+import type { TemplateSetupOpening, TemplateSetupReport } from "./conversation.js";
 import type { TemplateCronGateway, PersistedTemplateCronRef } from "./cron.js";
 import type { GatewayTemplateAddPlanningContext } from "./gateway-add-plan.js";
 import type { TemplateAddSource, TemplateAddStageHook } from "./gateway-add-source.js";
@@ -26,8 +26,8 @@ export type PreparedAgentChat = (() => Promise<void>) & {
 
 export type ChatTemplateAddInput = ClawHubFetchOptions & {
   source: ClawHubCoordinate;
-  /** Retry the admitted agent; never allocate another identity. */
   resume?: true;
+  onSetupResumed?: (agentId: string) => void;
   acknowledgeClawHubRisk?: boolean;
   getPlanningContext: () => Promise<GatewayTemplateAddPlanningContext>;
   assertCurrent: () => void;
@@ -41,24 +41,21 @@ export type ChatTemplateAddInput = ClawHubFetchOptions & {
     expectedAgentConfig: TemplateAgentConfig,
     expectedCronJobs: PersistedTemplateCronRef[],
   ) => Promise<void>;
-  /**
-   * Creation has finished; the agent's first turn starts here with its outcome.
-   * `onModelRequested` reports that the turn has sent its first model request.
-   */
   onAgentCreated?: (
     agent: { agentId: string; sessionKey: string },
-    report: TemplateSetupReport,
-    dependenciesPending?: true,
+    opening: TemplateSetupOpening,
     onModelRequested?: () => void,
   ) => Promise<void>;
-  /** A separate hidden turn reports results after the opening, never concurrently with it. */
   onDependenciesSettled?: (
     agent: { agentId: string; sessionKey: string },
     report: TemplateSetupReport,
   ) => Promise<void>;
+  readSetupAutomationKeys?: (agent: {
+    agentId: string;
+    sessionKey: string;
+  }) => Promise<Set<string>>;
 };
 
-/** Both sources share the same installer; only registry coordinates can continue chat setup. */
 export type GatewayTemplateAddInput = Omit<ChatTemplateAddInput, "source"> &
   (
     | { mode: "chat"; source: ClawHubCoordinate }

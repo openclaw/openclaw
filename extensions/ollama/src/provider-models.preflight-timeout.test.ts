@@ -1,7 +1,3 @@
-// Exercise the real guard: its timeout owns DNS/proxy preflight as well as fetch.
-// This suite owns real-guard DNS deadlines, including caller overrides; the
-// node inference deadline tests in node-inference.test.ts own the total HTTP
-// workflow.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchOllamaModels } from "./provider-models.js";
 
@@ -61,7 +57,6 @@ describe("fetchOllamaModels preflight timeout", () => {
       });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
-      // Drain the default deadline even when a custom-budget assertion fails.
       await vi.advanceTimersByTimeAsync(TAGS_TIMEOUT_MS);
       await pending;
     }

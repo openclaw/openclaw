@@ -12,6 +12,7 @@ import { setWorkshopRuntime } from "./runtime.js";
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
+  note: vi.fn(async () => undefined),
   diet: vi.fn(async () => undefined),
 }));
 // mock-isolation: maintenance internals stay out; the test proves its scheduling and stop.
@@ -20,6 +21,8 @@ vi.mock("./tool-policy-diagnostic.js", () => ({
 }));
 // mock-isolation: the archive is held open to prove a stopping service waits for it.
 vi.mock("./unused-archive.js", () => ({ archiveUnusedWorkshopSkills: mocks.archive }));
+// mock-isolation: turn observation writes plugin state the runtime mock does not provide.
+vi.mock("./cleanup-baseline.js", () => ({ noteUnusedArchiveTurn: mocks.note }));
 // mock-isolation: the diet's model call must not run after the stop signal.
 vi.mock("./skill-diet.js", () => ({ runWorkshopSkillDiet: mocks.diet }));
 
@@ -49,8 +52,13 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   agentEnd?.({}, { agentId: "main" });
   agentEnd?.({}, { agentId: "main" });
   await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() =>
+    expect(mocks.note.mock.calls).toEqual([
+      ["main", { agentId: "main" }],
+      ["main", { agentId: "main" }],
+    ]),
+  );
 
-  // Graceful restart: stopping the service waits for the running archive, then skips the diet.
   await service?.stop?.(ctx);
   let stopped = false;
   const stopping = scheduler.stop().then(() => {
@@ -64,4 +72,46 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   await stopping;
   expect(mocks.archive).toHaveBeenCalledTimes(1);
   expect(mocks.diet).not.toHaveBeenCalled();
+});
+
+it("skips unused-archive baseline notes for internal session-effects turns while keeping sandboxed turns observed", async () => {
+  mocks.note.mockClear();
+  mocks.archive.mockResolvedValue([]);
+  const runtime = createPluginRuntimeMock();
+  vi.spyOn(runtime.config, "current").mockReturnValue({
+    plugins: { entries: { "skill-workshop": { config: { autonomous: { mode: "auto" } } } } },
+  });
+  setWorkshopRuntime(runtime);
+  const on = vi.fn<Api["on"]>();
+  const registerService = vi.fn<Api["registerService"]>();
+  const api = createTestPluginApi({ id: "skill-workshop", runtime, on, registerService });
+  registerSkillWorkshopReview(api);
+  const agentEnd = on.mock.calls.find(([name]) => name === "agent_end")?.[1] as Hook | undefined;
+
+  await agentEnd?.(
+    {},
+    {
+      agentId: "main",
+      sessionKey: "agent:main:internal-session-effects:skill-workshop-review_1",
+    },
+  );
+  expect(mocks.note).not.toHaveBeenCalled();
+
+  await agentEnd?.(
+    {},
+    {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:worker-1",
+      sandboxed: true,
+    },
+  );
+  await agentEnd?.(
+    {},
+    {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      agentHarnessId: "codex",
+    },
+  );
+  expect(mocks.note).toHaveBeenCalledTimes(2);
 });

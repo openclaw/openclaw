@@ -269,7 +269,6 @@ describe("one-shot diagnostics registration resources", () => {
     let released: Promise<void> | undefined;
     vi.useFakeTimers();
     try {
-      // One-shot service views omit the inspection runtime binding.
       starting = startPluginServices({
         registry: { ...acquired.registry },
         config: fixture.config,

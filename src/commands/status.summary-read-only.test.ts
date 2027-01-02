@@ -438,6 +438,101 @@ describe("getStatusSummary read-only session access", () => {
     },
   );
 
+  it("surfaces warn-mode store overages in status and Doctor without enforcing", async () => {
+    await withOpenClawTestState(
+      { scenario: "minimal", label: "session-limit-diagnostics" },
+      async (state) => {
+        const config: OpenClawConfig = {
+          agents: { entries: { main: {}, ops: {} } },
+          session: {
+            maintenance: {
+              mode: "warn",
+              maxEntries: 1,
+              maxDiskBytes: "8mb",
+              highWaterBytes: "4mb",
+            },
+          },
+        };
+        await state.writeConfig(config);
+        const storePath = resolveSessionStorePathCore(undefined, {
+          agentId: "main",
+          env: state.env,
+        });
+        for (const [id, archivedAt] of [
+          ["one", undefined],
+          ["two", undefined],
+          ["archived", 2],
+        ] as const) {
+          replaceSessionEntrySync(
+            { agentId: "main", storePath, sessionKey: "agent:main:" + id },
+            { sessionId: id, updatedAt: 1, archivedAt },
+          );
+        }
+        replaceSessionEntrySync(
+          {
+            agentId: "ops",
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "ops", env: state.env }),
+            sessionKey: "agent:ops:one",
+          },
+          { sessionId: "ops-one", updatedAt: 1 },
+        );
+        await closeOpenClawAgentDatabasesAsync(state.root);
+        const archive = path.join(
+          path.dirname(storePath),
+          "fixture.jsonl.deleted.2026-12-01T00-00-00.000Z",
+        );
+        fs.mkdirSync(path.dirname(archive), { recursive: true });
+        fs.writeFileSync(archive, "");
+        fs.truncateSync(archive, 12 * 1024 * 1024);
+        const summary = await getStatusSummary({
+          config,
+          includeChannelSummary: false,
+          includeCliProjection: true,
+        });
+        const rows = buildStatusCommandOverviewRows(
+          createStatusCommandOverviewRowsParams({ summary }),
+        );
+        expect.soft(rows.filter(({ Item }) => Item === "Session maintenance")).toEqual([
+          expect.objectContaining({
+            Value: expect.stringMatching(
+              /main:.*2 unarchived.*1 over.*on disk \/ budget 8\.00 MiB.*over.*reclaim space toward 4\.00 MiB.*openclaw sessions cleanup --dry-run --enforce --agent main/i,
+            ),
+          }),
+        ]);
+
+        const {
+          resolveDoctorHealthContributions,
+          createDoctorHealthFlowContext,
+          runDoctorHealthContributionList,
+        } = await import("../flows/doctor-health-contributions.test-support.js");
+        const ctx = createDoctorHealthFlowContext({
+          cfg: config,
+          env: state.env,
+          options: { json: true },
+        });
+        await runDoctorHealthContributionList(
+          ctx,
+          resolveDoctorHealthContributions().filter(
+            ({ id }) => id === "doctor:session-maintenance-limits",
+          ),
+        );
+        expect.soft(ctx.healthFindings).toEqual([
+          expect.objectContaining({
+            severity: "warning",
+            message: expect.stringMatching(/main:.*2 unarchived.*1 over/i),
+          }),
+        ]);
+        expect(
+          readSessionStoreSummaryReadOnly(
+            { agentId: "main", storePath },
+            { agentIds: ["main"], recentLimit: 10 },
+          ).count,
+        ).toBe(3);
+        expect(fs.statSync(archive).size).toBe(12 * 1024 * 1024);
+      },
+    );
+  });
+
   it("keeps session payload hydration off the status caller", async () => {
     await withOpenClawTestState({ prefix: "openclaw-status-recent-window-" }, async (state) => {
       const config = {

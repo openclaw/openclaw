@@ -40,9 +40,6 @@ function formatQuestionTerminalStatusLine(
   }
   const answers = event.answers.answers;
   const labels = record.questions.flatMap((question) => {
-    // Only declared choices are safe to echo. Free-text answers can contain
-    // secrets, mentions, or transport markup, and the label filter below drops
-    // them; isOther alone must not suppress a declared selection.
     if (question.isSecret || question.options.length === 0) {
       return [];
     }
@@ -78,7 +75,6 @@ export function createQuestionChannelRuntime(
     statusLine: string,
     track: ReturnType<typeof captureAsyncWorkTracker>,
   ) => {
-    // Reset joins the original callback; its captured owner retains descendants.
     void finalizers
       .track(() => track(() => runWithRetainedGatewayRootWork(() => finalize(statusLine))))
       .catch((error: unknown) => options.onFinalizeError?.(error, questionId, deliveryId));
@@ -114,8 +110,6 @@ export function createQuestionChannelRuntime(
       if (clearing) {
         return;
       }
-      // The host publishes Requested before delivery; callbacks cannot create
-      // entries. A fresh accepted request may reuse an id after the manager's grace.
       const entry: QuestionChannelEntry = {
         record,
         owner,
@@ -161,8 +155,6 @@ export function createQuestionChannelRuntime(
           captured.set(id, deliveryOptions?.unbound ? undefined : entries.get(id));
         }
       }
-      // Retain the pre-send generation across queues. Restored custody cannot
-      // borrow a retry caller's binding for a different, regenerated payload.
       return deliveryContext.run(
         {
           entries: captured,
@@ -188,8 +180,6 @@ export function createQuestionChannelRuntime(
         ? captured.entries.get(questionId)
         : entries.get(questionId);
       if (!entry || !retainedEntries.has(entry)) {
-        // Lost or expired bindings cannot use a replacement request. Disable
-        // every native target on the still-live delivery owner.
         if (captured?.entries.has(questionId)) {
           runFinalizer(
             questionId,
@@ -208,8 +198,6 @@ export function createQuestionChannelRuntime(
       finalizeDelivery(entry, deliveryId, finalize);
     },
     retireGateway: (owner: AbortSignal) => {
-      // The Gateway calls this after joining received work and its finalizers,
-      // not at beginClose: an admitted resolve can still finalize deliveries.
       for (const entry of retainedEntries) {
         if (entry.owner === owner) {
           releaseEntry(entry);

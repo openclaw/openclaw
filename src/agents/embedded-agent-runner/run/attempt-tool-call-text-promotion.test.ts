@@ -1,8 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import {
   createAssistantVisibleStreamText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import {
   assistantMessage,
   collectPromotionEvents,
@@ -131,7 +135,6 @@ it.each([
             for (const delta of chunks) {
               prefix += delta;
               yield { type: "text_delta", contentIndex: 0, delta, partial: message(prefix) };
-              // The consumer has processed every event produced for this source prefix.
               expect(projection.text).toBe(expected[prefix.length]);
             }
             yield { type: "text_end", contentIndex: 0, content: source, partial: message(source) };
@@ -162,3 +165,55 @@ it.each([
     }
   },
 );
+
+const readCall = "<function=read>\n<parameter=path>\nnotes.txt\n</parameter>\n</function>";
+
+it.each([
+  ["prose before a wrapped call", `Let me check.\n<tool_call>\n${readCall}\n</tool_call>`, true],
+  ["a wrapped call alone", `<tool_call>\n${readCall}\n</tool_call>`, true],
+  ["prose before a bare call", `Let me check.\n${readCall}`, true],
+  ["prose before a bracket call", 'Let me check.\n[tool:read]\n{"path":"notes.txt"}', true],
+  ["prose after the call", `Example:\n${readCall}\nThat is all.`, false],
+  ["an unfinished call", "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt", true],
+  ["a fenced example", `Example:\n\`\`\`xml\n${readCall}\n\`\`\``, false],
+  ["a promoted standalone call", readCall, false],
+  ["an ordinary answer", "notes.txt says hello.", false],
+] as const)("reports a reply that ends with a scrubbed call: %s", async (_name, text, expected) => {
+  const onResult = vi.fn();
+  const message = assistantMessage([{ type: "text", text }]);
+  const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
+    (() => ({ result: async () => message, async *[Symbol.asyncIterator]() {} })) as never,
+    new Set(["read"]),
+    onResult,
+  );
+  const stream = await wrapped({} as never, {} as never, {} as never);
+  const result = record(await stream.result(), "result message");
+  expect(onResult.mock.calls[0]?.[0]).toBe(expected ? "read" : undefined);
+  if (expected) {
+    expect(JSON.stringify(result.content)).not.toContain("notes.txt");
+  }
+});
+
+it("reports open calls separately from a scrubbed one", async () => {
+  const text = "<function=read>\n<parameter=path>\nx </parameter> y\n</parameter>\n</function>";
+  const stream = createAssistantMessageEventStream();
+  stream.push({
+    type: "done",
+    reason: "stop",
+    message: makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+  });
+  const model = makeProviderModelFixture({
+    id: "qwen",
+    provider: "vllm",
+    api: "openai-responses",
+    baseUrl: "https://example.com",
+  });
+  const onResult = vi.fn();
+  const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
+    () => stream,
+    new Set(["read"]),
+    onResult,
+  );
+  await (await wrapped(model, { messages: [] })).result();
+  expect(onResult).toHaveBeenCalledExactlyOnceWith(undefined, ["read"]);
+});

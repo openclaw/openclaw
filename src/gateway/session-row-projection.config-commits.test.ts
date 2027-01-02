@@ -22,7 +22,6 @@ import { listProjectedSessions } from "./session-utils-list.js";
 
 type ReloadOptions = Parameters<typeof startGatewayConfigReloader>[0];
 
-// The threaded projection fixture has no Gateway host broker; lease behavior has its own suite.
 vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-lifecycle-lease.js")>()),
   hasPluginLifecycleLease: () => false,
@@ -36,7 +35,7 @@ it("retains resident rows across projection-neutral commits and unchanged admiss
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const count = 16;
     await state.writeConfig({
-      agents: { entries: { main: {} } },
+      agents: { defaults: { model: { primary: "openai/gpt-6-astra" } }, entries: { main: {} } },
       channels: { slack: { streaming: { mode: "off" } } },
     });
     const readSnapshot = () => readConfigFileSnapshot({ observe: false });

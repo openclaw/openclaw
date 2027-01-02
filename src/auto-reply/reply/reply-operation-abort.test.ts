@@ -72,7 +72,7 @@ it.each([
 
 it.each([
   ["restart", createAgentRunRestartAbortError],
-  ["user", createAgentRunDirectAbortError],
+  ["user", () => createAgentRunDirectAbortError("rpc")],
 ] as const)("resolves %s from an abort error", (reason, error) => {
   expect(resolveReplyOperationAbortReason(undefined, error())).toBe(reason);
 });

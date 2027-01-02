@@ -1,4 +1,3 @@
-/** Versioned metadata-only durable audit contract. */
 import type { ExecutionIdentityAdmissionToken } from "./execution-identity-admission.js";
 
 export const AUDIT_EVENT_SCHEMA_VERSION = 1 as const;
@@ -57,7 +56,6 @@ export type AuditOutboundMessageSuppressedReasonCode =
   (typeof AUDIT_OUTBOUND_MESSAGE_SUPPRESSED_REASONS)[number];
 
 type AuditEventInputBase = {
-  /** Stable trusted-source identity used only for local replay deduplication. */
   sourceId: string;
   sourceSequence: number;
   occurredAt: number;
@@ -231,7 +229,6 @@ export type OutboundMessageProgressInput = MessageAuditEventInputBase &
     executionIdentityToken?: ExecutionIdentityAdmissionToken;
   };
 
-/** Raw identifiers exist only on the trusted producer-to-writer boundary. */
 type InboundMessageAuditEventInput = MessageAuditEventInputBase &
   InboundMessageAuditAttribution &
   InboundMessageAuditTerminal & {
@@ -241,7 +238,6 @@ type InboundMessageAuditEventInput = MessageAuditEventInputBase &
     failureStage?: never;
   };
 
-/** Raw identifiers exist only on the trusted producer-to-writer boundary. */
 type OutboundMessageAuditEventInput = MessageAuditEventInputBase &
   OutboundMessageAuditAttribution &
   OutboundMessageAuditLifecycle & {
@@ -251,7 +247,6 @@ type OutboundMessageAuditEventInput = MessageAuditEventInputBase &
 
 export type MessageAuditEventInput = InboundMessageAuditEventInput | OutboundMessageAuditEventInput;
 
-/** Durable columns accepted from trusted lifecycle projections. */
 export type AuditEventInput =
   | AgentRunAuditEventInput
   | ToolActionAuditEventInput
@@ -341,7 +336,6 @@ export type OutboundMessageAuditEventRecord = MessageAuditEventRecordBase &
     direction: "outbound";
   };
 
-/** Public record returned by the bounded operator read surface. */
 export type AuditEventRecord =
   | AgentRunAuditEventRecord
   | ToolActionAuditEventRecord

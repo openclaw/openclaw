@@ -16,7 +16,6 @@ type CapacityOwner = {
 
 const capacityOwner = new AsyncContext<CapacityOwner>(Symbol("executionCapacityOwner"));
 
-/** Keep one task and its owners alive across separately admitted capacity tickets. */
 export async function withReleasableExecutionCapacity<T>(
   enqueue: CommandQueueEnqueueFn,
   task: () => Promise<T>,
@@ -65,7 +64,6 @@ export async function withReleasableExecutionCapacity<T>(
         return result.value;
       }
       pending = result.wait;
-      // Awaiting the ticket above also joins the queue's actual capacity release.
       await pending.run();
     }
   } catch (error) {
@@ -75,12 +73,10 @@ export async function withReleasableExecutionCapacity<T>(
     throw error;
   } finally {
     owner.active = false;
-    // Scheduled request contexts can outlive the task captured by this callback.
     owner.outside = undefined;
   }
 }
 
-/** Suspend only the designated wait; continuation and cleanup reacquire capacity. */
 export function outsideExecutionCapacity<T>(operation: () => Promise<T>): Promise<T> {
   const owner = capacityOwner.getStore();
   if (!owner) {

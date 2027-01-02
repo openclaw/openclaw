@@ -9,9 +9,15 @@ import {
   replaceSlashCommands,
   SLASH_COMMANDS,
 } from "../../lib/chat/commands.ts";
+import * as imports from "../../lib/idle-import.ts";
+import * as notifications from "../../lib/toast.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import {
+  composerFixture,
+  resetMentionComposerFixture,
+} from "./chat-composer-mentions.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   createReactiveDraftHarness,
@@ -26,6 +32,48 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+
+describe.each(["chat", "new-session"] as const)("%s literal URL submission", (kind) => {
+  afterEach(resetMentionComposerFixture);
+  it.each(["recover", "fail", "edit", "dispose"])(
+    "submits exactly once before optional imports settle: %s",
+    async (outcome) => {
+      const gate = Promise.withResolvers<void>();
+      const toast = vi.spyOn(notifications, "showToast").mockReturnValue(true);
+      const original = imports.createIdleImport;
+      const pending = vi.fn(() => gate.promise);
+      vi.spyOn(imports, "createIdleImport").mockImplementation((load, onLoaded) => {
+        const loader = original(load, onLoaded);
+        return { ...loader, load: () => pending().then(loader.load) };
+      });
+      const f = composerFixture(kind);
+      const draft = "https://example.org/?q=$cla";
+      f.edit(draft, { inputType: "insertFromPaste", data: draft });
+      expect(pending).toHaveBeenCalled();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+      if (outcome === "edit") {
+        f.edit("replacement");
+      } else if (outcome === "dispose") {
+        f.dispose();
+      }
+      if (outcome === "fail") {
+        gate.reject(new Error("Optional editor unavailable"));
+      } else {
+        gate.resolve();
+      }
+      await gate.promise.catch(() => undefined);
+      await vi.dynamicImportSettled();
+      expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
+      expect(toast).not.toHaveBeenCalled();
+      if (outcome === "edit") {
+        f.expectValue("replacement");
+      } else if (outcome === "dispose") {
+        expect(f.container.isConnected).toBe(false);
+      }
+    },
+  );
+});
 
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -109,6 +157,20 @@ describe("chat composer suggestion accessibility", () => {
     }
   });
 
+  it("does not offer another pane's skill when its own empty catalog settles", async () => {
+    const refresh = createDeferred();
+    const { container } = createReactiveDraftHarness({
+      getSkillCommands: () => [],
+      onSlashIntent: () => refresh.promise,
+    });
+    inputDraftAtEnd(container, "Use $hea");
+    await waitForSolid(() => expect(menu(container, "skill-menu-listbox")).not.toBeNull());
+    replaceSkillCommands({ key: "healthcheck", description: "Check host health" });
+    refresh.resolve();
+    await waitForSolid(() => expect(menu(container, "skill-menu-listbox")).toBeNull());
+    expect(getComposerTextarea(container).value).toBe("Use $hea");
+  });
+
   it.each(["/", "/tools "])(
     "keeps %s options accessible while navigating and closing",
     async (draft) => {
@@ -147,12 +209,10 @@ describe("chat composer suggestion accessibility", () => {
       const activeOption = container.querySelector(`#${nextActiveId}`);
       const status = menu(container, "slash-active-announcement");
 
-      expect(nextActiveId).not.toBe("");
       expect(nextActiveId).not.toBe(initialActiveId);
       expect(activeOption?.getAttribute("aria-selected")).toBe("true");
       expect(status?.getAttribute("aria-live")).toBe("polite");
       const announcementText = expectDefined(status?.textContent?.trim(), "announcement");
-      expect(announcementText).not.toBe("");
       expect(announcementText).toBe(
         draft === "/tools "
           ? `/tools ${text(activeOption, ".slash-menu-name")}`
@@ -253,7 +313,6 @@ describe("chat composer suggestion accessibility", () => {
 
   it("does not revive a finished composer after a queued selection event", () => {
     let verifyFinished: () => void = () => undefined;
-    // Finish hooks unwind in reverse registration order.
     onTestFinished(() => verifyFinished());
     const { container } = createReactiveDraftHarness();
     onTestFinished(cleanupSolid);
@@ -291,7 +350,42 @@ it("leaves mobile Return for editing even with slash suggestions open", async ()
   }
 });
 
-// A slash token at the draft start is the draft's command, not an inline shortcut.
+it.each([
+  { steps: 0, expected: "/usage" },
+  { steps: 1, expected: "/usage off" },
+  { steps: 4, expected: "/usage cost" },
+])(
+  "runs $expected from the usage menu without changing Enter selection",
+  async ({ steps, expected }) => {
+    const onSend = vi.fn();
+    const { container, readDraft } = createReactiveDraftHarness({
+      onSend: () => onSend(readDraft()),
+    });
+    inputDraftAtEnd(container, "/usage");
+    await waitForSolid(() => expect(menu(container)).not.toBeNull());
+    keydownComposer(container, "Enter");
+    await waitForSolid(() => {
+      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+      expect(
+        text(container.querySelector('[role="option"][aria-selected="true"]'), ".slash-menu-name"),
+      ).toBe("/usage");
+    });
+    const selected = container.querySelector('[role="option"][aria-selected="true"]')!;
+    expect(activeId(container)).toBe(selected.id);
+    expect(container.querySelector("#chat-single-slash-active-announcement")?.textContent).toBe(
+      "/usage",
+    );
+    for (let step = 0; step < steps; step += 1) {
+      keydownComposer(container, "ArrowDown");
+    }
+    expect(
+      text(container.querySelector('[role="option"][aria-selected="true"]'), ".slash-menu-name"),
+    ).toBe(expected === "/usage" ? expected : expected.slice(7));
+    keydownComposer(container, "Enter");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(expected);
+  },
+);
+
 it.each([{ dispatchable: true }, { dispatchable: false }])(
   "offers native commands for a leading slash token before prose (dispatchable: $dispatchable)",
   async ({ dispatchable }) => {
@@ -300,15 +394,11 @@ it.each([{ dispatchable: true }, { dispatchable: false }])(
     const { container, readDraft } = createReactiveDraftHarness({
       onSend,
       onSlashCommand,
-      // The inline dispatch gate must not hide the draft's own command.
       ...(dispatchable ? {} : { submitDisabledReason: "Loading conversation" }),
     });
     const textarea = getComposerTextarea(container);
     const prose = " Apply the prompt to every surface";
-    textarea.value = `/loo${prose}`;
-    textarea.setSelectionRange(4, 4);
-    textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-    flush();
+    inputDraftAtEnd(container, `/loo${prose}`, 4);
 
     await import("./components/chat-composer-slash-menu.tsx");
     await waitForSolid(() =>
@@ -339,12 +429,8 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
     onSend,
     onSlashCommand,
   });
-  const textarea = getComposerTextarea(container);
   const objective = "Ship the composer fix\nwith proof";
-  textarea.value = `/goa ${objective}`;
-  textarea.setSelectionRange(4, 4);
-  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-  flush();
+  inputDraftAtEnd(container, `/goa ${objective}`, 4);
 
   await import("./components/chat-composer-slash-menu.tsx");
   await waitForSolid(() =>
@@ -352,6 +438,7 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
   );
   keydownComposer(container, "Enter");
 
+  await import("./components/chat-composer-goal-mode-view.tsx");
   await waitForSolid(() =>
     expect(container.querySelector(".agent-chat__goal-mode")).not.toBeNull(),
   );

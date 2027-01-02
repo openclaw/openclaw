@@ -1,6 +1,7 @@
 import { createRouter, type RouteLocation } from "@openclaw/uirouter";
 import { createComponent, createSignal, flush } from "solid-js";
 import { onTestFinished, vi } from "vitest";
+import { createPluginDeclaredSurface } from "../../../../test/helpers/plugin-declared-surface.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   ApplicationContext,
@@ -22,7 +23,6 @@ import {
 } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid, cleanupSolid } from "../../test-helpers/mount-solid.ts";
-import { createPluginDeclaredSurface } from "../../test-helpers/plugins-e2e-fixtures.test-support.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { PluginsPage } from "./plugins-page.tsx";
@@ -61,7 +61,7 @@ type TestPluginsPage = HTMLElement & {
   readonly updateComplete: Promise<boolean>;
 };
 
-export type RuntimeConfigTestState = {
+type RuntimeConfigTestState = {
   connected?: boolean;
   configFormDirty: boolean;
   lastError: string | null;
@@ -124,6 +124,7 @@ export function createPluginSettingsDetailProps(
     backLabel: "Plugins",
     tab: "readme",
     onBack: vi.fn(),
+    onOpenMcpServer: vi.fn(),
     onRetryInspection: vi.fn(),
     onTabChange: vi.fn(),
     onIconError: vi.fn(),
@@ -335,6 +336,7 @@ type RuntimeConfigTestHarness = {
     canSet: boolean;
     refresh: ApplicationContext["runtimeConfig"]["refresh"];
     ensureLoaded: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
+    ensureDisplayLoaded: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
     ensureSchemaLoaded: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
     refreshSchema: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
     retry: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
@@ -369,7 +371,6 @@ export function createRuntimeConfigHarness(
   const removeFormValue = vi.fn<(path: Array<string | number>) => void>();
   const save = vi.fn(async () => true);
   const runtimeConfig = {
-    // Keep the fixture identity used by autosave notifications, with the owner's real defaults.
     state: Object.assign(runtimeConfigState, {
       ...createInitialConfigState(),
       ...runtimeConfigState,
@@ -377,6 +378,7 @@ export function createRuntimeConfigHarness(
     canSet: true,
     refresh: refreshConfig,
     ensureLoaded: vi.fn(async () => undefined),
+    ensureDisplayLoaded: vi.fn(async () => undefined),
     ensureSchemaLoaded: vi.fn(async () => undefined),
     refreshSchema: vi.fn(async () => undefined),
     retry: vi.fn(async () => true),

@@ -8,6 +8,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
 import {
   dispatchCronDeliveryMock,
   loadRunCronIsolatedAgentTurn,
@@ -23,7 +24,6 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService, type CronEvent } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
 import { cronStoreKey } from "./store/key.js";
-// Keep lazy execution imports outside cron's setup deadline.
 import "./isolated-agent/run-executor.runtime.js";
 
 vi.doUnmock("./isolated-agent/model-preflight.runtime.js");
@@ -92,6 +92,8 @@ async function runCase(name: string, modelRef: ModelRef = defaultModel, localBas
         cronConfig: { triggers: { enabled: true } },
         log: createNoopLogger(),
         enqueueSystemEvent: vi.fn(),
+        admitScheduledOccurrence: ({ job }) =>
+          admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
         onEvent: (event) => events.push(structuredClone(event)),
         runIsolatedAgentJob: async (runParams) =>
           await runCronIsolatedAgentTurn({
@@ -161,7 +163,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       let drained: Awaited<ReturnType<typeof abortAndDrainEmbeddedAgentRun>> | undefined;
       removeCronRunContinuationSessionIfIdleMock.mockImplementation(async (sessionKey) => {
         const sessionId = sessionKey.slice(sessionKey.lastIndexOf(":run:") + 5);
-        // Exercise the native deletion drain with a virtual deadline, without a paid provider.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         try {
           const cleanup = abortAndDrainEmbeddedAgentRun({ sessionId, settleMs: 100 });
@@ -199,7 +200,9 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       status: "skipped",
       provider: "ollama",
       model: "diagnostic-model",
-      error: expect.stringContaining("Start the local provider or correct its configured endpoint"),
+      error: expect.stringContaining(
+        "Start the local provider or correct its configured endpoint. If this automation has no further scheduled run, use Run Now.",
+      ),
       diagnostics: diagnostic(
         "model-preflight",
         "warn",
@@ -208,20 +211,20 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
     });
   });
 
-  it("persists and emits the canonical terminal timeout diagnostic", async () => {
+  it("keeps the timeout error stable and saves the nested lane detail in diagnostics", async () => {
+    const message = 'Command lane "cron-nested" task timed out after 330000ms';
     runWithModelFallbackMock.mockRejectedValueOnce(
-      Object.assign(new Error('Command lane "cron-nested" task timed out after 330000ms'), {
-        name: "CommandLaneTaskTimeoutError",
-      }),
+      Object.assign(new Error(message), { name: "CommandLaneTaskTimeoutError" }),
     );
 
-    const { finished, history } = await runCase("nested lane timeout");
+    const { finished, history, lastError } = await runCase("nested lane timeout");
 
+    expect(lastError).toBe("cron: job execution timed out");
     expectOutcomes([finished, history], {
       status: "error",
       ...defaultModel,
       error: "cron: job execution timed out",
-      diagnostics: diagnostic("cron-setup", "error", "cron: job execution timed out"),
+      diagnostics: { summary: message, ...diagnostic("cron-setup", "error", message) },
     });
   });
 
@@ -338,6 +341,32 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
         summary: unresolvedTool,
         ...diagnostic("tool", "error", unresolvedTool, "exec"),
       },
+    });
+  });
+
+  it("records a configured MCP tool the server no longer offers as the run's error", async () => {
+    agentReply(
+      {
+        terminalToolFailure: {
+          source: "tool",
+          toolName: "dispatch_action",
+          code: "UNKNOWN_TOOL_ID",
+          configuredToolName: "granola__list_meetings",
+        },
+      },
+      [{ text: "⚠️ Granola List Meetings failed", isError: true, toolName: "dispatch_action" }],
+    );
+    const cause =
+      "MCP tool granola__list_meetings is in this automation's toolsAllow, but its MCP server no longer offers it or the server's toolFilter.include hides it. Replace the name in both lists with the server's current tool name.";
+
+    const { finished, history, lastError } = await runCase("renamed mcp tool");
+
+    expect(lastError).toBe(cause);
+    expectOutcomes([finished, history], {
+      status: "error",
+      error: cause,
+      summary: cause,
+      diagnostics: { summary: cause, ...diagnostic("tool", "error", cause, "dispatch_action") },
     });
   });
 });

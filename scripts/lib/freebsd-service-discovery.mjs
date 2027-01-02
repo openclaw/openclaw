@@ -1,4 +1,3 @@
-// Native rc discovery; its caller retains process termination ownership.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,8 +32,6 @@ function readStat(filename) {
 }
 
 function inspectPath(filename, allowMissing = false) {
-  // Inspect each ancestor before accepting ENOENT. A missing final component
-  // beneath an inaccessible or replaceable directory is not verified absence.
   const parts = filename.split("/").filter(Boolean);
   let current = "/";
   let result;
@@ -79,11 +76,8 @@ async function readNativeConfiguration(timeoutMs, registerExitCleanup) {
       if (groupCleanupAttempted || !child.pid) {
         return;
       }
-      // Exit cleanup can precede the pipe deadline; never signal a recycled PGID.
       groupCleanupAttempted = true;
       try {
-        // This fresh detached group belongs only to this configuration read.
-        // Hard termination settles children remaining in this group after a read.
         process.kill(-child.pid, "SIGKILL"); // nosemgrep: security.opengrep.ghsa-jfv4-h8mc-jcp8.immediate-process-tree-sigkill
       } catch (error) {
         if (error.code !== "ESRCH") {
@@ -94,14 +88,10 @@ async function readNativeConfiguration(timeoutMs, registerExitCleanup) {
     const abort = () => {
       failed = true;
       killGroup();
-      // Administrator configuration can daemonize a pipe holder outside our group.
-      // Close our readers so its inherited descriptors cannot defeat the deadline.
       child.stdout.destroy();
       child.stderr.destroy();
     };
     const timer = setTimeout(abort, timeoutMs);
-    // The caller owns process termination. Discovery only supplies synchronous
-    // cleanup, so an early admission/status query cannot swallow its signals.
     const unregisterExitCleanup = registerExitCleanup(abort);
     child.stdout.on("data", (chunk) => {
       bytes += chunk.length;
@@ -121,8 +111,6 @@ async function readNativeConfiguration(timeoutMs, registerExitCleanup) {
     child.once("error", () => {
       failed = true;
     });
-    // The isolated group belongs to this one configuration read. Settle its
-    // children even when the shell exits with a background process remaining.
     child.once("exit", killGroup);
     child.once("close", (code, signal) => {
       clearTimeout(timer);
@@ -151,12 +139,7 @@ async function discover(timeoutMs, registerExitCleanup) {
     }
   }
 
-  // Match service(8)'s global load, without a service name. Loading openclaw's
-  // per-service overrides here would change which script service(8) selects.
-  // Administrator rc configuration is shell code, not a sandboxed data format.
   const loaded = await readNativeConfiguration(timeoutMs, registerExitCleanup);
-  // Do not publish arbitrary rc output or stderr: either can contain secrets.
-  // Invalid filename bytes must not become a different, apparently absent path.
   let fields;
   try {
     fields = new TextDecoder("utf-8", { fatal: true }).decode(loaded).split("\0");
@@ -202,8 +185,6 @@ async function discover(timeoutMs, registerExitCleanup) {
     }
     definitions.push({ path: filename, executable: startup.get(directory) });
   }
-  // A disabled/non-executable/custom definition remains present. Only the rc
-  // script's launch owner can supply effective account, command and state facts.
   return {
     schema: 1,
     service: "openclaw",
@@ -215,8 +196,6 @@ async function discover(timeoutMs, registerExitCleanup) {
   };
 }
 
-// The caller consumes this fresh observation inside its existing custody boundary.
-// A result, including verified absence, is not a service-mutation capability.
 export async function discoverFreeBsdService({ timeoutMs = 10_000, registerExitCleanup }) {
   try {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { redactSensitiveText } from "../logging/redact.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
 const loadConfig = vi.hoisted(() => vi.fn());
@@ -138,8 +139,10 @@ it("requires explicit auth and drops the configured TLS pin for a mismatched tar
     }),
   );
   const opts = { url: "wss://other.example/gateway", allowConfiguredAuthForExactTarget: true };
-  await expect(connect(opts)).rejects.toThrow(
-    /pass --token or --password once to request pairing/i,
+  const error = await connect(opts).catch((err: unknown) => err);
+  expect(error).toBeInstanceOf(Error);
+  expect(redactSensitiveText(String(error), { mode: "tools" })).toContain(
+    "Fix: to request pairing, run once with --token or --password, approve the request in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
   );
   const connection = await connect({ ...opts, token: "explicit-token" });
   expect(connection.token).toBe("explicit-token");
@@ -186,6 +189,27 @@ it("connects an edgeAuth remote without shared or paired credentials so it can p
   const expected = { url, ...noAuth, edgeAuthHeaders: { "Cf-Access-Token": "access-token" } };
   await expectConnection({}, expected);
   await expectConnection({ url }, expected);
+});
+
+const defaultTuiScopes = [
+  "operator.admin",
+  "operator.read",
+  "operator.write",
+  "operator.approvals",
+];
+it.each([
+  [["operator.sessions.write"], {}, ["operator.sessions.write"]],
+  [["operator.read"], {}, defaultTuiScopes],
+  [["operator.pairing"], {}, defaultTuiScopes],
+  [["operator.sessions.write"], { token: "explicit-token" }, defaultTuiScopes],
+])("requests scopes a stored %j origin grant covers (%j)", async (grantedScopes, auth, scopes) => {
+  setGateway(remote("wss://remote.example/rpc"));
+  loadDeviceIdentityIfPresentMock.mockReturnValue({ deviceId: "device-1" });
+  loadOriginDeviceTokenMock.mockReturnValue({
+    token: "stored-origin-token",
+    scopes: grantedScopes,
+  });
+  await expectConnection(auth, { url: "wss://remote.example/rpc", scopes });
 });
 
 it("points to local chat instead of a token when no local Gateway is running", async () => {

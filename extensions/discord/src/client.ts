@@ -6,7 +6,7 @@ import {
   resolveDiscordAccount,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
-import { RequestClient } from "./internal/rest.js";
+import { RequestClient, resolveDiscordWaitSignal } from "./internal/rest.js";
 import { getGateway } from "./monitor/gateway-registry.js";
 import { resolveDiscordProxyFetchForAccount } from "./proxy-fetch.js";
 import { createDiscordRetryRunner } from "./retry.js";
@@ -92,17 +92,10 @@ export function createDiscordClient(opts: DiscordClientOpts) {
   const account = normalizeDiscordToken(opts.token, "channels.discord.token")
     ? resolveDiscordAccount({ cfg: opts.cfg, accountId: opts.accountId })
     : restAccount;
-  // Explicit-token REST clients retain their normalized gateway identity; outbound
-  // projection consumers use the canonical configured account returned below.
   const request = createDiscordRetryRunner({
     retry: opts.retry,
     verbose: opts.verbose,
-    // Caller cancellation must also stop an outer retry wait; the retry runner
-    // performs no provider I/O itself, so combining both signals is safe.
-    signal:
-      opts.signal && opts.callerSignal
-        ? AbortSignal.any([opts.signal, opts.callerSignal])
-        : (opts.callerSignal ?? opts.signal),
+    signal: resolveDiscordWaitSignal(opts),
     isGatewayDisconnected: () => {
       const gateway = getGateway(restAccount.accountId);
       return gateway !== undefined && !gateway.isConnected;
