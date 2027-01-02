@@ -152,7 +152,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func watch(_ job: Job) {
-        let limit = job.hasRestarted ? .seconds(20) : self.silenceLimit
+        let limit = job.phase == .rendering && !job.hasRestarted ? self.silenceLimit : .seconds(20)
         // Native cancellation can replace WebKit even if synchronous diagram
         // layout prevents the JavaScript watchdog from running.
         self.timeout?.cancel()
