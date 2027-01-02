@@ -1008,6 +1008,25 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it("keeps a newer check when a ping outlives a late application reply", async () => {
+    const client = createClient(webchat);
+    const ws = await openChat(client, 0);
+    const first = startChat(client);
+    const firstId = JSON.parse(ws.sent.at(-1)!).id;
+    await advanceWithTicks(ws, 4_000);
+    const second = client.request("sessions.list", {}, { timeoutMs: null }).catch(asError);
+    await advanceWithTicks(ws, 55_999);
+    await expectReplyTimeout(ws, first);
+    const old = probes(ws).at(-1)!;
+    ws.emitMessage(gatewaySuccessFrame(firstId, { status: "started" }));
+    await advanceWithTicks(ws, 3_999);
+    await expectReplyTimeout(ws, second);
+    expect(probes(ws).at(-1)!.id).not.toBe(old.id);
+    ws.emitMessage(gatewaySuccessFrame(old.id, {}));
+    await advanceWithTicks(ws, 14_999);
+    await expectReplacement(ws, "gateway first reply timeout");
+  });
+
   const replyProbeOutcomes = [
     "unanswered",
     "resumed",

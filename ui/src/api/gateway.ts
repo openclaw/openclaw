@@ -855,14 +855,7 @@ export class GatewayBrowserClient {
   }
 
   #trackPing = (id: string) =>
-    this.#awaitingReply.forEach(({ checkPings }, requestId) => {
-      if (checkPings) {
-        checkPings.add(id);
-        if (!this.#inboundSilenceProbe?.sent.has(id)) {
-          this.#historyChecks.delete(requestId);
-        }
-      }
-    });
+    this.#awaitingReply.forEach((request) => request.checkPings?.add(id));
 
   #retireReplyDeadline(id: string): void {
     this.#historyChecks.delete(id);
@@ -1000,8 +993,10 @@ export class GatewayBrowserClient {
     }
     if (checkHistory || (this.#replyProbe && !active)) {
       const timeoutMs = chatTimeout(this.#opts.chatTimeouts?.replyProbeMs) ?? REPLY_PROBE_WINDOW_MS;
-      if (this.#replyProbe) {
-        this.#replyProbe.active ??= { ...now, timeoutMs };
+      if (this.#replyProbe && !active) {
+        this.#replyPings?.abort();
+        this.#replyPings = undefined;
+        this.#replyProbe.active = { ...now, timeoutMs };
       }
       const hello = this.#connectionHello;
       void this.#client

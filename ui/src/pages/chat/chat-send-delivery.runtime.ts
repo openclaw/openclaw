@@ -136,6 +136,8 @@ export async function sendPreparedChatQueueItem(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? retryOwnerIsCurrent
       : undefined;
+  const reconnecting = queued.sendAttempts && queued.sendState === "waiting-reconnect";
+  const resetRetry = approvedCommand === "reset" && reconnecting;
   let settingsPrepared = false;
   return settleDeliverySettings(
     host,
@@ -150,6 +152,7 @@ export async function sendPreparedChatQueueItem(
         (refreshTarget && pendingChatBranchChange(host)) ||
         (host.chatLoading &&
           (checkRetry ||
+            resetRetry ||
             (refreshTarget && resolveChatRefreshSendLeaf(host, refreshTarget) === undefined)))
       ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
@@ -271,22 +274,20 @@ export async function sendPreparedChatQueueItem(
           presentationSessionKey,
         });
       if (options?.target) {
-        const retry = queued.sendAttempts && queued.sendState === "waiting-reconnect";
-        if (approvedCommand === "reset" && retry) {
-          const refused = refusedResets.get(host);
-          if (
-            refused?.target !== options.target ||
+        const refused = refusedResets.get(host);
+        if (refused?.item.id === id) {
+          refusedResets.delete(host);
+        }
+        if (
+          resetRetry &&
+          (refused?.target !== options.target ||
             (host.currentSessionId ?? null) !== (refused.item.sessionId ?? null) ||
             (resolveDisplayedLeafEntryId(host) ?? null) !==
-              (refused.item.expectedLeafEntryId ?? null)
-          ) {
-            if (refused?.item.id === id) {
-              refusedResets.delete(host);
-            }
-            return setState("held", t("chat.sendErrors.activeLeafChanged"))
-              ? "pending"
-              : storageFailed();
-          }
+              (refused.item.expectedLeafEntryId ?? null))
+        ) {
+          return setState("held", t("chat.sendErrors.activeLeafChanged"))
+            ? "pending"
+            : storageFailed();
         }
         const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
@@ -489,9 +490,6 @@ export async function sendPreparedChatQueueItem(
           ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
         };
         if (params.confirmedReset) {
-          if (refusedResets.get(host)?.item.id === id) {
-            refusedResets.delete(host);
-          }
           confirmedReset = { ...sendingItem, expectedLeafEntryId: params.expectedLeafEntryId };
         }
         const ack = await request(host, params);

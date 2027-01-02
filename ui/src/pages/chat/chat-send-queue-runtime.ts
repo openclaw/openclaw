@@ -196,10 +196,8 @@ export function settleQueuedChatSendFailure(
       !err.requestSent &&
       retained.sendState === "waiting-reconnect"
     ) {
-      refusedResets.set(host, {
-        item: { ...confirmedReset, sendState: retained.sendState },
-        target,
-      });
+      const item: ChatQueueItem = { ...confirmedReset, sendState: retained.sendState };
+      refusedResets.set(host, { item, target });
     }
     scheduleRetry(retryDelayMs ?? CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";

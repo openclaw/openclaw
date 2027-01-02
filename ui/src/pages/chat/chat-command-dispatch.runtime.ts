@@ -316,9 +316,10 @@ export async function executeQueuedChatCommand(
     }
     return updated;
   };
+  const retry = item.sendAttempts && item.sendState === "waiting-reconnect";
+  const refused = commandName === "reset" && retry ? refusedResets.get(host) : undefined;
   const sendAsChatMessage = async (
     commandTarget: ChatCommandTarget,
-    expectedLeafEntryId?: string | null,
   ): Promise<"continue" | "stop" | "blocked"> => {
     const currentAccess = readChatCommandTargetAccess(host, commandTarget);
     if (!currentAccess.allowed) {
@@ -330,7 +331,7 @@ export async function executeQueuedChatCommand(
     }
     state.pendingOptions.set(item.id, {
       ...state.pendingOptions.get(item.id),
-      ...(expectedLeafEntryId !== undefined && { expectedLeafEntryId }),
+      ...(refused && { expectedLeafEntryId: refused.item.expectedLeafEntryId }),
       target: commandTarget,
     });
     const result = await sendQueuedChatMessage(
@@ -357,25 +358,20 @@ export async function executeQueuedChatCommand(
   }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
-    const refused = refusedResets.get(host);
-    const retry = item.sendAttempts && item.sendState === "waiting-reconnect";
     if (
       retry &&
-      refused &&
-      sameQueuedDeliveryVersion(item, refused.item) &&
-      item.localCommandArgs === refused.item.localCommandArgs &&
-      isChatCommandTargetCurrent(host, refused.target)
+      (!refused ||
+        !sameQueuedDeliveryVersion(item, refused.item) ||
+        item.localCommandArgs !== refused.item.localCommandArgs ||
+        !isChatCommandTargetCurrent(host, refused.target))
     ) {
-      return sendAsChatMessage(refused.target, refused.item.expectedLeafEntryId);
-    }
-    if (refused?.item.id === item.id) {
-      refusedResets.delete(host);
-    }
-    if (retry) {
+      if (refused?.item.id === item.id) {
+        refusedResets.delete(host);
+      }
       const reason = "The reset may have completed. Check the conversation before retrying.";
       return setCommandState("held", reason) ? "blocked" : "stop";
     }
-    const resetTarget = captureChatCommandTarget(host);
+    const resetTarget = refused?.target ?? captureChatCommandTarget(host);
     if (!resetTarget) {
       setCommandState("failed", "The Gateway connection changed. Retry the command.");
       return "stop";
@@ -388,10 +384,10 @@ export async function executeQueuedChatCommand(
       setChatError(host, initialAccess.reason);
       return "blocked";
     }
-    const confirmation = await confirmConversationResetForCurrentSession(host, {
-      sessionKey: route,
-      ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
-    });
+    const scope = { sessionKey: route, agentId: outbox.agentId };
+    const confirmation = refused
+      ? "confirmed"
+      : await confirmConversationResetForCurrentSession(host, scope);
     // Confirmation may outlive its connection or account; protect both cancellation and dispatch.
     if (!ownerIsCurrent()) {
       return "stop";

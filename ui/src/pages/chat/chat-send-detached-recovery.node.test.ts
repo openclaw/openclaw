@@ -7,12 +7,13 @@ import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
+import { chatHistoryRequests, retireChatHistoryRead } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { startupAdmissionResponse } from "./chat-startup-response.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -30,6 +31,9 @@ const resetScenarios = [
   "new leaf",
   "new session",
   "deferred",
+  "settings",
+  "settings and new leaf",
+  "settings interrupted",
 ];
 it.each(resetScenarios)(
   "settles one confirmed reset with its original submission key (%s)",
@@ -57,9 +61,10 @@ it.each(resetScenarios)(
     if (regular) {
       await vi.advanceTimersByTimeAsync(16_000);
     }
-    const changedLeaf = scenario === "new leaf";
+    const settings = scenario.startsWith("settings") ? Promise.withResolvers<void>() : undefined;
+    const changedLeaf = scenario === "new leaf" || scenario === "settings and new leaf";
     const changedSession = scenario === "new session";
-    const refresh = scenario === "deferred" || changedLeaf;
+    const refresh = scenario === "deferred" || changedLeaf || Boolean(settings);
     const deferred = refresh || changedSession;
     if (refresh) {
       host.currentSessionId = "existing-chat";
@@ -103,7 +108,20 @@ it.each(resetScenarios)(
       const requests = chatHistoryRequests(host);
       const ready = Promise.withResolvers<boolean>();
       requests.subscriptionReady = ready.promise;
-      const history = refresh ? loadChatHistory(host, { deferBranches: true }) : undefined;
+      if (settings) {
+        vi.spyOn(host.sessions, "patch").mockImplementationOnce(async () => {
+          await settings.promise;
+          return {
+            ok: true,
+            path: "",
+            key: host.sessionKey,
+            entry: { sessionId: "existing-chat" },
+          };
+        });
+        void patchChatSessionSettings(host, host.sessionKey, { model: "next" });
+      }
+      let history =
+        refresh && !settings ? loadChatHistory(host, { deferBranches: true }) : undefined;
       requests.resumeOutboxOnSubscription?.();
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
@@ -115,6 +133,12 @@ it.each(resetScenarios)(
       ready.resolve(true);
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
+      if (settings) {
+        expect(host.chatQueue[0]?.sendState).toBe("waiting-model");
+        history = loadChatHistory(host, { deferBranches: true });
+        settings.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
       if (history) {
         expect(params).toMatchObject({
           sessionId: "existing-chat",
@@ -123,9 +147,24 @@ it.each(resetScenarios)(
         expect(host.chatLoading).toBe(true);
         expect(sends()).toHaveLength(1);
         expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
+        if (scenario === "settings interrupted") {
+          retireChatHistoryRead(host);
+          await history;
+          await vi.advanceTimersByTimeAsync(0);
+          expect(host.chatQueue[0]).toMatchObject({
+            sendState: "waiting-reconnect",
+            sendRunId: runId,
+            sendAttempts: 1,
+          });
+          history = loadChatHistory(host, { deferBranches: true });
+          void resumeStoredChatOutboxes(host);
+          await vi.dynamicImportSettled();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(sends()).toHaveLength(1);
+        }
         const activeLeafEntryId = changedLeaf ? "another-branch" : "confirmed-branch";
         ws.emitMessage(
-          gatewaySuccessFrame(frames("chat.history")[0].id, {
+          gatewaySuccessFrame(frames("chat.history").at(-1).id, {
             sessionId: params.sessionId,
             sessionInfo: {
               key: host.sessionKey,
@@ -154,7 +193,7 @@ it.each(resetScenarios)(
       const retry = sends()[1];
       expect(retry.id).not.toBe(id);
       expect(retry.params).toEqual(params);
-      if (deferred) {
+      if (scenario === "deferred") {
         await vi.advanceTimersByTimeAsync(wait);
       } else {
         ws.emitMessage(gatewaySuccessFrame(retry.id, { runId, status: "started" }));
