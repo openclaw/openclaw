@@ -159,6 +159,7 @@ type PluginUpdateVersionOutcomeParams = {
   pluginId: string;
   record: UpdatablePluginInstallRecord;
   result: PluginUpdateSuccess;
+  installedHere: boolean;
   currentVersion?: string;
   nextVersion?: string;
   sourceFallbackSuffix: string;
@@ -191,17 +192,19 @@ export async function buildPluginUpdateVersionOutcome(
   phase: "check" | "update" = "update",
   npmProbeVersion?: string,
 ): Promise<PluginUpdateOutcome> {
-  const currentLabel = params.currentVersion ?? "unknown";
-  const { record, result, currentVersion, nextVersion } = params;
+  const { record, result, installedHere, nextVersion } = params;
+  const currentVersion = installedHere ? params.currentVersion : undefined;
+  const currentLabel = currentVersion ?? "unknown";
   const nextCommit = record.source === "git" && "git" in result ? result.git.commit : undefined;
   const unchanged =
-    record.gitCommit && nextCommit
+    installedHere &&
+    (record.gitCommit && nextCommit
       ? record.gitCommit === nextCommit
-      : Boolean(currentVersion && nextVersion && currentVersion === nextVersion);
+      : Boolean(currentVersion && nextVersion && currentVersion === nextVersion));
   const newerExactPinnedDefaultLine =
     phase === "check" && unchanged && params.record.source === "npm" && !params.hasSpecOverride
       ? await resolveNewerExactPinnedNpmDefaultLine({
-          currentVersion: params.currentVersion,
+          currentVersion,
           recordedSpec: params.record.spec,
           probeNpmVersion: npmProbeVersion,
           updateChannel: params.updateChannel,
@@ -213,7 +216,7 @@ export async function buildPluginUpdateVersionOutcome(
     params.record.source === "clawhub" &&
     params.checkNewerExactPinnedClawHubDefaultLine
       ? await resolveNewerExactPinnedClawHubDefaultLine({
-          currentVersion: params.currentVersion,
+          currentVersion,
           recordedSpec: params.record.spec,
           probeClawHubVersion: params.nextVersion,
           baseUrl: params.record.clawhubUrl,
@@ -225,7 +228,7 @@ export async function buildPluginUpdateVersionOutcome(
   const newer = newerExactPinnedDefaultLine ?? newerExactPinnedClawHubDefaultLine;
   let message: string;
   if (!unchanged) {
-    const downgrade = isPackageVersionDowngrade(params.currentVersion, params.nextVersion);
+    const downgrade = isPackageVersionDowngrade(currentVersion, params.nextVersion);
     const verb =
       phase === "check"
         ? `Would ${downgrade ? "downgrade" : "update"}`
@@ -252,7 +255,7 @@ export async function buildPluginUpdateVersionOutcome(
   return {
     pluginId: params.pluginId,
     status: unchanged ? "unchanged" : "updated",
-    currentVersion: params.currentVersion,
+    currentVersion,
     nextVersion: newer?.version ?? params.nextVersion,
     message: message + params.sourceFallbackSuffix,
   };

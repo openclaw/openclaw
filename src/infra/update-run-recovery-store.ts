@@ -197,26 +197,69 @@ export async function loadPluginCohortRecoveryAsync(
   return result?.pair;
 }
 
-function inspectPluginCohortRecoveryRows(db: EngineConnection): PluginCohortRecoveryPair[] {
+function listPluginCohortRecoveries(db: EngineConnection) {
   if (!tableExists(db, "config_machine_state")) {
     return [];
   }
-  const rows = executeSqliteQuerySync(
+  return executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<RecoveryDatabase>(db)
       .selectFrom("config_machine_state")
-      .select("state_key")
+      .select(["state_key", "value_json"])
       .where("state_key", ">=", PLUGIN_COHORT_RECOVERY_KEY_PREFIX)
       .where("state_key", "<", PLUGIN_COHORT_RECOVERY_KEY_END)
       .orderBy("state_key", "asc"),
-  ).rows;
-  return rows.map((row) => {
-    const runId = row.state_key.slice(PLUGIN_COHORT_RECOVERY_KEY_PREFIX.length);
-    return decodePluginCohortPair(readPluginCohortPairRows(db, runId), runId);
+  ).rows.map((row) => ({
+    runId: row.state_key.slice(PLUGIN_COHORT_RECOVERY_KEY_PREFIX.length),
+    raw: row.value_json,
+  }));
+}
+
+function inspectPluginCohortRecoveryRows(db: EngineConnection): PluginCohortRecoveryPair[] {
+  return listPluginCohortRecoveries(db).map(({ runId }) =>
+    decodePluginCohortPair(readPluginCohortPairRows(db, runId), runId),
+  );
+}
+
+/**
+ * Records that pending updates replaced and may put back; undefined when no update is pending. An
+ * update of another state directory was copied here with its database and does not count: it can
+ * only be settled there, even if that directory is gone. An unreadable journal counts, and
+ * settling that update reports it.
+ */
+export function readPendingPluginCohortRecords(
+  db: EngineConnection,
+  isOwnStateDir: (stateDir: string) => boolean,
+): Array<[pluginId: string, record: PluginInstallRecord]> | undefined {
+  const pending = listPluginCohortRecoveries(db).filter(({ runId }) => {
+    try {
+      const source = readRecovery(db, runId)?.source;
+      return !source || isOwnStateDir(source.stateDir);
+    } catch {
+      return true;
+    }
+  });
+  if (pending.length === 0) {
+    return undefined;
+  }
+  return pending.flatMap(({ runId, raw }) => {
+    let cohort: PluginCohortRecovery;
+    try {
+      cohort = decodePluginCohortRecovery(raw, runId);
+    } catch {
+      return [];
+    }
+    return cohort.publications.flatMap((publication) =>
+      publication.kind === "records"
+        ? publication.records.flatMap(({ pluginId, before }) =>
+            before ? [[pluginId, before] satisfies [string, PluginInstallRecord]] : [],
+          )
+        : [],
+    );
   });
 }
 
-function withPluginCohortRecoveryWrite<T>(
+export function withPluginCohortRecoveryWrite<T>(
   fence: UpdateRecoveryFence,
   options: OpenClawStateDatabaseOptions,
   operation: (db: EngineConnection) => T,
@@ -319,11 +362,17 @@ export function deletePluginCohortRecovery(
   });
 }
 
+/**
+ * Journals the records an index write changes. `before` and `after` are the records as stored;
+ * `installed` holds the earlier ones with the paths this state directory really used, so a
+ * rollback can check the package files it goes back to.
+ */
 export function recordPluginCohortIndexPublicationInDatabase(
   db: EngineConnection,
   binding: Pick<PluginCohortRecovery, "runId" | "transactionId" | "installKey">,
   before: Record<string, PluginInstallRecord>,
   after: Record<string, PluginInstallRecord>,
+  installed: Record<string, PluginInstallRecord>,
   sourceSnapshots: readonly PluginSourceSnapshotIndexChange[] = [],
 ): void {
   const pair = decodePluginCohortPair(readPluginCohortPairRows(db, binding.runId), binding.runId);
@@ -348,7 +397,7 @@ export function recordPluginCohortIndexPublicationInDatabase(
   }
   const priorArtifacts = [...pair.cohort.priorArtifacts];
   for (const change of records) {
-    const record = change.before;
+    const record = installed[change.pluginId];
     if (
       record?.source !== "npm" ||
       !record.installPath ||

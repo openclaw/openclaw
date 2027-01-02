@@ -3,14 +3,12 @@ import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import {
-  parseInstalledPluginIndexRow,
-  readInstalledPluginIndexRow,
+  openInstalledPluginIndexForWrite,
   writePersistedInstalledPluginIndexToSqlite,
   type InstalledPluginIndexWriteLease,
   type InstalledPluginIndexWriteOperations,
   type InstalledPluginIndexWriteReceipt,
 } from "./installed-plugin-index-store-write.js";
-import { parseInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 
 export function updateInstalledPluginSourceSnapshotsInDatabase(
@@ -27,10 +25,9 @@ export function updateInstalledPluginSourceSnapshotsInDatabase(
     return null;
   }
   return runOpenClawStateWriteTransaction(
-    ({ db }) => {
+    ({ db, path: filePath }) => {
       lease.assertOwnedInTransaction(db);
-      const stored = parseInstalledPluginIndexRow(readInstalledPluginIndexRow(db));
-      const index = stored ? parseInstalledPluginIndex(stored.index) : null;
+      const { index } = openInstalledPluginIndexForWrite(db, { filePath });
       if (!index) {
         return null;
       }

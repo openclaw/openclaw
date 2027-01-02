@@ -12,6 +12,7 @@ import type {
   InstalledPluginInstallRecordInfo,
 } from "./installed-plugin-index-types.js";
 import { safeRealpathSync } from "./path-safety.js";
+import { isConfiguredFromAnotherState } from "./plugin-install-state-root.js";
 
 function collectDuplicateInstallRecordOwners(
   index: InstalledPluginIndex,
@@ -98,8 +99,9 @@ export function createInstalledPluginOwnershipResolver(
     children.sort();
   }
   function resolveShadowedInstallOwner(target: InstalledPluginIndex["plugins"][number]) {
-    if (Object.hasOwn(index.installRecords, target.pluginId)) {
-      return target.pluginId;
+    const installOwner = resolveInstalledPluginIndexInstallOwner(target);
+    if (installOwner || Object.hasOwn(index.installRecords, target.pluginId)) {
+      return installOwner ?? target.pluginId;
     }
     const childSeparator = target.pluginId.lastIndexOf("/");
     if (childSeparator <= 0) {
@@ -114,9 +116,26 @@ export function createInstalledPluginOwnershipResolver(
       record?.clawhubPackage;
     return target.packageName && packageName === target.packageName ? parentId : undefined;
   }
+  function isOperatorManaged(target: InstalledPluginIndex["plugins"][number]): boolean {
+    if (target.origin !== "config") {
+      return false;
+    }
+    const owner = resolveInstalledPluginIndexInstallOwner(target);
+    if (!owner) {
+      return true;
+    }
+    const record = index.installRecords[owner];
+    const replacesInstalledPlugin =
+      target.pluginId === owner || target.pluginId.startsWith(`${owner}/`);
+    return (
+      replacesInstalledPlugin && record !== undefined && isConfiguredFromAnotherState(record, env)
+    );
+  }
+  const operatorManaged = new Set<InstalledPluginIndex["plugins"][number]>();
   const updateTargets = new Map(targets);
   for (const target of targets.values()) {
-    if (target.origin === "config" && !resolveInstalledPluginIndexInstallOwner(target)) {
+    if (isOperatorManaged(target)) {
+      operatorManaged.add(target);
       const owner = resolveShadowedInstallOwner(target);
       if (owner && !updateTargets.has(owner)) {
         updateTargets.set(owner, target);
@@ -211,12 +230,15 @@ export function createInstalledPluginOwnershipResolver(
     const target = updateTargets.get(pluginId);
     const shadowedInstallOwner = target ? resolveShadowedInstallOwner(target) : undefined;
     if (
-      target?.origin === "config" &&
+      target &&
+      operatorManaged.has(target) &&
       !isInstalledPluginIndexInstallOwnerAmbiguous(target) &&
-      !resolveInstalledPluginIndexInstallOwner(target) &&
       (!shadowedInstallOwner || !duplicates().has(shadowedInstallOwner))
     ) {
-      const record = shadowedInstallOwner ? index.installRecords[shadowedInstallOwner] : undefined;
+      const record =
+        shadowedInstallOwner && !resolveInstalledPluginIndexInstallOwner(target)
+          ? index.installRecords[shadowedInstallOwner]
+          : undefined;
       return {
         ok: true,
         value: {

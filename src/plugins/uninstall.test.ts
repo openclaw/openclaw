@@ -1480,10 +1480,21 @@ describe("uninstallPlugin", () => {
       currentParts: ["current", "extensions"],
       removed: true,
     },
-  ])("$name", async ({ installParts, currentParts, removed }) => {
+    {
+      name: "keeps installs that belong to another state directory",
+      installParts: ["original", "extensions", "my-plugin"],
+      currentParts: ["copy", "extensions"],
+      otherState: "original",
+      removed: false,
+    },
+  ])("$name", async ({ installParts, currentParts, otherState, removed }) => {
     const installPath = path.join(tempDir, ...installParts);
     const extensionsDir = path.join(tempDir, ...currentParts);
     await writePluginDir(installPath);
+    if (otherState) {
+      await fs.mkdir(path.join(tempDir, otherState, "state"));
+      await fs.writeFile(path.join(tempDir, otherState, "state", "openclaw.sqlite"), "");
+    }
 
     const result = await uninstallPlugin({
       config: createSingleNpmInstallConfig(installPath),

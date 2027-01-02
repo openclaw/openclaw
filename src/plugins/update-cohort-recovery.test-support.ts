@@ -48,6 +48,7 @@ export function recoveryReservation(
   state: OpenClawTestState,
   runId: string,
   versions: Pick<UpdateRecoveryRecord, "from" | "to">,
+  installation: Pick<OpenClawTestState, "stateDir" | "configPath"> = state,
 ): UpdateRecoveryRecord {
   return {
     runId,
@@ -56,7 +57,7 @@ export function recoveryReservation(
     claimId: randomUUID(),
     claimKind: "initial",
     handoff: null,
-    source: { stateDir: state.stateDir, configPath: state.configPath },
+    source: { stateDir: installation.stateDir, configPath: installation.configPath },
     ...versions,
     createdAtMs: 1,
     updatedAtMs: 1,

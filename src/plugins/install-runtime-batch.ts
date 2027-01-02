@@ -1,13 +1,14 @@
 import fs from "node:fs";
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigReplaceResult } from "../config/mutate.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import type { InstalledPluginIndexWriteReceipt } from "./installed-plugin-index-store-write.js";
-import { parseInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import {
+  parseStateInstalledPluginIndex,
+  type InstalledPluginIndexStoreOptions,
+} from "./installed-plugin-index-store.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginRuntimeApplication } from "./lifecycle.js";
@@ -51,11 +52,11 @@ export type PluginInstallBatchReload = (
   options?: { commitGuard?: () => void },
 ) => Promise<PluginRuntimeApplication>;
 
-function indexFromRow(value: string | undefined) {
+function indexFromRow(value: string | undefined, options: InstalledPluginIndexStoreOptions) {
   if (value === undefined) {
     return undefined;
   }
-  const index = parseInstalledPluginIndex(asRecord(safeParseJson(value))?.index);
+  const index = parseStateInstalledPluginIndex(value, options);
   if (!index) {
     throw new Error("Plugin batch has an invalid installed-index receipt");
   }
@@ -148,7 +149,8 @@ export class PluginInstallRuntimeBatch {
     }
     const row = await readPluginMetadataStateRow("installed-index", { path: databasePath });
     await lease.assertOwned();
-    const index = indexFromRow(row?.value_json);
+    const store = { env: this.options.env, filePath: databasePath };
+    const index = indexFromRow(row?.value_json, store);
     const current = index?.installRecords ?? {};
     const targets = new Map<string, PluginInstallBatchTarget>();
     for (const pluginId of this.retained) {
@@ -188,7 +190,9 @@ export class PluginInstallRuntimeBatch {
       if (write.mutation.databasePath !== databasePath) {
         throw new Error("Plugin batch commit belongs to a different state database");
       }
-      const installed = indexFromRow(write.mutation.after.value_json)?.installRecords[pluginId];
+      const installed = indexFromRow(write.mutation.after.value_json, store)?.installRecords[
+        pluginId
+      ];
       if (commit.operation === "uninstall") {
         if (installed || current[pluginId]) {
           throw new Error(`Plugin ${pluginId} compensation did not remove its installed record`);
@@ -244,7 +248,10 @@ export class PluginInstallRuntimeBatch {
         });
         await lease.assertOwned();
         assertOwned();
-        const index = indexFromRow(row?.value_json);
+        const index = indexFromRow(row?.value_json, {
+          env: this.options.env,
+          filePath: lease.databasePath,
+        });
         if (!index) {
           throw new Error("Plugin index disappeared before source cleanup");
         }

@@ -279,6 +279,7 @@ it.each(["system-agent", "install-roots", "install-state"] as const)(
       } else {
         await withPluginInstallRoots(
           {
+            configPath: at(id, "openclaw.json"),
             extensionsDir: at(kind === "install-state" ? "shared" : id, ".openclaw", "extensions"),
             gitDir: at("shared", "git"),
             npmDir: at("shared", "npm"),

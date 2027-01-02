@@ -1,4 +1,5 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import { parsePluginInstallRecordMap } from "../config/plugin-install-record-map.js";
 import { safeParseWithSchema } from "../utils/zod-parse.js";
@@ -15,6 +16,10 @@ import {
   type InstalledPluginIndex,
 } from "./installed-plugin-index.js";
 import type { PersistedInstalledPluginIndexCacheEntry } from "./plugin-cache-management.js";
+import {
+  resolvePluginInstallStateRoot,
+  resolveStateInstalledPluginIndex,
+} from "./plugin-install-state-root.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
 import { SourceAdmissionReceiptSchema } from "./plugin-source-admission.types.js";
 
@@ -167,6 +172,15 @@ export function parseInstalledPluginIndex(value: unknown): InstalledPluginIndex 
   };
 }
 
+/** Parses a row read outside the plugin cache into the index this state directory uses. */
+export function parseStateInstalledPluginIndex(
+  valueJson: string,
+  options: InstalledPluginIndexStoreOptions,
+): InstalledPluginIndex | null {
+  const index = parseInstalledPluginIndex(asRecord(safeParseJson(valueJson))?.index);
+  return index && resolveStateInstalledPluginIndex(index, resolvePluginInstallStateRoot(options));
+}
+
 export async function readPersistedInstalledPluginIndex(
   options: InstalledPluginIndexStoreOptions = {},
 ): Promise<InstalledPluginIndex | null> {
@@ -175,6 +189,7 @@ export async function readPersistedInstalledPluginIndex(
   return parseCachedInstalledPluginIndex(prepared.entry);
 }
 
+/** Reads past the plugin cache and keeps the paths as recorded. */
 export async function readCurrentInstalledPluginIndex(
   options: InstalledPluginIndexStoreOptions & { requireValidIfPresent?: boolean } = {},
 ): Promise<InstalledPluginIndex | null> {
@@ -212,6 +227,9 @@ function parseCachedInstalledPluginIndex(
       typeof value.revision === "number"
         ? parseInstalledPluginIndex("index" in value ? value.index : undefined)
         : null;
+    if (entry.index && entry.stateRoot) {
+      entry.index = resolveStateInstalledPluginIndex(entry.index, entry.stateRoot);
+    }
   }
   return entry.index;
 }

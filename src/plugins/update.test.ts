@@ -1582,6 +1582,57 @@ describe("updateNpmInstalledPlugins", () => {
     }
   });
 
+  it.each([
+    { ownedByAnotherState: true, dryRun: false, message: "Updated demo: unknown -> 1.2.3." },
+    { ownedByAnotherState: true, dryRun: true, message: "Would update demo: unknown -> 1.2.3." },
+    { ownedByAnotherState: false, dryRun: false, message: "demo is up to date (1.2.3)." },
+  ])(
+    "reports a current npm plugin whose files belong to another state=$ownedByAnotherState (dry run=$dryRun)",
+    async ({ ownedByAnotherState, dryRun, message }) => {
+      const recordedRoot = makeTrackedTempDir("openclaw-plugin-update-npm-recorded", tempDirs);
+      const installPath = createInstalledPackageDir("@acme/demo", "1.2.3", {
+        installPath: path.join(recordedRoot, "npm", "node_modules", "@acme", "demo"),
+      });
+      if (ownedByAnotherState) {
+        fs.mkdirSync(path.join(recordedRoot, "state"));
+        fs.writeFileSync(path.join(recordedRoot, "state", "openclaw.sqlite"), "");
+      }
+      mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.3", integrity: "sha512-same" });
+      const ownPath = createInstalledPackageDir("@acme/demo", "1.2.3");
+      installPluginFromNpmSpecMock.mockResolvedValue(
+        createSuccessfulNpmUpdateResult({
+          pluginId: "demo",
+          targetDir: ownPath,
+          version: "1.2.3",
+        }),
+      );
+
+      const result = await updatePlugin(
+        createNpmInstallConfig("demo", "@acme/demo", installPath, {
+          resolvedName: "@acme/demo",
+          resolvedVersion: "1.2.3",
+          resolvedSpec: "@acme/demo@1.2.3",
+          integrity: "sha512-same",
+        }),
+        "demo",
+        { dryRun },
+      );
+
+      expect(installPluginFromNpmSpecMock).toHaveBeenCalledTimes(ownedByAnotherState ? 1 : 0);
+      expect(result.config.plugins?.installs?.demo?.installPath).toBe(
+        ownedByAnotherState && !dryRun ? ownPath : installPath,
+      );
+      expect(result.outcomes).toMatchObject([
+        {
+          status: ownedByAnotherState ? "updated" : "unchanged",
+          currentVersion: ownedByAnotherState ? undefined : "1.2.3",
+          nextVersion: "1.2.3",
+          message,
+        },
+      ]);
+    },
+  );
+
   it.each(["missing", "installed", "optional", "hoisted"] as const)(
     "repairs only missing required dependencies on a same-version update: %s",
     async (dependencyState) => {
@@ -2890,6 +2941,45 @@ describe("updateNpmInstalledPlugins", () => {
       }
     }
   });
+
+  it.each([true, false])(
+    "updates a recorded extensions root owned by another state: %s",
+    async (ownedByAnotherState) => {
+      const recordedRoot = makeTrackedTempDir("openclaw-plugin-update-recorded", tempDirs);
+      const extensionsDir = path.join(recordedRoot, "extensions");
+      const installPath = createInstalledPackageDir("demo", "1.0.0", {
+        installPath: path.join(extensionsDir, "demo"),
+      });
+      if (ownedByAnotherState) {
+        fs.mkdirSync(path.join(recordedRoot, "state"));
+        fs.writeFileSync(path.join(recordedRoot, "state", "openclaw.sqlite"), "");
+      }
+      installPluginFromMarketplaceMock.mockResolvedValue({
+        ok: true,
+        pluginId: "demo",
+        targetDir: installPath,
+        version: "2.0.0",
+        extensions: ["index.ts"],
+      });
+
+      await updatePlugin(
+        pluginConfig({
+          demo: {
+            source: "marketplace",
+            installPath,
+            marketplaceSource: "example/plugins",
+            marketplacePlugin: "demo",
+          },
+        }),
+        "demo",
+      );
+
+      expect(installPluginFromMarketplaceMock).toHaveBeenCalledOnce();
+      expect(installPluginFromMarketplaceMock.mock.calls[0]?.[0].extensionsDir).toBe(
+        ownedByAnotherState ? undefined : extensionsDir,
+      );
+    },
+  );
 
   it.each(["marketplace", "git", "git timestamps"] as const)(
     "updates %s installs and preserves source metadata",

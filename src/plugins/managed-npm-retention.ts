@@ -13,6 +13,7 @@ import {
 } from "./install-paths.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import { listPluginNpmProjectCandidatesSync } from "./npm-project-roots.js";
+import { isInstalledInAnotherState } from "./plugin-install-state-root.js";
 
 const RETAINED_MANAGED_NPM_INSTALL_MARKER_DIR = ".openclaw-retained-npm-installs";
 
@@ -166,7 +167,11 @@ export async function clearActiveRetainedManagedNpmInstallMarkers(
   prepareEffect: () => Promise<void>,
 ): Promise<void> {
   for (const record of Object.values(nextInstallRecords)) {
-    if (record.source !== "npm" || !record.installPath?.trim()) {
+    if (
+      record.source !== "npm" ||
+      !record.installPath?.trim() ||
+      isInstalledInAnotherState(record.installPath)
+    ) {
       continue;
     }
     let markerPath: string;

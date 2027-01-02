@@ -102,6 +102,28 @@ describe("retained managed npm record commits", () => {
     });
   });
 
+  it("leaves retention markers in another state directory alone", async () => {
+    await withOpenClawTestState({ label: "retained-marker-other-state" }, async (state) => {
+      await state.writeConfig(config);
+      const original = path.join(state.root, "original");
+      const { installPath, records } = managedPlugin(original, "shared");
+      await markRetainedManagedNpmInstall({
+        packageDir: installPath,
+        pluginId: "shared",
+        reason: "retained-package",
+      });
+      fs.mkdirSync(path.join(original, "state"));
+      fs.writeFileSync(path.join(original, "state", "openclaw.sqlite"), "");
+
+      await commitPluginInstallRecordsWithConfig({
+        previousInstallRecords: {},
+        nextInstallRecords: records,
+        nextConfig,
+      });
+      expect(hasRetainedManagedNpmInstallMarker(installPath)).toBe(true);
+    });
+  });
+
   it("does not compensate after a transient lease read failure following marker removal", async () => {
     await withOpenClawTestState({ label: "retained-marker-read-refusal" }, async (state) => {
       await state.writeConfig(config);

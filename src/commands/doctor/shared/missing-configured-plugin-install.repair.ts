@@ -44,6 +44,7 @@ import {
   withPluginCache,
   retirePluginCache,
 } from "../../../plugins/plugin-cache.js";
+import { isInstalledInAnotherState } from "../../../plugins/plugin-install-state-root.js";
 import {
   withPluginLifecycleLeaseAsync,
   type PluginMetadataLeaseContext,
@@ -392,7 +393,10 @@ async function repairMissingPluginInstallsWithLease(
       if (missingDependencies) {
         await params.beforePersistentEffect?.();
         assertCurrent();
-        if (!hasRetainedManagedNpmInstallMarker(missingDependencies.rootDir)) {
+        if (
+          !hasRetainedManagedNpmInstallMarker(missingDependencies.rootDir) &&
+          !isInstalledInAnotherState(missingDependencies.rootDir, { env })
+        ) {
           dependencyRepairMarkers.set(pluginId, missingDependencies.rootDir);
           await markRetainedManagedNpmInstall({
             packageDir: missingDependencies.rootDir,

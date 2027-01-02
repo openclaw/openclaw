@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import os from "node:os";
 import path from "node:path";
+import { resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -8,6 +9,12 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 const PLUGIN_INSTALL_ROOT_CONTEXT_KEY = Symbol.for("openclaw.pluginInstallRootContext");
 
 export type PluginInstallRoots = ReturnType<typeof resolvePluginInstallRoots>;
+
+export type PluginInstallStateRoot = {
+  databasePath: string;
+  env: NodeJS.ProcessEnv;
+  installRoots: PluginInstallRoots;
+};
 
 const pluginInstallRootContext = resolveGlobalSingleton<AsyncLocalStorage<PluginInstallRoots>>(
   PLUGIN_INSTALL_ROOT_CONTEXT_KEY,
@@ -19,11 +26,13 @@ export function resolvePluginInstallRoots(
   homedir: () => string = os.homedir,
 ) {
   const configDir = resolveConfigDir(env, homedir);
+  const stateDir = resolveStateDir(env, homedir);
   return Object.freeze({
+    configPath: resolveConfigPath(env, stateDir, homedir),
     extensionsDir: path.join(configDir, "extensions"),
     gitDir: path.join(configDir, "git"),
     npmDir: path.join(configDir, "npm"),
-    stateDir: resolveStateDir(env, homedir),
+    stateDir,
   });
 }
 

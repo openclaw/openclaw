@@ -1,6 +1,7 @@
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { resolveInstalledPluginIndexStateDatabaseOptions } from "./installed-plugin-index-store-path.js";
+import { resolvePluginInstallStateRoot } from "./plugin-install-state-root.js";
 import { getPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import type { PluginSourceAdmissionPublication } from "./plugin-source-admission.types.js";
 
@@ -24,6 +25,7 @@ export function createPluginSourceAdmissionPublisher(
       throw error;
     };
   }
+  const { installRoots } = resolvePluginInstallStateRoot(options);
   return async (publication) => {
     if (isArtifactPreservingStateRead()) {
       return false;
@@ -34,7 +36,10 @@ export function createPluginSourceAdmissionPublisher(
       (await runOpenClawStateWorkerOperation(
         context,
         (scope) =>
-          scope.execute({ type: "plugins.metadata.sourceAdmission.publish", input: publication }),
+          scope.execute({
+            type: "plugins.metadata.sourceAdmission.publish",
+            input: { publication, installRoots },
+          }),
         { existingOnly: true },
       )) ?? false
     );

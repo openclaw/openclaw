@@ -19,6 +19,7 @@ export async function withPluginState<T>(
 
 export function pluginInstallRoots(state: OpenClawTestState) {
   return {
+    configPath: state.configPath,
     stateDir: state.stateDir,
     extensionsDir: state.statePath("extensions"),
     npmDir: state.statePath("npm"),
