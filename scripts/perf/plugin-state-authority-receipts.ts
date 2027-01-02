@@ -14,6 +14,7 @@ const { values } = parseArgs({
     rounds: { type: "string", default: "10" },
     allocations: { type: "boolean", default: false },
     "plugin-only": { type: "boolean", default: false },
+    "pending-writes": { type: "string" },
   },
 });
 assert(values.output, "Pass a fresh --output directory under .local");
@@ -21,6 +22,11 @@ const output = path.resolve(values.output);
 assert(output.startsWith(`${path.resolve(".local")}${path.sep}`));
 const rounds = Number(values.rounds);
 assert(Number.isSafeInteger(rounds) && rounds > 0);
+const pendingWrites = Number(values["pending-writes"] ?? 0);
+if (values["pending-writes"] !== undefined) {
+  assert(Number.isSafeInteger(pendingWrites) && pendingWrites > 0);
+  assert(values["plugin-only"] && !values.allocations, "Use --plugin-only without --allocations");
+}
 mkdirSync(path.dirname(output), { recursive: true });
 mkdirSync(output);
 process.env.TMPDIR = output;
@@ -59,6 +65,49 @@ const pluginSizes = [
   ...Array<number>(2).fill(65536),
 ];
 await withOpenClawTestState({ scenario: "minimal", label: "authority-census" }, async ({ env }) => {
+  if (pendingWrites) {
+    const store = createPluginStateKeyedStore<number>("synthetic-burst", {
+      namespace: "snapshot",
+      maxEntries: 1,
+      env,
+    });
+    const samples = [];
+    for (let round = 0; round < rounds; round++) {
+      global.gc?.();
+      const load = loadavg();
+      const before = process.memoryUsage();
+      const cpu = process.cpuUsage();
+      const started = performance.now();
+      const writes = Array.from({ length: pendingWrites }, (_, index) =>
+        store.register("current", round * pendingWrites + index),
+      );
+      const read = store.lookup("current");
+      const queuedMs = performance.now() - started;
+      const queued = process.memoryUsage();
+      const [revision] = await Promise.all([read, Promise.all(writes)]);
+      const elapsedMs = performance.now() - started;
+      const used = process.cpuUsage(cpu);
+      assert.equal(revision, (round + 1) * pendingWrites - 1);
+      samples.push({
+        round,
+        load,
+        queuedMs,
+        elapsedMs,
+        cpuMs: (used.user + used.system) / 1000,
+        queuedHeap: queued.heapUsed,
+        queuedHeapDelta: queued.heapUsed - before.heapUsed,
+        rssBeforeQueue: before.rss,
+        queuedRss: queued.rss,
+        queuedRssDelta: queued.rss - before.rss,
+        maxRssKiB: process.resourceUsage().maxRSS,
+        revision,
+      });
+    }
+    const result = { node: process.version, pendingWrites, samples };
+    writeFileSync(path.join(output, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+    console.log(JSON.stringify(result));
+    return;
+  }
   const database = openOpenClawAgentDatabase({ agentId: "main", env });
   const identity = readOpenClawAgentDatabaseIdentity(database);
   assert(typeof identity.identity === "string");
