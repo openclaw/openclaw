@@ -1420,6 +1420,25 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "keeps oversized positional expansions unverified without granting any prefix",
+  async () => {
+    const f = fixture();
+    f.env.PATH = f.dir + ":/bin:/usr/bin";
+    const tool = f.exe("report");
+    const word = "x".repeat(65536);
+    const script = '"$0"' + ' "$@"'.repeat(160);
+    const direct = await f.analyze(["bash", "+c", "--", script, "report", word]);
+    expect(await f.allowed(direct, [{ pattern: tool, argPattern: f.hash([tool, word]) }])).toBe(
+      false,
+    );
+    expect(await f.patterns(direct)).toEqual([]);
+    const result = await f.evaluate(`bash +c -- '${script}' report ${word}`, []);
+    expect(result.segments[0]?.shellBinding).toBe("unverified");
+    expect(result.segments[0]?.inspection).toBeUndefined();
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "requires every step and the exact forwarded fields for a positional grant",
   async () => {
     const f = fixture();
@@ -1430,6 +1449,19 @@ it.skipIf(process.platform === "win32")(
     const run = "bash +c -- '$0 \"$@\"' report 'one two'";
     const complete = run + " ''";
     await f.expectAllowed(complete, saved, true);
+    const mixed = `bash +c -- 'exec "$0" "$2" "$@" "$1"' report 'blue sky' '' 'tail*'`;
+    const prefix = [{ pattern: tool, argPattern: f.hash([tool, ""]) }];
+    const forwarded = await f.evaluate(mixed, prefix);
+    expectApprovalRequired(forwarded);
+    expect(forwarded.segments[0]?.inspection?.[0]?.argv).toEqual([
+      "report",
+      "",
+      "blue sky",
+      "",
+      "tail*",
+      "blue sky",
+    ]);
+    expect((await f.persist(mixed)).entries).toEqual([]);
     await f.reject(run, saved);
     const chain = complete + " && summary";
     const summary = f.exe("summary");

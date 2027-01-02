@@ -299,6 +299,7 @@ export function resolveInlineCommandMatch(
   return { command: null, valueTokenIndex: null };
 }
 
+const MAX_POSITIONAL_ARGV_BYTES = 8 * 1024 * 1024;
 const shellWhitespace = String.raw`[ \t]+`;
 const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
 const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
@@ -359,6 +360,9 @@ export function resolveShellPositionalCarrier(argv: readonly string[], firstExpa
   const supplied = argv.slice(index + 1);
   const args: string[] = [];
   let expansion: number | undefined;
+  const fieldSize = (value: string) => value.length + 1 + 8;
+  const allSize = supplied.reduce((sum, value) => sum + fieldSize(value), 0);
+  let remaining = MAX_POSITIONAL_ARGV_BYTES;
   const append = (position: number, literal: boolean) => {
     const value = supplied[position - 1] ?? "";
     if (index + position >= firstExpansion || (!literal && !stable(value))) {
@@ -366,23 +370,24 @@ export function resolveShellPositionalCarrier(argv: readonly string[], firstExpa
     }
     args.push(value);
   };
-  if (quoted || unquoted || forwarding === "$*" || forwarding === "${*}") {
-    for (let i = 1; i <= supplied.length; i++) {
-      append(i, quoted);
+  for (const field of forwarding?.match(/[^ \t]+/gu) ?? []) {
+    const literal = field.startsWith('"');
+    const position = Number(/[1-9]/u.exec(field)?.[0] ?? 0);
+    remaining -= position ? fieldSize(supplied[position - 1] ?? "") : allSize;
+    if (remaining < 0) {
+      return { executable, args: null, durable: false, firstExpansion: 1 };
     }
-  } else if (forwarding === '"$*"' || forwarding === '"${*}"') {
-    args.push(supplied.join(" "));
-    if (firstExpansion < argv.length) {
-      expansion = 1;
-    }
-  } else if (forwarding) {
-    for (const field of forwarding.split(/[ \t]+/u)) {
-      const position = /[1-9]/u.exec(field)?.[0];
-      if (!position) {
+    if (literal && field.includes("*")) {
+      if (firstExpansion < argv.length) {
         expansion ??= args.length + 1;
-        break;
       }
-      append(Number(position), field.startsWith('"'));
+      args.push(supplied.join(" "));
+    } else if (position) {
+      append(position, literal);
+    } else {
+      for (let i = 1; i <= supplied.length; i++) {
+        append(i, literal);
+      }
     }
   }
   const durable = expansion === undefined && (supplied.length ? quoted || unquoted : !forwarding);

@@ -373,7 +373,7 @@ function decodePowerShellBashLiteral(source: string, payload: CommandArgument, s
         (part.text.includes('"') && !isDirectShellPositionalCarrierCommand(part.text.slice(1, -1))),
     )
   ) {
-    return;
+    return undefined;
   }
   const offsets: number[] = [];
   let value = "";
@@ -388,7 +388,7 @@ function decodePowerShellBashLiteral(source: string, payload: CommandArgument, s
       index++;
     } else if (text.startsWith("\\\\", index)) {
       if (text[index - 1] !== "\n" || text[index + 2] !== "\n") {
-        return;
+        return undefined;
       }
       index++;
     }
@@ -709,7 +709,7 @@ function heredocBody(redirect: TreeSitterNode, source: string) {
     !end.text ||
     body?.type !== "heredoc_body"
   ) {
-    return;
+    return undefined;
   }
   const lineStart = source.lastIndexOf("\n", end.startIndex - 1) + 1;
   const indent = source.slice(lineStart, end.startIndex);
@@ -721,7 +721,7 @@ function heredocBody(redirect: TreeSitterNode, source: string) {
     (expanding &&
       ambiguousHeredocContinuation(body.text, end.text, redirect.firstChild?.type === "<<"))
   ) {
-    return;
+    return undefined;
   }
   return { expandingBody: expanding ? body.id : undefined };
 }
@@ -736,7 +736,7 @@ function recoverRedirectArguments(
   const last = redirects.at(-1);
   const heredoc = last?.type === "heredoc_redirect" ? last : undefined;
   if (statement.hasError) {
-    return;
+    return undefined;
   }
   let command = statement.childForFieldName("body");
   while (
@@ -747,11 +747,11 @@ function recoverRedirectArguments(
     command = command.lastChild;
   }
   if (command?.type !== "command") {
-    return;
+    return undefined;
   }
   if (!heredoc && !state.inspectRedirects) {
     output.unclaimedRedirect ||= last?.type === "file_redirect";
-    return;
+    return undefined;
   }
   const args: ArgumentNode[] = [];
   const owners = new Set<number>();
@@ -781,17 +781,17 @@ function recoverRedirectArguments(
     !state.inspectRedirects &&
     !command.childrenForFieldName("argument").some((arg) => arg.text === "-")
   ) {
-    return;
+    return undefined;
   }
   const body = heredoc && heredocBody(heredoc, source);
   if (heredoc && !body) {
-    return;
+    return undefined;
   }
   const files = heredoc ? [...redirects, ...heredoc.childrenForFieldName("redirect")] : redirects;
   let headerEnd = heredoc?.firstNamedChild ?? command;
   for (const file of files) {
     if (file.id !== heredoc?.id && file.type !== "file_redirect") {
-      return;
+      return undefined;
     }
     const operands = redirectOperands(file);
     if (
@@ -799,7 +799,7 @@ function recoverRedirectArguments(
         (word) => !/[ \t]/u.test(source.charAt(word.startIndex - 1)) || word.text.startsWith("\n"),
       )
     ) {
-      return;
+      return undefined;
     }
     if (file.type === "file_redirect" && file.endIndex > headerEnd.endIndex) {
       headerEnd = file;

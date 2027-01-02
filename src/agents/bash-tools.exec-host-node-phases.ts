@@ -625,6 +625,16 @@ export async function analyzeNodeApprovalRequirement(params: {
 }): Promise<NodeApprovalAnalysis> {
   const approvalCommand = params.prepared.rawCommand;
   const approvalCwd = params.prepared.cwd ?? params.request.workdir;
+  const preparedCommand = resolveSystemRunCommandRequest({
+    command: params.prepared.argv,
+    rawCommand: params.prepared.rawCommand,
+  });
+  const preparedShellPayload = preparedCommand.ok
+    ? preparedCommand.shellPayload
+    : extractShellCommandFromArgv(params.prepared.argv);
+  const windows = isWindowsNodePlatform(params.target.platform);
+  const transportArgv =
+    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
   const analysisEnv = { ...params.target.env, PATH: "", Path: "" };
   const unresolvedDispatch = new Map<string, ShellLauncher>();
   const evaluateCommand = (
@@ -642,6 +652,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       env: analysisEnv,
       unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
+      shellArgv: windows && command === preparedShellPayload ? transportArgv : undefined,
       remoteAbsolutePaths,
       preparedDispatch: preparedDispatch ?? unresolvedDispatch,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
@@ -671,13 +682,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       allowlistEval: await evaluateCommand(command, cwd),
     });
   };
-  const preparedCommand = resolveSystemRunCommandRequest({
-    command: params.prepared.argv,
-    rawCommand: params.prepared.rawCommand,
-  });
-  const preparedShellPayload = preparedCommand.ok
-    ? preparedCommand.shellPayload
-    : extractShellCommandFromArgv(params.prepared.argv);
   await addCommandEval(bindingCommandEvals, preparedShellPayload, approvalCwd);
   const autoReviewBindingCommand = preparedShellPayload ?? approvalCommand;
   const autoReviewBindingEval =
@@ -691,7 +695,6 @@ export async function analyzeNodeApprovalRequirement(params: {
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
   const isNodeTransport = preparedShellPayload === params.request.command && sameArgv;
-  const windows = isWindowsNodePlatform(params.target.platform);
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
@@ -701,8 +704,6 @@ export async function analyzeNodeApprovalRequirement(params: {
   const dispatch = policyCommandEvals.flatMap(({ allowlistEval }) =>
     allowlistEval.segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
   );
-  const transportArgv =
-    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
   if (
     !params.target.machine &&
     !sameArgv &&

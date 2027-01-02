@@ -1338,7 +1338,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
 
   const carrier = resolveShellPositionalCarrier(argv, params.segment.firstExpansion);
   if (
-    !carrier ||
+    !carrier?.args ||
     !(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))
   ) {
     return undefined;

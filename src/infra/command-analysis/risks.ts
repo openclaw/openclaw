@@ -120,6 +120,14 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
   if (!carrier) {
     return null;
   }
+  if (!carrier.args) {
+    return {
+      executable: executableArgv[0] ?? executable,
+      normalizedExecutable: executable,
+      flag: "<program>",
+      argv: executableArgv,
+    };
+  }
   const child = [carrier.executable, ...carrier.args];
   const hit = detectInlineEvalArgvInternal(child, seenArgv);
   if (hit || carrier.firstExpansion === undefined) {

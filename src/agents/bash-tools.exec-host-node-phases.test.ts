@@ -338,6 +338,39 @@ it.each(["darwin", "linux"])(
   },
 );
 
+it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
+  "inspects the prepared Windows %s payload before requesting approval",
+  async (shell) => {
+    const { request, target } = createDirectNodeRun();
+    const direct = shell === "bash.exe";
+    const script = "printf 'part*'\nnode -p 278";
+    const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+    const argv = [shell, direct ? "-c" : "-Command", command];
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command, strictInlineEval: true },
+      target: { ...target, platform: "win32", argv },
+      prepared: {
+        argv,
+        rawCommand: command,
+        cwd: request.workdir,
+        agentId: undefined,
+        sessionKey: undefined,
+        plan: {
+          argv,
+          commandText: command,
+          cwd: request.workdir ?? null,
+          agentId: null,
+          sessionKey: null,
+        },
+      },
+      hostSecurity: "full",
+      hostAsk: "off",
+    });
+    expect(result.inlineEvalHit?.argv).toEqual(["node", "-p", "278"]);
+    expect(result.allowlistSatisfied).toBe(false);
+  },
+);
+
 describe("direct node run", () => {
   beforeEach(() => {
     callGatewayToolMock.mockReset();

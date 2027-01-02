@@ -584,6 +584,10 @@ async function inspectPositionalChild(segment: ExecCommandSegment, context: Plan
   if (!carrier) {
     return;
   }
+  if (!carrier.args) {
+    segment.shellBinding = "unverified";
+    return;
+  }
   const name = normalizeExecutableToken(carrier.executable);
   if (
     isDispatchWrapperExecutable(name) ||

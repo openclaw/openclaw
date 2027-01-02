@@ -131,6 +131,26 @@ it.each([
   );
 });
 
+it("retains repeated fields when their total length exceeds the shell source limit", () => {
+  const word = "x".repeat(65536);
+  for (const script of ['exec "$0" "$1" "$1"', 'exec "$0" "$1" "$@"']) {
+    const argv = ["sh", "-c", script, "/bin/echo", word];
+    expect(resolveShellPositionalCarrier(argv)?.args).toEqual([word, word]);
+  }
+});
+
+it("preserves each mixed field and the first uncertain position", () => {
+  const argv = ["sh", "-c", 'exec "$0" "${2}" "${@}" "$*" $1', "report", "two words", ""];
+  expect(resolveShellPositionalCarrier(argv)).toEqual({
+    executable: "report",
+    args: ["", "two words", "", "two words ", "two words"],
+    firstExpansion: 5,
+    durable: false,
+  });
+  expect(resolveShellPositionalCarrier(argv, 5)?.firstExpansion).toBe(1);
+  expect(resolveShellPositionalCarrier(argv.slice(0, 4))?.args).toEqual(["", "", ""]);
+});
+
 const encoded = "VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIABoAGkA";
 
 describe("resolvePowerShellInlineCommandMatch", () => {
