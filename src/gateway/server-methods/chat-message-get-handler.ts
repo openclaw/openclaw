@@ -1,6 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+  isControlUiClient,
+  supportsSubscriptionTail,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateChatMessageGetParams } from "../../../packages/gateway-protocol/src/index.js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
@@ -12,6 +17,7 @@ import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-proj
 import {
   augmentChatHistoryWithCanvasBlocks,
   projectChatDisplayMessage,
+  projectChatDisplayMessages,
 } from "../chat-display-projection.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
@@ -58,20 +64,20 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           });
         const respondNotFound = () => respond(true, { ok: false, unavailableReason: "not_found" });
         const respondMessage = (message: unknown, applyModelPolicy = false) => {
-          if (!message) {
+          if (!message || (Array.isArray(message) && !message.length)) {
             respond(true, { ok: false, unavailableReason: "not_visible" });
             return;
           }
+          const result = Array.isArray(message)
+            ? { ok: true, messages: message }
+            : { ok: true, message };
           respond(
             true,
             jsonUtf8Bytes(message) > MAX_PAYLOAD_BYTES - 1024
               ? { ok: false, unavailableReason: "oversized" }
               : applyModelPolicy
-                ? projectOperatorModelRead(
-                    { context, client, agentId: sessionAgentId },
-                    { ok: true, message },
-                  )
-                : { ok: true, message },
+                ? projectOperatorModelRead({ context, client, agentId: sessionAgentId }, result)
+                : result,
           );
         };
         if (!sessionId) {
@@ -161,14 +167,26 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           )[0],
         );
         await withCurrentSession(() => {
+          const options = {
+            includeCommentaryFallbacks: true,
+            includePluginSteering,
+            maxChars: effectiveMaxChars,
+            resolveCurrentUserProfileDisplay,
+            resolveCronJobName,
+          };
+          if (displayed && params.asHistory && supportsSubscriptionTail(client?.connect)) {
+            const parts = projectChatDisplayMessages([displayed], {
+              ...options,
+              includeCommentaryLineRanges: hasGatewayClientCap(
+                client?.connect.caps,
+                GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
+              ),
+            });
+            respondMessage(augmentChatHistoryWithCanvasBlocks(parts), true);
+            return;
+          }
           const projectedMessage = displayed
-            ? projectChatDisplayMessage(displayed, {
-                includeCommentaryFallbacks: true,
-                includePluginSteering,
-                maxChars: effectiveMaxChars,
-                resolveCurrentUserProfileDisplay,
-                resolveCronJobName,
-              })
+            ? projectChatDisplayMessage(displayed, options)
             : undefined;
           const projected = projectedMessage
             ? augmentChatHistoryWithCanvasBlocks([projectedMessage])[0]

@@ -580,12 +580,16 @@ export async function recoverTailEntries(
             messageId: entry.messageId,
             ...(agentId ? { agentId } : {}),
             maxChars: CHAT_MESSAGE_MAX_CHARS,
+            asHistory: true,
           },
           { signal },
         );
+        const parts = full.messages ?? [full.message];
         if (
           !full.ok ||
-          asNullableRecord(asNullableRecord(full.message)?.["__openclaw"])?.truncated === true
+          parts.some(
+            (part) => asNullableRecord(asNullableRecord(part)?.["__openclaw"])?.truncated === true,
+          )
         ) {
           const oversized = !full.ok && full.unavailableReason === "oversized";
           if (oversized && current() && ownsLeaf() && state.chatMessages.includes(row)) {
@@ -593,7 +597,7 @@ export async function recoverTailEntries(
           }
           continue;
         }
-        page = { ...page, messages: [full.message] };
+        page = { ...page, messages: parts };
       }
     } catch (error) {
       if (!isRetryableChatReadError(error, method)) {

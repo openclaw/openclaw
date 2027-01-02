@@ -119,6 +119,7 @@ export function isInterruptedAssistantReply(message: unknown): boolean {
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
   const row = asOptionalRecord(message);
   return row?.openclawStreamFallback ||
+    row?.stopReason === "error" ||
     row?.stopReason === "toolUse" ||
     isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&

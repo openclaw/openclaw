@@ -117,6 +117,10 @@ Retry a failed `boundedTail: true` receipt with `retryInitialHistory: true`
 on `chat.startup` for the same session. Gap fill, paging, `chat.message.get`, and permitted
 `commands.list` remain available. Live replies, approvals, cursors, and other clients are unaffected.
 
+If `chat.history` still returns a size warning for a saved entry, an opted-in browser can send
+`asHistory: true` with `chat.message.get`. It gets ordered `messages` instead of one `message`,
+so progress notes keep their own Search and Copy targets.
+
 Connect capabilities that narrow event delivery (they change delivery, not permissions):
 
 | Capability                     | Effect                                                                                                                                                                                                                            |

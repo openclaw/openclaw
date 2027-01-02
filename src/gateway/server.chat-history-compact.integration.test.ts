@@ -599,6 +599,54 @@ test("bounds only the opted-in browser subscription and pages back complete rows
     pendingTailEntry(offlinePage?.messages.at(-1)),
     offlinePage?.deltaCursor,
   ]).toEqual([notes.at(-1), false, undefined]);
+  const repeated = "Checking the museum schedule.";
+  const finalBlocks = [text(repeated), ...large.content];
+  await save([
+    {
+      role: "assistant",
+      content: [
+        signedText(repeated, "commentary", "schedule"),
+        ...finalBlocks.map(({ text: answerText }) =>
+          signedText(answerText, "final_answer", "complete"),
+        ),
+      ],
+    },
+  ]);
+  const search = await harness.openClient({
+    ...web,
+    caps: [...caps, GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES],
+  });
+  const { page: projected } = await subscribe({ limit: 1 }, search.ws);
+  const projectedId = readChatHistoryMessageId(projected.messages[0]);
+  assert(projectedId);
+  const single = await read("chat.message.get", { ...target, messageId: projectedId });
+  expect(single.messages).toBeUndefined();
+  expect(single.message).toMatchObject({ content: [text(repeated), ...finalBlocks] });
+  const reopenedGroup = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  reopenedGroup.request.mockImplementation(async (method, params) => {
+    const result = await rpcReq(search.ws, method, params);
+    assert(result.ok && result.payload);
+    return result.payload;
+  });
+  await hydrate(projected, reopenedGroup);
+  await vi.waitFor(() => expect(chatHistoryRequests(reopenedGroup).historyRead).toBeUndefined());
+  expect(reopenedGroup.request.mock.calls.map(([method]) => method)).toEqual([
+    "chat.history",
+    "chat.message.get",
+  ]);
+  const restoredGroup = reopenedGroup.chatMessages;
+  expect(restoredGroup.map(readChatHistoryMessageId)).toEqual([projectedId, projectedId]);
+  expect(restoredGroup).toMatchObject([
+    {
+      content: [text(repeated)],
+      openclawStreamFallback: { source: "segment", itemId: "schedule", startLine: 0, endLine: 1 },
+    },
+    { content: finalBlocks },
+  ]);
+  const snapshot = readChatSessionSnapshot(reopenedGroup.chatMessagesBySession!, reopenedGroup, {
+    sessionKey: key,
+  });
+  expect(snapshot?.messages).toEqual(restoredGroup);
   const preamble = { role: "assistant", stopReason: "toolUse", content: [text("t".repeat(1024))] };
   await save([
     { role: "assistant", content: [text("a".repeat(7680))] },

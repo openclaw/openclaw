@@ -4,6 +4,7 @@ import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
 } from "../config/sessions/session-history-types.js";
+import { isSavedChatAnswer } from "../shared/chat-message-content.js";
 import {
   encodeChatHistoryResponsePage,
   prepareChatHistoryResponsePage,
@@ -46,11 +47,13 @@ it.each([
   ["aborted", 32],
   ["aborted", 9216],
   ["recorded abort", 9216],
+  ["error", 32],
+  ["error", 9216],
 ] as const)("keeps the completed answer before %s (%i bytes)", (kind, size) => {
   const prompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
   const trailing = {
     role: "assistant",
-    stopReason: kind === "aborted" ? "aborted" : "stop",
+    stopReason: kind === "aborted" || kind === "error" ? kind : "stop",
     ...(kind === "recorded abort" ? { openclawAbort: { aborted: true } } : {}),
     content:
       kind === "reasoning"
@@ -60,6 +63,7 @@ it.each([
   };
   const page = prepareChatHistoryResponsePage({ messages: [answer, prompt, trailing] }, bounded);
   expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(8192);
+  expect(page.messages.findLast(isSavedChatAnswer)).toMatchObject(answerReference);
   expect(page.messages).toMatchObject([
     answerReference,
     prompt,

@@ -356,12 +356,14 @@ export const ChatMessageGetParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   messageId: NonEmptyString,
+  asHistory: Type.Optional(Type.Literal(true)),
   maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_MESSAGE_MAX_CHARS })),
 });
 
 export const ChatMessageGetResultSchema = closedObject({
   ok: Type.Boolean(),
   message: Type.Optional(Type.Unknown()),
+  messages: Type.Optional(Type.Array(Type.Unknown(), { minItems: 1 })),
   unavailableReason: Type.Optional(stringLiteralUnion(["not_found", "oversized", "not_visible"])),
 });
 export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
