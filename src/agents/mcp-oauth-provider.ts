@@ -98,6 +98,7 @@ export async function createMcpOAuthClientProvider(params: {
   allowAuthorizationRedirect?: boolean;
   allowCallbackRelay?: boolean;
   suppressStoredTokens?: boolean;
+  retainStoredCredentials?: boolean;
   replaceAuthorization?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
@@ -201,7 +202,7 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async state() {
       assertAuthorizationRedirectAllowed();
-      if (params.login && !params.suppressStoredTokens) {
+      if (params.login && !params.suppressStoredTokens && !params.retainStoredCredentials) {
         const store = await readStore();
         params.login.assertCurrent();
         if (
@@ -382,7 +383,7 @@ export async function createMcpOAuthClientProvider(params: {
     async invalidateCredentials(scope) {
       params.login?.assertCurrent();
       params.refreshBoundary?.assertCanInvalidate();
-      if (params.login) {
+      if (params.login || params.retainStoredCredentials) {
         throw new McpOAuthCredentialsRetainedError();
       }
       await updateStore({

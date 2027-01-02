@@ -210,18 +210,18 @@ async function loginMcpServer(
   const manualCommand = formatCliCommand(`openclaw mcp login ${name} --code <code>`);
   try {
     owner.assertCurrent();
-    const session = await startMcpOAuthAuthorization(identity, resolved, {}).catch(
-      async (error: unknown) => {
-        if (error instanceof McpOAuthScopeLimitError) {
-          return failLocalScopeRefusal(error);
-        }
-        const diagnosis = await describeMcpOAuthSignInFailure(error);
-        if (diagnosis) {
-          return fail(diagnosis.message);
-        }
-        throw error;
-      },
-    );
+    const session = await startMcpOAuthAuthorization(identity, resolved, {
+      requestFullScope: true,
+    }).catch(async (error: unknown) => {
+      if (error instanceof McpOAuthScopeLimitError) {
+        return failLocalScopeRefusal(error);
+      }
+      const diagnosis = await describeMcpOAuthSignInFailure(error);
+      if (diagnosis) {
+        return fail(diagnosis.message);
+      }
+      throw error;
+    });
     owner.assertCurrent();
     if (session.status === "authorized") {
       defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);

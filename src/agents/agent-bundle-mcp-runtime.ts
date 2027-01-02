@@ -708,11 +708,10 @@ function createServerMcpRuntime(
       return catalogRecovery;
     }
     const replacedCatalogRefusal = !catalogInFlight && startup.clearReplacedCatalogRefusal();
-    if (
-      replacedCatalogRefusal ||
+    const replacedStartupRefusal =
       startupFailure?.scopeRefusalIsCurrent?.() === false ||
-      (startupFailure?.retryAfterMs === Infinity && !startup.get())
-    ) {
+      (startupFailure?.authorizationRequired === true && !startup.get());
+    if (replacedCatalogRefusal || replacedStartupRefusal) {
       startupFailure = undefined;
       invalidateCatalog();
     }
@@ -728,7 +727,7 @@ function createServerMcpRuntime(
         catalogRetryAfterMs = backoff.retryAfterMs;
       }
     }
-    if (replacedCatalogRefusal && !catalog) {
+    if ((replacedCatalogRefusal || replacedStartupRefusal) && !catalog) {
       return (catalogRecovery = loadCatalog(discoveryContext));
     }
     if (listedCatalogs && followsShared()) {

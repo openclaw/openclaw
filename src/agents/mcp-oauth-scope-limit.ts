@@ -71,6 +71,13 @@ export function isWithinMcpOAuthScopeLimit(
   return names.length > 0 && names.every((name) => limit.includes(name));
 }
 
+export function coversMcpOAuthScopeLimit(
+  limit: McpOAuthScopeLimit,
+  scope: string | undefined,
+): boolean {
+  return isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length;
+}
+
 export function createMcpOAuthState(limit: McpOAuthScopeLimit | undefined): string {
   return `${limit ? STRICT_STATE_PREFIX : ""}${randomUUID()}`;
 }
@@ -89,8 +96,7 @@ export function canReuseMcpOAuthRequest(
   if (!limit) {
     return true;
   }
-  const scope = requested.get("scope") ?? undefined;
-  return isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length;
+  return coversMcpOAuthScopeLimit(limit, requested.get("scope") ?? undefined);
 }
 
 export function applyMcpOAuthScopeLimit(

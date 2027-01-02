@@ -25,6 +25,7 @@ import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
   applyMcpOAuthScopeLimit,
   assertMcpOAuthScopeChallengeAllowed,
+  coversMcpOAuthScopeLimit,
   isWithinMcpOAuthScopeLimit,
   McpOAuthScopeLimitError,
   resolveMcpOAuthScopeLimit,
@@ -496,6 +497,8 @@ async function runMcpOAuthAuthorizationAttempt(
     resourceMetadataUrl?: URL;
     scope?: string;
     suppressStoredTokens?: boolean;
+    forceReauthorization?: boolean;
+    retainStoredCredentials?: boolean;
     allowCallbackRelay?: boolean;
     login?: McpOAuthLoginLifecycle;
   },
@@ -517,6 +520,7 @@ async function runMcpOAuthAuthorizationAttempt(
     allowAuthorizationRedirect: true,
     allowCallbackRelay: params.allowCallbackRelay,
     suppressStoredTokens: params.suppressStoredTokens,
+    retainStoredCredentials: params.forceReauthorization || params.retainStoredCredentials,
     replaceAuthorization: Boolean(params.authorizationCode) || params.suppressStoredTokens,
     lease,
     login: params.login,
@@ -529,6 +533,7 @@ async function runMcpOAuthAuthorizationAttempt(
     result = await auth(provider, {
       serverUrl: params.identity.serverUrl,
       authorizationCode: normalizeOptionalString(params.authorizationCode),
+      ...(params.forceReauthorization ? { forceReauthorization: true } : {}),
       iss: params.iss,
       resourceMetadataUrl: params.resourceMetadataUrl,
       scope:
@@ -554,23 +559,32 @@ async function runMcpOAuthAuthorizationAttempt(
 export async function startMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
-  opts: { redirectUrl?: string; allowCallbackRelay?: boolean; login?: McpOAuthLoginLifecycle },
+  opts: {
+    redirectUrl?: string;
+    allowCallbackRelay?: boolean;
+    requestFullScope?: boolean;
+    login?: McpOAuthLoginLifecycle;
+  },
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
   return await withMcpOAuthLease(
     storeKey,
     async (lease, context) => {
       opts.login?.assertCurrent();
-      const store = applyMcpOAuthScopeLimit(
-        await readMcpOAuthStore(storeKey, context),
-        resolveMcpOAuthScopeLimit(config.oauth),
-      );
+      const scopeLimit = resolveMcpOAuthScopeLimit(config.oauth);
+      const store = applyMcpOAuthScopeLimit(await readMcpOAuthStore(storeKey, context), scopeLimit);
       opts.login?.assertCurrent();
       await lease.assertOwned();
       opts.login?.assertCurrent();
       const tokenUsable = isStoredMcpOAuthAccessTokenUsable(store, { acceptUnknownExpiry: true });
+      const forceReauthorization =
+        opts.requestFullScope === true &&
+        scopeLimit !== undefined &&
+        projectMcpOAuthCredentialsStatus(store).state === "authorized" &&
+        !coversMcpOAuthScopeLimit(scopeLimit, store.tokens?.scope);
       if (
         opts.login &&
+        !forceReauthorization &&
         !store.refreshClaim &&
         store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
         tokenUsable
@@ -599,6 +613,7 @@ export async function startMcpOAuthAuthorization(
           ? new URL(pendingChallenge.resourceMetadataUrl)
           : undefined,
         scope: normalizeOptionalString(pendingChallenge?.scope),
+        forceReauthorization,
         suppressStoredTokens:
           pendingChallenge?.requiresAuthorization === true ||
           (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
@@ -691,10 +706,8 @@ async function completeMcpOAuthAuthorizationUnderLease(
   }
   const storeKey = identity.storeKey;
   login?.assertCurrent();
-  const store = applyMcpOAuthScopeLimit(
-    await readMcpOAuthStore(storeKey, context),
-    resolveMcpOAuthScopeLimit(config.oauth),
-  );
+  const scopeLimit = resolveMcpOAuthScopeLimit(config.oauth);
+  const store = applyMcpOAuthScopeLimit(await readMcpOAuthStore(storeKey, context), scopeLimit);
   login?.assertCurrent();
   await lease.assertOwned();
   login?.assertCurrent();
@@ -714,6 +727,8 @@ async function completeMcpOAuthAuthorizationUnderLease(
         : undefined,
       scope: normalizeOptionalString(pendingChallenge?.scope),
       suppressStoredTokens: pendingChallenge?.requiresAuthorization === true,
+      retainStoredCredentials:
+        scopeLimit !== undefined && projectMcpOAuthCredentialsStatus(store).state === "authorized",
       login,
     },
     lease,

@@ -62,7 +62,7 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
 }
 
 export async function startOperatorMcpOAuthLink(
-  params: ConnectionParams & { assertCurrent?: () => void },
+  params: ConnectionParams & { assertCurrent?: () => void; requestFullScope?: boolean },
   connection?: SharedConnection,
 ): Promise<McpOAuthLinkStart> {
   const { identity, config } = resolveConnection(params, connection);
@@ -84,7 +84,10 @@ export async function startOperatorMcpOAuthLink(
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+        : await startMcpOAuthAuthorization(identity, config, {
+            redirectUrl,
+            requestFullScope: params.requestFullScope,
+          });
     params.assertCurrent?.();
     return result.status === "authorized"
       ? { status: "authorized", serverName: params.serverName }

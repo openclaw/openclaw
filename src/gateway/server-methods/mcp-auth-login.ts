@@ -76,7 +76,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       try {
         const result =
           params.callbackUrl === undefined
-            ? await startOperatorMcpOAuthLink(input, connection)
+            ? await startOperatorMcpOAuthLink({ ...input, requestFullScope: true }, connection)
             : {
                 status: await completeOperatorMcpOAuthLink(
                   { ...input, callbackUrl: params.callbackUrl },
@@ -187,6 +187,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
                   const started = await startMcpOAuthAuthorization(identity, config, {
                     redirectUrl,
                     allowCallbackRelay: true,
+                    requestFullScope: true,
                     login,
                   });
                   return started.status === "authorized" ? { result: "authorized" } : started;
