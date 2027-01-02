@@ -12,7 +12,7 @@ import {
   isSetupCodeHandoffBootstrapClient,
   pairedDeviceAllowsBootstrapProfile,
   resolvePairedAccessScopes,
-  resolvePinnedClientMetadata,
+  type PinnedClientMetadata,
 } from "./connect-device-metadata.js";
 import { shouldAllowSilentLocalPairing } from "./handshake-auth-helpers.js";
 import type {
@@ -34,8 +34,18 @@ export async function authorizeExistingGatewayDevice(params: {
     lastSeenReason: string;
   };
   requirePairing: (reason: PairingReason, paired: PairedDevice) => Promise<boolean>;
+  /** The approved-metadata verdict for this connect, from `resolveDeviceMetadataVerdict`. */
+  metadataPinning: PinnedClientMetadata;
 }): Promise<{ ok: boolean; handoffBootstrapProfile: DeviceBootstrapProfile | null }> {
-  const { context, state, paired, devicePublicKey, clientAccessMetadata, requirePairing } = params;
+  const {
+    context,
+    state,
+    paired,
+    devicePublicKey,
+    clientAccessMetadata,
+    requirePairing,
+    metadataPinning,
+  } = params;
   const { connectParams, hasBrowserOriginHeader, reportedClientIp } = context;
   const { connId, logGateway } = context.handler;
   const {
@@ -56,14 +66,6 @@ export async function authorizeExistingGatewayDevice(params: {
   const pairedPlatform = paired.platform;
   const claimedDeviceFamily = connectParams.client.deviceFamily;
   const pairedDeviceFamily = paired.deviceFamily;
-  const metadataPinning = resolvePinnedClientMetadata({
-    clientId: connectParams.client.id,
-    clientMode: connectParams.client.mode,
-    claimedPlatform,
-    claimedDeviceFamily,
-    pairedPlatform,
-    pairedDeviceFamily,
-  });
   const { platformMismatch, deviceFamilyMismatch } = metadataPinning;
   if (platformMismatch || deviceFamilyMismatch) {
     const allowSilentMetadataUpgrade = shouldAllowSilentLocalPairing({

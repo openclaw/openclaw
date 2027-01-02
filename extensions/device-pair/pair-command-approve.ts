@@ -60,6 +60,20 @@ function formatApprovedPairingReply(approved: ApprovedPairingEntry): { text: str
   return { text: `✅ Paired ${label}${platformLabel}.` };
 }
 
+/** The Gateway refuses an approval while another live node holds the requested device identity. */
+function isDeviceIdentityInUseRefusal(error: unknown): error is Error {
+  if (!isGatewayClientRequestError(error) || error.gatewayCode !== "UNAVAILABLE") {
+    return false;
+  }
+  const details = error.details;
+  return (
+    typeof details === "object" &&
+    details !== null &&
+    "code" in details &&
+    details.code === "DEVICE_IDENTITY_IN_USE"
+  );
+}
+
 export async function approvePendingPairingRequest(params: {
   requestId: string;
   pairing: ManualPairing;
@@ -73,6 +87,10 @@ export async function approvePendingPairingRequest(params: {
           text: "⚠️ Device pairing approval was denied. Ask an administrator to review the pending request.",
         };
       }
+      return { text: `⚠️ ${error.message}` };
+    }
+    if (isDeviceIdentityInUseRefusal(error)) {
+      // The message names both nodes and how to hand the identity over, without connection details.
       return { text: `⚠️ ${error.message}` };
     }
     throw error;
