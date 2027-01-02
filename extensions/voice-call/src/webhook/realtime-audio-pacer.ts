@@ -20,6 +20,7 @@ type RealtimeAudioQueueItem =
     }
   | {
       name: RealtimePlaybackMark;
+      onSent?: (sent: boolean) => void;
       type: "mark";
     };
 
@@ -44,7 +45,7 @@ export class RealtimeAudioPacer {
   private streamClockMs: number | null = null;
   private playbackSegments: RealtimePlaybackSegment[] = [];
   private sentAudioMs = 0;
-  private carrierAudioEndsAt = 0;
+  private carrierAudioEndsAt = Number.NEGATIVE_INFINITY;
   private retiredAudioMs = 0;
   private confirmedPlayedMs = 0;
   private readonly playbackMarkPrefix = `openclaw-playout-${randomUUID()}`;
@@ -122,11 +123,16 @@ export class RealtimeAudioPacer {
     }));
   }
 
-  sendMark(name: RealtimePlaybackMark): void {
+  getEstimatedCarrierBufferedMs(): number {
+    return Math.max(0, this.carrierAudioEndsAt - performance.now());
+  }
+
+  sendMark(name: RealtimePlaybackMark, onSent?: (sent: boolean) => void): void {
     if (this.closed || !name) {
+      onSent?.(false);
       return;
     }
-    this.queue.push({ type: "mark", name });
+    this.queue.push({ type: "mark", name, onSent });
     this.ensurePump();
   }
 
@@ -188,7 +194,7 @@ export class RealtimeAudioPacer {
   }
 
   hasPlaybackAudio(tailMs: number): boolean {
-    return this.hasPendingAudio() || Date.now() < this.carrierAudioEndsAt + tailMs;
+    return this.hasPendingAudio() || performance.now() < this.carrierAudioEndsAt + tailMs;
   }
 
   close(): void {
@@ -213,7 +219,7 @@ export class RealtimeAudioPacer {
   }
 
   private resetPlaybackState(): void {
-    this.carrierAudioEndsAt = Math.min(this.carrierAudioEndsAt, Date.now());
+    this.carrierAudioEndsAt = Math.min(this.carrierAudioEndsAt, performance.now());
     this.clearTimer();
     this.resetQueue();
     this.playbackSegments = [];
@@ -289,6 +295,9 @@ export class RealtimeAudioPacer {
       }
 
       const sent = item.type === "audio" ? this.sendAudioItem(item) : this.sendMarkItem(item.name);
+      if (item.type === "mark") {
+        item.onSent?.(sent);
+      }
       if (!sent) {
         this.resetQueue();
         this.queuedAudioBytes = 0;
@@ -313,7 +322,8 @@ export class RealtimeAudioPacer {
       this.params.serializer.serializeMedia(item.chunk.toString("base64")),
     );
     if (sent) {
-      this.carrierAudioEndsAt = Math.max(Date.now(), this.carrierAudioEndsAt) + item.durationMs;
+      this.carrierAudioEndsAt =
+        Math.max(performance.now(), this.carrierAudioEndsAt) + item.durationMs;
       this.params.onAudioSent?.(item.chunk);
       item.segment.sentMs += item.durationMs;
       this.sentAudioMs += item.durationMs;

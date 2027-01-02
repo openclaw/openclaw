@@ -163,6 +163,10 @@ If the logs warn that detected-call cleanup failed, check that call's status and
 A realtime call ends when the caller hangs up, when the voice provider ends its session, or when no
 audio arrives for about 30 seconds.
 
+When the voice model hangs up, the call ends after its goodbye finishes playing. If the caller interrupts the goodbye,
+the call goes on. If the carrier never confirms that the goodbye played, the call ends about 2 seconds after it should
+have finished.
+
 `realtime.idleHangupMs` ends the call after that much silence from both sides. When unset, outbound calls use
 30 seconds and inbound calls have no silence limit. The timer pauses during an agent consult. Hold music counts as
 silence, so choose a value longer than the hold time you expect.
