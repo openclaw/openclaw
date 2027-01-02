@@ -10,6 +10,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
 import {
+  isOpenClawAutomationResultMessage,
   isOpenClawDeliveryMirrorAssistantMessage,
   isStoppedPartialMessage,
 } from "./transcript-only-openclaw-assistant.js";
@@ -127,13 +128,24 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   );
 }
 
-export function isSavedGatewayRestartNotice(message: unknown): boolean {
-  if (!isOpenClawDeliveryMirrorAssistantMessage(message)) {
-    return false;
-  }
+function hasSavedNoticeKeyPrefix(message: unknown, prefix: string): boolean {
   const row = asOptionalRecord(message);
   const key = row?.idempotencyKey ?? asOptionalRecord(row?.["__openclaw"])?.idempotencyKey;
-  return typeof key === "string" && key.startsWith("restart-sentinel-notice:");
+  return typeof key === "string" && key.startsWith(prefix);
+}
+
+export function isSavedGatewayRestartNotice(message: unknown): boolean {
+  return (
+    isOpenClawDeliveryMirrorAssistantMessage(message) &&
+    hasSavedNoticeKeyPrefix(message, "restart-sentinel-notice:")
+  );
+}
+
+export function isSavedAutomationFailureAlert(message: unknown): boolean {
+  return (
+    isOpenClawAutomationResultMessage(message) &&
+    hasSavedNoticeKeyPrefix(message, "cron-failure-alert:")
+  );
 }
 
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
@@ -143,6 +155,7 @@ export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | u
     row?.stopReason === "toolUse" ||
     isProviderVoiceTranscript(row) ||
     isSavedGatewayRestartNotice(row) ||
+    isSavedAutomationFailureAlert(row) ||
     isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&
       !row.content.some((value) => {

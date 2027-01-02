@@ -42,6 +42,9 @@ const bounded = {
 const answerReference = { __openclaw: { id: "row-1", reason: "oversized", truncated: true } };
 const restartMirror = { provider: "openclaw", model: "delivery-mirror" };
 const idempotencyKey = "restart-sentinel-notice:example:1";
+const automationResult = { provider: "openclaw", model: "automation-result" };
+const failureKey = "cron-failure-alert:example:1";
+const openingPrompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
 
 it.each([
   ["reasoning", 32],
@@ -57,8 +60,13 @@ it.each([
     9216,
     { ...restartMirror, __openclaw: { ...entry(3), idempotencyKey } },
   ],
+  ["automation failure alert", 32, { ...automationResult, idempotencyKey: failureKey }],
+  [
+    "projected automation failure alert",
+    9216,
+    { ...automationResult, __openclaw: { ...entry(3), idempotencyKey: failureKey } },
+  ],
 ] as const)("keeps the completed answer before %s (%i bytes)", (kind, size, fields?) => {
-  const prompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
   const trailing = {
     role: "assistant",
     stopReason: kind === "aborted" || kind === "error" ? kind : "stop",
@@ -70,14 +78,29 @@ it.each([
     __openclaw: entry(3),
     ...fields,
   };
-  const page = prepareChatHistoryResponsePage({ messages: [answer, prompt, trailing] }, bounded);
+  const page = prepareChatHistoryResponsePage(
+    { messages: [answer, openingPrompt, trailing] },
+    bounded,
+  );
   expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(8192);
   expect(page.messages.findLast(isSavedChatAnswer)).toMatchObject(answerReference);
   expect(page.messages).toMatchObject([
     answerReference,
-    prompt,
+    openingPrompt,
     size < 8192 ? trailing : { phase: "commentary", __openclaw: { id: "row-3", truncated: true } },
   ]);
+});
+
+it("retains an ordinary automation result as the completed answer", () => {
+  const result = {
+    ...answer,
+    ...automationResult,
+    stopReason: "stop",
+    idempotencyKey: "cron-current-completion:example:1",
+  };
+  const page = prepareChatHistoryResponsePage({ messages: [result, openingPrompt] }, bounded);
+  expect(page.messages).toMatchObject([answerReference, openingPrompt]);
+  expect(page.messages.findLast(isSavedChatAnswer)).toMatchObject(answerReference);
 });
 
 it.each([8192, 2048])(

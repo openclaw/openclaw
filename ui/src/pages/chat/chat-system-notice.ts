@@ -1,6 +1,9 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { isSavedGatewayRestartNotice } from "../../../../src/shared/chat-message-content.js";
+import {
+  isSavedAutomationFailureAlert,
+  isSavedGatewayRestartNotice,
+} from "../../../../src/shared/chat-message-content.js";
 import {
   readPluginNoticeData,
   readPluginNoticeView,
@@ -230,7 +233,7 @@ export function projectChatSystemNotice(
       automationKey?.startsWith("cron-current-completion:") &&
       /^Automation ".+" did not start: /u.test(text) &&
       text.endsWith("Check automation history, resolve the cause, then run it again.");
-    if (mirror || missedRun || automationKey?.startsWith("cron-failure-alert:")) {
+    if (mirror || missedRun || isSavedAutomationFailureAlert(item.message)) {
       return notice({
         ...readNoticeContent().automationAlert(text, asRecord(raw?.openclawAutomation)?.jobId),
         startsTurn: true,
