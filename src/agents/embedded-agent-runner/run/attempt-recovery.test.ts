@@ -1390,6 +1390,14 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect((await countRequests({ ...scenario, providerRetryMaxRetries: 4 })).requests).toBe(5);
     });
 
+    it("waits as long as the provider asks when it reports the timeout itself", async () => {
+      await recoverAfterTransportDrop({
+        ...requestTimedOut,
+        errorMessage: "Request timed out.; Retry-After: 8 seconds",
+      });
+      expect(vi.mocked(sleepWithAbort).mock.calls[0]?.[0]).toBeGreaterThanOrEqual(8_000);
+    });
+
     it("keeps the ordinary retries after a request timeout when only the retry window is set", async () => {
       const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
       expect((await countRequests(scenario)).requests).toBe(9);
