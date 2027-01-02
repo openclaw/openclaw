@@ -71,6 +71,7 @@ export type TranscriptRewriteSuffix = {
   keptTargets: ReadonlyMap<string, string>;
   appendParentId?: string | null;
   parentId: string | null;
+  visibleParentId: string | null;
   omitted: ReadonlyMap<string, SessionEntry>;
   labels: ReadonlyMap<string, { label?: string; timestamp: string }>;
 };
@@ -92,6 +93,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     if (cursor < 0) {
       throw new Error("Transcript rewrite target is no longer selected");
     }
+    const visibleParentId = visible[cursor]!.parentId;
     const reader = prepareSessionManagerHydration(target, {
       manager: this,
       signal: captureSessionManagerWriteAssertion(this)?.signal,
@@ -228,6 +230,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     return {
       order,
       parentId,
+      visibleParentId,
       omitted,
       appendParentId,
       keptTargets,
