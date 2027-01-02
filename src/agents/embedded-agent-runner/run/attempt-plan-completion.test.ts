@@ -484,6 +484,9 @@ it.each([
   "    - Conversations: active only, from any time.\nSteps:",
   "- Sample:\n     ~~~md\n     sample\n    ~~~\nSettings:",
   "- Each run: report the remaining chat count.",
+  "\n    Settings:\n    - Conversations: active and archived, from any time.\n    Steps:\n\nSettings:",
+  "- Conversations: active only, from the last 30 days. \t",
+  "- Each run: learn up to 08 pending conversations.",
   "- Sample:\n    ~~~md\n    Settings:\n    - Conversations: active and archived, from any time.\n    Steps:\n    ~~~\nSettings:",
 ])("keeps edited Scribe limits with %s", (heading) => {
   const prompt = `- Each run: learn up to 8 pending conversations.\n${heading}\n- Conversations: active only, from the last 30 days.`;

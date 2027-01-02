@@ -17,29 +17,38 @@ export class ConversationScribeScopeError extends Error {
 
 export function readConversationScribeScope(prompt: string) {
   const text: string[] = [];
+  const indented: string[] = [];
   let cursor = 0;
   for (const region of findCodeRegions(prompt, { includeFenceBounds: true })) {
-    if (region.fence?.closeStart !== undefined) {
+    if (region.block && (!region.fence || region.fence.closeStart !== undefined)) {
+      if (!region.fence) {
+        indented.push(prompt.slice(region.start, region.end));
+      }
       text.push(prompt.slice(cursor, region.start));
       cursor = region.end;
     }
   }
   text.push(prompt.slice(cursor));
-  const lines: string[] = [];
-  let fence: FenceScanState = {};
-  let base = "";
-  for (const line of text.join("\n").split(/\r?\n/)) {
-    if (!fence.open) {
-      const indent = line.slice(0, line.length - line.trimStart().length);
-      base = indent.length > 3 || indent.includes("\t") ? indent : "";
+  function outsideFences(input: string) {
+    const lines: string[] = [];
+    let fence: FenceScanState = {};
+    let base = "";
+    for (const line of input.split(/\r?\n/)) {
+      if (!fence.open) {
+        const indent = line.slice(0, line.length - line.trimStart().length);
+        base = indent.length > 3 || indent.includes("\t") ? indent : "";
+      }
+      const relative = line.startsWith(base) ? line.slice(base.length) : line;
+      const scan = scanFenceSpans(relative + "\n", fence);
+      if (!fence.open && !scan.state.open) {
+        lines.push(line);
+      }
+      fence = scan.state;
     }
-    const relative = line.startsWith(base) ? line.slice(base.length) : line;
-    const scan = scanFenceSpans(relative + "\n", fence);
-    if (!fence.open && !scan.state.open) {
-      lines.push(line);
-    }
-    fence = scan.state;
+    return lines;
   }
+  const lines = outsideFences(text.join("\n"));
+  const fallback = indented.flatMap(outsideFences);
   const start = lines.findIndex((line) => line.trim() === "Settings:");
   const end = lines.findIndex((line, i) => i > start && line.trim() === "Steps:");
   const section = start < 0 ? lines : lines.slice(start + 1, end < 0 ? undefined : end);
@@ -48,24 +57,24 @@ export function readConversationScribeScope(prompt: string) {
     const local = section.filter(matches);
     const candidates = local.length ? local : lines.filter(matches);
     const topLevel = candidates.filter((line) => pattern.test(line));
-    return topLevel.length ? topLevel : candidates;
+    const selected = topLevel.length ? topLevel : candidates;
+    return (selected.length ? selected : fallback.filter(matches)).map((line) => line.trim());
   }
-  const scopes = entries(/^- Conversations:/);
+  const scopes = [...new Set(entries(/^- Conversations:/))];
   const settings =
-    /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
+    /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/.exec(
       scopes.length === 1 ? scopes[0] : "",
     );
   if (!settings) {
     throw new ConversationScribeScopeError();
   }
   const limit = /^- Each run: learn up to (\d+) pending conversations\.[ \t]*$/;
-  const limits = entries(limit);
-  const batch = limits.length === 1 ? limit.exec(limits[0].trimStart()) : null;
+  const limits = [...new Set(entries(limit).map((line) => Number(limit.exec(line)?.[1])))];
   return {
     activeOnly: settings[1] === "active only",
     range: settings[2],
     days: settings[3],
-    batch: Number(batch?.[1] ?? 0),
+    batch: limits.length === 1 ? limits[0] : 0,
   };
 }
 
