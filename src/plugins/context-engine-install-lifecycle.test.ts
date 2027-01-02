@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { writeFixtureJson } from "./loader-fixture-builders.test-support.js";
@@ -318,3 +319,40 @@ module.exports = { id: "vendor-plugin", kind: "context-engine", register(api) {
     expect(uninstall.config.plugins?.slots?.contextEngine).toBeUndefined();
   },
 );
+
+it("selects a runtime-only kind without reading plugin package files on the main thread", async () => {
+  expect(isMainThread).toBe(true);
+  const plugin = writePlugin({
+    id: "runtime-kind-plugin",
+    filename: "index.cjs",
+    body: `require("./package-runtime.cjs");
+module.exports = { id: "runtime-kind-plugin", kind: "memory", register() {} };`,
+  });
+  const packageFile = path.join(plugin.dir, "package-runtime.cjs");
+  fs.writeFileSync(packageFile, "module.exports = {};");
+  const config: OpenClawConfig = {
+    plugins: {
+      allow: [plugin.id],
+      entries: { [plugin.id]: { enabled: true } },
+      load: { paths: [plugin.file] },
+      slots: { memory: "none" },
+    },
+  };
+  const snapshot = metadata(config);
+  expect(snapshot.byPluginId.get(plugin.id)?.kind).toBeUndefined();
+  const open = vi.spyOn(fs, "openSync");
+  const readFile = vi.spyOn(fs, "readFileSync");
+  let selected: OpenClawConfig;
+  let packageReads: unknown[];
+  try {
+    selected = await applySlotSelectionForPlugin(config, plugin.id, snapshot);
+    packageReads = [open, readFile]
+      .flatMap((spy) => spy.mock.calls.map(([target]) => target))
+      .filter((target) => target === packageFile);
+  } finally {
+    open.mockRestore();
+    readFile.mockRestore();
+  }
+  expect(selected.plugins?.slots?.memory).toBe(plugin.id);
+  expect(packageReads).toEqual([]);
+});
