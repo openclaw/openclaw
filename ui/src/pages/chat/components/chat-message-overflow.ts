@@ -52,6 +52,7 @@ export function messageOverflowRef(
   getNodes: () => { toggle?: HTMLButtonElement; text?: HTMLElement },
 ) {
   let current: HTMLElement | undefined;
+  let clippedControls: HTMLElement[] = [];
   let measurement: MessageOverflowMeasurement | undefined;
   const update = () => {
     if (measurement && readOptions().connected) {
@@ -90,6 +91,7 @@ export function messageOverflowRef(
       }
       let clamp: string | undefined;
       let fadeSize: string | undefined;
+      let clipped: HTMLElement[] = [];
       const scrollHeight = element.scrollHeight;
       let overflows = scrollHeight > element.clientHeight + 1;
       if (!expanded && overflows && text && element.clientWidth > 0) {
@@ -148,18 +150,38 @@ export function messageOverflowRef(
           sentLines || USER_MESSAGE_PREVIEW_LINES,
           Boolean(sentLines),
         );
-        if (lastLine) {
+        if (sentLines) {
+          let height = rects.length ? lastLine?.clamp : element.clientHeight;
+          for (const image of text.querySelectorAll("img")) {
+            const bounds = image.getBoundingClientRect();
+            if (bounds.height > element.clientHeight) {
+              const limit = Math.max(element.clientHeight, bounds.top - origin);
+              height = Math.min(height ?? limit, limit);
+              break;
+            }
+          }
+          overflows = height !== undefined;
+          clamp = height === undefined ? "none" : `${height}px`;
+          if (height !== undefined) {
+            const cutoff = origin + height;
+            clipped = Array.from(text.querySelectorAll<HTMLElement>("a, button, summary")).filter(
+              (control) => control.getBoundingClientRect().top >= cutoff,
+            );
+          }
+        } else if (lastLine) {
           clamp = `${lastLine.clamp}px`;
-          fadeSize = sentLines
-            ? "0px"
-            : `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
-        } else if (sentLines && rects.length) {
-          clamp = "none";
-          overflows = false;
+          fadeSize = `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
         }
       }
       const hidden = !expanded && !overflows;
       return () => {
+        for (const control of clippedControls) {
+          control.inert = false;
+        }
+        for (const control of clipped) {
+          control.inert = true;
+        }
+        clippedControls = clipped;
         for (const [property, value] of [
           ["--chat-disclosure-clamp", clamp],
           ["--chat-disclosure-fade-size", fadeSize],

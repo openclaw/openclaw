@@ -76,7 +76,7 @@ function fixture(
       longText,
       longText,
       sent ? "First line.\n\nSecond line." : "First line.\nSecond line.",
-      "One.\nTwo.\nThree.\nFour.\nFive.\nSix.",
+      sent ? "One.\nTwo.\n[Three](https://example.org)" : "One.\nTwo.\nThree.\nFour.\nFive.\nSix.",
     ].map((content, i) => ({
       key: `message-${i}`,
       hasVisibleContent: true,
@@ -140,6 +140,8 @@ it.each([
     const previewLines = content!.getBoundingClientRect().height / lineHeight;
     if (sent) {
       expect(previewLines).toBeCloseTo(2, 1);
+      expect(getComputedStyle(content!).maskImage).toBe("none");
+      expect(bubbles[3]!.querySelector("a")?.inert).toBe(true);
     } else {
       expect(previewLines).toBeGreaterThan(4.6);
       expect(previewLines).toBeLessThan(5);

@@ -51,6 +51,10 @@
     rgb(0 0 0 / 35%)
   );
 
+  .chat-group--sent-message & {
+    mask-image: none;
+  }
+
   .chat-group.user & :where(pre, .code-block-viewport) {
     overflow: clip;
   }
