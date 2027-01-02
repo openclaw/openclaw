@@ -106,15 +106,9 @@ function splitMarkdownIRByRenderedLimit<TRendered>(
   if (safeCandidateLength === 0) {
     return [chunk];
   }
-  const split = splitMarkdownIRPreserveWhitespace(chunk, safeCandidateLength);
-  const firstChunk = split[0];
-  if (firstChunk && fits(firstChunk)) {
-    return split;
-  }
-  return [
-    sliceMarkdownIR(chunk, 0, safeCandidateLength),
-    sliceMarkdownIR(chunk, safeCandidateLength, currentTextLength),
-  ];
+  const firstChunk = splitMarkdownIRPreserveWhitespace(chunk, safeCandidateLength)[0];
+  const splitEnd = firstChunk && fits(firstChunk) ? firstChunk.text.length : safeCandidateLength;
+  return [sliceMarkdownIR(chunk, 0, splitEnd), sliceMarkdownIR(chunk, splitEnd, currentTextLength)];
 }
 
 function findFittingPrefixLength(chunk: MarkdownIR, fits: (source: MarkdownIR) => boolean): number {

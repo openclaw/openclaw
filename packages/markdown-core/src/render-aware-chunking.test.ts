@@ -66,6 +66,7 @@ it("splits at exact rendered budgets while retaining source and formatting", () 
       ({ text }) => (text === "ab" ? "x" : text.startsWith("ab") ? "overflow" : text),
     ],
     [markdownToIR("alpha beta gamma"), 10, ["alpha ", "beta gamma"], plainText],
+    [markdownToIR("[a](https://example.com) one two three"), 38, ["a ", "one two three"]],
     [markdownToIR("abc"), Number.NaN, ["a", "b", "c"]],
     [markdownToIR(unbounded), Infinity, [unbounded]],
   ];
