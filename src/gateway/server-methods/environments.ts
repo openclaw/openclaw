@@ -938,7 +938,13 @@ export const environmentsHandlers: GatewayRequestHandlers = {
                   params.source,
                 );
                 const current = await resolveTarget(opener);
-                return requester.isCurrent() && isDeepStrictEqual(current, target);
+                return (
+                  requester.isCurrent() &&
+                  isDeepStrictEqual(
+                    [current, opener.identity, opener.chat, opener.databaseIdentity],
+                    [target, caller.identity, caller.chat, caller.databaseIdentity],
+                  )
+                );
               } catch (error) {
                 warnSandboxBrowserLookupFailed(context, error);
                 return false;

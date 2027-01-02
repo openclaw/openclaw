@@ -513,6 +513,27 @@ it("discovers and observes an existing sandbox browser through the session opera
       expect(execute).not.toHaveBeenCalled();
       runtimeConfig = config;
     }
+    const otherStore = structuredClone(config);
+    otherStore.session = {
+      ...config.session,
+      store: path.join(path.dirname(sessionStore.storePath), "other", "sessions.json"),
+    };
+    const otherStorePath = resolveSessionStorePathCore(otherStore.session.store, {
+      agentId: identity.agentId,
+    });
+    for (const sessionId of [identity.sessionId, "other-conversation"]) {
+      replaceSessionEntrySync(
+        { ...sessionStore, storePath: otherStorePath },
+        { ...storedEntry, sessionId },
+      );
+      const ticket = await issueTicket(false);
+      runtimeConfig = otherStore;
+      await expectUnauthorizedUpgrade(ticket, cleanup);
+      const reopened = new WebSocket(await issueTicket(false));
+      await once(reopened, "open");
+      reopened.terminate();
+      runtimeConfig = config;
+    }
     const allowed = new WebSocket(await issueTicket(false));
     await once(allowed, "open");
     allowed.terminate();
