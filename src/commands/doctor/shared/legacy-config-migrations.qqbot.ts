@@ -285,12 +285,22 @@ function migrateApprovers(
   limitToCommands: boolean,
 ): void {
   const { dmPolicy } = entry;
+  const legacy = getRecord(entry.execApprovals);
+  const agents = normalizeIds(legacy?.agentFilter).join(", ");
+  const sessions = normalizeIds(legacy?.sessionFilter).join(", ");
+  const limits = [agents && `agents: ${agents}`, sessions && `sessions: ${sessions}`]
+    .filter(Boolean)
+    .join("; ");
+  const reason =
+    limits && legacy?.enabled !== false
+      ? `Approvals for ${path} were limited to ${limits}. QQBot 2.0 can't keep that limit, so they're off. Anyone you add can approve for all agents and sessions. `
+      : "";
   if (dmPolicy !== "open" && isUnusableAllowFrom(entry.allowFrom)) {
     entry.dmPolicy = dmPolicy ?? "allowlist";
     entry.allowFrom = [APPROVALS_DISABLED_SENTINEL];
     delete entry.execApprovals;
     changes.push(
-      `${dmPolicy === "pairing" ? "Limited direct messages to paired users" : "Closed direct messages"} and locked native approvals for ${path} because ${path}.allowFrom is not a usable list. To allow someone, set it to a list of their QQ OpenIDs${dmPolicy === "disabled" ? ' and dmPolicy to "allowlist"' : ""}; anyone listed can also approve actions and run admin commands.`,
+      `${reason}${dmPolicy === "pairing" ? "Limited direct messages to paired users" : "Closed direct messages"} and locked native approvals for ${path} because ${path}.allowFrom is not a usable list. To allow someone, set it to a list of their QQ OpenIDs${dmPolicy === "disabled" ? ' and dmPolicy to "allowlist"' : ""}; anyone listed can also approve actions and run admin commands.`,
     );
     return;
   }
@@ -323,7 +333,7 @@ function migrateApprovers(
   entry.allowFrom = approvers;
   const names = approvers.filter((id) => !/^(openclaw|ACCESSGROUP):/.test(id)).join(", ");
   changes.push(
-    `${path}.allowFrom now lets ${names || "no one"} approve actions and run admin commands. Owners in commands.ownerAllowFrom still can. To change who else can, edit ${path}.allowFrom${commands ? " and commands.allowFrom" : ""}.`,
+    `${reason}${path}.allowFrom now lets ${names || "no one"} approve actions and run admin commands. Owners in commands.ownerAllowFrom still can. To change who else can, edit ${path}.allowFrom${commands ? " and commands.allowFrom" : ""}.`,
   );
 }
 

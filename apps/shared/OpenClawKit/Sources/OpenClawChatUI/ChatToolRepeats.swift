@@ -108,7 +108,13 @@ extension ChatSessionSidebarModel {
 
 extension OpenClawChatViewModel {
     func addressedChatName(for key: String) -> String? {
-        ChatSessionSidebarModel.addressedChatName(for: key, in: self.sessions)
+        if let sidebarData = self.sidebarData {
+            return sidebarData.addressedChatName(for: key, agentID: self.currentSessionSnapshot().deliveryAgentID)
+        }
+        _ = self.sessionDisplayNamesRevision
+        let name = ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
+        self.observedLegacyAddressedNames.record(name, for: key)
+        return name
     }
 }
 
@@ -568,6 +574,7 @@ extension ChatTranscriptPresentation.Inputs {
             rows = ChatTranscriptRow.collapseCompletedWork(
                 rows,
                 runWorking: state.runWorking,
+                isMessageVisible: isMessageVisible,
                 activeRunIDs: state.activeRunIDs,
                 searchActive: self.history.searchActive,
                 liveToolRunIDs: liveToolRunIDs,

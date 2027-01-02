@@ -281,6 +281,50 @@ it.each([
   expect(warning).not.toHaveBeenCalled();
 });
 
+it.each(["deleted", "archived"])(
+  "keeps the question in the failure when its parent chat was %s",
+  (gone) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+      const question = "Which branch should I merge into?";
+      const requesterSessionKey = `agent:main:dashboard:${gone}-parent`;
+      if (gone === "archived") {
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: requesterSessionKey },
+          { sessionId: "archived-parent", updatedAt: NOW, archivedAt: NOW },
+        );
+      }
+      const entry = restoredRunningRow({
+        requesterSessionKey,
+        requesterAgentId: "main",
+        waitForMessage: true,
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          pauseNotice: { acknowledgment: question },
+        },
+      });
+      markSubagentRunPausedAfterYield({ entry, endedAt: NOW });
+      const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
+        async () => {},
+      );
+      expect(
+        await settleUnreachableYieldedSubagentRun({
+          runId: entry.runId,
+          entry,
+          complete,
+          detachRequester: vi.fn(async () => {}),
+          processStartedAt: PROCESS_STARTED_AT,
+        }),
+      ).toBe(true);
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({
+        outcome: { status: "error", error: expect.stringMatching(/requester/i) },
+        completionSnapshot: { resultText: question },
+      });
+    }),
+);
+
 it("waits for fresh requester custody and restart-resume markers before settling a restored yielded child", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });

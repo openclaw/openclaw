@@ -190,6 +190,16 @@ export class DiscordVoiceManager {
     });
   }
 
+  updateChannelNames(channels: ReadonlyArray<{ id: string; name?: string | null }>): void {
+    const names = new Map(channels.map(({ id, name }) => [id, name]));
+    for (const entry of this.sessions.values()) {
+      const session = entry.agentSessionContext;
+      const sessionChannelId = session.groupParentId ?? session.groupId ?? "";
+      entry.channelName = names.get(entry.channelId) ?? entry.channelName;
+      session.groupChannel = names.get(sessionChannelId) ?? session.groupChannel;
+    }
+  }
+
   refreshGuildRoster(guildId: string): void {
     this.voiceSessions.refreshGuildRoster(guildId);
   }

@@ -42,6 +42,7 @@ export function normalizeManifestModelSupport(
 
   return optionalManifestFields({
     modelPrefixes: normalizeOptionalTrimmedStringList(value.modelPrefixes),
+    discoveryOnlyModelIds: normalizeOptionalTrimmedStringList(value.discoveryOnlyModelIds),
     modelPatterns: normalizeOptionalTrimmedStringList(value.modelPatterns),
   });
 }

@@ -89,7 +89,12 @@ internal class ChatOriginNavigation(
   val arriving: ChatReturnPoint? = null,
   val onArrived: () -> Unit = {},
 ) {
-  fun name(origin: ChatMessageOrigin): String? = origin.name ?: origin.jobId?.let(automationName) ?: origin.sessionKey?.let(sessionTitle) ?: origin.agentId?.let(agentName).takeIf { !origin.automation }
+  fun name(origin: ChatMessageOrigin): String? =
+    when {
+      origin.name != null -> origin.name
+      origin.jobId != null -> automationName(origin.jobId)
+      else -> origin.sessionKey?.let(sessionTitle) ?: origin.agentId?.let(agentName).takeIf { !origin.automation }
+    }
 
   fun opener(origin: ChatMessageOrigin): ((ChatReturnPoint) -> Unit)? = if (readable(origin)) ({ point -> onOpen(origin, point) }) else null
 }
@@ -200,6 +205,9 @@ private fun personInk(name: String): Color {
   return remember(name, dark) { if (dark) Color.hsl(personHue(name), 0.5f, 0.76f) else Color.hsl(personHue(name), 0.42f, 0.32f) }
 }
 
+private val ChatMessageOrigin.icon: Int
+  get() = if (jobId != null) R.drawable.ic_symbol_schedule else R.drawable.ic_symbol_forum
+
 /** The source of one incoming message. It is a link only while its chat or automation can be opened. */
 @Composable
 internal fun ChatOriginLine(
@@ -223,7 +231,7 @@ internal fun ChatOriginLine(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Icon(ImageVector.vectorResource(if (origin.automation) R.drawable.ic_symbol_schedule else R.drawable.ic_symbol_forum), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
+    Icon(ImageVector.vectorResource(origin.icon), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
     Text(label, Modifier.weight(1f, fill = false), style = ClawTheme.type.label.copy(lineHeight = 19.6.sp), color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
   }
 }
@@ -245,7 +253,7 @@ internal fun ChatIncomingMessages(
   val name = origins.name(item.origin) ?: nativeString("Forwarded messages")
   val count = nativeString("\$count messages", item.messages.size)
   Column {
-    ChatActivityLine(label = listOf(name, count).joinToString(" · "), expanded = expanded, onClick = { expanded = !expanded }, icon = R.drawable.ic_symbol_forum, activity = false)
+    ChatActivityLine(label = listOf(name, count).joinToString(" · "), expanded = expanded, onClick = { expanded = !expanded }, icon = item.origin.icon, activity = false)
     if (!expanded && target == null) return@Column
     val line = ClawTheme.colors.border
     item.messages.forEachIndexed { index, entry ->

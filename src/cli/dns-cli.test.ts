@@ -67,13 +67,26 @@ describe("dns-cli probe bounds", () => {
     vi.restoreAllMocks();
   });
 
-  function runDnsSetup(args = ["--domain", domain, "--apply"]) {
+  function runDnsSetup(
+    args = ["--domain", domain, "--apply"],
+    platform: NodeJS.Platform = "darwin",
+  ) {
     const program = new Command().exitOverride();
     registerDnsCli(program);
-    return withMockedPlatform("darwin", () =>
+    return withMockedPlatform(platform, () =>
       program.parseAsync(["node", "openclaw", "dns", "setup", ...args]),
     );
   }
+
+  it("explains the macOS requirement instead of recommending --apply on Linux", async () => {
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
+    await runDnsSetup(["--domain", domain], "linux");
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("--apply is only supported on macOS"),
+    );
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
 
   it("escapes the dry-run zone path without writing it or starting setup", async () => {
     testState.zonePath = path.join(brewPrefix, "café\x1b[31m\nforged\tzone\r\x00\x85end.db");
@@ -85,6 +98,7 @@ describe("dns-cli probe bounds", () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining("DNS setup"));
     expect(report).toContain("café\\nforged\\tzone\\rend.db");
     expect(report).toContain("openclaw.internal.");
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("Run with --apply"));
     expect(report.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
     expect(json).toHaveBeenCalledWith({
       gateway: { bind: "auto" },

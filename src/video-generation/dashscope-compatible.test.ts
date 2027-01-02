@@ -5,6 +5,7 @@ import {
   buildDashscopeVideoGenerationParameters as buildParameters,
   downloadDashscopeGeneratedVideos as downloadVideos,
   pollDashscopeVideoTaskUntilComplete as pollTask,
+  resolveDashscopeWanVideoModelCapabilities as capabilities,
   runDashscopeVideoGenerationTask as generateTask,
 } from "./dashscope-compatible.js";
 import type { VideoGenerationRequest as VideoRequest } from "./provider-types.js";
@@ -125,6 +126,20 @@ it.each<[string, Partial<VideoRequest>, Record<string, unknown>]>([
   ["wan2.7-r2v", { size: "1920x1080", audio: false }, { resolution: "1080P", ratio: "16:9" }],
 ])("builds %s parameters", (model, req, expected) => {
   expect(buildParameters(videoRequest({ model, ...req }))).toEqual(expected);
+});
+it.each(["toString", "constructor"])("serializes the fallback size for ratio %s", (aspectRatio) => {
+  const parameters = buildParameters(videoRequest({ resolution: "720P", aspectRatio }));
+  expect(JSON.stringify(parameters)).toBe('{"size":"1280*720"}');
+});
+it.each(["toString", "constructor"])("ignores inherited resolution %s", (resolution) => {
+  expect(buildParameters(videoRequest({ resolution }))).toBeUndefined();
+});
+it("honors an own resolution override", () => {
+  const req = videoRequest({ resolution: "toString" });
+  expect(buildParameters(req, { toString: "640*480" })).toEqual({ size: "640*480" });
+});
+it.each(["toString", "constructor"])("uses default capabilities for model %s", (model) => {
+  expect(capabilities(model)).toEqual(capabilities("unknown"));
 });
 describe("videos above the configured media cap", () => {
   const generateOversized = (video_url: string) => {

@@ -6,7 +6,7 @@ import { log } from "../logger.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const DISK_FULL_WAIT_NOTICE =
-  "The disk is full, so OpenClaw is waiting to save this conversation. Free up space on the computer running OpenClaw, and the reply continues by itself.";
+  "The disk is full, so OpenClaw is waiting to save this conversation. Free up space on the computer running OpenClaw so the reply can continue.";
 
 type NoticeTarget = Pick<
   EmbeddedRunAttemptParams,

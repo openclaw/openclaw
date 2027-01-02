@@ -110,6 +110,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     private var sendOwnership: OpenClawChatSendOwnership?
     private var pendingEnqueues = 0
     let databases: OpenClawClientDatabases
+    nonisolated let projectCatalog = ChatProjectCatalog()
     public nonisolated let gatewayID: String
     private(set) var isRetired = false
     private var hasRecoveredInterruptedSends = false
@@ -716,8 +717,21 @@ extension OpenClawChatSQLiteTranscriptCache {
                     """,
                     arguments: [gatewayID])
                 guard let row = try heads.first(where: { row in
-                    scopes?.contains(OpenClawChatOutboxScope(
-                        sessionKey: row["session_key"], agentID: row["agent_id"])) ?? true
+                    guard scopes?.contains(OpenClawChatOutboxScope(
+                        sessionKey: row["session_key"], agentID: row["agent_id"])) ?? true else { return false }
+                    return try !String.fetchAll(
+                        db,
+                        sql: """
+                        SELECT text FROM outbox_commands
+                        WHERE gateway_id = ? AND status = 'awaiting_confirmation'
+                          AND (delivery_session_key = ? OR session_key = ?)
+                          AND (agent_id = ? OR '' IN (agent_id, ?))
+                        """,
+                        arguments: [
+                            gatewayID, row["delivery_session_key"], row["session_key"],
+                            row["agent_id"], row["agent_id"],
+                        ])
+                        .contains(where: OpenClawChatOutboxCommand.resetsConversation)
                 })?.copy() else { return (nil, expiredScopes) }
                 let id: String = row["client_uuid"]
                 try db.execute(

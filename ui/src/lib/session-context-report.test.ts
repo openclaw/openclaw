@@ -388,6 +388,57 @@ it("keeps a total provisional when the token count returns to the requested valu
   expect(request).toHaveBeenCalledTimes(3);
 });
 
+it.each([target.used, undefined])(
+  "refreshes the retained report and cost on reopen after a newer session row at occupancy %s",
+  async (used) => {
+    const initial = { ...target, used, updatedAt: 1 };
+    const updated = { ...initial, updatedAt: 2 };
+    const priced = (generatedAt: number, totalCost: number) => ({
+      sessions: [
+        {
+          ...response({ ...report, generatedAt }).sessions[0],
+          usage: {
+            totalCost,
+            missingCostEntries: 0,
+            input: 10,
+            output: 5,
+            cacheRead: 30,
+            cacheWrite: 0,
+          },
+        },
+      ],
+    });
+    const held = Promise.withResolvers<ReturnType<typeof priced>>();
+    const { request, store } = setup();
+    request.mockResolvedValueOnce(priced(1, 1.5));
+    request.mockReturnValueOnce(held.promise);
+    const owner = {};
+    onTestFinished(() => store.unwatch(owner));
+    store.watch(owner, initial);
+    await store.refresh(initial);
+    store.watch(owner, initial, false);
+    store.watch(owner, initial);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    store.watch(owner, initial, false);
+    store.watch(owner, updated, false);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(store.get(updated).cost).toMatchObject({ usd: 1.5, partial: true, cacheHitRate: null });
+
+    store.watch(owner, updated);
+    store.watch(owner, { ...updated });
+    expect(request).toHaveBeenCalledTimes(2);
+    const refresh = store.refresh(updated);
+    held.resolve(priced(2, 2));
+    await refresh;
+    expect(store.get(updated)).toMatchObject({
+      report: { generatedAt: 2 },
+      cost: { usd: 2, partial: false, cacheHitRate: 0.75 },
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("keeps a retained total provisional after a reconnect or remount at the same count", async () => {
   const priced = {
     sessions: [
