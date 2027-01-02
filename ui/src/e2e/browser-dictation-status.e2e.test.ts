@@ -1004,7 +1004,11 @@ suite.define(() => {
           expect(request.params).toMatchObject({ message: dictatedDraft });
           await expectDraft(textarea, "");
           await page
-            .locator(waitForCompletion ? ".chat-bubble" : ".chat-queue__item")
+            .locator(
+              waitForCompletion
+                ? ".chat-bubble"
+                : '.chat-group.user .chat-bubble[data-steering="true"]',
+            )
             .getByText(dictatedDraft, { exact: true })
             .waitFor();
           await capture("dictation-send-pending");

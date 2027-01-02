@@ -62,17 +62,14 @@ const catalogProfiles = [
   {
     modelId: "deepseek-v4-flash-vision-exp",
     profileId: "openclaw/deepseek-v4-flash-vision-exp",
-    profileFile: "model-profiles/v4-flash-vision-exp.yml",
   },
   {
     modelId: "deepseek-v4-pro",
     profileId: "openclaw/deepseek-v4-pro",
-    profileFile: "model-profiles/v4-pro.yml",
   },
   {
     modelId: "deepseek-flash",
     profileId: "openclaw/deepseek-flash",
-    profileFile: "model-profiles/flash.yml",
   },
 ];
 const expectedDefaults = {
@@ -85,11 +82,11 @@ const ids = Object.keys(expectedDefaults);
 
 it.each(catalogProfiles)(
   "publishes $modelId and its siblings without private profile origins",
-  async ({ modelId, profileFile }) => {
+  async ({ modelId }) => {
     await expectPublishedProfileDefaults({
       pluginDir: "deepseek",
       provider: "deepseek",
-      profileFile,
+      profileSource: "compiled",
       modelId,
       installedProfiles: {
         "deepseek-v4-flash": "openclaw/deepseek-v4-flash",

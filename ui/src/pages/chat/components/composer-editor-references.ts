@@ -7,11 +7,6 @@ import {
 } from "./composer-editor-mentions.tsx";
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
 import { composerSkillExtension, readComposerSkillChips } from "./composer-editor-skills.ts";
-import {
-  composerWebLinkExtension,
-  orderedWebLinkFilter,
-  webLinkDecorations,
-} from "./composer-editor-web-links.ts";
 
 export type NativeComposerEdit = {
   inputType: string;
@@ -90,34 +85,10 @@ function replayJournal(
   return history;
 }
 
-function completedFromPaste(
-  applied: readonly NativeComposerStep[],
-  start: number,
-  editOrigin: ComposerMentionSnapshot,
-  beforeCompletion: ComposerMentionSnapshot,
-) {
-  let position = start;
-  const typing = { before: editOrigin, after: beforeCompletion, inputType: "insertText" };
-  for (const { before, after, inputType } of [typing, ...applied.toReversed()]) {
-    if (position >= after.selection.start) {
-      position += before.value.length - after.value.length;
-    } else if (position >= before.selection.start) {
-      if (inputType !== "insertFromPaste") {
-        return false;
-      }
-      const pasted = webLinkDecorations(after.value)?.ranges.iter(position);
-      return pasted?.value != null && pasted.from === position;
-    }
-  }
-  return false;
-}
-
 function nativeDraftHistory(
   paste: NativeComposerHistory,
   current: ComposerMentionSnapshot,
-  links: ReturnType<typeof webLinkDecorations>,
   editOrigin: ComposerMentionSnapshot | undefined,
-  beforeCompletion: ComposerMentionSnapshot | undefined,
 ) {
   const { value } = current;
   const origin = paste.applied[0];
@@ -125,16 +96,6 @@ function nativeDraftHistory(
     const restored = paste.redo.at(-1)?.before;
     return restored?.value === value ? { ...restored, redo: paste.redo.toReversed() } : undefined;
   }
-  const pastedLink =
-    beforeCompletion &&
-    editOrigin &&
-    links &&
-    completedFromPaste(
-      paste.applied,
-      links.ranges.iter(beforeCompletion.selection.start).from,
-      editOrigin,
-      beforeCompletion,
-    );
   const steps: ComposerMentionSnapshot[] = [];
   function append(snapshot: ComposerMentionSnapshot) {
     const previous = steps.at(-1);
@@ -157,12 +118,7 @@ function nativeDraftHistory(
         : step.after,
     );
   }
-  if (editOrigin && !pastedLink && !paste.redo.length) {
-    append(editOrigin);
-    if (beforeCompletion) {
-      append(beforeCompletion);
-    }
-  } else if (editOrigin && editOrigin.value === steps.at(-1)?.value) {
+  if (editOrigin && (!paste.redo.length || editOrigin.value === steps.at(-1)?.value)) {
     append(editOrigin);
   }
   if (steps.at(-1)?.value !== value) {
@@ -182,78 +138,31 @@ export function mountReferenceComposerEditor(
   previousInput?: ComposerMentionSnapshot,
   journal?: readonly NativeComposerStep[],
 ) {
-  const editOrigin = editing?.origin;
+  const editOrigin = editing?.value === input.value ? editing.origin : undefined;
   const people = readHumanMentions(input.value, mentions()) ?? [];
-  const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
-  const links = webLinkDecorations(
-    input.value,
-    editingAt !== undefined && nativeHistory?.value === input.value
-      ? nativeHistory.selection.start
-      : editingAt,
-  );
-  const outsideWebLinks = orderedWebLinkFilter(links);
+  const editingAt =
+    editing?.inputType === "insertText" && editing.value === input.value
+      ? input.selectionStart
+      : undefined;
   if (
     !reason &&
     !people.length &&
-    !links?.ranges.size &&
-    !readComposerSkillChips(
-      input.value,
-      editing?.inputType === "insertText" ? editingAt : undefined,
-    ).some(({ start, end }) => outsideWebLinks(start, end)) &&
+    !readComposerSkillChips(input.value, editingAt).length &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;
   }
-  const boundary = previousInput?.selection.start;
-  const beforeCompletion =
-    editing?.inputType === "insertText" &&
-    previousInput &&
-    boundary !== undefined &&
-    /\s/u.test(input.value[boundary] ?? "") &&
-    links?.ranges.iter(boundary).to === boundary
-      ? { ...previousInput, userEvent: "input.type" as const }
+  let history = reason === "transfer" ? undefined : nativeHistory;
+  if (nativeHistory?.value === input.value && (!people.length || journal?.length)) {
+    const recorded = journal?.length
+      ? nativeDraftHistory(replayJournal(journal, editOrigin), nativeHistory, editOrigin)
       : undefined;
-  const editHistory = (current: ComposerMentionSnapshot) => {
-    if (journal?.length) {
-      const recorded = nativeDraftHistory(
-        replayJournal(journal, editOrigin),
-        current,
-        links,
-        editOrigin,
-        beforeCompletion,
-      );
-      if (recorded) {
-        return recorded;
-      }
-    }
-    if (!links?.ranges.size || !editOrigin) {
-      return undefined;
-    }
-    if (editing?.inputType.startsWith("delete")) {
-      return { ...editOrigin, steps: [current] };
-    }
-    return beforeCompletion && editOrigin.value !== beforeCompletion.value
-      ? { ...editOrigin, steps: [beforeCompletion, current] }
-      : editOrigin;
-  };
-  const editor = mountMentionComposerEditor(
-    input,
-    mentions,
-    application,
-    reason === "transfer"
-      ? undefined
-      : nativeHistory?.value === input.value && (!people.length || journal?.length)
-        ? (editHistory(nativeHistory) ?? previousInput)
-        : nativeHistory,
-    avatarUrls,
-    [
-      composerSkillExtension(input),
-      composerSessionExtension(input, application?.basePath ?? ""),
-      composerWebLinkExtension,
-    ],
-  );
-  if (links?.editing) {
-    editor.view.dispatch({ userEvent: "select.webLink" });
+    const typing =
+      editing?.end === input.selectionStart && input.selectionStart === input.selectionEnd;
+    history = recorded ?? (typing ? editOrigin : undefined) ?? previousInput;
   }
-  return editor;
+  return mountMentionComposerEditor(input, mentions, application, history, avatarUrls, [
+    composerSkillExtension(input),
+    composerSessionExtension(input, application?.basePath ?? ""),
+  ]);
 }

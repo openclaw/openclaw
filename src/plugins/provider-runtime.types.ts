@@ -35,6 +35,10 @@ export type ProviderPreferRuntimeResolvedModelContext = {
 export type ProviderNormalizeResolvedModelContext = ProviderPreferRuntimeResolvedModelContext & {
   model: ProviderRuntimeModel;
   phase?: "configured";
+  configuredCompat?: Pick<
+    NonNullable<ProviderRuntimeModel["compat"]>,
+    "supportsUsageInStreaming" | "supportsPromptCacheKey" | "supportsLongCacheRetention"
+  >;
 };
 
 export type ProviderNormalizeModelIdContext = Pick<

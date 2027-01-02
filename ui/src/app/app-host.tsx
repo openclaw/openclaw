@@ -3,6 +3,7 @@ import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
 import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
+import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
@@ -148,13 +149,22 @@ export class ShellOwner
 
   get initialConnectionPending(): boolean {
     const runtime = this.runtime;
-    return Boolean(
-      runtime &&
-      this.routeState.routeId === undefined &&
-      !isNativeEmbedHost() &&
-      !runtime.warmBoot &&
-      !gatewayPresentationScope(runtime.context.gateway).readyOnce &&
-      runtime.context.gateway.snapshot.phase !== "connected",
+    if (
+      !runtime ||
+      this.routeState.routeId !== undefined ||
+      isNativeEmbedHost() ||
+      runtime.warmBoot
+    ) {
+      return false;
+    }
+    const { gateway, basePath } = runtime.context;
+    const { phase, lastError } = gateway.snapshot;
+    return (
+      phase !== "connected" &&
+      !gatewayPresentationScope(gateway).readyOnce &&
+      (phase !== "connecting" ||
+        lastError !== null ||
+        sessionRefFromPath(location.pathname, basePath)?.namespace !== "chat")
     );
   }
 

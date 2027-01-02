@@ -72,7 +72,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             case .reset:
                 String(localized: "Session reset")
             case let .modelFallback(notice):
-                notice.label
+                notice.label(choices: [])
             case let .projectMove(project):
                 String(format: String(localized: "Moved to the %@ project"), project)
             }

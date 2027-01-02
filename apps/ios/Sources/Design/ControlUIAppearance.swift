@@ -21,14 +21,15 @@ struct ControlUIAppearanceSelection: Codable, Equatable {
         self.themeName ?? self.themeID.capitalized
     }
 
-    var appearance: OpenClawAppearance {
+    func appearance(useThemeFonts: Bool = true) -> OpenClawAppearance {
         let definition = self.definition.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         return OpenClawAppearance.resolve(
             themeID: self.themeID,
             definition: definition,
             accent: self.accent,
             fontUI: self.fontUI,
-            fontChat: self.fontChat)
+            fontChat: self.fontChat,
+            useThemeFonts: useThemeFonts)
     }
 
     /// Reads `themes.get` and `users.prefs.get` results. Without a theme result the `current` theme stays; an
@@ -79,6 +80,14 @@ final class ControlUIAppearance {
     }
 
     private static let storageKey = "appearance.controlUITheme"
+    private static let themeFontsKey = "appearance.useThemeFonts"
+
+    var useThemeFonts: Bool {
+        didSet {
+            UserDefaults.standard.set(self.useThemeFonts, forKey: Self.themeFontsKey)
+            self.draw()
+        }
+    }
 
     /// The person's choice, as their Gateway last reported it.
     private(set) var selection = ControlUIAppearanceSelection()
@@ -92,7 +101,9 @@ final class ControlUIAppearance {
     /// What is both stored and on screen; nil while a new Gateway has not answered.
     @ObservationIgnored private var applied: Saved?
 
-    private init() {}
+    private init() {
+        self.useThemeFonts = UserDefaults.standard.object(forKey: Self.themeFontsKey) as? Bool ?? true
+    }
 
     #if DEBUG
     /// `--openclaw-control-ui-theme <id>`, with an optional `--openclaw-control-ui-accent <#rrggbb>`, shows a
@@ -164,7 +175,7 @@ final class ControlUIAppearance {
     private func draw(refreshesUIKit: Bool = true) {
         let store = OpenClawAppearanceStore.shared
         let previousTypography = store.typography
-        let appearance = (self.preview ?? self.selection).appearance
+        let appearance = (self.preview ?? self.selection).appearance(useThemeFonts: self.useThemeFonts)
         guard store.apply(appearance), refreshesUIKit, appearance.typography != previousTypography else { return }
         OpenClawType.refreshUIKitAppearance(in: UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }

@@ -165,6 +165,13 @@ export function setQueuedInputs(
       Math.max(bounds?.get(id) ?? 0, pageIds.has(id) ? (page?.nextBefore ?? 0) : 0),
     ]),
   );
+  if (view.steerErrors) {
+    for (const id of view.steerErrors.keys()) {
+      if (!ids.has(id)) {
+        view.steerErrors.delete(id);
+      }
+    }
+  }
   view.queuedInputs = queuedInputs;
 }
 

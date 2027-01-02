@@ -1,3 +1,4 @@
+import "./retain-bun-diagnostics-channels.ts";
 import path from "node:path";
 import { inspect } from "node:util";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";

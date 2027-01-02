@@ -918,7 +918,7 @@ struct ChatProTab: View {
                     openSessionDashboard(target)
                 }
                 .environment(catalog)
-                .id(catalog.id)
+                .id(catalog.scope)
                 .chatEndPullHandoffLift()
                 .chatEndPullArrival()
             }

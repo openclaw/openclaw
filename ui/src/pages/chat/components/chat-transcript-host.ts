@@ -451,6 +451,9 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     this.entryAnimations.didCommit();
     const viewport = this.scrollElement;
     this.layout.connect(viewport, this.callbacks);
+    if (this.layout.viewportResizePending) {
+      this.layout.sync();
+    }
     this.#attach(viewport);
     this.#positionRail.update();
     this.searchReturn.commitSearchReturn(
