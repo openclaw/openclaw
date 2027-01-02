@@ -1215,6 +1215,20 @@ describe("image tool implicit imageModel config", () => {
           path: "ftp://example.test/image.png",
         },
       });
+      expect(JSON.stringify(result.content)).not.toContain("download-file");
+    });
+  });
+
+  it("points channel attachment references at the message download-file action", async () => {
+    await withMinimaxImageToolFromTempAgentDir(async (tool) => {
+      const result = await tool.execute("channel-file-reference", {
+        path: "telegram:file/AgACAgEAAyEF",
+      });
+
+      expect(result).toMatchObject({
+        content: [{ type: "text", text: expect.stringContaining("download-file action") }],
+        details: { error: "unsupported_image_reference" },
+      });
     });
   });
 
