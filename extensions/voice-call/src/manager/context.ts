@@ -15,14 +15,24 @@ type TranscriptWaiter = {
 
 export const heldTelnyxProviders = new WeakMap<CallRecord, VoiceCallProvider>();
 
+export function reconcileHeldIdentity(held: CallRecord, saved: CallRecord): boolean {
+  if (
+    held.callId !== saved.callId ||
+    held.provider !== saved.provider ||
+    held.startedAt !== saved.startedAt ||
+    saved.metadata?.requesterConsult !== true ||
+    saved.metadata.recoveryAccount !== held.metadata?.recoveryAccount ||
+    (held.providerCallId && saved.providerCallId && held.providerCallId !== saved.providerCallId)
+  ) {
+    return false;
+  }
+  held.providerCallId ??= saved.providerCallId;
+  return true;
+}
+
 export function matchesHeldOutcome(held: CallRecord, outcome: CallRecord): boolean {
   return (
-    outcome.callId === held.callId &&
-    outcome.provider === held.provider &&
-    outcome.startedAt === held.startedAt &&
-    outcome.metadata?.requesterConsult === true &&
-    outcome.metadata.recoveryAccount === held.metadata?.recoveryAccount &&
-    (!held.providerCallId || held.providerCallId === outcome.providerCallId) &&
+    held.providerCallId === outcome.providerCallId &&
     outcome.endedAt !== undefined &&
     outcome.endReason === outcome.state
   );

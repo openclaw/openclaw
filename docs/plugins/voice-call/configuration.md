@@ -243,7 +243,7 @@ loss, or restart stops further requester consults. These calls cannot resume
 after a restart or rollback. Ordinary calls keep their usual recovery behavior.
 
 On restart, the Gateway checks the provider and a saved fingerprint of the
-Twilio Account SID or Plivo Auth ID before it queries or ends an interrupted
+Twilio Account SID before it queries or ends an interrupted
 requester call. Rotating the auth token does not change that fingerprint.
 If the account differs or cannot be verified (including Telnyx and records
 without a fingerprint), the Gateway leaves the call pending. It does not

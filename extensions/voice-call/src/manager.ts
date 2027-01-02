@@ -7,6 +7,7 @@ import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
 import {
   matchesRecoveryAccount,
   matchesHeldOutcome,
+  reconcileHeldIdentity,
   type CallEndResult,
   type CallManagerContext,
   type StreamSessionIssuer,
@@ -406,15 +407,16 @@ export class CallManager {
     return this.mutationQueue.enqueue("state", async () => {
       assertCurrent?.();
       const held = this.pendingCallAdmissions.get(callId);
-      if (!held || held.providerCallId !== providerCallId) {
+      if (!held || (held.providerCallId && held.providerCallId !== providerCallId)) {
         return false;
       }
       const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
+      assertCurrent?.();
       if (
         !call ||
         call.callId !== callId ||
-        call.metadata?.requesterConsult !== true ||
-        (call.providerCallId !== undefined && call.providerCallId !== providerCallId)
+        !reconcileHeldIdentity(held, call) ||
+        held.providerCallId !== providerCallId
       ) {
         return false;
       }

@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -17,7 +16,6 @@ import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
-import { PlivoProvider } from "./providers/plivo.js";
 import { TelnyxProvider } from "./providers/telnyx.js";
 import { setVoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
@@ -609,53 +607,45 @@ it.each(["confirmation", "webhook"] as const)(
   },
 );
 
-it("requires the original Plivo request UUID, local call and verified outbound pair", async () => {
-  const store = await createDelayedStore({ initialize: false });
-  await store.persist("held", "request", {
-    provider: "plivo",
-    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
-  });
-  store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
-  await store.initialize();
-  const url = "https://fixture.invalid/voice";
-  const plivo = new PlivoProvider({ authId: "fixture", authToken: "fixture" }, { publicUrl: url });
-  const terminal = (id: string, request: string, local: string, verified: boolean) => {
-    const canonical =
-      url +
-      "?callId=" +
-      local +
-      ".CallStatuscompletedCallUUIDcallDirectionoutboundRequestUUID" +
-      request +
-      "." +
-      id;
-    const ctx = {
-      method: "POST" as const,
-      url: url + "?callId=" + local,
-      headers: {
-        "x-plivo-signature-v3-nonce": id,
-        "x-plivo-signature-v3": createHmac("sha256", "fixture").update(canonical).digest("base64"),
-      },
-      query: { callId: local },
-      rawBody: "CallUUID=call&RequestUUID=" + request + "&Direction=outbound&CallStatus=completed",
+it.each(["webhook", "confirmation"] as const)(
+  "reconciles a committed late ID before %s",
+  async (retry) => {
+    const store = await createDelayedStore({
+      initialize: false,
+      provider: new FakeProvider("twilio"),
+    });
+    await store.persist("held", "unused", {
+      provider: "twilio",
+      state: "initiated",
+      providerCallId: undefined,
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
+    await store.initialize();
+    const event = {
+      type: "call.initiated" as const,
+      direction: "outbound" as const,
+      id: "late",
+      callId: "held",
+      providerCallId: "real-leg",
+      timestamp: Date.now(),
     };
-    const proof = plivo.verifyWebhook(ctx);
-    expect(proof.ok).toBe(true);
-    const parsed = plivo.parseWebhookEvent(
-      ctx,
-      verified
-        ? { verifiedRequestKey: expectDefined(proof.verifiedRequestKey, "verified Plivo key") }
-        : undefined,
+    store.loseNextReceipt(true);
+    await expect(store.manager.processEvent(event)).rejects.toThrow(
+      "Synthetic lost event acknowledgement",
     );
-    return store.manager.processEvent(expectDefined(parsed.events[0], "Plivo terminal"));
-  };
-  await terminal("unverified", "request", "held", false);
-  await terminal("wrong", "other", "held", true);
-  await terminal("foreign", "request", "other", true);
-  expect(store.manager.getPendingRecoveries()).toHaveLength(1);
-  await terminal("verified", "request", "held", true);
-  expect(store.manager.getPendingRecoveries()).toEqual([]);
-  expect(await store.read("held")).toMatchObject({ state: "completed", providerCallId: "request" });
-});
+    expect(await store.read("held")).toMatchObject({ providerCallId: "real-leg" });
+    if (retry === "webhook") {
+      await store.manager.processEvent({ ...event, id: "retry" });
+      expect(store.manager.getPendingRecoveries()).toMatchObject([{ providerCallId: "real-leg" }]);
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+      expect(await store.manager.confirmEnded("held")).toBe(false);
+    }
+    expect(await store.manager.confirmEnded("held", "real-leg")).toBe(true);
+    expect(await store.manager.confirmEnded("held", "real-leg")).toBe(false);
+    expect(store.manager.getPendingRecoveries()).toEqual([]);
+  },
+);
 
 it("preserves the confirmed carrier result while cleanup is in flight", async () => {
   const store = await createDelayedStore({ initialize: false });

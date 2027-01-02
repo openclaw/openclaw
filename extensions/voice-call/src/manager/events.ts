@@ -20,6 +20,7 @@ import {
   heldTelnyxProviders,
   matchesRecoveryAccount,
   matchesHeldOutcome,
+  reconcileHeldIdentity,
   type CallManagerContext,
 } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
@@ -236,19 +237,6 @@ async function processEventInQueue(
       if (!call) {
         const held = ctx.pendingCallAdmissions.get(retained.callId);
         if (
-          held &&
-          event.type === "call.ended" &&
-          event.callId === retained.callId &&
-          retained.provider === "plivo" &&
-          event.direction === "outbound" &&
-          event.plivoRequestId &&
-          event.plivoRequestId === held.providerCallId &&
-          providerCallId &&
-          !ctx.providerCallIdMap.has(providerCallId)
-        ) {
-          providerCallId = event.plivoRequestId;
-        }
-        if (
           retained.metadata?.requesterConsult === true &&
           held &&
           (!held.providerCallId || held.providerCallId === providerCallId) &&
@@ -264,6 +252,10 @@ async function processEventInQueue(
               event.direction !== "inbound" &&
               !ctx.providerCallIdMap.has(providerCallId)))
         ) {
+          const needsBinding = !held.providerCallId;
+          if (!reconcileHeldIdentity(held, retained)) {
+            return { kind: "ignored" };
+          }
           if (TerminalStates.has(retained.state)) {
             if (event.type !== "call.ended" || !matchesHeldOutcome(held, retained)) {
               return { kind: "ignored" };
@@ -278,6 +270,8 @@ async function processEventInQueue(
               await persistCallRecord(ctx.storePath, bound, ctx.stateRuntime);
               held.providerCallId = providerCallId;
               ctx.reconcileInterrupted?.(bound);
+            } else if (needsBinding) {
+              ctx.reconcileInterrupted?.(retained);
             }
             return { kind: "processed" };
           }
