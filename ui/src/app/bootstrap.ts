@@ -157,7 +157,9 @@ export function bootstrapApplication(
     password: gateway.connection.password,
   });
   const devGateway = configuredUiDevGateway();
-  const documentGatewayScope = devGateway ? gatewayCredentialScope(devGateway.gatewayUrl) : initial.documentGatewayScope;
+  const documentGatewayScope = devGateway
+    ? gatewayCredentialScope(devGateway.gatewayUrl)
+    : initial.documentGatewayScope;
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
   const getDocumentAuth = () => (isDocumentGateway() ? getGatewayAuth() : {});
@@ -189,9 +191,18 @@ export function bootstrapApplication(
         resolveInitialFirstRunDecision = resolve;
       })
     : null;
+  const initialLookup =
+    pendingNativeControlAuth &&
+    !deferredNativeStart &&
+    isPersistedSessionLanding(applicationLocation, basePath)
+      ? new AbortController()
+      : null;
+  const initialSignal = initialLookup
+    ? AbortSignal.any([startupLifecycle.signal, initialLookup.signal])
+    : startupLifecycle.signal;
   const resolveInitialLocation = createInitialApplicationLocationResolver({
     fallback: applicationLocation,
-    signal: startupLifecycle.signal,
+    signal: initialSignal,
     resolve: () =>
       documentMode || focusLocation
         ? Promise.resolve(applicationLocation)
@@ -207,7 +218,7 @@ export function bootstrapApplication(
             selectedAgentId: deferredNativeStart
               ? () => loadGatewaySessionSelection(gateway.connection.gatewayUrl).selectedAgentId
               : settings.selectedAgentId,
-            signal: startupLifecycle.signal,
+            signal: initialSignal,
           }),
   });
   const initialRoutingLocation =
@@ -448,7 +459,14 @@ export function bootstrapApplication(
   );
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
+  let documentSelected = isDocumentGateway();
   const stopPostConnect = gateway.subscribe((snapshot) => {
+    const previouslySelected = documentSelected;
+    documentSelected = isDocumentGateway();
+    if (previouslySelected && !documentSelected && !startupLifecycle.signal.aborted) {
+      // Replace the retired authenticated request with public document configuration.
+      void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
+    }
     if (snapshot.phase === "connected") {
       browserBootstrapAttempted = true;
     }
@@ -626,9 +644,14 @@ export function bootstrapApplication(
       const currentLanding = history.location();
       const admittedRevision = gateway.connectionRevision;
       if (
-        !deferredNativeStart &&
-        isPersistedSessionLanding(applicationLocation, basePath) &&
-        gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl) &&
+        initialLookup &&
+        gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl)
+      ) {
+        // The initial resolver retries on a replacement client with the original session key.
+        initialLookup.abort();
+      }
+      if (
+        initialLookup?.signal.aborted &&
         startupLanding &&
         (isPersistedSessionLanding(currentLanding, basePath) ||
           sameRouteLocation(currentLanding, startupLanding))
@@ -677,6 +700,7 @@ export function bootstrapApplication(
       return warmBoot && gateway.connectionRevision === warmBootConnectionRevision;
     },
     focusLocation,
+    subscribePendingGateway: selection.subscribe,
     get pendingGatewayConnection() {
       return selection.pending;
     },
@@ -815,12 +839,13 @@ export function bootstrapApplication(
                 }
               },
               shouldInstallLocation: () =>
-                parsedInitialSession
+                !initialSignal.aborted &&
+                (parsedInitialSession
                   ? sameRouteLocation(history.location(), initialRoutingLocation)
                   : deferredNativeStart
                     ? isPersistedSessionLanding(applicationLocation, basePath) &&
                       isPersistedSessionLanding(history.location(), basePath)
-                    : isDefaultChatLanding(history.location(), basePath),
+                    : isDefaultChatLanding(history.location(), basePath)),
             }),
             (error) => {
               console.error("[openclaw] initial session location failed", error);

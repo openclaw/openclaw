@@ -162,6 +162,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
 async function loadApplicationConfig(params: {
   url: string;
   authCandidates: readonly string[];
+  isCurrent: () => boolean;
   signal?: AbortSignal;
 }): Promise<{ config: ApplicationConfig; seamColor?: string } | null> {
   if (typeof window === "undefined" || typeof fetch !== "function") {
@@ -181,6 +182,9 @@ async function loadApplicationConfig(params: {
         credentials: "same-origin",
         signal: params.signal,
       });
+      if (!params.isCurrent()) {
+        return null;
+      }
       if (res.ok) {
         break;
       }
@@ -286,6 +290,7 @@ export function createApplicationConfigCapability(params: {
       const promise = loadApplicationConfig({
         url,
         authCandidates: candidates,
+        isCurrent,
         signal,
       }).then((loaded) => {
         if (!loaded || !isCurrent()) {

@@ -394,9 +394,17 @@ export function createApplicationGateway(
         ? { bootstrapProfile: undefined }
         : {}),
     };
-    const credentialsChanged = (
-      ["gatewayUrl", "token", "password", "bootstrapToken", "bootstrapProfile"] as const
-    ).some((key) => nextConnection[key] !== connection[key]);
+    const transport: GatewayBrowserClientOptions = {
+      url: nextGatewayUrl,
+      clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
+      nativeConnectAuth:
+        options.clientOptions?.nativeConnectAuth ?? options.nativeAuthForGateway?.(nextGatewayUrl),
+    };
+    const credentialsChanged =
+      (client !== null && !client.matchesTransport(transport)) ||
+      (["gatewayUrl", "token", "password", "bootstrapToken", "bootstrapProfile"] as const).some(
+        (key) => nextConnection[key] !== connection[key],
+      );
     const retiredEventLog = credentialsChanged ? eventLog.resetConnection() : null;
     if (credentialsChanged) {
       connectionRevision += 1;
@@ -471,7 +479,8 @@ export function createApplicationGateway(
       get chatTimeouts() {
         return options.chatTimeouts;
       },
-      clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
+      clientName: transport.clientName,
+      nativeConnectAuth: transport.nativeConnectAuth,
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
       platform: options.clientOptions?.platform,
@@ -480,8 +489,6 @@ export function createApplicationGateway(
       instanceId:
         options.clientOptions?.instanceId ?? early?.transport.client.instanceId ?? generateUUID(),
       scopes: options.clientOptions?.scopes,
-      nativeConnectAuth:
-        options.clientOptions?.nativeConnectAuth ?? options.nativeAuthForGateway?.(nextGatewayUrl),
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },

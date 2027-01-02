@@ -1,11 +1,15 @@
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { ApplicationGateway } from "./gateway.ts";
 import { releaseNativeForBrowserSignIn } from "./native-admission.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
 import { resolveGatewayCredentialsForUrlEdit } from "./settings.ts";
 import type { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
-// One startup link, consumed by matching admission, cancellation or an explicit switch.
-// The store owns the connection barrier, including timeout and browser takeover.
+function sameEndpoint(left: string, right: string) {
+  const endpoint = URL.parse(left);
+  return endpoint !== null && endpoint.href === URL.parse(right)?.href;
+}
+
 export function createStartupGatewaySelection(
   startup: ReturnType<typeof resolveApplicationStartupSettings>,
 ) {
@@ -21,16 +25,24 @@ export function createStartupGatewaySelection(
             : {}),
         }
       : null;
+  const changes = createChangeListeners();
+  const consume = () => {
+    if (link) {
+      link = null;
+      changes.publish();
+    }
+  };
   let decision: { kind: "native"; url: string } | { kind: "browser" } | undefined;
   return {
+    subscribe: changes.subscribe,
     get pending() {
       return link;
     },
     nativeAuthForGateway: (url: string) =>
-      decision?.kind === "native" && url === decision.url ? native?.nativeConnectAuth : undefined,
-    cancel() {
-      link = null;
-    },
+      decision?.kind === "native" && sameEndpoint(url, decision.url)
+        ? native?.nativeConnectAuth
+        : undefined,
+    cancel: consume,
     admit(gateway: ApplicationGateway, gatewayUrl: string) {
       if (!native || decision || (native.deferBrowserStart && !gateway.isConnectionDeferred?.())) {
         return false;
@@ -39,7 +51,6 @@ export function createStartupGatewaySelection(
       if (link && (startup.implicitPageSignIn || sameEndpoint(link.gatewayUrl, gatewayUrl))) {
         consume();
       }
-      decision = { kind: "native", url: gatewayUrl };
       setNativeControlHost(true);
       gateway.releaseDeferredConnection?.();
       gateway.connect({ gatewayUrl, token: "", password: "", bootstrapToken: "" });
@@ -54,8 +65,8 @@ export function createStartupGatewaySelection(
         return false;
       }
       const pending = link;
-      link = null;
       decision = { kind: "browser" };
+      consume();
       const credentials = resolveGatewayCredentialsForUrlEdit(
         gateway.connection.gatewayUrl,
         pending.gatewayUrl,

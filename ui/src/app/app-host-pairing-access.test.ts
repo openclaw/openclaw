@@ -148,6 +148,7 @@ function createPairingShell(params: {
     documentMode: null,
     warmBoot: false,
     focusLocation: null,
+    subscribePendingGateway: () => () => undefined,
     pendingGatewayConnection: null,
     confirmPendingGatewayConnection: () => undefined,
     cancelPendingGatewayConnection: () => undefined,

@@ -12,6 +12,7 @@ export type ApplicationRuntime = {
   readonly readOnlyConfig?: ReadOnlyConfigNotice;
   readonly warmBoot: boolean;
   readonly focusLocation: ControlUiFocusLocation | null;
+  readonly subscribePendingGateway: (notify: () => void) => () => void;
   readonly pendingGatewayConnection: {
     readonly gatewayUrl: string;
     readonly token: string | null;

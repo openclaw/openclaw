@@ -823,9 +823,11 @@ describe("pending Gateway credentials", () => {
     },
   );
 
-  it.each(["untouched", "history", "reconnect"] as const)(
+  it.each(["pending", "untouched", "history", "reconnect"] as const)(
     "resolves a startup-installed session after late admission: %s",
     async (action) => {
+      const original = createDeferred<{ ok: false }>();
+      let originalClient = true;
       const resolution = createDeferred<{ ok: true; key: string; agentId: string }>();
       vi.stubGlobal("WebSocket", MockWebSocket);
       vi.stubGlobal("crypto", webcrypto);
@@ -852,6 +854,8 @@ describe("pending Gateway credentials", () => {
       );
       const store = createGatewayStoreTestStore({
         configureClient(client) {
+          const savedClient = originalClient;
+          originalClient = false;
           client.request.mockImplementation(async (method: string, params?: unknown) => {
             if (method === "agents.list") {
               return {
@@ -864,6 +868,12 @@ describe("pending Gateway credentials", () => {
             if (method === "sessions.resolve") {
               if ((params as { key?: string })?.key === "agent:main:admitted") {
                 return resolution.promise;
+              }
+              if (
+                action === "pending" &&
+                (params as { key?: string })?.key === "agent:main:saved"
+              ) {
+                return savedClient ? original.promise : { ok: false };
               }
               return {
                 ok: true,
@@ -889,8 +899,19 @@ describe("pending Gateway credentials", () => {
         snapshot: { sessionDefaults: { defaultAgentId: "main", mainKey: "main" } },
       } as unknown as GatewayHelloOk;
       await vi.waitFor(() => expect(store.clients).toHaveLength(1));
-      store.current().testOptions.onHello?.(hello);
-      await start;
+      const browserClient = store.current();
+      browserClient.testOptions.onHello?.(hello);
+      if (action === "pending") {
+        await vi.waitFor(() =>
+          expect(store.current().request).toHaveBeenCalledWith(
+            "sessions.resolve",
+            expect.objectContaining({ key: "agent:main:saved" }),
+            expect.anything(),
+          ),
+        );
+      } else {
+        await start;
+      }
       await vi.waitFor(() => expect(window.location.pathname).toContain("saved"));
       const channel = new MessageChannel();
       try {
@@ -913,6 +934,23 @@ describe("pending Gateway credentials", () => {
             expect.anything(),
           ),
         );
+        if (action === "pending") {
+          original.resolve({ ok: false });
+          await start;
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          });
+          expect(browserClient.request).toHaveBeenCalledWith(
+            "sessions.resolve",
+            expect.objectContaining({ key: "agent:main:saved" }),
+            expect.objectContaining({ signal: expect.objectContaining({ aborted: true }) }),
+          );
+          expect(store.current().request).not.toHaveBeenCalledWith(
+            "sessions.resolve",
+            expect.objectContaining({ key: "agent:main:saved" }),
+            expect.anything(),
+          );
+        }
         const saved = window.location.pathname;
         expect(runtime.context.gateway.connection.gatewayUrl).toBe(admittedGatewayUrl);
         if (action === "history") {
@@ -927,7 +965,7 @@ describe("pending Gateway credentials", () => {
           store.current().testOptions.onHello?.(hello);
         }
         resolution.resolve({ ok: true, key: "agent:main:admitted", agentId: "main" });
-        if (action !== "untouched") {
+        if (action === "history" || action === "reconnect") {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 0);
           });
@@ -1137,10 +1175,14 @@ describe("pending Gateway credentials", () => {
   it.each([
     { linkGatewayUrl: "wss://saved.example", action: "confirm" },
     { linkGatewayUrl: "wss://gateway.example", action: "match" },
+    { linkGatewayUrl: "wss://gateway.example/", action: "match" },
+    { linkGatewayUrl: "wss://GATEWAY.example:443/", action: "match" },
+    { linkGatewayUrl: "wss://gateway.example/route/", action: "confirm" },
+    { linkGatewayUrl: "wss://gateway.example/?route=other", action: "confirm" },
     { linkGatewayUrl: "wss://saved.example", action: "cancel" },
     { linkGatewayUrl: "wss://saved.example", action: "bootstrap" },
   ])(
-    "reconciles an explicit Gateway link against the admitted native destination ($action)",
+    "reconciles an explicit Gateway link against the admitted native destination ($action $linkGatewayUrl)",
     async ({ linkGatewayUrl, action }) => {
       const expectedPending = action !== "match";
       vi.stubGlobal("navigator", {
@@ -1170,6 +1212,8 @@ describe("pending Gateway credentials", () => {
         `/settings/appearance?gatewayUrl=${encodeURIComponent(linkGatewayUrl)}#${credential}&nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
       );
       runtime = bootstrapApplication();
+      const notify = vi.fn();
+      const unsubscribe = runtime.subscribePendingGateway(notify);
       expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe(linkGatewayUrl);
       expect(runtime.confirmPendingGatewayConnection()).toBe(false);
       expect(loadSettings().token).not.toBe("link-token");
@@ -1195,6 +1239,8 @@ describe("pending Gateway credentials", () => {
         expect(runtime.pendingGatewayConnection?.gatewayUrl ?? null).toBe(
           expectedPending ? linkGatewayUrl : null,
         );
+        expect(notify).toHaveBeenCalledTimes(expectedPending ? 0 : 1);
+        unsubscribe();
         if (action === "cancel") {
           runtime.cancelPendingGatewayConnection();
           expect(runtime.confirmPendingGatewayConnection()).toBe(false);
@@ -1238,6 +1284,27 @@ describe("pending Gateway credentials", () => {
     expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe("wss://other-gateway.example");
     runtime.stop();
     runtime = undefined;
+  });
+
+  it("reuses an unchanged transport but replaces the browser client on native admission", () => {
+    const authorize = vi.fn<NonNullable<GatewayBrowserClientOptions["nativeConnectAuth"]>>();
+    let admitted = false;
+    const store = createGatewayStoreTestStore({
+      nativeAuthForGateway: () => (admitted ? authorize : undefined),
+    });
+    store.gateway.connect();
+    const browser = store.current();
+    browser.testOptions.onHello?.(GATEWAY_STORE_TEST_HELLO);
+    const reconnect = vi.spyOn(browser, "reconnectNow").mockImplementation(() => {});
+    store.gateway.connect();
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(store.current()).toBe(browser);
+    admitted = true;
+    store.gateway.connect();
+    expect(store.current()).not.toBe(browser);
+    expect(store.current().testOptions.nativeConnectAuth).toBe(authorize);
+    expect(reconnect).toHaveBeenCalledOnce();
+    store.gateway.stop();
   });
 
   it("pauses connection attempts until deferred native admission releases", () => {

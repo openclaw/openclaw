@@ -2,6 +2,7 @@ import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import { flush } from "solid-js";
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import type { LoginGateElement } from "../components/login-gate-solid.tsx";
@@ -116,6 +117,11 @@ async function createGatewaySurface(
   const { pathname, search } = new URL(path, "https://gateway.example");
   let pendingGatewayUrl = initialPendingGatewayUrl;
   const base = bootstrapApplication();
+  const changes = createChangeListeners();
+  const consume = () => {
+    pendingGatewayUrl = null;
+    changes.publish();
+  };
   const runtime: ApplicationRuntime = {
     ...base,
     context: { ...base.context, gateway },
