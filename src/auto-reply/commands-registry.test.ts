@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CHAT_RESET_MODE_CASES } from "../../test/fixtures/chat-reset-modes.js";
+import { sanitizeChatSendMessageInput } from "../gateway/chat-input-sanitize.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createCommandTurnContext } from "./command-turn-context.js";
@@ -27,6 +29,7 @@ import type {
   CommandArgChoiceContext,
   NativeCommandSpec,
 } from "./commands-registry.types.js";
+import { parseSoftResetCommand } from "./reply/commands-reset-mode.js";
 
 type NativeNameParams = { commandKey: string; defaultName: string };
 const ollamaModel = { id: "glm-5.2:cloud", name: "GLM 5.2 Cloud", reasoning: true };
@@ -436,6 +439,16 @@ describe("commands registry", () => {
     );
     expect(resolveTextCommand("/tts audio\nHello")?.args).toBe("audio\nHello");
     expect(resolveTextCommand("/tts limit 500\nignored")?.args).toBe("limit 500");
+  });
+
+  it("matches Web Chat reset modes after input cleanup", () => {
+    for (const [input, expectedHardReset] of CHAT_RESET_MODE_CASES) {
+      const sanitized = sanitizeChatSendMessageInput(input);
+      const normalized = sanitized.ok ? normalizeCommandBody(sanitized.message) : "";
+      const hardReset =
+        /^\/(?:new|reset)(?:\s|$)/i.test(normalized) && !parseSoftResetCommand(normalized).matched;
+      expect(hardReset, JSON.stringify(input)).toBe(expectedHardReset);
+    }
   });
 
   it("respects text command gating", () => {

@@ -2,10 +2,8 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { normalizeCommandBody } from "../../../../src/auto-reply/commands-registry-normalize.js";
-import { parseSoftResetCommand } from "../../../../src/auto-reply/reply/commands-reset-mode.js";
-import { sanitizeChatSendMessageInput } from "../../../../src/gateway/chat-input-sanitize.js";
 import { projectAgentToolActivity } from "../../../../src/infra/agent-activity-events.js";
+import { CHAT_RESET_MODE_CASES } from "../../../../test/fixtures/chat-reset-modes.ts";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type {
@@ -2438,34 +2436,8 @@ describe("handleSendChat", () => {
     },
   );
 
-  it("matches Gateway reset modes after input cleanup", () => {
-    const inputs = [
-      "/reset",
-      "/new",
-      "/resetsoft",
-      "/reset soft",
-      "/reset softest",
-      ...Array.from("\f \t\r\n\v\u0001\b\u001f\u007f\u0085\u00a0\u2028\u2029\ufeff").flatMap(
-        (separator) => [
-          `/RESET${separator}soft Keep this note`,
-          `/reset soft${separator}Review this`,
-          `/reset so${separator}ft Keep this note`,
-        ],
-      ),
-      "/reset:soft",
-      "/reset :soft",
-      "/reset\n:soft",
-      "/reset soft:note",
-      "/reset\r\nsoft Keep this note",
-      "/reset soft\0",
-      "/reset\0 soft",
-      "/reset soft\0Review this",
-    ];
-    for (const input of inputs) {
-      const sanitized = sanitizeChatSendMessageInput(input);
-      const normalized = sanitized.ok ? normalizeCommandBody(sanitized.message) : "";
-      const hardReset =
-        /^\/(?:new|reset)(?:\s|$)/i.test(normalized) && !parseSoftResetCommand(normalized).matched;
+  it("matches reset modes after input cleanup", () => {
+    for (const [input, hardReset] of CHAT_RESET_MODE_CASES) {
       expect(isChatResetCommand(input), JSON.stringify(input)).toBe(hardReset);
     }
   });
