@@ -36,6 +36,7 @@ export type ResolvedCliBackend = Pick<
   | "parseJsonlEvent"
   | "classifyErrorCode"
   | "parseJsonlLifecycleEvent"
+  | "parseJsonlRetryEvent"
   | "toolAvailabilityEnforcement"
   | "projectNativeToolAuthority"
   | "resolveManagedNativeTools"
@@ -309,6 +310,7 @@ export function resolveCliBackendConfig(
     parseJsonlEvent: backend.parseJsonlEvent,
     classifyErrorCode: backend.classifyErrorCode,
     parseJsonlLifecycleEvent: backend.parseJsonlLifecycleEvent,
+    parseJsonlRetryEvent: backend.parseJsonlRetryEvent,
     toolAvailabilityEnforcement: backend.toolAvailabilityEnforcement,
     projectNativeToolAuthority: backend.projectNativeToolAuthority,
     resolveManagedNativeTools: backend.resolveManagedNativeTools,

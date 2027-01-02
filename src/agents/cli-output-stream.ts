@@ -244,6 +244,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       backendId: providerId,
       backend,
       parse: params.parseJsonlLifecycleEvent,
+      parseRetry: params.parseJsonlRetryEvent,
       observe: params.onJsonlLine,
     });
     let events: readonly CliBackendParsedJsonlEvent[];
@@ -277,6 +278,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       for (const event of lifecycle.events) {
         params.onCompaction?.(cliOutputLifecycle.projectCliBackendLifecycleEvent(event));
+      }
+      if (lifecycle.retry) {
+        params.onRetry?.(lifecycle.retry);
       }
     }
     for (const event of events) {

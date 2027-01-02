@@ -132,16 +132,23 @@ describe("resolveCliBackendConfig", () => {
   it("preserves the plugin-owned JSONL parser through runtime resolution", () => {
     const parseJsonlEvent = vi.fn();
     const parseJsonlLifecycleEvent = vi.fn();
+    const parseJsonlRetryEvent = vi.fn();
     const classifyErrorCode = vi.fn();
     cliBackendsTesting.setDepsForTest({
       resolveRuntimeCliBackends: () => [
-        runtimeEntry({ parseJsonlEvent, parseJsonlLifecycleEvent, classifyErrorCode }),
+        runtimeEntry({
+          parseJsonlEvent,
+          parseJsonlLifecycleEvent,
+          parseJsonlRetryEvent,
+          classifyErrorCode,
+        }),
       ],
       resolvePluginSetupCliBackend: () => undefined,
     });
 
     expect(requireBackend().parseJsonlEvent).toBe(parseJsonlEvent);
     expect(requireBackend().parseJsonlLifecycleEvent).toBe(parseJsonlLifecycleEvent);
+    expect(requireBackend().parseJsonlRetryEvent).toBe(parseJsonlRetryEvent);
     expect(requireBackend().classifyErrorCode).toBe(classifyErrorCode);
   });
 

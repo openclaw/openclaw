@@ -19,6 +19,7 @@ import {
   classifyClaudeCliErrorCode,
   parseClaudeCliJsonlEvent,
   parseClaudeCliJsonlLifecycleEvent,
+  parseClaudeCliJsonlRetryEvent,
   createClaudeCompactionValidator,
 } from "./cli-output.js";
 import {
@@ -327,6 +328,7 @@ export function buildAnthropicCliBackend(
     parseJsonlEvent: parseClaudeCliJsonlEvent,
     classifyErrorCode: classifyClaudeCliErrorCode,
     parseJsonlLifecycleEvent: parseClaudeCliJsonlLifecycleEvent,
+    parseJsonlRetryEvent: parseClaudeCliJsonlRetryEvent,
     resolveExecutionArgs: (context) =>
       resolveClaudeCliExecutionArgs(context, {
         excludeDynamicSystemPromptSections: options.supportsDynamicSystemPromptSections?.(),
