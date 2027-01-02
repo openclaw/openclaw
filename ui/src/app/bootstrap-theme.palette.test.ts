@@ -160,3 +160,34 @@ it.each([
     }
   },
 );
+
+it("waits for theme typefaces before committing an interactive theme switch", async () => {
+  let resolveFont!: () => void;
+  const load = vi.fn(
+    () =>
+      new Promise<FontFace[]>((resolve) => {
+        resolveFont = () => resolve([]);
+      }),
+  );
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { check: () => false, load },
+  });
+  try {
+    patchSettings({ theme: "tide", themeMode: "dark" });
+    const fontLink = document.getElementById("openclaw-typeface-ibm-plex-sans");
+    expect(fontLink).not.toBeNull();
+    pendingPalette().dispatchEvent(new Event("load"));
+    expect(document.documentElement.dataset.themeId).toBe("claw");
+    fontLink!.dispatchEvent(new Event("load"));
+    expect(load).toHaveBeenCalledWith('400 16px "IBM Plex Sans"', "OpenClaw");
+    expect(document.documentElement.dataset.themeId).toBe("claw");
+    resolveFont();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.documentElement.dataset.themeId).toBe("tide");
+    expect(document.documentElement.dataset.themeMode).toBe("dark");
+  } finally {
+    Reflect.deleteProperty(document, "fonts");
+  }
+});
