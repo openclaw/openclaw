@@ -255,9 +255,10 @@ if (providerCount) {
     },
   };
 }
-const { auth } = Object.assign(cfg, applyMergePatch(cfg, JSON.parse(values.config))).gateway;
+const config: typeof cfg = applyMergePatch(cfg, JSON.parse(values.config));
+const { auth } = config.gateway;
 const configPath = path.join(output, "openclaw.json");
-writeFileSync(configPath, JSON.stringify(cfg), { mode: 0o600 });
+writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
 const timeoutMs = 120000;
 const channelName = "gateway-ui-rpc-measure";
 type Event = {
