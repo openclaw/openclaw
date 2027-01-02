@@ -8,8 +8,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -33,10 +35,32 @@ class NodeForegroundService : Service() {
   private var voiceCaptureMode = VoiceCaptureMode.Off
   private var observedRuntime: NodeRuntime? = null
   private var wakeMicrophoneGranted = false
+  private val isSpeakingMessage: Boolean
+    get() = observedRuntime?.messageSpeechState?.value?.isActive == true
+  private val notificationBlockReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(
+        context: Context,
+        intent: Intent,
+      ) {
+        val channelId = intent.getStringExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID) ?: CHANNEL_ID
+        if (channelId == CHANNEL_ID && intent.getBooleanExtra(NotificationManager.EXTRA_BLOCKED_STATE, false)) {
+          stopBackgroundMessageSpeech()
+        }
+      }
+    }
 
   override fun onCreate() {
     super.onCreate()
     ensureChannel()
+    ContextCompat.registerReceiver(
+      this,
+      notificationBlockReceiver,
+      IntentFilter(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED).apply {
+        addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
+      },
+      ContextCompat.RECEIVER_NOT_EXPORTED,
+    )
     val initial =
       buildNotification(
         title = nativeString("OpenClaw Node"),
@@ -97,7 +121,10 @@ class NodeForegroundService : Service() {
       }
     refreshNotificationOnLocaleChanges(
       // Visibility changes retry a microphone grant that Android refused while backgrounded.
-      states = combine(notificationStates, runtime.voiceWakeEnabled, runtime.isForeground) { state, _, _ -> state },
+      states =
+        combine(notificationStates, runtime.voiceWakeEnabled, runtime.isForeground, runtime.messageSpeechState) { state, _, _, _ ->
+          state
+        },
       localeChanges = nativeLocaleChanges,
     ).collect { update ->
       ensureChannelForLocaleRevision(update.localeRevision)
@@ -147,6 +174,10 @@ class NodeForegroundService : Service() {
         return START_NOT_STICKY
       }
 
+      ACTION_STOP_MESSAGE_SPEECH -> {
+        app.peekRuntime()?.stopMessageSpeech()
+      }
+
       ACTION_SET_VOICE_CAPTURE_MODE -> {
         voiceCaptureMode = intent.getStringExtra(EXTRA_VOICE_CAPTURE_MODE).toVoiceCaptureMode()
         startForegroundWithTypes(
@@ -176,10 +207,16 @@ class NodeForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    unregisterReceiver(notificationBlockReceiver)
+    stopBackgroundMessageSpeech()
     scope.cancel()
     observedRuntime?.setVoiceWakeBackgroundListeningAllowed(false)
     observedRuntime = null
     super.onDestroy()
+  }
+
+  private fun stopBackgroundMessageSpeech() {
+    observedRuntime?.run { if (!isForeground.value) stopMessageSpeech() }
   }
 
   override fun onBind(intent: Intent?) = null
@@ -205,15 +242,6 @@ class NodeForegroundService : Service() {
     val launchPending = mainActivityPendingIntent(this, requestCode = 1)
     val visibleText = text + backgroundLocationNotificationSuffix(isBackgroundLocationActive())
 
-    val stopIntent = Intent(this, NodeForegroundService::class.java).setAction(ACTION_STOP)
-    val stopPending =
-      PendingIntent.getService(
-        this,
-        2,
-        stopIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-
     return NotificationCompat
       .Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_notification)
@@ -223,9 +251,25 @@ class NodeForegroundService : Service() {
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-      .addAction(0, nativeString("Disconnect"), stopPending)
+      .apply {
+        if (isSpeakingMessage) {
+          val stopSpeaking = servicePendingIntent(ACTION_STOP_MESSAGE_SPEECH, requestCode = 3)
+          addAction(0, nativeString("Stop speaking"), stopSpeaking).setDeleteIntent(stopSpeaking)
+        }
+      }.addAction(0, nativeString("Disconnect"), servicePendingIntent(ACTION_STOP, requestCode = 2))
       .build()
   }
+
+  private fun servicePendingIntent(
+    action: String,
+    requestCode: Int,
+  ): PendingIntent =
+    PendingIntent.getService(
+      this,
+      requestCode,
+      Intent(this, NodeForegroundService::class.java).setAction(action),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
   private fun startForegroundWithTypes(notification: Notification) {
     val wakeRequested =
@@ -238,6 +282,7 @@ class NodeForegroundService : Service() {
       foregroundServiceTypes(
         voiceMode = voiceCaptureMode,
         backgroundLocationActive = isBackgroundLocationActive(),
+        messageSpeechActive = isSpeakingMessage,
       )
     val serviceTypes =
       if (wakeRequested) baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else baseTypes
@@ -271,9 +316,12 @@ class NodeForegroundService : Service() {
     private const val NOTIFICATION_ID = 1
 
     private const val ACTION_STOP = "ai.openclaw.app.action.STOP"
+    private const val ACTION_STOP_MESSAGE_SPEECH = "ai.openclaw.app.action.STOP_MESSAGE_SPEECH"
     private const val ACTION_RESUME = "ai.openclaw.app.action.RESUME"
     private const val ACTION_SET_VOICE_CAPTURE_MODE = "ai.openclaw.app.action.SET_VOICE_CAPTURE_MODE"
     private const val EXTRA_VOICE_CAPTURE_MODE = "ai.openclaw.app.extra.VOICE_CAPTURE_MODE"
+
+    internal fun isNotificationShown(context: Context): Boolean = context.getSystemService(NotificationManager::class.java).activeNotifications.any { it.tag == null && it.id == NOTIFICATION_ID }
 
     fun start(context: Context) {
       if (!(context.applicationContext as NodeApp).nodeServiceStartAllowed) return
@@ -318,10 +366,12 @@ class NodeForegroundService : Service() {
 internal fun foregroundServiceTypes(
   voiceMode: VoiceCaptureMode,
   backgroundLocationActive: Boolean,
+  messageSpeechActive: Boolean,
 ): Int {
   var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
   if (voiceMode != VoiceCaptureMode.Off) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
   if (backgroundLocationActive) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+  if (messageSpeechActive) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
   return types
 }
 

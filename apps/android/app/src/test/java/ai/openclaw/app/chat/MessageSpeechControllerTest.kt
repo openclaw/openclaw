@@ -231,6 +231,93 @@ class MessageSpeechControllerTest {
     }
 
   @Test
+  fun losingAudioFocusStopsPlaybackAndReleasesFocus() =
+    runTest {
+      val player = FakePlayer().also { it.gate = CompletableDeferred() }
+      var loseFocus: (() -> Unit)? = null
+      var releases = 0
+      val controller =
+        controller(player = player, local = FakeLocalSpeech(), requestAudioFocus = { onLost ->
+          loseFocus = onLost
+          { releases += 1 }
+        })
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+      assertEquals(MessageSpeechPhase.Speaking, controller.state.value?.phase)
+      assertEquals(0, releases)
+
+      checkNotNull(loseFocus)()
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+      assertEquals(1, releases)
+    }
+
+  @Test
+  fun losingAudioFocusWhilePreparingNeverStartsSpeaking() =
+    runTest {
+      val player = FakePlayer()
+      val local = FakeLocalSpeech()
+      val clip = CompletableDeferred<TalkSpeakAudio?>()
+      var loseFocus: () -> Unit = {}
+      val controller =
+        controller(player = player, local = local, synthesizer = { clip.await() }, requestAudioFocus = { onLost ->
+          loseFocus = onLost
+          {}
+        })
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      runCurrent()
+      assertEquals(MessageSpeechPhase.Preparing, controller.state.value?.phase)
+
+      loseFocus()
+      clip.complete(speechClip())
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+      assertTrue(player.played.isEmpty())
+      assertTrue(local.spoken.isEmpty())
+    }
+
+  @Test
+  fun deniedAudioFocusStaysRetryableWithoutSpeaking() =
+    runTest {
+      val player = FakePlayer()
+      val local = FakeLocalSpeech()
+      var audioInUse = true
+      val controller = controller(player = player, local = local, requestAudioFocus = { if (audioInUse) null else ({}) })
+
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+
+      assertEquals(MessageSpeechPhase.AudioInUse, controller.state.value?.phase)
+      assertTrue(player.played.isEmpty())
+      assertTrue(local.spoken.isEmpty())
+
+      audioInUse = false
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+      assertEquals(1, player.played.size)
+    }
+
+  @Test
+  fun refusedFocusAfterStopStaysIdle() =
+    runTest {
+      lateinit var controller: MessageSpeechController
+      controller =
+        controller(player = FakePlayer(), local = FakeLocalSpeech(), requestAudioFocus = {
+          controller.stop()
+          null
+        })
+
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+    }
+
+  @Test
   fun blankTextStaysIdle() =
     runTest {
       val player = FakePlayer()
@@ -249,11 +336,13 @@ class MessageSpeechControllerTest {
     player: FakePlayer,
     local: FakeLocalSpeech,
     synthesizer: MessageSpeechSynthesizing = MessageSpeechSynthesizing { speechClip() },
+    requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)? = { {} },
   ): MessageSpeechController =
     MessageSpeechController(
       scope = this,
       synthesizer = synthesizer,
       player = player,
       localSpeech = local,
+      requestAudioFocus = requestAudioFocus,
     )
 }

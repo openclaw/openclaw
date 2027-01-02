@@ -137,6 +137,8 @@ import ai.openclaw.app.voice.VoiceWakeMatch
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.VoiceWakeSuppressionReason
 import ai.openclaw.app.voice.VoiceWakeWordsSave
+import ai.openclaw.app.voice.playbackAttributes
+import ai.openclaw.app.voice.requestSpeechAudioFocus
 import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearProxyController
 import ai.openclaw.app.wear.WearProxyGatewayException
@@ -156,6 +158,7 @@ import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
@@ -2224,11 +2227,16 @@ class NodeRuntime internal constructor(
 
   private val messageSpeechControllerLazy =
     lazy {
+      val paused = MutableStateFlow(false)
       MessageSpeechController(
         scope = scope,
         synthesizer = MessageSpeechClient(requestDetailed = operatorSession::requestDetailed, json = json),
-        player = TalkAudioPlayer(appContext),
-        localSpeech = SystemSpeechSpeaker(appContext),
+        player = TalkAudioPlayer(appContext, playbackAttributes(AudioAttributes.CONTENT_TYPE_UNKNOWN), paused),
+        localSpeech = SystemSpeechSpeaker(appContext, paused),
+        requestAudioFocus = { onLost ->
+          paused.value = false
+          requestSpeechAudioFocus(appContext, onPaused = { paused.value = it }, onLost)
+        },
       ).also { controller ->
         scope.launch {
           controller.state.collect { state ->
@@ -3514,7 +3522,7 @@ class NodeRuntime internal constructor(
         refreshExecApprovalsFromGateway()
       }
     } else {
-      stopMessageSpeech()
+      if (!NodeForegroundService.isNotificationShown(appContext)) stopMessageSpeech()
       stopActiveVoiceSession()
       publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Background, throttleRecentSuccess = true)
     }

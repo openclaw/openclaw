@@ -166,7 +166,7 @@ openclaw gateway call node.list --params "{}"
 - **New chat** doesn't interrupt replies. Before sending, tap the selected agent’s name to switch, keeping drafts and attachments. Offline chats are created on reconnect.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
-- **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
+- **Listen**: long-press to hear answers through Gateway `tts.speak` or on-device TTS, even while locked if notifications show **Stop speaking**.
 
 ### Attachments and dictation
 

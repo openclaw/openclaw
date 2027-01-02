@@ -31,16 +31,14 @@ internal fun closeNodeServiceTestFixture(
   controller: ServiceController<NodeForegroundService>,
   app: NodeApp,
 ) {
+  val serviceJob = ReflectionHelpers.getField<CoroutineScope>(controller.get(), "scope").coroutineContext.job
   try {
-    controller.destroy()
+    if (serviceJob.isActive) controller.destroy()
   } finally {
     drainWithMainLooper {
       // A canceled service can still be constructing the process runtime. Join its producer
       // before taking the app's final runtime snapshot, including the asynchronous STOP task.
-      ReflectionHelpers
-        .getField<CoroutineScope>(controller.get(), "scope")
-        .coroutineContext.job
-        .join()
+      serviceJob.join()
       ReflectionHelpers
         .getField<CoroutineScope>(app, "runtimeScope")
         .coroutineContext.job

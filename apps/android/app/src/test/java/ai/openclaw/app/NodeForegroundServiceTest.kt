@@ -153,6 +153,69 @@ class NodeForegroundServiceTest {
     }
   }
 
+  @Test
+  @Config(shadows = [ServiceRuntimePrefsShadow::class])
+  fun messageSpeechOutlivesTheVisibleAppAndStopsFromItsNotification() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val runtime = app.ensureRuntime()
+    val controller = Robolectric.buildService(NodeForegroundService::class.java).create()
+    val service = controller.get()
+
+    fun stopSpeaking() =
+      Shadows
+        .shadowOf(service)
+        .lastForegroundNotification.actions
+        .firstOrNull { it.title == "Stop speaking" }
+    try {
+      service.onStartCommand(null, 0, 1)
+      runtime.setForeground(true)
+      runtime.toggleMessageSpeech(messageId = "m1", text = "Read me aloud")
+      runtime.setForeground(false)
+      drainWithMainLooper {
+        withTimeout(5_000) { while (stopSpeaking() == null) yield() }
+      }
+      assertEquals("m1", runtime.messageSpeechState.value?.messageId)
+      assertTrue(service.foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK != 0)
+
+      val stopIntent = checkNotNull(stopSpeaking()).actionIntent
+      assertEquals(stopIntent, Shadows.shadowOf(service).lastForegroundNotification.deleteIntent)
+      val intent = Shadows.shadowOf(stopIntent).savedIntent
+      service.onStartCommand(intent, 0, 2)
+      assertNull(runtime.messageSpeechState.value)
+      drainWithMainLooper {
+        withTimeout(5_000) { while (stopSpeaking() != null) yield() }
+      }
+      assertEquals(0, service.foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+
+      fun blockChannel(channelId: String) {
+        app.sendBroadcast(
+          Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
+            .putExtra(NotificationManager.EXTRA_NOTIFICATION_CHANNEL_ID, channelId)
+            .putExtra(NotificationManager.EXTRA_BLOCKED_STATE, true),
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+      }
+      runtime.setForeground(true)
+      runtime.toggleMessageSpeech(messageId = "m1", text = "Read me aloud")
+      runtime.setForeground(false)
+      blockChannel("another-channel")
+      assertEquals("m1", runtime.messageSpeechState.value?.messageId)
+      blockChannel("connection")
+      assertNull(runtime.messageSpeechState.value)
+
+      app.getSystemService(NotificationManager::class.java).apply {
+        cancelAll()
+        notify("chat-reply", 1, Notification.Builder(app, "openclaw.chat.replies").build())
+      }
+      runtime.setForeground(true)
+      runtime.toggleMessageSpeech(messageId = "m2", text = "Read me aloud")
+      runtime.setForeground(false)
+      assertNull(runtime.messageSpeechState.value)
+    } finally {
+      closeNodeServiceTestFixture(controller, app)
+    }
+  }
+
   @After
   fun resetNodeServiceStartSuppression() {
     NodeForegroundService.resume(RuntimeEnvironment.getApplication(), startNow = false)
@@ -2428,17 +2491,17 @@ class NodeForegroundServiceTest {
   fun foregroundServiceTypes_addsOnlyActiveSensitiveTypes() {
     assertEquals(
       ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
-      foregroundServiceTypes(VoiceCaptureMode.Off, backgroundLocationActive = false),
+      foregroundServiceTypes(VoiceCaptureMode.Off, backgroundLocationActive = false, messageSpeechActive = false),
     )
     assertEquals(
       ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-      foregroundServiceTypes(VoiceCaptureMode.ManualMic, backgroundLocationActive = false),
+      foregroundServiceTypes(VoiceCaptureMode.ManualMic, backgroundLocationActive = false, messageSpeechActive = false),
     )
     assertEquals(
       ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
         ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
-      foregroundServiceTypes(VoiceCaptureMode.TalkMode, backgroundLocationActive = true),
+      foregroundServiceTypes(VoiceCaptureMode.TalkMode, backgroundLocationActive = true, messageSpeechActive = false),
     )
   }
 

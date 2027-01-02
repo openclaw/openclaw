@@ -24,15 +24,16 @@ internal enum class MessageSpeechPhase {
   Preparing,
   Speaking,
   Failed,
+  AudioInUse,
 }
 
-/** Listen state; a failed request remains retryable without claiming audio or microphone use. */
+/** Listen state; a failed or refused request remains retryable without claiming audio or microphone use. */
 internal data class MessageSpeechState(
   val messageId: String,
   val phase: MessageSpeechPhase,
 ) {
   val isActive: Boolean
-    get() = phase != MessageSpeechPhase.Failed
+    get() = phase == MessageSpeechPhase.Preparing || phase == MessageSpeechPhase.Speaking
 }
 
 /** Renders message text to an audio clip; null means fall back to local TTS. */
@@ -101,6 +102,7 @@ internal class MessageSpeechController(
   private val synthesizer: MessageSpeechSynthesizing,
   private val player: TalkAudioPlaying,
   private val localSpeech: LocalSpeechSpeaking,
+  private val requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)?,
 ) {
   private val _state = MutableStateFlow<MessageSpeechState?>(null)
   val state: StateFlow<MessageSpeechState?> = _state.asStateFlow()
@@ -125,11 +127,20 @@ internal class MessageSpeechController(
     job =
       scope.launch {
         try {
-          val clip = synthesizer.synthesize(spoken)
-          if (generation.get() != token) return@launch
-          _state.value = MessageSpeechState(messageId = messageId, phase = MessageSpeechPhase.Speaking)
-          if (!playClip(clip) && generation.get() == token) {
-            localSpeech.speak(spoken)
+          val releaseAudioFocus = requestAudioFocus { if (generation.get() == token) stop() }
+          if (releaseAudioFocus == null) {
+            if (generation.get() == token) _state.value = MessageSpeechState(messageId, MessageSpeechPhase.AudioInUse)
+            return@launch
+          }
+          try {
+            val clip = synthesizer.synthesize(spoken)
+            if (generation.get() != token) return@launch
+            _state.value = MessageSpeechState(messageId = messageId, phase = MessageSpeechPhase.Speaking)
+            if (!playClip(clip) && generation.get() == token) {
+              localSpeech.speak(spoken)
+            }
+          } finally {
+            releaseAudioFocus()
           }
         } catch (err: CancellationException) {
           throw err

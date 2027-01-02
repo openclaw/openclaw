@@ -8,10 +8,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.BreakIterator
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Speaks text with the on-device engine when the gateway cannot render audio. */
 internal interface LocalSpeechSpeaking {
@@ -20,10 +26,38 @@ internal interface LocalSpeechSpeaking {
   fun stop()
 }
 
+/** Longest utterance that can be paused, and so the most a pause can repeat: roughly 20 seconds. */
+internal const val PAUSABLE_SPEECH_MAX_LENGTH = 300
+
+/** Shortens an utterance to whole sentences where possible, so the extra breaks fall on natural pauses. */
+private fun pausableSpeechEnd(
+  text: String,
+  start: Int,
+  end: Int,
+): Int {
+  if (end - start <= PAUSABLE_SPEECH_MAX_LENGTH) return end
+  val sentences = BreakIterator.getSentenceInstance().apply { setText(text.substring(start, end)) }
+  val sentenceEnd = sentences.preceding(PAUSABLE_SPEECH_MAX_LENGTH + 1)
+  if (sentenceEnd > 0) return start + sentenceEnd
+  return wordEnd(text, start, start + PAUSABLE_SPEECH_MAX_LENGTH)
+}
+
+/** Moves a cut inside [text] back to the last whitespace, and never splits a surrogate pair. */
+private fun wordEnd(
+  text: String,
+  start: Int,
+  limit: Int,
+): Int {
+  val end = if (text[limit - 1].isHighSurrogate() && text[limit].isLowSurrogate()) limit - 1 else limit
+  return (end - 1 downTo start).firstOrNull { text[it].isWhitespace() }?.let { it + 1 } ?: end
+}
+
 /** Owns initialization and one cancellable, ordered local speech request for Chat or Talk. */
 internal class SystemSpeechSpeaker(
   private val context: Context,
+  private val pauses: StateFlow<Boolean>? = null,
 ) : LocalSpeechSpeaking {
+  private val paused = pauses ?: MutableStateFlow(false)
   private val lock = Any()
   private var engine: TextToSpeech? = null
   private var ready: CompletableDeferred<Int>? = null
@@ -51,15 +85,16 @@ internal class SystemSpeechSpeaker(
       val speechEngine = ensureEngine(request)
       var start = 0
       while (start < text.length) {
+        paused.first { !it }
         // Android caps each utterance in UTF-16 units. Keep every character, including
         // boundary whitespace, and never split a surrogate pair or flush an unfinished chunk.
         var end = start + minOf(TextToSpeech.getMaxSpeechInputLength(), text.length - start)
-        if (end < text.length) {
-          if (text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end -= 1
-          (end - 1 downTo start).firstOrNull { text[it].isWhitespace() }?.let { end = it + 1 }
-        }
+        if (end < text.length) end = wordEnd(text, start, end)
+        // Engines may omit word positions at any time. A pause then goes back to the start of the utterance.
+        if (pauses != null) end = pausableSpeechEnd(text, start, end)
         val utteranceId = UUID.randomUUID().toString()
-        val finished = CompletableDeferred<Unit>()
+        val wordStart = AtomicInteger(-1)
+        val finished = CompletableDeferred<Int>()
         try {
           withContext(Dispatchers.Main.immediate) {
             synchronized(lock) {
@@ -81,8 +116,17 @@ internal class SystemSpeechSpeaker(
                 object : UtteranceProgressListener() {
                   override fun onStart(id: String?) = Unit
 
+                  override fun onRangeStart(
+                    id: String?,
+                    rangeStart: Int,
+                    rangeEnd: Int,
+                    frame: Int,
+                  ) {
+                    if (id == utteranceId) wordStart.set(start + rangeStart)
+                  }
+
                   override fun onDone(id: String?) {
-                    if (id == utteranceId) finished.complete(Unit)
+                    if (id == utteranceId) finished.complete(end)
                   }
 
                   @Suppress("OVERRIDE_DEPRECATION")
@@ -111,11 +155,18 @@ internal class SystemSpeechSpeaker(
               }
             }
           }
-          finished.await()
+          val pausing =
+            launch {
+              paused.first { it }
+              synchronized(lock) {
+                if (active === request && finished.complete(maxOf(start, wordStart.get()))) speechEngine.stop()
+              }
+            }
+          start = finished.await()
+          pausing.cancel()
         } finally {
           finished.cancel()
         }
-        start = end
       }
     } finally {
       synchronized(lock) {

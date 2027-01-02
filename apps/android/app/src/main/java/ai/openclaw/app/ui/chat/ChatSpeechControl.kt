@@ -34,6 +34,7 @@ internal fun ChatSpeechControl(
       MessageSpeechPhase.Preparing -> nativeString("Preparing audio") to nativeString("Cancel")
       MessageSpeechPhase.Speaking -> nativeString("Reading aloud") to nativeString("Stop")
       MessageSpeechPhase.Failed -> nativeString("Couldn’t read aloud") to nativeString("Retry")
+      MessageSpeechPhase.AudioInUse -> nativeString("Another app is using audio") to nativeString("Retry")
     }
   Row(
     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -43,7 +44,7 @@ internal fun ChatSpeechControl(
     if (phase == MessageSpeechPhase.Preparing) {
       ClawSpinner(contentDescription = null, size = 19.dp)
     } else {
-      val icon = if (phase == MessageSpeechPhase.Failed) R.drawable.ic_symbol_volume_off else R.drawable.ic_symbol_volume_up
+      val icon = if (phase == MessageSpeechPhase.Speaking) R.drawable.ic_symbol_volume_up else R.drawable.ic_symbol_volume_off
       Icon(ImageVector.vectorResource(icon), contentDescription = null, modifier = Modifier.size(19.dp), tint = ClawTheme.colors.textMuted)
     }
     Text(label, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium), color = ClawTheme.colors.textMuted)

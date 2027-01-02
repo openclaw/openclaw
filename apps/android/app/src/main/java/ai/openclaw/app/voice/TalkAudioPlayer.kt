@@ -1,26 +1,84 @@
 package ai.openclaw.app.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal fun speechPlaybackAttributes(): AudioAttributes =
+internal fun speechPlaybackAttributes(): AudioAttributes = playbackAttributes(AudioAttributes.CONTENT_TYPE_SPEECH)
+
+/** Android lowers players automatically for navigation prompts and alerts, except [AudioAttributes.CONTENT_TYPE_SPEECH]. */
+internal fun playbackAttributes(contentType: Int): AudioAttributes =
   AudioAttributes
     .Builder()
     .setUsage(AudioAttributes.USAGE_MEDIA)
-    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .setContentType(contentType)
     .build()
+
+internal fun speechAudioFocusRequest(
+  onPaused: (Boolean) -> Unit,
+  onLost: () -> Unit,
+): AudioFocusRequest =
+  AudioFocusRequest
+    .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+    .setAudioAttributes(speechPlaybackAttributes())
+    .setOnAudioFocusChangeListener { change ->
+      when (change) {
+        AudioManager.AUDIOFOCUS_LOSS -> onLost()
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> onPaused(true)
+        AudioManager.AUDIOFOCUS_GAIN -> onPaused(false)
+      }
+    }.build()
+
+internal fun requestSpeechAudioFocus(
+  context: Context,
+  onPaused: (Boolean) -> Unit,
+  onLost: () -> Unit,
+): (() -> Unit)? {
+  val audioManager = context.getSystemService(AudioManager::class.java)
+  val request = speechAudioFocusRequest(onPaused, onLost)
+  val noisyReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(
+        context: Context,
+        intent: Intent,
+      ) = onLost()
+    }
+  val release: () -> Unit = {
+    context.unregisterReceiver(noisyReceiver)
+    audioManager.abandonAudioFocusRequest(request)
+  }
+  ContextCompat.registerReceiver(
+    context,
+    noisyReceiver,
+    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+    ContextCompat.RECEIVER_NOT_EXPORTED,
+  )
+  if (audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return release
+  release()
+  return null
+}
 
 internal interface TalkAudioPlaying {
   /** Plays one assistant reply, replacing any active playback. */
@@ -33,6 +91,8 @@ internal interface TalkAudioPlaying {
 /** Android playback adapter for remote talk.speak audio payloads. */
 internal class TalkAudioPlayer(
   private val context: Context,
+  private val attributes: AudioAttributes = speechPlaybackAttributes(),
+  private val paused: StateFlow<Boolean> = MutableStateFlow(false),
 ) : TalkAudioPlaying {
   private val lock = Any()
   private var active: (() -> Unit)? = null
@@ -122,7 +182,7 @@ internal class TalkAudioPlayer(
       val track =
         AudioTrack
           .Builder()
-          .setAudioAttributes(speechPlaybackAttributes())
+          .setAudioAttributes(attributes)
           .setAudioFormat(
             AudioFormat
               .Builder()
@@ -147,9 +207,12 @@ internal class TalkAudioPlayer(
           throw IllegalStateException("AudioTrack write failed")
         }
         val totalFrames = bytes.size / 2
-        track.play()
-        while (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-          if (track.playbackHeadPosition >= totalFrames) break
+        while (!finished.isCompleted && track.playbackHeadPosition < totalFrames) {
+          if (paused.value) {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.pause()
+          } else if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+            track.play()
+          }
           delay(20)
         }
         finished.complete(Unit)
@@ -186,7 +249,7 @@ internal class TalkAudioPlayer(
         val player =
           withContext(Dispatchers.Main) {
             MediaPlayer().also { mediaPlayer = it }.apply {
-              setAudioAttributes(speechPlaybackAttributes())
+              setAudioAttributes(attributes)
               setDataSource(audioFile.absolutePath)
               setOnCompletionListener {
                 finished.complete(Unit)
@@ -204,10 +267,14 @@ internal class TalkAudioPlayer(
         }
         register(playback)
         try {
-          withContext(Dispatchers.Main) {
-            player.start()
+          coroutineScope {
+            val playing =
+              launch(Dispatchers.Main) {
+                paused.dropWhile { it }.collect { if (it) player.pause() else player.start() }
+              }
+            finished.await()
+            playing.cancel()
           }
-          finished.await()
         } finally {
           clear(playback)
         }

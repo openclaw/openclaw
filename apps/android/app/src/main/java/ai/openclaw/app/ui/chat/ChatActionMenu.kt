@@ -118,7 +118,7 @@ internal fun ChatMessageActionHost(
             when (speechPhase) {
               MessageSpeechPhase.Preparing -> ChatMessageAction(R.drawable.ic_symbol_stop_circle, nativeString("Cancel audio"), toggle)
               MessageSpeechPhase.Speaking -> ChatMessageAction(R.drawable.ic_symbol_stop_circle, nativeString("Stop reading"), toggle)
-              MessageSpeechPhase.Failed, null -> ChatMessageAction(R.drawable.ic_symbol_volume_up, nativeString("Listen"), toggle)
+              MessageSpeechPhase.Failed, MessageSpeechPhase.AudioInUse, null -> ChatMessageAction(R.drawable.ic_symbol_volume_up, nativeString("Listen"), toggle)
             },
           )
         }
