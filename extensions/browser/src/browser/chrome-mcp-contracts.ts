@@ -31,6 +31,7 @@ export type ChromeMcpRoutingState = {
   sessionNonce: string;
   operationPermits: ReturnType<typeof createPermitPool>;
   targetIdByPageId: Map<number, string>;
+  pagesListed?: true;
   nextTargetHandleId: number;
   snapshotsByTarget: Map<
     string,

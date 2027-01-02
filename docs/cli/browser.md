@@ -75,7 +75,7 @@ openclaw browser stop
 openclaw browser --browser-profile openclaw reset-profile   # moves the profile's browser data to Trash
 ```
 
-- `doctor --deep` also takes a live snapshot of the current tab.
+- `doctor --deep` also takes a live snapshot of the current tab. For an [existing Chrome](#existing-chrome-via-mcp) profile that has not attached yet, plain `doctor` does not contact the browser, and `doctor --deep` attaches, so Chrome can ask you to approve the connection.
 - `status` and `doctor` show graphics details for a running local browser.
 - `stop` closes a browser that OpenClaw started. For other browsers it only disconnects. It also clears temporary emulation settings.
 - `start --headless` applies to that start only, and has no effect if the browser is already running.

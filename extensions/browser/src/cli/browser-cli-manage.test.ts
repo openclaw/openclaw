@@ -1,6 +1,7 @@
 import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserStatus, ProfileStatus } from "../browser/client.js";
+import { buildBrowserDoctorReport } from "../browser/doctor.js";
 import {
   createBrowserManageProgram,
   getBrowserManageGatewayMock,
@@ -322,6 +323,195 @@ describe("browser manage output", () => {
     expectHumanOutput(0);
   });
 
+  const query = { profile: "chrome-live" };
+  const passive = ["/doctor", query];
+  const deep = ["/doctor", { ...query, deep: "true" }];
+  const profiles = ["/profiles", undefined];
+  const tabs = ["/tabs", query];
+  const snapshot = ["/snapshot", { ...query, format: "aria", limit: "25" }];
+  const timedOut = () => Promise.reject(new Error("browser request timed out"));
+  const unfinished = {
+    name: "browser",
+    detail: expect.stringMatching(/^Not attached; The live check did not finish\. Answer/),
+  };
+  const doctorReport = (
+    state: "cold" | "helper" | "attached",
+    live?: { status: string; summary?: string; fixHint?: string },
+    profile = "chrome-live",
+  ) => {
+    const status = makeStatus({
+      profile,
+      running: state !== "cold",
+      pageReady: state === "attached",
+    }) as BrowserStatus;
+    const report = buildBrowserDoctorReport({ status, live: Boolean(live) });
+    return live
+      ? { ...report, checks: [...report.checks, { id: "live-snapshot", ...live }] }
+      : report;
+  };
+
+  it.each([false, true])(
+    "keeps automatic node selection in doctor hints (deep=%s)",
+    async (live) => {
+      const before = doctorReport("cold", undefined, "user");
+      const failed = doctorReport(
+        "attached",
+        {
+          status: "fail",
+          summary: "tab not found",
+          fixHint:
+            "List the open tabs with openclaw browser --browser-profile user tabs, select one with openclaw browser --browser-profile user focus <tab>, then retry with openclaw browser --browser-profile user doctor --deep.",
+        },
+        "user",
+      );
+      gateway.mockImplementation(async (_method, _opts, req) =>
+        req.path === "/profiles" ? { profiles: [] } : req.query?.deep ? failed : before,
+      );
+
+      await run(live ? ["doctor", "--deep"] : ["doctor"]);
+
+      const output = lastRuntimeLog();
+      expect(output).toContain("OK profile: user (chrome-mcp)");
+      expect(output).toContain("openclaw browser doctor --deep");
+      expect(output).not.toContain("--browser-profile");
+      if (live) {
+        expect(output).toContain(
+          "openclaw browser tabs, select one with openclaw browser focus <tab>",
+        );
+      }
+      expectHumanOutput(1);
+    },
+  );
+
+  it.each(["cold", "helper"] as const)(
+    "reports a %s existing session as not attached without contacting it",
+    async (state) => {
+      mockDoctor(doctorReport(state));
+
+      await run(["--browser-profile", "chrome-live", "doctor"]);
+
+      expect(lastRuntimeLog()).toContain(
+        "FAIL browser: Not attached; This check does not contact the browser. Run openclaw browser --browser-profile chrome-live doctor --deep to test the connection.",
+      );
+      expect(gateway.mock.calls.map((call) => [call[2].path, call[2].query])).toEqual([
+        passive,
+        profiles,
+      ]);
+      expectHumanOutput(1);
+    },
+  );
+
+  it.each([
+    {
+      chrome: "open",
+      before: doctorReport("cold"),
+      live: () => doctorReport("attached", { status: "pass" }),
+      running: true,
+      requests: [passive, deep],
+      failures: [],
+    },
+    {
+      chrome: "closed",
+      before: doctorReport("cold"),
+      live: () =>
+        doctorReport("helper", {
+          status: "fail",
+          summary: "Could not connect to Chrome",
+          fixHint: "Run openclaw browser start.",
+        }),
+      running: true,
+      requests: [passive, deep],
+      failures: [
+        { name: "browser", detail: expect.stringContaining("chrome://inspect") },
+        { name: "live-snapshot", detail: "Could not connect to Chrome" },
+      ],
+    },
+    {
+      chrome: "open on a page that browser policy blocks",
+      before: doctorReport("cold"),
+      live: () =>
+        doctorReport("attached", {
+          status: "fail",
+          summary: "browser navigation blocked by policy",
+          fixHint: "Switch the browser to an allowed page.",
+        }),
+      running: true,
+      requests: [passive, deep],
+      failures: [
+        {
+          name: "live-snapshot",
+          detail: "browser navigation blocked by policy; Switch the browser to an allowed page.",
+        },
+      ],
+    },
+    {
+      chrome: "open with its last tab gone",
+      before: doctorReport("cold"),
+      live: () =>
+        doctorReport("attached", {
+          status: "fail",
+          summary: "tab not found",
+          fixHint: "Select an open tab.",
+        }),
+      running: true,
+      requests: [passive, deep],
+      failures: [{ name: "live-snapshot", detail: "tab not found; Select an open tab." }],
+    },
+    {
+      chrome: "open behind a Gateway that reports no live check",
+      before: doctorReport("cold"),
+      live: () => doctorReport("attached"),
+      running: true,
+      requests: [passive, deep],
+      failures: [{ name: "live-snapshot" }],
+    },
+    {
+      chrome: "not answering",
+      before: doctorReport("cold"),
+      live: timedOut,
+      running: false,
+      requests: [passive, deep],
+      failures: [unfinished, { name: "live-snapshot", detail: "Error: browser request timed out" }],
+    },
+    {
+      chrome: "not answering a second time",
+      before: doctorReport("helper"),
+      live: timedOut,
+      running: true,
+      requests: [passive, deep],
+      failures: [unfinished, { name: "live-snapshot", detail: "Error: browser request timed out" }],
+    },
+    {
+      chrome: "already attached, as before",
+      before: doctorReport("attached"),
+      live: timedOut,
+      running: true,
+      requests: [passive, profiles, tabs, snapshot],
+      failures: [],
+    },
+  ])(
+    "deep doctor attaches an existing session at most once with Chrome $chrome",
+    async ({ before, live, running, requests, failures }) => {
+      gateway.mockImplementation(async (_method, _opts, req) =>
+        req.path === "/doctor"
+          ? req.query?.deep
+            ? live()
+            : before
+          : { profiles: [], tabs: [], ok: true, format: "aria", nodes: [{}] },
+      );
+
+      await run(["--browser-profile", "chrome-live", "--json", "doctor", "--deep"]);
+
+      const result = JSON.parse(capture.runtimeLogs[0] ?? "");
+      const ok = failures.length === 0;
+      expect(gateway.mock.calls.map((call) => [call[2].path, call[2].query])).toEqual(requests);
+      expect(result).toMatchObject({ ok, status: { running } });
+      expect(result.checks.filter((check: { ok: boolean }) => !check.ok)).toMatchObject(failures);
+      expect(result.checks.at(-1).name).toBe("live-snapshot");
+      expect(process.exitCode).toBe(ok ? 0 : 1);
+    },
+  );
+
   it("prints one complete JSON browser doctor failure before setting exit status", async () => {
     mockDoctor(
       {
@@ -345,6 +535,7 @@ describe("browser manage output", () => {
       checks: expect.arrayContaining([
         expect.objectContaining({ name: "gateway", ok: true }),
         expect.objectContaining({ name: "plugin", ok: false }),
+        expect.objectContaining({ name: "browser", ok: false }),
       ]),
     });
     expect(capture.runtimeErrors).toEqual([]);

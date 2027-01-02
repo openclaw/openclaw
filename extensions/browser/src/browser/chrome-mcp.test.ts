@@ -30,6 +30,7 @@ import {
   closeChromeMcpSession,
   getChromeMcpPid,
   getChromeMcpSessionOwner,
+  getChromeMcpStatus,
 } from "./chrome-mcp-session.js";
 import {
   ensureChromeMcpAvailable,
@@ -221,6 +222,21 @@ describe("chrome MCP page parsing", () => {
       (tab) => tab.url === "https://replacement.example",
     );
     expect(replacement?.targetId).not.toBe(oldTarget);
+  });
+
+  it("counts pages only after Chrome has listed them", async () => {
+    const pages: SessionPage[] = [];
+    setChromeMcpSessionFactoryForTest(() => createPageSession({ pages }));
+
+    await ensureChromeMcpAvailable("chrome-live");
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: null });
+
+    await listChromeMcpTabs("chrome-live");
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: 0 });
+
+    pages.push({ id: 1, url: "https://a.example" }, { id: 2, url: "https://b.example" });
+    await listChromeMcpTabs("chrome-live");
+    expect(getChromeMcpStatus("chrome-live")).toEqual({ running: true, tabCount: 2 });
   });
 
   it("names the configured endpoint when endpoint attach fails", async () => {

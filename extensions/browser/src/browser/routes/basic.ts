@@ -7,14 +7,25 @@ import { getCachedChromeGraphicsDiagnostics } from "../chrome.graphics.js";
 import { resolveManagedBrowserHeadlessMode } from "../config.js";
 import { buildBrowserDoctorReport } from "../doctor.js";
 import { listBrowserEngines, resolveBrowserEngine } from "../engines/registry.js";
-import { BrowserError } from "../errors.js";
+import {
+  BROWSER_ERROR_REASONS,
+  BrowserError,
+  BrowserTabNotFoundError,
+  toBrowserErrorResponse,
+} from "../errors.js";
+import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { createBrowserProfilesService } from "../profiles-service.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { getProfileLifecycle, isProfileRestartRequiredError } from "../server-context.lifecycle.js";
 import { parseSystemProfileDomains } from "../system-profile-domains.js";
 import { dismissSystemProfileImportPrompt } from "../system-profile-import-state.js";
-import { handleRouteError, readBody, resolveProfileContext } from "./agent.shared.js";
+import {
+  browserNavigationPolicyForProfile,
+  handleRouteError,
+  readBody,
+  resolveProfileContext,
+} from "./agent.shared.js";
 import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";
 import { jsonError, runProfileRouteOperation, toBoolean, toStringOrEmpty } from "./utils.js";
 
@@ -197,16 +208,28 @@ async function buildBrowserStatus(
   };
 }
 
-async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSignal) {
+async function runBrowserLiveProbe(
+  ctx: BrowserRouteContext,
+  profileCtx: ProfileContext,
+  signal: AbortSignal,
+) {
   const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
   try {
     const tab = await profileCtx.ensureTabAvailable(undefined, { signal });
     if (capabilities.usesChromeMcp) {
+      const policy = browserNavigationPolicyForProfile(ctx, profileCtx);
+      const assertCurrentUrlAllowed =
+        policy.ssrfPolicy || policy.browserProxyMode
+          ? (url: string, operationSignal = signal) =>
+              assertBrowserNavigationResultAllowed({ url, signal: operationSignal, ...policy })
+          : undefined;
+      await assertCurrentUrlAllowed?.(tab.url);
       await probeChromeMcpSnapshot({
         profileName: profileCtx.profile.name,
         profile: profileCtx.profile,
         targetId: tab.targetId,
         signal,
+        assertCurrentUrlAllowed,
       });
       return {
         id: "live-snapshot",
@@ -247,8 +270,31 @@ async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSign
       status: "fail" as const,
       summary: String(err),
       fixHint: "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
+      ...(capabilities.usesChromeMcp && describeChromeMcpLiveFailure(err, profileCtx.profile.name)),
     };
   }
+}
+
+function describeChromeMcpLiveFailure(err: unknown, profileName: string) {
+  const command = `openclaw browser --browser-profile ${profileName}`;
+  const retry = `then retry with ${command} doctor --deep.`;
+  const refusal = toBrowserErrorResponse(err);
+  if (
+    refusal &&
+    "reason" in refusal &&
+    refusal.reason === BROWSER_ERROR_REASONS.navigationBlocked
+  ) {
+    return {
+      summary: refusal.message,
+      fixHint: `Open a page that browser policy allows in the current tab, or select an allowed tab with ${command} focus <tab>, ${retry}`,
+    };
+  }
+  if (err instanceof BrowserTabNotFoundError) {
+    return {
+      fixHint: `List the open tabs with ${command} tabs, select one with ${command} focus <tab>, ${retry}`,
+    };
+  }
+  return { fixHint: `Run ${command} start, ${retry}` };
 }
 
 export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: BrowserRouteContext) {
@@ -294,11 +340,15 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
             const live =
               route === "/doctor" &&
               (toBoolean(req.query.deep) === true || toBoolean(req.query.live) === true);
+            const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
+            const attachProbe =
+              live && capabilities.usesChromeMcp
+                ? await runBrowserLiveProbe(ctx, profileCtx, signal)
+                : undefined;
             const status = await buildBrowserStatus(ctx, profileCtx, signal, live);
             if (route === "/") {
               return status;
             }
-            const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
             if (capabilities.browserFilesystemLocal && status.detectedExecutablePath) {
               status.detectError = await getBrowserExecutableError(
                 status.detectedExecutablePath,
@@ -312,11 +362,14 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
                 : relay?.bridge.identity;
             const report = buildBrowserDoctorReport({
               status,
+              live,
               extensionVersion:
                 status.transport === "extension" ? identity?.extensionVersion : undefined,
             });
             if (live) {
-              report.checks.push(await runBrowserLiveProbe(profileCtx, signal));
+              report.checks.push(
+                attachProbe ?? (await runBrowserLiveProbe(ctx, profileCtx, signal)),
+              );
               report.ok = report.checks.every((check) => check.status !== "fail");
             }
             return report;

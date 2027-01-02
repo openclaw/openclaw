@@ -7,6 +7,7 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
+import { browserDoctor } from "../browser/client.js";
 import type {
   BrowserCreateProfileResult,
   BrowserDeleteProfileResult,
@@ -141,15 +142,16 @@ async function runBrowserDoctor(
       checks.push({ name, ok: false, detail: String(error) });
     }
   };
+  const readReport = (live = false) =>
+    browserDoctor(
+      ({ path, query, profile: requested }) =>
+        fetchBrowserManagement(command, parent, path, resolveProfileQuery(requested, query)),
+      { profile, deep: live },
+    );
   let report: BrowserDoctorReport;
 
   try {
-    report = await fetchBrowserManagement<BrowserDoctorReport>(
-      command,
-      parent,
-      "/doctor",
-      resolveProfileQuery(profile),
-    );
+    report = await readReport();
     checks.push({
       name: "gateway",
       ok: true,
@@ -164,6 +166,26 @@ async function runBrowserDoctor(
     });
     return { ok: false, checks };
   }
+
+  let liveSnapshot: BrowserDoctorCheck | undefined;
+  let liveReported = false;
+  if (deep && findAttachFailure(report)) {
+    try {
+      report = await readReport(true);
+      liveReported = true;
+      const live = report.checks.find((check) => check.id === "live-snapshot");
+      const liveHint = !findAttachFailure(report) && live?.fixHint;
+      liveSnapshot = {
+        name: "live-snapshot",
+        ok: live?.status === "pass",
+        detail: liveHint ? `${live?.summary}; ${liveHint}` : live?.summary,
+      };
+    } catch (error) {
+      getAsyncWorkSignal()?.throwIfAborted();
+      liveSnapshot = { name: "live-snapshot", ok: false, detail: String(error) };
+    }
+  }
+  const liveUnfinished = liveSnapshot !== undefined && !liveReported;
 
   const status = report.status;
   checks.push({
@@ -185,14 +207,23 @@ async function runBrowserDoctor(
     isLoopbackHost(new URL(status.cdpUrl).hostname)
       ? status.detectError
       : undefined;
+  const attachFailure = findAttachFailure(report);
+  const attached = status.running && !attachFailure;
+  const attachHint = liveUnfinished
+    ? "The live check did not finish. Answer the browser's remote debugging prompt if it is showing, then run this again."
+    : !deep && attachFailure
+      ? formatPassiveAttachHint(profile?.trim())
+      : attachFailure?.fixHint;
   checks.push({
     name: "browser",
-    ok: status.running,
-    detail: status.running
-      ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
-      : executableFailure
-        ? `not running; Chromium executable: ${executableFailure}`
-        : "not running; run `openclaw browser start`",
+    ok: attached,
+    detail: attachFailure
+      ? `${attachFailure.summary}${attachHint ? `; ${attachHint}` : ""}`
+      : status.running
+        ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
+        : executableFailure
+          ? `not running; Chromium executable: ${executableFailure}`
+          : "not running; run `openclaw browser start`",
   });
   const extensionVersionCheck = report.checks.find((check) => check.id === "extension-version");
   if (extensionVersionCheck) {
@@ -213,19 +244,21 @@ async function runBrowserDoctor(
     });
   }
 
-  await probe("profiles", async () => {
-    const profiles = await fetchBrowserManagement<{ profiles: ProfileStatus[] }>(
-      command,
-      parent,
-      "/profiles",
-    );
-    return {
-      ok: true,
-      detail: `${profiles.profiles?.length ?? 0} configured`,
-    };
-  });
+  if (!liveSnapshot) {
+    await probe("profiles", async () => {
+      const profiles = await fetchBrowserManagement<{ profiles: ProfileStatus[] }>(
+        command,
+        parent,
+        "/profiles",
+      );
+      return {
+        ok: true,
+        detail: `${profiles.profiles?.length ?? 0} configured`,
+      };
+    });
+  }
 
-  if (status.running) {
+  if (attached && !liveSnapshot) {
     await probe("tabs", async () => {
       const result = await fetchBrowserManagement<{ running: boolean; tabs: BrowserTab[] }>(
         command,
@@ -241,7 +274,9 @@ async function runBrowserDoctor(
     });
   }
 
-  if (deep && status.running) {
+  if (liveSnapshot) {
+    checks.push(liveSnapshot);
+  } else if (deep && status.running) {
     await probe("live-snapshot", async () => {
       const result = await callBrowserRequest<
         | { ok: true; format: "aria"; nodes?: unknown[] }
@@ -271,6 +306,15 @@ async function runBrowserDoctor(
   }
 
   return { ok: checks.every((check) => check.ok), checks, status };
+}
+
+function formatPassiveAttachHint(profile?: string) {
+  const profileFlag = profile ? ` --browser-profile ${profile}` : "";
+  return `This check does not contact the browser. Run openclaw browser${profileFlag} doctor --deep to test the connection.`;
+}
+
+function findAttachFailure(report: BrowserDoctorReport) {
+  return report.checks.find((check) => check.id === "attach-target" && check.status === "fail");
 }
 
 function usesChromeMcpTransport(params: Pick<BrowserStatus, "transport" | "driver">): boolean {

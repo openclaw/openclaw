@@ -36,6 +36,7 @@ function isChromeExtensionVersion(value: unknown): value is string {
 
 export function buildBrowserDoctorReport(params: {
   status: BrowserStatus;
+  live?: boolean;
   extensionVersion?: string;
 }): BrowserDoctorReport {
   const status = params.status;
@@ -58,18 +59,22 @@ export function buildBrowserDoctorReport(params: {
   });
 
   if (transport === "chrome-mcp") {
+    const attached = status.running && status.pageReady !== false;
     checks.push({
       id: "attach-target",
       label: "Existing browser attach",
-      status: status.running ? "pass" : "fail",
-      summary: status.running
+      status: attached ? "pass" : "fail",
+      summary: attached
         ? "Chrome MCP target is reachable"
-        : "Chrome MCP target is not reachable",
-      ...(status.running
+        : params.live
+          ? "Chrome MCP target is not reachable"
+          : "Not attached",
+      ...(attached
         ? {}
         : {
-            fixHint:
-              "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt.",
+            fixHint: params.live
+              ? "Keep the matching Chromium browser running, enable remote debugging in chrome://inspect, and accept the attach prompt."
+              : "This check does not contact the browser. List tabs with the same target, node, and profile to test the connection.",
           }),
     });
   } else if (transport === "extension") {

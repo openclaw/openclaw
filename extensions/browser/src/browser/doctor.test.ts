@@ -33,10 +33,20 @@ function check(report: ReturnType<typeof buildBrowserDoctorReport>, id: string) 
 }
 
 it("fails readiness when the Chrome MCP target is unavailable", () => {
-  const report = reportFor({ transport: "chrome-mcp" });
+  const report = reportFor({ transport: "chrome-mcp", profile: "chrome-live" });
   expect(report.ok).toBe(false);
-  expect(check(report, "attach-target")?.status).toBe("fail");
+  expect(check(report, "attach-target")).toMatchObject({
+    status: "fail",
+    fixHint:
+      "This check does not contact the browser. List tabs with the same target, node, and profile to test the connection.",
+  });
   expect(check(report, "extension-version")).toBeUndefined();
+  const helperOnly = reportFor({ transport: "chrome-mcp", running: true, pageReady: false });
+  expect(check(helperOnly, "attach-target")).toMatchObject({
+    status: "fail",
+    summary: "Not attached",
+  });
+  expect(reportFor({ transport: "chrome-mcp", running: true, pageReady: true }).ok).toBe(true);
 });
 
 it.each([false, true])("keeps managed launch warnings non-fatal (headless=%s)", (headless) => {

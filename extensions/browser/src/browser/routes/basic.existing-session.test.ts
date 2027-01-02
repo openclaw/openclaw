@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import chromeExtensionManifest from "../../../chrome-extension/manifest.json" with { type: "json" };
 import { useAutoCleanupTempDirTracker } from "../../../test-support.js";
+import { BrowserTabNotFoundError } from "../errors.js";
 import type { ProfileContext } from "../server-context.js";
 import { makeBrowserProfile } from "../server-context.test-harness.js";
 import { createRouteFixture } from "./request.test-support.js";
@@ -26,6 +27,7 @@ vi.mock("../cdp.helpers.js", async (importOriginal) => ({
 }));
 
 const { ProfileRestartRequiredError } = await import("../server-context.lifecycle.js");
+const { probeChromeMcpSnapshot } = await import("../chrome-mcp.js");
 const { registerBrowserBasicRoutes } = await import("./basic.js");
 
 type Reachability = (
@@ -208,6 +210,152 @@ describe("basic browser routes", () => {
     });
     expect(ensureBrowserAvailable).toHaveBeenCalledOnce();
     expect(ensureTabAvailable).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["open", true, true],
+    ["closed", false, false],
+    ["closed while its helper runs", true, false],
+  ])("deep doctor reports the attach it tested with Chrome %s", async (_name, running, open) => {
+    let attached = false;
+    const state = existingState({ ready: running, isReachable: async () => attached });
+    const report = await callRoute({
+      state,
+      forProfile: () => ({
+        ...state.forProfile(),
+        ensureTabAvailable: async () => {
+          if (!open) {
+            throw new Error("Could not connect to Chrome");
+          }
+          attached = true;
+          return { targetId: "7", url: "https://example.com" };
+        },
+      }),
+      route: "/doctor",
+      query: { profile: "chrome-live", deep: "true" },
+    });
+    const status = open ? "pass" : "fail";
+    const advice = open ? {} : { fixHint: expect.stringContaining("chrome://inspect") };
+    expect(report).toMatchObject({
+      ok: open,
+      status: { running, pageReady: open },
+      checks: expect.arrayContaining([
+        expect.objectContaining({ id: "attach-target", status, ...advice }),
+        expect.objectContaining({ id: "live-snapshot", status }),
+      ]),
+    });
+  });
+
+  it.each([
+    {
+      page: "an allowed page",
+      url: "about:blank",
+      snapshots: 1,
+      expected: { status: "pass" },
+    },
+    {
+      page: "a page the browser policy blocks",
+      url: "http://127.0.0.1:3000/",
+      snapshots: 0,
+      expected: {
+        status: "fail",
+        summary: "browser navigation blocked by policy",
+        fixHint:
+          "Open a page that browser policy allows in the current tab, or select an allowed tab with openclaw browser --browser-profile chrome-live focus <tab>, then retry with openclaw browser --browser-profile chrome-live doctor --deep.",
+      },
+    },
+    {
+      page: "an allowed page whose tab is gone",
+      url: "about:blank",
+      snapshotError: new BrowserTabNotFoundError(),
+      snapshots: 1,
+      expected: {
+        status: "fail",
+        summary: expect.stringContaining("tab not found"),
+        fixHint:
+          "List the open tabs with openclaw browser --browser-profile chrome-live tabs, select one with openclaw browser --browser-profile chrome-live focus <tab>, then retry with openclaw browser --browser-profile chrome-live doctor --deep.",
+      },
+    },
+    {
+      page: "an allowed page whose snapshot fails",
+      url: "about:blank",
+      snapshotError: new Error("snapshot failed"),
+      snapshots: 1,
+      expected: {
+        status: "fail",
+        summary: "Error: snapshot failed",
+        fixHint:
+          "Run openclaw browser --browser-profile chrome-live start, then retry with openclaw browser --browser-profile chrome-live doctor --deep.",
+      },
+    },
+  ])("deep doctor applies the page policy to $page", async (row) => {
+    vi.mocked(probeChromeMcpSnapshot).mockClear();
+    if (row.snapshotError) {
+      vi.mocked(probeChromeMcpSnapshot).mockRejectedValueOnce(row.snapshotError);
+    }
+    const state = existingState();
+    Object.assign(state.resolved, { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } });
+    const report = await callRoute({
+      state,
+      forProfile: () => ({
+        ...state.forProfile(),
+        ensureTabAvailable: async () => ({ targetId: "7", url: row.url }),
+      }),
+      route: "/doctor",
+      query: { profile: "chrome-live", deep: "true" },
+    });
+    expect(report.checks).toContainEqual(
+      expect.objectContaining({ id: "live-snapshot", ...row.expected }),
+    );
+    expect(vi.mocked(probeChromeMcpSnapshot).mock.calls).toEqual(
+      Array.from({ length: row.snapshots }, () => [
+        expect.objectContaining({ assertCurrentUrlAllowed: expect.any(Function) }),
+      ]),
+    );
+  });
+
+  it("deep doctor keeps the live check's hint for a managed profile", async () => {
+    const state = makeState();
+    const report = await callRoute({
+      state,
+      forProfile: () => ({
+        ...state.forProfile(),
+        ensureTabAvailable: async () => {
+          throw new BrowserTabNotFoundError();
+        },
+      }),
+      route: "/doctor",
+      query: { deep: "true" },
+    });
+    expect(report.checks).toContainEqual(
+      expect.objectContaining({
+        id: "live-snapshot",
+        status: "fail",
+        fixHint: "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
+      }),
+    );
+  });
+
+  it.each([
+    ["not started", false],
+    ["started, with only its helper running", true],
+  ])("plain doctor does not contact an existing session that is %s", async (_name, running) => {
+    const ensureTabAvailable = vi.fn();
+    const state = existingState({ ready: running, isReachable: async () => false });
+    const report = await callRoute({
+      state,
+      forProfile: () => ({ ...state.forProfile(), ensureTabAvailable }),
+      route: "/doctor",
+      query: { profile: "chrome-live" },
+    });
+    expect(ensureTabAvailable).not.toHaveBeenCalled();
+    expect(report).toMatchObject({
+      ok: false,
+      status: { running, pageReady: false },
+      checks: expect.arrayContaining([
+        expect.objectContaining({ id: "attach-target", status: "fail", summary: "Not attached" }),
+      ]),
+    });
   });
 
   it("discovers registered engines and reports the selected lightpanda contract", async () => {
