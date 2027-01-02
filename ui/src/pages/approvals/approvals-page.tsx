@@ -455,7 +455,10 @@ export function ApprovalsPage() {
                 description={t("standingGrants.description")}
                 notice={<ApprovalErrorNotice error={view().grantsError} />}
               >
-                <Loading on={requestGeneration()} fallback={<ApprovalEmpty loaded={false} />}>
+                <Loading
+                  on={requestGeneration()}
+                  fallback={<ApprovalEmpty loaded={false} loading />}
+                >
                   {readGrants()}
                   {view().grants.length === 0 ? (
                     <ApprovalEmpty loaded={view().grantsLoaded} loading={connecting()} />
