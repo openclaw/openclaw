@@ -33,8 +33,23 @@ function normalizeRuntimeContextKey(params: ChannelRuntimeContextKey): {
   };
 }
 
-export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegistry {
+export type ChannelRuntimeContextsDonor = (
+  key: ChannelRuntimeContextKey,
+) =>
+  | ChannelRuntimeContextRegistry
+  | readonly (ChannelRuntimeContextRegistry | undefined)[]
+  | undefined;
+
+/**
+ * Creates a channel runtime context registry. When `options.donor` is provided,
+ * `get()` falls back to the donor on a local miss; `watch()` observes only local
+ * registrations and disposals and never forwards donor lifecycle events.
+ */
+export function createChannelRuntimeContextRegistry(options?: {
+  donor?: ChannelRuntimeContextsDonor;
+}): ChannelRuntimeContextRegistry {
   const runtimeContexts = new Map<string, StoredRuntimeContext>();
+  let resolving = false;
   const runtimeContextWatchers = new Set<{
     filter: {
       channelId?: string;
@@ -66,7 +81,7 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       }
     }
   };
-  return {
+  const registry: ChannelRuntimeContextRegistry = {
     register: (params) => {
       const normalized = normalizeRuntimeContextKey(params);
       if (!normalized || params.abortSignal?.aborted) {
@@ -102,7 +117,35 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       if (!normalized) {
         return undefined;
       }
-      return runtimeContexts.get(normalized.mapKey)?.context as never;
+      const local = runtimeContexts.get(normalized.mapKey);
+      if (local) {
+        return local.context as never;
+      }
+      if (!resolving && options?.donor) {
+        resolving = true;
+        try {
+          const resolved = options.donor(normalized.normalizedKey);
+          if (!resolved) {
+            return undefined;
+          }
+          if ("get" in resolved) {
+            return resolved !== registry ? resolved.get(params) : undefined;
+          }
+          for (const donor of resolved) {
+            if (!donor || donor === registry) {
+              continue;
+            }
+            const value = donor.get(params);
+            if (value !== undefined) {
+              return value as never;
+            }
+          }
+          return undefined;
+        } finally {
+          resolving = false;
+        }
+      }
+      return undefined;
     },
     watch: (params) => {
       const watcher = {
@@ -119,4 +162,5 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       };
     },
   };
+  return registry;
 }
