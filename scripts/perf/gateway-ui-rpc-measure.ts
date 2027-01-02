@@ -101,8 +101,7 @@ if (values.help) {
   --samples 10 --warmup 2           Serial requests; cold first, warmup and measured kept separate.
   --rtt-ms 0|100                    TCP proxy delays each direction by half the RTT.
   --remote-ingress                 Paired token auth through trusted loopback proxy attribution; asserts compression.
-  --probe-ms 10                    Also call /healthz and health this often; report their longest waits.
-  --config <json>                 Merge patch for the isolated config, such as a local provider.
+  --probe-ms 10 --config <json>    Time /healthz and health during *.refresh cases; patch the config, except port and token.
   --no-counters                    Count JSON/socket operations only in separate first/counts samples.
   --cron-pages                     Measure 50-job Cron pages across 1,000 seeded jobs; defaults to and requires >=20 samples.
   --cron-publication               Four publication cases; requires 1,000 --cron-announce-last jobs, 20 samples and --no-counters.
@@ -154,6 +153,7 @@ assert(
   "--cron-publication requires 20 samples, --no-counters and no --cron-pages",
 );
 const warmup = parseNonNegativeInt(values.warmup, 2, "--warmup");
+const probeMs = parseNonNegativeInt(values["probe-ms"], 0, "--probe-ms");
 const rttMs = parseNonNegativeInt(values["rtt-ms"], 0, "--rtt-ms");
 const remoteIngress = values["remote-ingress"];
 const profileSamples = parsePositiveInt(values["profile-samples"], 5, "--profile-samples");
@@ -287,7 +287,7 @@ type Sample = {
   roundTripMs: number;
   ok: boolean;
   payloadBytes: number;
-  longestWaitsMs?: { healthz: number; health: number };
+  longestWaitsMs?: Awaited<ReturnType<typeof probeWaits>>;
   payloadSha256?: string;
   arrayCounts?: Record<string, number>;
   syntheticModelCount?: number;
@@ -879,18 +879,17 @@ async function connectPeer(
   };
 }
 async function probeWaits(peer: Peer, request: Promise<unknown>) {
-  const waits = { healthz: 0, health: 0 };
-  const probes: Promise<void>[] = [];
-  const probe = async (name: keyof typeof waits, due: number, reply: Promise<{ ok: boolean }>) => {
-    assert((await reply).ok, `${name} probe failed`);
-    waits[name] = Math.max(waits[name], performance.now() - due);
+  const waits = { healthz: 0, health: 0, failed: 0 };
+  const probe = async (name: keyof typeof waits, reply: Promise<{ ok: boolean }>) => {
+    const sent = performance.now();
+    waits.failed += Number(!(await reply.catch(() => undefined))?.ok);
+    waits[name] = Math.max(waits[name], performance.now() - sent);
   };
-  let due = performance.now();
-  do {
-    probes.push(probe("healthz", due, fetch(`http://127.0.0.1:${port}/healthz`)));
-    probes.push(probe("health", due, peer.request("health", {}, timeoutMs)));
-    due += parsePositiveInt(values["probe-ms"], 10, "--probe-ms");
-  } while (!(await Promise.race([request, delay(Math.max(0, due - performance.now()))])));
+  const probes: Promise<void>[] = [];
+  while (!(await Promise.race([request, delay(probeMs)]).catch(() => true))) {
+    probes.push(probe("healthz", fetch(`http://127.0.0.1:${port}/healthz`)));
+    probes.push(probe("health", peer.request("health", {}, timeoutMs)));
+  }
   return Promise.all(probes).then(() => waits);
 }
 async function measure(id: string, method: string, params: unknown, peer: Peer, phase: string) {
@@ -940,7 +939,7 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
       }
     } else {
       const request = peer.request(method, params, timeoutMs);
-      waits = values["probe-ms"] ? probeWaits(peer, request) : undefined;
+      waits = probeMs && id.endsWith(".refresh") ? probeWaits(peer, request) : undefined;
       response = await request;
     }
   } catch (error) {
@@ -1037,6 +1036,7 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
     server,
   });
   assert(response.ok, `${id}: ${JSON.stringify(response.error)}`);
+  assert(!(await waits)?.failed, `${id}: a probe failed`);
   assertCronPublicationResponse(id, params, response.payload);
   if (method === "sessions.subscribe") {
     const list = isRecord(response.payload) ? response.payload.list : undefined;
