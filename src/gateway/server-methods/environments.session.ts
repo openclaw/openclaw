@@ -291,13 +291,16 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
       const { params, respond, context } = options;
       const caller = await resolveSessionEnvironmentCaller(options, params);
       try {
-        const result = context.workerEnvironmentService?.getSessionAttachmentStatus(
-          caller.identity.sessionId,
-        );
-        if (params.environmentId && result?.attachment.environmentId !== params.environmentId) {
-          throw new Error("Conversation environment target changed");
-        }
-        const environment = result && summarizeWorkerEnvironment(result.environment);
+        const readAttachment = () => {
+          const status = context.workerEnvironmentService?.getSessionAttachmentStatus(
+            caller.identity.sessionId,
+          );
+          if (params.environmentId && status?.attachment.environmentId !== params.environmentId) {
+            throw new Error("Conversation environment target changed");
+          }
+          return status;
+        };
+        let result = readAttachment();
         let sandboxBrowser;
         if (
           params.includeSandboxBrowser &&
@@ -337,6 +340,10 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
           } catch (error) {
             warnSandboxBrowserLookupFailed(context, error);
           }
+          result = readAttachment();
+          if (result?.attachment.closedAtMs === null) {
+            sandboxBrowser = undefined;
+          }
         }
         caller.assertCurrent();
         respond(true, {
@@ -344,7 +351,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
             ? {
                 attachment: result.attachment,
                 closed: result.attachment.closedAtMs !== null,
-                environment,
+                environment: summarizeWorkerEnvironment(result.environment),
               }
             : { attachment: null }),
           ...(sandboxBrowser ? { sandboxBrowser } : {}),

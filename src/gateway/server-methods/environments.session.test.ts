@@ -397,7 +397,18 @@ it("discovers and observes an existing sandbox browser through the session opera
     attached = false;
     execute.mockRejectedValueOnce(new Error("docker inspect timed out"));
     await expectOffered();
-    attached = true;
+    for (const attachedBefore of [false, true]) {
+      attached = attachedBefore;
+      closedAtMs = 2;
+      execute.mockImplementation(async (engine, args, options) => {
+        attached = true;
+        closedAtMs = null;
+        return inspectDocker(engine, args, options);
+      });
+      await expectWorkerStatusWithoutSandbox();
+      expect(closedAtMs).toBeNull();
+    }
+    closedAtMs = 2;
     execute.mockImplementation(inspectDocker);
     const prepareMounts = vi.spyOn(mountPlan, "prepareSandboxMountPlan");
     for (const [code, reason] of [
