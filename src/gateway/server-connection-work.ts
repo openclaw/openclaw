@@ -58,7 +58,9 @@ export class GatewayConnectionWork extends AsyncWorkScope {
 
   override async drain(): Promise<void> {
     this.beginClose();
-    await settlesWithin(Promise.allSettled(this.received), WEBSOCKET_CLOSE_GRACE_MS);
+    if (this.received.size > 0) {
+      await settlesWithin(Promise.allSettled(this.received), WEBSOCKET_CLOSE_GRACE_MS);
+    }
     for (const close of this.connections) {
       this.connections.delete(close);
       try {
