@@ -229,8 +229,6 @@ class ChatOutboxGatewayOwner {
     const result = listStoredChatOutboxesResult(host);
     if (result.status === "unavailable") {
       const local = this.locateFromOutbox(host, id);
-      // Only an input that is certainly not in storage can change without
-      // reading storage. A projected durable row is not evidence of absence.
       return local && (this.volatile.has(id) || this.state(host).get(id)?.unsaved)
         ? local
         : ("storage-failed" as const);
@@ -712,7 +710,6 @@ class ChatOutboxGatewayOwner {
       positioned,
       replaces,
       () => {
-        // A committed row revokes rollback even when its readback fails.
         const row = this.state(host).get(item.id);
         if (row) {
           row.unsaved = false;
