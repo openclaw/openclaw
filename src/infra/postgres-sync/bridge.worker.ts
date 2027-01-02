@@ -248,9 +248,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
     };
-    const result = await client.query<{ generated_name: string | null; backend_pid: number }>(
-      settings,
-    );
     if (initial && data.readOnly) {
       const readOnly = {
         text: "SET default_transaction_read_only = on",
@@ -258,6 +255,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       };
       await client.query(readOnly);
     }
+    const result = await client.query<{ generated_name: string | null; backend_pid: number }>(
+      settings,
+    );
     generatedName = result.rows[0]?.generated_name ?? null;
     backendPid = result.rows[0]?.backend_pid;
     schema = namespace;

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { migrateMemoryIndexSourcesIdentity } from "../../packages/memory-host-sdk/src/host/memory-schema.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
@@ -513,8 +514,8 @@ function ensureAgentSchema(
   }
 }
 
-export function resolveAgentDatabaseBusyTimeoutMs() {
-  return resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+export function resolveAgentDatabaseBusyTimeoutMs(config?: Pick<OpenClawConfig, "timeouts">) {
+  return resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, config);
 }
 
 export function ensureOpenClawAgentDatabaseSchema(

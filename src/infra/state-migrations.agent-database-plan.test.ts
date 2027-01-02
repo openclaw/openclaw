@@ -64,6 +64,47 @@ async function healthyInstall(): Promise<Fixture> {
   return { env, stateDir, databasePath };
 }
 
+it("uses the saved SQLite busy timeout during checked agent migration before config publication", async () => {
+  const { runDoctorConfigPreflight } = await import("../commands/doctor-config-preflight.js");
+  const { trackDoctorPreflightCache, withDoctorConfigPreflightHome } =
+    await import("../commands/doctor-config-preflight.test-support.js");
+  const { writeOpenClawConfig } = await import("../config/test-helpers.js");
+  const { withEnvAsync } = await import("../test-utils/env.js");
+  await withDoctorConfigPreflightHome(async (home) => {
+    await withEnvAsync(
+      { OPENCLAW_TIMEOUTS: undefined, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      async () => {
+        const pathname = createLegacyDatabaseFixture({ env: process.env, eventsBySession: {} });
+        await writeOpenClawConfig(home, {
+          agents: { entries: { main: {} } },
+          plugins: { enabled: false },
+          timeouts: { "database.sqlite.busy": 225 },
+        });
+        using opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+        using checks = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+        const result = trackDoctorPreflightCache(
+          await runDoctorConfigPreflight({
+            invocationPurpose: "doctor",
+            repairPrefixedConfig: true,
+            doctorOnlyStateMigrations: true,
+            observe: false,
+            integrityCheck: "quick",
+          }),
+        );
+        expect(result.snapshot.valid).toBe(true);
+        const options = opens.mock.calls
+          .filter(([file]) => file === pathname)
+          .map(([, opts]) => opts);
+        expect(options).toContainEqual(expect.objectContaining({ readOnly: true, timeout: 225 }));
+        expect(options).toContainEqual({ timeout: 225 });
+        expect(
+          checks.mock.calls.filter(([file]) => file === pathname).map(([, ms]) => ms),
+        ).toContain(225);
+      },
+    );
+  });
+});
+
 it("uses one SQLite busy allowance for the plan handle and requested integrity check without changing the database", async () => {
   const { env, databasePath } = await healthyInstall();
   const before = fs.readFileSync(databasePath);

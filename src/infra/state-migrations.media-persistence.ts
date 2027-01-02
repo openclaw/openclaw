@@ -109,6 +109,7 @@ type MediaMigrationDatabase = Pick<OpenClawAgentKyselyDatabase, "schema_meta">;
 
 async function migrateAgentDatabase(params: {
   agentId: string;
+  busyTimeoutMs: number;
   canonicalArchivePaths: Set<string>;
   changes: string[];
   env: NodeJS.ProcessEnv;
@@ -122,8 +123,7 @@ async function migrateAgentDatabase(params: {
   if (agentEngineInput()) {
     return inspectPostgresMediaPersistence(params);
   }
-  const { pathname, integrityCheck: check, migratedFromVersion } = params;
-  const busyTimeoutMs = resolveAgentDatabaseBusyTimeoutMs();
+  const { busyTimeoutMs, pathname, integrityCheck: check, migratedFromVersion } = params;
   const database = openNodeSqliteDatabase(pathname, { timeout: busyTimeoutMs });
   const schemaWarnings: string[] = [];
   const schemaOptions = {
@@ -467,6 +467,7 @@ async function migrateAgentDatabase(params: {
 
 export async function migrateLegacyMediaPersistence(
   params: {
+    busyTimeoutMs?: number;
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
     preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
     integrityCheck?: "quick" | "full";
@@ -515,7 +516,9 @@ export async function migrateLegacyMediaPersistence(
       params.onPreparedRepairTargets?.([]);
       return advisory;
     }
+    const busyTimeoutMs = params.busyTimeoutMs ?? resolveAgentDatabaseBusyTimeoutMs();
     const unchanged = await planUnchangedAgentDatabases({
+      busyTimeoutMs,
       env,
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery,
@@ -601,6 +604,7 @@ export async function migrateLegacyMediaPersistence(
           withAgentDatabaseMaintenanceLease({ env, processBound: true }, async (maintenance) => {
             const result = await migrateAgentDatabase({
               agentId: entry.agentId,
+              busyTimeoutMs,
               changes,
               env,
               canonicalArchivePaths,

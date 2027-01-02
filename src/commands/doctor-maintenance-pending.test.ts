@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { checkDoctorStateSchemaPending } from "../flows/doctor-health-startup.js";
+import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
+import * as integrity from "../infra/sqlite-integrity.js";
 import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
 import { resolvePendingLegacyStateDirMigrationPaths } from "../infra/state-migrations.state-dir.js";
 import {
@@ -12,7 +14,9 @@ import {
   supportedVersions,
 } from "../state/database-preflight-fixtures.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import * as agentSchema from "../state/openclaw-agent-db-schema.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_V26_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -187,61 +191,116 @@ function holdOpen(pathname: string) {
 }
 
 describe("database migrations check", () => {
-  it("reports a pending agent schema migration as work until the step migrates it", async () => {
-    const env = { OPENCLAW_STATE_DIR: tempDirs.make("doctor-pending-migrations-") };
-    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
-    const statePath = openOpenClawStateDatabase({ env }).path;
-    const agentPath = path.join(env.OPENCLAW_STATE_DIR, "agents/main/agent/openclaw-agent.sqlite");
-    fs.mkdirSync(path.dirname(agentPath), { recursive: true });
-    {
-      using legacy = new DatabaseSync(agentPath);
-      legacy.exec(OPENCLAW_AGENT_SCHEMA_V26_SQL);
-      legacy.exec("PRAGMA user_version = 26");
-      legacy
-        .prepare(
-          "INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at) VALUES ('primary', 'agent', 26, 'main', 1, 1)",
-        )
-        .run();
-    }
-    const check = (schemas: Awaited<ReturnType<typeof prepareDoctorDatabasePreflight>>) =>
-      checkDoctorDatabaseMigrationsPending({ schemas, env, automaticRepair: false });
-    const preflight = await prepareDoctorDatabasePreflight();
-    expect(preflight.pendingMigrations).toEqual([
-      expect.objectContaining({ kind: "agent", path: agentPath }),
-    ]);
-
-    const gateway = holdOpen(agentPath);
-    const pendingBefore = snapshotStores([statePath, agentPath]);
-    await expect(check(preflight)).resolves.toBe("work");
-    expect(snapshotStores([statePath, agentPath])).toEqual(pendingBefore);
-    gateway.close();
-    await withMaintenance(() =>
-      prepareDoctorMigrationBackups({
-        schemas: preflight,
-        env,
-        check: "quick",
-        verifiedSnapshots: [],
-        automaticRepair: false,
-        runtime: { log: () => {} },
-        measure: (_name, run) => Promise.resolve(run()),
-      }),
-    );
-    {
-      using migrated = new DatabaseSync(agentPath, { readOnly: true });
-      expect(migrated.prepare("PRAGMA user_version").get()?.user_version).toBe(
-        OPENCLAW_AGENT_SCHEMA_VERSION,
+  it.each([
+    { version: 26, busy: undefined },
+    { version: 49, busy: undefined },
+    { version: 49, busy: 225 },
+  ])(
+    "reports a pending agent schema migration as work until the step migrates it (v$version, busy $busy)",
+    async ({ version, busy }) => {
+      const env = { OPENCLAW_STATE_DIR: tempDirs.make("doctor-pending-migrations-") };
+      vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+      const configPath = path.join(env.OPENCLAW_STATE_DIR, "openclaw.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+      if (busy !== undefined) {
+        fs.writeFileSync(
+          configPath,
+          JSON.stringify({ timeouts: { "database.sqlite.busy": busy } }),
+        );
+      }
+      const statePath = openOpenClawStateDatabase({ env }).path;
+      const agentPath = path.join(
+        env.OPENCLAW_STATE_DIR,
+        "agents/main/agent/openclaw-agent.sqlite",
       );
-    }
+      fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+      {
+        using legacy = new DatabaseSync(agentPath);
+        legacy.exec(
+          version === 26 ? OPENCLAW_AGENT_SCHEMA_V26_SQL : getOpenClawAgentMigrationSchema(49),
+        );
+        legacy.exec(`PRAGMA user_version = ${version}`);
+        legacy
+          .prepare(
+            "INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at) VALUES ('primary', 'agent', ?, 'main', 1, 1)",
+          )
+          .run(version);
+      }
+      const check = (schemas: Awaited<ReturnType<typeof prepareDoctorDatabasePreflight>>) =>
+        checkDoctorDatabaseMigrationsPending({ schemas, env, automaticRepair: false });
+      const preflight = await prepareDoctorDatabasePreflight();
+      expect(preflight.pendingMigrations).toEqual([
+        expect.objectContaining({ kind: "agent", path: agentPath }),
+      ]);
 
-    const current = await prepareDoctorDatabasePreflight();
-    const restarted = holdOpen(agentPath);
-    const before = snapshotStores([statePath, agentPath]);
-    const files = fs.readdirSync(path.dirname(agentPath)).toSorted();
-    await expect(check(current)).resolves.toBe("none");
-    expect(snapshotStores([statePath, agentPath])).toEqual(before);
-    expect(fs.readdirSync(path.dirname(agentPath)).toSorted()).toEqual(files);
-    restarted.close();
-  });
+      const gateway = holdOpen(agentPath);
+      const pendingBefore = snapshotStores([statePath, agentPath]);
+      await expect(check(preflight)).resolves.toBe("work");
+      expect(snapshotStores([statePath, agentPath])).toEqual(pendingBefore);
+      gateway.close();
+      const readWait = (db: DatabaseSync) => db.prepare("PRAGMA busy_timeout").get()?.timeout;
+      const readerWaits: unknown[] = [];
+      const writerWaits: unknown[] = [];
+      const integritySteps = integrity.sqliteIntegrityCheckSteps;
+      vi.spyOn(integrity, "sqliteIntegrityCheckSteps").mockImplementation((db, label, ...args) => {
+        if (label === agentPath) {
+          readerWaits.push(readWait(db));
+        }
+        return integritySteps(db, label, ...args);
+      });
+      const worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+      const ensureSchema = agentSchema.ensureOpenClawAgentDatabaseSchemaSteps;
+      vi.spyOn(agentSchema, "ensureOpenClawAgentDatabaseSchemaSteps").mockImplementation(
+        function* (db, options) {
+          if (options.path !== agentPath || !options.versionMigrationOnly) {
+            yield* ensureSchema(db, options);
+            return;
+          }
+          writerWaits.push(readWait(db));
+          yield* ensureSchema(db, options);
+          writerWaits.push(readWait(db));
+        },
+      );
+      await withMaintenance(() =>
+        prepareDoctorMigrationBackups({
+          schemas: preflight,
+          env,
+          check: "quick",
+          verifiedSnapshots: [],
+          automaticRepair: false,
+          runtime: { log: () => {} },
+          measure: (_name, run) => Promise.resolve(run()),
+        }),
+      );
+      if (version === 49) {
+        expect({
+          reader: readerWaits,
+          worker: worker.mock.calls.filter(([file]) => file === agentPath).map(([, wait]) => wait),
+          writer: writerWaits,
+        }).toEqual({
+          reader: [busy ?? 0],
+          worker: [busy ?? 5_000],
+          writer: [busy ?? 0, busy ?? 5_000],
+        });
+      }
+      {
+        using migrated = new DatabaseSync(agentPath, { readOnly: true });
+        expect(migrated.prepare("PRAGMA user_version").get()?.user_version).toBe(
+          OPENCLAW_AGENT_SCHEMA_VERSION,
+        );
+      }
+
+      const current = await prepareDoctorDatabasePreflight();
+      const restarted = holdOpen(agentPath);
+      const before = snapshotStores([statePath, agentPath]);
+      const files = fs.readdirSync(path.dirname(agentPath)).toSorted();
+      await expect(check(current)).resolves.toBe("none");
+      expect(snapshotStores([statePath, agentPath])).toEqual(before);
+      expect(fs.readdirSync(path.dirname(agentPath)).toSorted()).toEqual(files);
+      restarted.close();
+    },
+  );
 });
 
 describe("agent deletion journal check", () => {

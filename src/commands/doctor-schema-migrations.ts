@@ -138,9 +138,13 @@ export async function prepareDoctorDatabaseMigrations(
           if (!target) {
             throw new Error(`Missing discovered agent migration target: ${migration.path}`);
           }
-          const database = openNodeSqliteDatabase(target.path);
+          const postgres = agentEngineInput();
+          const database = openNodeSqliteDatabase(
+            target.path,
+            postgres ? undefined : { timeout: params.agentDatabaseBusyTimeoutMs },
+          );
           try {
-            if (agentEngineInput()) {
+            if (postgres) {
               lease.assertOwned();
               runMigration(() =>
                 withEngineStoreAdmission(() => {
@@ -160,6 +164,7 @@ export async function prepareDoctorDatabaseMigrations(
                       path: target.path,
                       env: params.env,
                       versionMigrationOnly: true,
+                      busyTimeoutMs: params.agentDatabaseBusyTimeoutMs,
                       integrityCheck: params.check,
                       onMigrationWarning: (warning) => result.warnings.push(warning),
                     }),

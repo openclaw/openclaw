@@ -3,6 +3,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PreparedLegacySessionSurfaces } from "../plugins/legacy-session-surfaces.types.js";
+import { resolveAgentDatabaseBusyTimeoutMs } from "../state/openclaw-agent-db-schema.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { normalizeDatabasePath } from "./sqlite-worker-identity.js";
 import type {
@@ -287,6 +288,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
       sharedStep("media-persistence", agentPersistence, agentPersistence, () =>
         migrateLegacyMediaPersistence({
           ...agentMigrationOptions,
+          busyTimeoutMs: resolveAgentDatabaseBusyTimeoutMs(params.config),
           isSessionEntryStatePrepared: (target) =>
             inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
           prepareSessionEntryState: async (target) => {

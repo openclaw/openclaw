@@ -164,6 +164,7 @@ function readRegisteredAgentDatabases(env: NodeJS.ProcessEnv) {
 async function planAgentDatabaseMaintenance(
   target: AgentDatabaseMigrationTarget,
   context: {
+    busyTimeoutMs?: number;
     env: NodeJS.ProcessEnv;
     integrityCheck?: "quick" | "full";
     prepared?: Pick<
@@ -217,7 +218,7 @@ async function planAgentDatabaseMaintenance(
 
   const integrity = context.integrityCheck && {
     check: context.integrityCheck,
-    busyTimeoutMs: resolveAgentDatabaseBusyTimeoutMs(),
+    busyTimeoutMs: context.busyTimeoutMs ?? resolveAgentDatabaseBusyTimeoutMs(),
   };
   let opened: ReturnType<typeof openOpenClawAgentDatabaseReadOnly>;
   try {
@@ -362,6 +363,7 @@ async function planAgentDatabaseMaintenance(
 }
 
 export async function planAgentDatabaseMigration(params: {
+  busyTimeoutMs?: number;
   env: NodeJS.ProcessEnv;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
@@ -398,6 +400,7 @@ export async function planAgentDatabaseMigration(params: {
     seen.add(target.realPath);
     databases.push(
       await planAgentDatabaseMaintenance(target, {
+        busyTimeoutMs: params.busyTimeoutMs,
         env: params.env,
         integrityCheck: params.integrityCheck,
         prepared,

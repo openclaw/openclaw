@@ -5,8 +5,12 @@ import {
   collectNestedErrorCandidates,
   extractErrorCode,
 } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import {
+  getDatabaseEngineInput,
+  getDatabaseEngineSelection,
+} from "../infra/database-engine/context.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -24,6 +28,7 @@ export type DoctorDatabasePreflight = OpenClawDatabaseSchemaPreflight & {
   verifiedSnapshots?: readonly BackupSqliteSnapshotFact[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   agentDatabaseRecoveryConfigValid?: boolean;
+  agentDatabaseBusyTimeoutMs?: number;
   recoveryCaptureRetention?: DoctorPostgresRetention["limits"];
   updateSchemaRehearsal?: { runId: string; updaterVersion: string };
 };
@@ -153,11 +158,17 @@ export async function prepareDoctorDatabasePreflight(
       { cause: databasePreflight.getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
     );
   }
-  const postgres = snapshot?.valid
-    ? snapshot.config.database?.postgres
-    : options.cfg?.database?.postgres;
+  const validatedConfig = snapshot?.valid ? snapshot.config : options.cfg;
+  const postgres = validatedConfig?.database?.postgres;
+  const agentDatabaseBusyTimeoutMs =
+    validatedConfig &&
+    !getDatabaseEngineInput("agent") &&
+    databaseSchemas.pendingMigrations?.some((migration) => migration.kind === "agent")
+      ? resolveTimeoutMs("database.sqlite.busy", 0, validatedConfig) || undefined
+      : undefined;
   return {
     ...databaseSchemas,
+    agentDatabaseBusyTimeoutMs,
     ...(postgres?.recoveryCaptures === "server" && postgres.recoveryCaptureRetention
       ? { recoveryCaptureRetention: postgres.recoveryCaptureRetention }
       : {}),

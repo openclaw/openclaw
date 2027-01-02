@@ -40,6 +40,7 @@ export async function prepareDoctorMigrationBackups(params: {
       agentDatabaseTargets: databaseTargets,
       pendingDatabasePaths: schemas.pendingMigrations?.map((database) => database.path) ?? [],
       pendingMigrations: schemas.pendingMigrations,
+      agentDatabaseBusyTimeoutMs: schemas.agentDatabaseBusyTimeoutMs,
       verifiedSnapshots,
     }),
   );
