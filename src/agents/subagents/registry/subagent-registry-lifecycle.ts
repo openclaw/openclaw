@@ -16,7 +16,6 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
-import { isRequesterStopped } from "../announce/subagent-announce.requester-settle-state.js";
 import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
@@ -625,8 +624,9 @@ export class SubagentLifecycleController {
         async () => {
           const { requesterSessionKey, requesterAgentId } = abandoned;
           const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
+          const state = await import("../announce/subagent-announce.requester-settle-state.js");
           if (
-            !isRequesterStopped(requester) &&
+            !state.isRequesterStopped(requester) &&
             !this.pendingRequesterTransfers.has(getSubagentRunRuntimeKey(entry))
           ) {
             await this.settleRequesterTurnAfterSessionSpawns(abandoned, "restore");
