@@ -117,7 +117,7 @@ function serializeCliMediaDirective(url: string): string {
   if (!needsQuote) {
     return `MEDIA:${url}`;
   }
-  const quote = ['"', "'", "`"].find((candidate) => !url.includes(candidate)) ?? "'";
+  const quote = ['"', "'"].find((candidate) => !url.includes(candidate)) ?? "'";
   return `MEDIA:${quote}${url}${quote}`;
 }
 

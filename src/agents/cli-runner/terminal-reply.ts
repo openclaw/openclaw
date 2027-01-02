@@ -7,6 +7,7 @@ import {
   sanitizeAgentRunTerminalReply,
 } from "../agent-run-terminal-reply.js";
 import type { CliOutput } from "../cli-output-contracts.js";
+import { extractCliMediaDirectives, prependCliMediaDirectives } from "../cli-output-results.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
@@ -69,6 +70,23 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     const lastPart = output.textParts?.at(-1) ?? output.text;
     if (splitMediaFromOutput(lastPart).mediaUrls?.length) {
       prepared = prepareAgentRunTerminalReply({ rawText: lastPart });
+    }
+  }
+  let normalizedTextParts: string[] | undefined;
+  if (prepared.terminalReply.disposition === "visible" && prepared.text !== rawText) {
+    const lastPart = output.textParts?.at(-1) ?? output.text;
+    const carried = extractCliMediaDirectives(lastPart);
+    if (
+      carried.mediaUrls.length &&
+      prepareAgentRunTerminalReply({ rawText: carried.text }).text === prepared.text
+    ) {
+      const normalizedLast = prependCliMediaDirectives(carried, prepared.text);
+      if (normalizedLast !== prepared.text) {
+        prepared = { ...prepared, text: normalizedLast };
+        if (output.textParts?.length) {
+          normalizedTextParts = [...output.textParts.slice(0, -1), normalizedLast];
+        }
+      }
     }
   }
   const earlierParts =
@@ -153,7 +171,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     sourceReplyMirror,
     completedFinalSource,
     text,
-    textParts: text === output.text ? output.textParts : undefined,
+    textParts: normalizedTextParts ?? (text === output.text ? output.textParts : undefined),
     finalMessageText,
     nativeFinalText:
       finalMessageText ??

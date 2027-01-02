@@ -497,32 +497,36 @@ it.each([
 ])(
   "reconciles a completed reply file already sent as progress by content (%s)",
   async (_name, current, expectedNames) => {
-    const { mkdtemp, writeFile } = await import("node:fs/promises");
+    const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const dir = await mkdtemp(path.join(tmpdir(), "openclaw-completed-media-"));
-    const file = path.join(dir, "orders.png");
-    await writeFile(file, current);
-    const { recordSentMediaDigest, sentMediaDigestsKey, sentMediaDigestScope } =
-      await import("../../media/sent-media-digests.js");
-    const digests = new Map<string, string>();
-    sentMediaDigestScope.run(digests, () => recordSentMediaDigest(file, Buffer.from("v1")));
-    const { sent, handler } = deliveryFixture({ blockStreamingEnabled: false });
-    const payload: ReplyPayload = { text: "Done.", mediaUrls: [file] };
-    setReplyPayloadMetadata(payload, {
-      currentInputMediaSends: [
-        {
-          tool: "message",
-          provider: "telegram",
-          mediaUrls: [file],
-          sourceReplyFinal: false,
-          [sentMediaDigestsKey]: digests,
-        },
-      ],
-    });
-    await handler(payload, { completed: true });
-    expect(sent.map((entry) => entry.text)).toEqual(["Done."]);
-    expect(sent.flatMap((entry) => entry.mediaUrls ?? []).map((url) => path.basename(url))).toEqual(
-      expectedNames,
-    );
+    try {
+      const file = path.join(dir, "orders.png");
+      await writeFile(file, current);
+      const { recordSentMediaDigest, sentMediaDigestsKey, sentMediaDigestScope } =
+        await import("../../media/sent-media-digests.js");
+      const digests = new Map<string, string>();
+      sentMediaDigestScope.run(digests, () => recordSentMediaDigest(file, Buffer.from("v1")));
+      const { sent, handler } = deliveryFixture({ blockStreamingEnabled: false });
+      const payload: ReplyPayload = { text: "Done.", mediaUrls: [file] };
+      setReplyPayloadMetadata(payload, {
+        currentInputMediaSends: [
+          {
+            tool: "message",
+            provider: "telegram",
+            mediaUrls: [file],
+            sourceReplyFinal: false,
+            [sentMediaDigestsKey]: digests,
+          },
+        ],
+      });
+      await handler(payload, { completed: true });
+      expect(sent.map((entry) => entry.text)).toEqual(["Done."]);
+      expect(
+        sent.flatMap((entry) => entry.mediaUrls ?? []).map((url) => path.basename(url)),
+      ).toEqual(expectedNames);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   },
 );

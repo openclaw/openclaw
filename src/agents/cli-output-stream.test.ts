@@ -884,6 +884,130 @@ it("round-trips a single-quoted media reference with embedded punctuation", () =
   expect(splitMediaFromOutput(text).mediaUrls).toEqual([url]);
 });
 
+it.each(["NO_REPLY\nDone.", "Done.\nNO_REPLY"])(
+  "keeps carried files when the final caption is normalized (%j)",
+  (finalText) => {
+    const parser = createClaudeParser({ onCommentaryText: () => undefined });
+    finishFrames(
+      parser,
+      init("session-normalized-caption-media"),
+      ...message("MEDIA:/tmp/orders.png"),
+      toolStart("toolu_1", 1),
+      messageStop,
+      ...message(finalText),
+      messageStop,
+      result(finalText),
+    );
+    const output = parser.getOutput();
+    assert(output);
+    const prepared = prepareCliRunTerminalReply(
+      buildPreparedCliRunContext({ provider: "claude-cli" }),
+      output,
+    );
+    expect(prepared.text).toBe("MEDIA:/tmp/orders.png\nDone.");
+    expect(prepared.terminalReply.disposition).toBe("visible");
+  },
+);
+
+it("preserves an authored file-only reply when Claude stops after a tool", () => {
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-hook-stopped-authored-file"),
+    ...message("Checking."),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("MEDIA:/tmp/orders.png"),
+    messageStop,
+    result("", {
+      subtype: "success",
+      is_error: false,
+      session_id: "hook-stopped-authored-file",
+      stop_reason: "tool_use",
+      terminal_reason: "hook_stopped",
+    }),
+  );
+  const output = parser.getOutput();
+  expect(output?.text).toBe("MEDIA:/tmp/orders.png");
+  expect(output?.errorText).toBeUndefined();
+  expect(output?.terminalFailure).toBeUndefined();
+});
+
+it("keeps a rewritten attachment at the same path when the caption repeats", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-rewritten-repeat-file"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("Reading back.\nMEDIA:/tmp/orders.png"),
+    toolStart("toolu_2", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual(["MEDIA:/tmp/orders.png\nDone.", "MEDIA:/tmp/orders.png"]);
+  expect(parser.getOutput()?.textParts).toEqual([
+    "MEDIA:/tmp/orders.png\nDone.",
+    "MEDIA:/tmp/orders.png",
+    "All finished.",
+  ]);
+});
+
+it("round-trips a media reference containing both quote types", () => {
+  const url = `/tmp/report's"final".png,`;
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-both-quotes-media"),
+    ...message(`MEDIA:'${url}'`),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done."),
+  );
+  const text = parser.getOutput()?.text ?? "";
+  expect(splitMediaFromOutput(text).mediaUrls).toEqual([url]);
+});
+
+it("carries media past a silent interim result when streaming is off", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    omitPreToolText: true,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-silent-interim-media-streaming-off"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("NO_REPLY"),
+    messageStop,
+    result("NO_REPLY", { openclaw_interim_result: true }),
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual(["NO_REPLY", "MEDIA:/tmp/orders.png\nDone."]);
+});
+
 it("delivers completed shared-prefix results before settlement and retains retry boundaries", () => {
   const results = ["Hi", "History matters.", "Final answer."];
   const completed: string[] = [];
