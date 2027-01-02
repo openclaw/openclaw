@@ -205,6 +205,39 @@ class ChatHistoryReaderLayoutTest {
       assertEquals(ChatController.PhotoHealthState.Unready, failingController.photoHealthState.value)
     }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun standalonePeriodicHealthPollDoesNotEnterPendingBeforeReady() =
+    runTest {
+      val tickHealth = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("health") { tickHealth.await() }
+        }
+      val (controller) = gateway
+      val observed = mutableListOf<ChatController.PhotoHealthState>()
+      val collector =
+        backgroundScope.launch(Dispatchers.Unconfined) {
+          controller.photoHealthState.collect { observed += it }
+        }
+      controller.handleGatewayEvent("tick", null)
+      runCurrent()
+      assertFalse(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Unready, controller.photoHealthState.value)
+      tickHealth.complete("{}")
+      runCurrent()
+      assertTrue(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Ready, controller.photoHealthState.value)
+      assertEquals(
+        listOf(
+          ChatController.PhotoHealthState.Unready,
+          ChatController.PhotoHealthState.Ready,
+        ),
+        observed,
+      )
+      collector.cancel()
+    }
+
   @Test
   fun coldHistoryOpensAtLatestMessageOnFirstLayout() {
     assertFirstHistoryLayout(hasNewer = false)

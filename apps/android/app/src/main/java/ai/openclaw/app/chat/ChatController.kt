@@ -1205,18 +1205,22 @@ class ChatController internal constructor(
     }
 
   private fun setHealthOk(ok: Boolean) {
-    _healthOk.value = ok
-    publishPhotoHealthState()
+    synchronized(gatewayScopeApplyLock) {
+      _healthOk.value = ok
+      publishPhotoHealthState()
+    }
   }
 
   private fun publishPhotoHealthState() {
-    val refresh = pendingHealthRefresh
-    _photoHealthState.value =
-      when {
-        _healthOk.value -> PhotoHealthState.Ready
-        refresh != null && (refresh.claimed || refresh.historyOwners > 0) -> PhotoHealthState.Pending
-        else -> PhotoHealthState.Unready
-      }
+    synchronized(gatewayScopeApplyLock) {
+      val refresh = pendingHealthRefresh
+      _photoHealthState.value =
+        when {
+          _healthOk.value -> PhotoHealthState.Ready
+          refresh != null && refresh.historyGeneration != null && (refresh.claimed || refresh.historyOwners > 0) -> PhotoHealthState.Pending
+          else -> PhotoHealthState.Unready
+        }
+    }
   }
 
   private fun updateErrorText(
