@@ -82,6 +82,9 @@ export type PostgresWorkerTiming = {
 
 export type PostgresStatementBatch = {
   failed?: true;
+  bridgeMs?: number;
+  roundTrips?: number;
+  statementMs?: number;
   statements: PostgresStatementTiming[];
   dropped: number;
 };

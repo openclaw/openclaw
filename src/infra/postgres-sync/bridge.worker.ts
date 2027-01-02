@@ -381,6 +381,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     let start = performance.now();
     const record = (command: string | undefined, outcome: "ok" | "error") => {
       const end = performance.now();
+      const durationMs = end - start;
+      batch.statementMs = (batch.statementMs ?? 0) + durationMs;
       if (batch.statements.length < trace.remaining) {
         batch.statements.push({
           operation: statementOperation(command),
@@ -388,7 +390,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           backendPid,
           ...(namespace ? { namespace } : {}),
           startedAt: performance.timeOrigin + start,
-          durationMs: end - start,
+          durationMs,
           outcome,
         });
       } else {

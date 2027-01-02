@@ -1816,6 +1816,9 @@ test.each(["session.history.read", "state.read"])(
       postgres: {
         traceparent: formatDiagnosticTraceparent({ traceId, spanId })!,
         dropped: 0,
+        bridgeMs: 0.75,
+        roundTrips: 1,
+        statementMs: 0.1,
         statements: [
           {
             operation: "SELECT",
@@ -1831,9 +1834,15 @@ test.each(["session.history.read", "state.read"])(
     const spans = finishedSpans();
     const database = spanNamed(spans, "openclaw.postgresql.request")!;
     expect(database.parentSpanContext).toMatchObject({ spanId, isRemote: false });
-    expect(database.attributes["openclaw.sqlite.request_class"]).toBe(
-      name === "state.read" ? "state-read" : "history-page",
-    );
+    expect(database.attributes).toMatchObject({
+      "openclaw.sqlite.request_class": name === "state.read" ? "state-read" : "history-page",
+      "openclaw.postgresql.bridge_ms": 0.75,
+      "openclaw.postgresql.round_trips": 1,
+      "openclaw.postgresql.statement_ms": 0.1,
+    });
+    for (const recorded of spans) {
+      expect(recorded.attributes).not.toHaveProperty(["db.query.text"]);
+    }
     expect(spanNamed(spans, "SELECT")?.parentSpanContext?.spanId).toBe(
       database.spanContext().spanId,
     );
