@@ -6,7 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { SandboxBackendHandle } from "openclaw/plugin-sdk/sandbox";
+import { type SandboxBackendHandle, shellEscape } from "openclaw/plugin-sdk/sandbox";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
 import type { TempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
@@ -1104,11 +1104,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       );
     }
     const interrupted = { ...request, destination: "interrupted" };
-    sdkMocks.runSshSandboxCommand
-      .mockImplementationOnce(ssh)
-      .mockImplementationOnce((params) =>
-        ssh({ ...params, stdin: "base64() { return 1; }\n" + String(params.stdin) }),
-      );
+    sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
+      ssh({
+        ...params,
+        stdin: 'mkdir() { test "$1" != ./scripts && command mkdir "$@"; }\n' + String(params.stdin),
+      }),
+    );
     await expect(g.publish!(interrupted)).rejects.toThrow();
     await expect(
       fs.lstat(path.join(guest, "skills", interrupted.destination, "SKILL.md")),
@@ -1160,6 +1161,56 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       "ordinary",
       "replaced",
     ]);
+
+    const binary = {
+      ...request,
+      destination: "asset",
+      files: [...request.files, file("icon", "\x00\x01'\\\xff")],
+    };
+    await expect(g.publish!(binary)).resolves.toBe("verified");
+    expect(await fs.readFile(path.join(guest, "skills/asset/icon"))).toEqual(
+      binary.files.at(-1)!.bytes,
+    );
+    const replaceSkills = [
+      "cd() {",
+      '  command cd "$@" || return 1',
+      "  mv ../../skills ../../saved",
+      "  mkdir ../../skills",
+      "}",
+      "",
+    ].join("\n");
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({ ...params, stdin: replaceSkills + String(params.stdin) }),
+      );
+    await expect(g.publish!({ ...request, destination: "renamed-root" })).rejects.toThrow();
+    expect(await fs.readdir(path.join(guest, "skills"))).toEqual([]);
+    expect(await fs.readFile(path.join(guest, "saved", "renamed-root", "SKILL.md"), "utf8")).toBe(
+      "approved",
+    );
+
+    const tools = await createWorkspace("minimal-image");
+    for (const utility of ["mkdir", "find", "stat", "chmod"]) {
+      const command = execFileSync("sh", ["-c", 'command -v "$1"', "lookup", utility], {
+        encoding: "utf8",
+      }).trim();
+      await fs.symlink(command, path.join(tools, utility));
+    }
+    sdkMocks.runSshSandboxCommand.mockImplementation((params) =>
+      ssh({ ...params, stdin: "PATH=" + shellEscape(tools) + "\n" + String(params.stdin) }),
+    );
+    const minimal = {
+      ...request,
+      destination: "minimal",
+      files: [...request.files, file("empty", ""), file("sample", "one\\two\n\nthree's $PATH\n\n")],
+    };
+    await expect(g.publish!(minimal)).resolves.toBe("verified");
+    await expect(g.publish!(minimal)).resolves.toBe("verified");
+    const sample = path.join(guest, "skills/minimal/sample");
+    expect(await fs.readFile(sample, "utf8")).toBe("one\\two\n\nthree's $PATH\n\n");
+    await fs.writeFile(sample, "one\\two\n\nother's $PATH\n\n");
+    await expect(g.publish!(minimal)).resolves.toBe("occupied");
   },
 );
 

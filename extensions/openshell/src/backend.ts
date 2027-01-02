@@ -888,7 +888,7 @@ class OpenShellSandboxBackendImpl {
     const run = async (lines: string[]) => {
       signal.throwIfAborted();
       const result = await this.runRemoteShellScriptInternal({
-        script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\ncd "$1"\nexec /bin/sh -eu -s -- "$5"`,
+        script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\ncd "$1"\nexec /bin/sh -eu -s -- "$5" "$1" "$2"`,
         args: [root, this.params.remoteWorkspaceDir, "0", "0", "./" + destination],
         stdin: lines.join("\n") + "\n",
         signal,
@@ -906,36 +906,62 @@ class OpenShellSandboxBackendImpl {
       throw new Error("OpenShell received an invalid skill bundle");
     }
     const verify = [
+      'check_root() { test ! -L "$3" && test ! -L "$2" && test . -ef "$2"; }',
+      'check_root "$@" || exit 1',
       "verify() (",
       'test ! -L "$1" || exit 1',
       'cd "$1" || exit 1',
       "invalid=$(find . ! -type d ! -type f -print -quit) || exit 1",
       'test -z "$invalid" || exit 1',
-      `test "$(find . -type f -print | wc -l)" -eq ${files.length} || exit 1`,
-      ...files.flatMap((file) => {
+      `find . -type f -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${files.length}) || exit 1`,
+      ...files.flatMap((file, i) => {
         const name = shellEscape("./" + file.path);
         return [
           `test -f ${name} || exit 1`,
           `test ${file.executable ? "" : "! "}-x ${name} || exit 1`,
-          `actual=$(sha256sum < ${name}) || exit 1`,
-          `test "\${actual%% *}" = ${shellEscape(file.sha256)} || exit 1`,
+          `test "$(stat -c %s ${name})" = ${file.bytes.length} || exit 1`,
+          "if command -v sha256sum >/dev/null; then",
+          `  actual=$(sha256sum < ${name}) || exit 1`,
+          `  test "\${actual%% *}" = ${shellEscape(file.sha256)} || exit 1`,
+          "else",
+          `  compare emit${i} ${name} || exit 1`,
+          "fi",
         ];
       }),
       ")",
     ];
-    const verifyDestination = 'if verify "$1"; then printf verified; else printf occupied; fi';
+    const verifyDestination = [
+      'check_root "$@" || exit 1',
+      'if verify "$1"; then status=verified; else status=occupied; fi',
+      'check_root "$@" || exit 1',
+      'printf %s "$status"',
+    ];
     const existing = await run([
       ...verify,
-      'if test -e "$1" || test -L "$1"; then',
-      verifyDestination,
-      "else printf missing; fi",
+      'if ! test -e "$1" && ! test -L "$1"; then printf missing; exit 0; fi',
+      "if ! command -v sha256sum >/dev/null; then printf compare; exit 0; fi",
+      ...verifyDestination,
     ]);
     if (existing === "verified" || existing === "occupied") {
       return existing;
     }
-    if (existing !== "missing") {
+    if (existing !== "missing" && existing !== "compare") {
       throw new Error("OpenShell did not confirm the remote skill state");
     }
+    const payload = files.map((file, index) => {
+      const bytes = Buffer.from(file.bytes);
+      const text = bytes.toString("utf8");
+      const binary = bytes.includes(0) || !bytes.equals(Buffer.from(text));
+      const content = binary
+        ? Array.from(bytes, (byte) => "\\0" + byte.toString(8).padStart(3, "0")).join("")
+        : text;
+      return {
+        ...file,
+        binary,
+        emit: `emit${index}`,
+        write: `emit${index}() { printf '${binary ? "%b" : "%s"}' ${shellEscape(content)}; }`,
+      };
+    });
     const directories = new Set<string>();
     for (const { path: file } of files) {
       const parts = file.split("/");
@@ -943,11 +969,23 @@ class OpenShellSandboxBackendImpl {
         directories.add(parts.slice(0, i).join("/"));
       }
     }
-    const entrypointLast = files.toSorted(
+    const entrypointLast = payload.toSorted(
       (a, b) => Number(a.path === "SKILL.md") - Number(b.path === "SKILL.md"),
     );
     const published = await run([
       ...verify,
+      ...payload.map((file) => file.write),
+      ...(payload.some((file) => file.binary)
+        ? ["command -v sha256sum >/dev/null || command -v cmp >/dev/null || exit 1"]
+        : []),
+      "read_text() {",
+      "  while IFS= read -r line; do printf '%s\\n' \"$line\"; done",
+      "  printf '%s.' \"$line\"",
+      "}",
+      "compare() {",
+      '  if command -v cmp >/dev/null; then "$1" | cmp -s - "$2";',
+      '  else test "$(read_text < "$2")" = "$("$1"; printf .)"; fi',
+      "}",
       "umask 077",
       'if mkdir "$1" 2>/dev/null; then',
       "(",
@@ -957,12 +995,12 @@ class OpenShellSandboxBackendImpl {
       ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
       ...entrypointLast.flatMap((file) => {
         const name = shellEscape("./" + file.path);
-        const write = `printf %s '${Buffer.from(file.bytes).toString("base64")}' | base64 -d > ${name}`;
+        const write = `${file.emit} > ${name}`;
         return file.executable ? [write, `chmod 700 ${name}`] : [write];
       }),
       ")",
       'elif ! test -e "$1" && ! test -L "$1"; then exit 1; fi',
-      verifyDestination,
+      ...verifyDestination,
     ]);
     if (published !== "verified" && published !== "occupied") {
       throw new Error("OpenShell did not confirm remote skill publication");
