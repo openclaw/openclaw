@@ -1,5 +1,6 @@
 import type { WebClient } from "@slack/web-api";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { markdownToSlackMessages } from "../../format.js";
 
 const editSlackMessageMock = vi.fn();
 
@@ -87,26 +88,22 @@ describe("finalizeSlackPreviewEdit", () => {
     await expect(finalize(client)).rejects.toThrow("socket closed");
   });
 
-  it("recovers an applied generated list edit after Slack adds a block ID", async () => {
-    const blocks: NonNullable<FinalizeParams["nativeListBlocks"]> = [
+  it("recovers an applied list edit by its marker, not by the text Slack flattened", async () => {
+    const [message] = markdownToSlackMessages("7. 1️⃣ Stage\n   - Check logs\n8. Deploy", 4000);
+    const edit = { text: message?.text ?? "", nativeListBlocks: message?.blocks };
+    const stored = (marker: string | undefined) => [
       {
-        type: "rich_text",
-        elements: [
-          {
-            type: "rich_text_list",
-            style: "bullet",
-            indent: 0,
-            elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "Item" }] }],
-          },
-        ],
+        ts: "171234.567",
+        text: "7. :one: Stage   • Check logs 8. Deploy",
+        blocks: [{ type: "rich_text", block_id: marker, elements: [] }],
       },
     ];
-    const text = "• Item";
-    const { client } = createClient([
-      { ts: "171234.567", text, blocks: [{ ...blocks[0], block_id: "slack-generated" }] },
-    ]);
+    const { client } = createClient(stored(message?.blocks?.[0]?.block_id));
+    await expect(finalize(client, edit)).resolves.toBeUndefined();
 
-    await expect(finalize(client, { text, nativeListBlocks: blocks })).resolves.toBeUndefined();
+    editSlackMessageMock.mockRejectedValueOnce(new Error("socket closed"));
+    const { client: earlierDraft } = createClient(stored("openclaw_text_earlier-draft"));
+    await expect(finalize(earlierDraft, edit)).rejects.toThrow("socket closed");
   });
 
   it("recovers an applied text retry of a rejected generated list edit", async () => {

@@ -15,16 +15,28 @@ import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 const SLACK_INLINE_TOKEN =
   /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
 
-const SLACK_COMPLETE_TEXT_BLOCK_ID_PREFIX = "openclaw_text_";
+const SLACK_NATIVE_LIST_BLOCK_ID_PREFIX = "openclaw_text_";
 
-export function markSlackTextComplete(blocks: readonly KnownBlock[]): KnownBlock[] {
-  const blockId = `${SLACK_COMPLETE_TEXT_BLOCK_ID_PREFIX}${randomUUID()}`;
+export function markSlackNativeLists(blocks: readonly KnownBlock[]): KnownBlock[] {
+  const blockId = `${SLACK_NATIVE_LIST_BLOCK_ID_PREFIX}${randomUUID()}`;
   return blocks.map((block, index) => (index === 0 ? { ...block, block_id: blockId } : block));
 }
 
-export function hasSlackCompleteTextMarker(blocks: readonly unknown[] | undefined): boolean {
+export function readSlackNativeListMarker(
+  blocks: readonly unknown[] | undefined,
+): string | undefined {
   const blockId = asOptionalRecord(blocks?.[0])?.block_id;
-  return typeof blockId === "string" && blockId.startsWith(SLACK_COMPLETE_TEXT_BLOCK_ID_PREFIX);
+  return typeof blockId === "string" && blockId.startsWith(SLACK_NATIVE_LIST_BLOCK_ID_PREFIX)
+    ? blockId
+    : undefined;
+}
+
+export function isSameSlackNativeList(
+  sent: readonly unknown[] | undefined,
+  returned: readonly unknown[] | undefined,
+): boolean {
+  const marker = readSlackNativeListMarker(sent);
+  return marker !== undefined && marker === readSlackNativeListMarker(returned);
 }
 
 export type SlackNativeListProjection = {

@@ -176,6 +176,8 @@ describe("reads lists back no worse than before native lists", () => {
     "numbers with bullets": "1. Stage\n   - Check\n2. Deploy",
     "numbers from 7": "7. Stage\n   - Check\n8. Deploy",
     "styled items": "1. **Stage** `prod` :eyes: <@U123>\n2. [Deploy](https://example.com/deploy)",
+    "mixed styles and links":
+      "- **Stage _now_ [docs](https://example.com/d?a=1&b=2)** ~~old~~\n  - [`README`](https://example.com/r) or https://example.com/s",
     "numbers under a bullet": "- Stage\n  1. Check\n  2. Logs",
   };
   const surroundings = {
@@ -187,7 +189,12 @@ describe("reads lists back no worse than before native lists", () => {
     "with a labelled link": (list: string) => `See [runbook](https://example.com/a)\n\n${list}`,
     alone: (list: string) => list,
   };
-  const linkedBySlack = (text = "") => text.replace(/(^|\s)(https:\/\/[^\s<>|]+)/gu, "$1<$2>");
+  const storedBySlack = (text = "") =>
+    text.replace(/(^|\s)(https:\/\/[^\s<>|]+)/gu, "$1<$2>").replaceAll("\n", " ");
+  const withoutSelfLinks = (text = "") =>
+    text
+      .replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|([*_~]*)\1([*_~]*)>/gu, "$2$1$3")
+      .replace(/<(https:[^|>\n]+)>/gu, "$1");
 
   it.each(
     Object.entries(lists).flatMap(([list, markdown]) =>
@@ -197,7 +204,7 @@ describe("reads lists back no worse than before native lists", () => {
         native: list !== "numbers under a bullet",
       })),
     ),
-  )("keeps the complete text of a sent message: $name", ({ markdown, native }) => {
+  )("rebuilds a sent message from the blocks Slack returns: $name", ({ markdown, native }) => {
     const [sent] = markdownToSlackMessages(markdown, 4000);
     expect(
       sent?.blocks?.some(
@@ -206,25 +213,82 @@ describe("reads lists back no worse than before native lists", () => {
           block.elements.some((element) => element.type === "rich_text_list"),
       ) ?? false,
     ).toBe(native);
-    for (const text of [sent?.text, linkedBySlack(sent?.text)]) {
-      expect(resolveSlackMessageText({ text, blocks: sent?.blocks })).toBe(text);
-    }
+    const text = native ? storedBySlack(sent?.text) : sent?.text;
+    const read = resolveSlackMessageText({ text, blocks: sent?.blocks });
+    expect(withoutSelfLinks(read)).toBe(withoutSelfLinks(sent?.text));
   });
 
   it.each([
-    ["✅", ":white_check_mark:"],
-    ["👩🏽‍💻", ":female-technologist::skin-tone-4:"],
-    ["🇩🇪", ":flag-de:"],
-    ["❤️", ":heart:"],
-    ["1️⃣", ":one:"],
-  ])("keeps a sent list whole when Slack returns %s as %s", (emoji, name) => {
-    const [sent] = markdownToSlackMessages(
-      `Runbook https://example.com/releases/rollout/production\n\n7. ${emoji} Stage\n   - Check\n8. Deploy`,
-      4000,
+    {
+      step: "a post",
+      item: "Deploy",
+      marker: "openclaw_text_00000000-0000-4000-8000-000000000001",
+    },
+    {
+      step: "an edit",
+      item: "Deploy now",
+      marker: "openclaw_text_00000000-0000-4000-8000-000000000002",
+    },
+  ])("reads back $step in the form real Slack stored it", ({ item, marker }) => {
+    const message = {
+      text: `OpenClaw test, please ignore. Runbook: <https://example.com/runbook>  7. :one: Stage   • Check logs 8. ${item}`,
+      blocks: [
+        {
+          type: "section",
+          block_id: marker,
+          text: {
+            type: "mrkdwn",
+            text: "OpenClaw test, please ignore. Runbook: <https://example.com/runbook|https://example.com/runbook>",
+            verbatim: true,
+          },
+        },
+        {
+          type: "rich_text",
+          block_id: "slack1",
+          elements: [
+            {
+              type: "rich_text_list",
+              elements: [
+                {
+                  type: "rich_text_section",
+                  elements: [
+                    { type: "emoji", name: "one", unicode: "0031-fe0f-20e3" },
+                    { type: "text", text: " Stage" },
+                  ],
+                },
+              ],
+              style: "ordered",
+              indent: 0,
+              offset: 6,
+            },
+            {
+              type: "rich_text_list",
+              elements: [
+                { type: "rich_text_section", elements: [{ type: "text", text: "Check logs" }] },
+              ],
+              style: "bullet",
+              indent: 1,
+            },
+            {
+              type: "rich_text_list",
+              elements: [{ type: "rich_text_section", elements: [{ type: "text", text: item }] }],
+              style: "ordered",
+              indent: 0,
+              offset: 7,
+            },
+          ],
+        },
+      ],
+    };
+    const prose =
+      "OpenClaw test, please ignore. Runbook: <https://example.com/runbook|https://example.com/runbook>";
+    expect(resolveSlackMessageText(message)).toBe(
+      `${prose}\n\n7. :one: Stage\n  • Check logs\n8. ${item}`,
     );
-    expect(sent?.blocks).toBeDefined();
-    const stored = sent?.text.replace(emoji, name);
-    expect(resolveSlackMessageText({ text: stored, blocks: sent?.blocks })).toBe(stored);
+    const [section, lists] = message.blocks;
+    expect(
+      resolveSlackMessageText({ ...message, blocks: [{ ...section, block_id: "slack0" }, lists] }),
+    ).toBe(`${prose}\n:one: Stage\nCheck logs\n${item}`);
   });
 
   it("reads a list in a live card from its blocks, not from Slack's own text", () => {

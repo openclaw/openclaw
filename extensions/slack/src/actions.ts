@@ -36,6 +36,7 @@ import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js
 import { buildSlackEditTextPayload } from "./edit-text.js";
 import { markdownToSlackMessages, normalizeSlackOutboundText } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
+import { isSameSlackNativeList, readSlackNativeListMarker } from "./markdown-lists.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./monitor/block-text.js";
 import { resolveSlackMedia } from "./monitor/media.js";
 import type { SlackMediaResult } from "./monitor/media.js";
@@ -73,7 +74,7 @@ export type SlackMessageSummary = {
 };
 
 function renderSlackReadMessageText(message: SlackMessageSummary): SlackMessageSummary {
-  if (!hasSlackMessageTableBlock(message)) {
+  if (!hasSlackMessageTableBlock(message) && !readSlackNativeListMarker(message.blocks)) {
     return message;
   }
   const text = resolveSlackMessageText(message, { preserveMessageTextWhitespace: true });
@@ -490,7 +491,9 @@ export async function applySlackMessageEdit(
     return blocks
       ? text
       : slackComparisonText(
-          response.message?.text ?? response.text ?? text,
+          isSameSlackNativeList(listBlocks, response.message?.blocks)
+            ? renderedContent
+            : (response.message?.text ?? response.text ?? text),
           renderedContent,
           content,
         );

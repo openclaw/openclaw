@@ -2,6 +2,8 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as blocksFallback from "./blocks-fallback.js";
 import { createSlackSendTestClient } from "./blocks.test-helpers.js";
+import { postSlackMessageBestEffort } from "./client-delivery.js";
+import { markdownToSlackMessages } from "./format.js";
 import { SLACK_MESSAGE_TEXT_RECOMMENDED_LIMIT } from "./limits.js";
 import {
   clearSlackThreadParticipationCache,
@@ -96,6 +98,27 @@ it("retries a generated native list with complete mrkdwn and the same delivery o
   const { blocks, ...fallback } = postedMessage();
   expect(blocks).toBeDefined();
   expect(postedMessage(1)).toEqual(fallback);
+});
+
+it("reports the broadcast Markdown although Slack flattens a list message's text", async () => {
+  client.chat.postMessage.mockImplementationOnce(({ text, blocks }) => ({
+    ok: true,
+    ts: "171234.567",
+    message: { text: text.replaceAll("\n", " "), blocks },
+  }));
+  const sourceMarkdown = "1. **Stage**\n2. Deploy";
+  const [message] = markdownToSlackMessages(sourceMarkdown, 4000);
+  await expect(
+    postSlackMessageBestEffort({
+      client,
+      channelId: "C123",
+      threadTs: "171234.001",
+      replyBroadcast: true,
+      sourceMarkdown,
+      text: message?.text ?? "",
+      blocks: message?.blocks,
+    }),
+  ).resolves.toMatchObject({ comparisonText: sourceMarkdown });
 });
 
 describe("sendMessageSlack chunking", () => {

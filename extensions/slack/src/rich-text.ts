@@ -90,3 +90,67 @@ export function renderSlackRichText(
     .filter(Boolean)
     .join(separator);
 }
+
+const INLINE_STYLES = [
+  ["bold", "*"],
+  ["italic", "_"],
+  ["strike", "~"],
+  ["code", "`"],
+] as const;
+
+function renderSlackInlineMrkdwn(elements: readonly unknown[], depth = 0): string {
+  const [style, mark] = INLINE_STYLES[depth] ?? [];
+  if (!style) {
+    return elements
+      .map((raw) => {
+        const element = asOptionalRecord(raw);
+        const url = element?.type === "link" && readNonBlankString(element.url);
+        if (!url) {
+          return renderSlackRichText([raw], "native-reference");
+        }
+        const label = escapeSlackMrkdwn(readNonBlankString(element.text) ?? "");
+        const mark = asOptionalRecord(element.style)?.code === true ? "`" : "";
+        return `<${escapeSlackMrkdwn(url)}${label ? `|${mark}${label}${mark}` : ""}>`;
+      })
+      .join("");
+  }
+  const isStyled = (raw: unknown) => {
+    const element = asOptionalRecord(raw);
+    return (
+      asOptionalRecord(element?.style)?.[style] === true &&
+      !(style === "code" && element?.type === "link")
+    );
+  };
+  let text = "";
+  for (let start = 0; start < elements.length;) {
+    const styled = isStyled(elements[start]);
+    const next = elements.findIndex((raw, index) => index > start && isStyled(raw) !== styled);
+    const end = next < 0 ? elements.length : next;
+    const run = renderSlackInlineMrkdwn(elements.slice(start, end), depth + 1);
+    text += styled ? `${mark}${run}${mark}` : run;
+    start = end;
+  }
+  return text;
+}
+
+export function renderSlackRichTextLists(value: unknown): string {
+  return (Array.isArray(value) ? value : [])
+    .map((raw) => {
+      const list = asOptionalRecord(raw);
+      if (list?.type !== "rich_text_list" || !Array.isArray(list.elements)) {
+        return renderSlackRichText([raw], "native-reference");
+      }
+      const indent = "  ".repeat(typeof list.indent === "number" ? list.indent : 0);
+      const first = typeof list.offset === "number" ? list.offset + 1 : 1;
+      return list.elements
+        .map((item, index) => {
+          const elements = asOptionalRecord(item)?.elements;
+          const marker = list.style === "ordered" ? `${first + index}.` : "•";
+          const content = Array.isArray(elements) ? renderSlackInlineMrkdwn(elements) : "";
+          return `${indent}${marker} ${content}`;
+        })
+        .join("\n");
+    })
+    .filter(Boolean)
+    .join("\n");
+}

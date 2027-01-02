@@ -1,18 +1,25 @@
 import type { RichTextList } from "@slack/types";
+import type { WebClient } from "@slack/web-api";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { createSlackEditTestClient, createSlackSendTestClient } from "./blocks.test-helpers.js";
 import { createSlackActions } from "./channel-actions.js";
 import { slackSetupPlugin } from "./channel.setup.js";
+import { markdownToSlackMessages } from "./format.js";
 
-const { editSlackMessage, editSlackRenderedMessage, applySlackMessageEdit, sendSlackMessage } =
-  await import("./actions.js");
+const {
+  editSlackMessage,
+  editSlackRenderedMessage,
+  applySlackMessageEdit,
+  readSlackMessages,
+  sendSlackMessage,
+} = await import("./actions.js");
 type EditOptions = NonNullable<Parameters<typeof editSlackMessage>[3]>;
 const textCell = (text: string) => ({ type: "raw_text", text });
 const revenueRow = (name: string, value: number, text: string) => [
@@ -145,6 +152,35 @@ describe("Slack edits", () => {
       { cfg: { channels: { slack } } },
     );
     expectUpdate("*bold* and <https://example.com|OpenClaw>\n\n" + expected);
+  });
+
+  it("reports the edited Markdown although Slack flattens a list message's text", async () => {
+    client.chat.update.mockImplementationOnce(({ text, blocks }) => ({
+      ok: true,
+      message: { text: text?.replaceAll("\n", " "), blocks },
+    }));
+    const markdown = "1. **Stage**\n2. Deploy";
+    await expect(
+      applySlackMessageEdit("C123", "171234.567", markdown, { token: "xoxb-test", client }),
+    ).resolves.toBe(markdown);
+  });
+
+  it("reads a sent list with its line breaks and leaves another app's message alone", async () => {
+    const [sent] = markdownToSlackMessages("7. Stage\n   - Check\n8. Deploy", 4000);
+    const flattened = "7. Stage   • Check 8. Deploy";
+    const read = async (blocks: unknown[] | undefined) => {
+      const message = { ts: "171234.567", text: flattened, blocks };
+      const history = vi.fn(async () => ({ ok: true, messages: [message] }));
+      const result = await readSlackMessages("C123", {
+        token: "xoxb-test",
+        client: { conversations: { history } } as unknown as WebClient,
+      });
+      return result.messages[0]?.text;
+    };
+    await expect(read(sent?.blocks)).resolves.toBe("7. Stage\n  • Check\n8. Deploy");
+    await expect(
+      read(sent?.blocks?.map((block) => ({ ...block, block_id: "slack1" }))),
+    ).resolves.toBe(flattened);
   });
 
   it("sends native list blocks for a Markdown message-tool edit", async () => {
