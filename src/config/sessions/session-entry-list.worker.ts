@@ -224,7 +224,9 @@ function readSessionEntryPage(
   let candidates = db
     .selectFrom("session_nodes")
     .select(["session_key", "current_session_id", "updated_at"])
-    .$if(activeSubagentCandidates !== undefined, (query) => query.select("created_via"))
+    .$if(activeSubagentCandidates !== undefined, (query) =>
+      query.select(["created_via", "parent_session_key"]),
+    )
     .orderBy("session_key")
     .limit(limit);
   if (after !== undefined) {
@@ -256,13 +258,17 @@ function readSessionEntryPage(
 
   const identities = executeSqliteQuerySync(database.db, candidates).rows;
   const selected = identities.filter(
-    ({ session_key: key, current_session_id: id, created_via }) => {
+    ({ session_key: key, current_session_id: id, created_via, parent_session_key }) => {
       if (isInternalSessionEffectsKey(key)) {
         unseededKeys?.add(key);
         return false;
       }
       if (activeSubagentCandidates !== undefined) {
-        return isSubagentSessionKey(key) || created_via === "spawn";
+        return (
+          isSubagentSessionKey(key) ||
+          created_via === "spawn" ||
+          (created_via === "operator" && Boolean(parent_session_key))
+        );
       }
       if (cronRetention || expiredCronRuns) {
         return (

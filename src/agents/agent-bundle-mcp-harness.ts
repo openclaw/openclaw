@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadMcpToolGrants, type McpToolGrant } from "../infra/exec-approvals-mcp.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -67,11 +68,23 @@ type InteractiveConfiguredMcpApprovalRequest = {
   isActive: () => boolean;
 };
 
+async function loadConfiguredMcpToolGrants(
+  cfg: OpenClawConfig | undefined,
+  agentId: string | undefined,
+): Promise<readonly McpToolGrant[]> {
+  const servers = cfg?.mcp?.servers ?? {};
+  if (!agentId || Object.keys(servers).length === 0) {
+    return [];
+  }
+  return (await loadMcpToolGrants(agentId)).filter((grant) => Object.hasOwn(servers, grant.server));
+}
+
 function applyConfiguredMcpApproval(
   tools: readonly AnyAgentTool[],
   options: {
     fullPermission: boolean;
     projectedMcpServers?: CodexMcpServersConfig;
+    grants?: readonly McpToolGrant[];
     requestApproval?: (params: InteractiveConfiguredMcpApprovalRequest) => Promise<void>;
     interactiveToolNames?: Set<string>;
     onOmitted?: (message: string) => void;
@@ -107,6 +120,14 @@ function applyConfiguredMcpApproval(
       return [];
     }
     options.interactiveToolNames?.add(tool.name);
+    if (
+      approvalMode === "auto" &&
+      options.grants?.some(
+        (grant) => grant.server === mcp.serverName && grant.tool === mcp.toolName,
+      )
+    ) {
+      return [tool];
+    }
     const meta = getPluginToolMeta(tool)!;
     const execute = tool.execute;
     const guarded = {
@@ -309,7 +330,10 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
       fullPermission,
       ...projectedApproval,
       ...(params.requestInteractiveCodexApproval
-        ? { requestApproval: params.requestInteractiveCodexApproval }
+        ? {
+            requestApproval: params.requestInteractiveCodexApproval,
+            grants: await loadConfiguredMcpToolGrants(params.cfg, params.agentId),
+          }
         : {}),
       onOmitted: (message) => omissions.push(message),
     });

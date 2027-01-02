@@ -479,6 +479,13 @@ export function isManagedOutgoingMediaSource(source: string): boolean {
   }
 }
 
+export function resolveManagedMediaReaderSessionKey(
+  source: string,
+  options?: { sessionKey?: string },
+): string | null {
+  return options?.sessionKey?.trim() || resolveManagedOutgoingMediaSessionKey(source);
+}
+
 export function resolveManagedOutgoingMediaSessionKey(source: string): string | null {
   try {
     const encodedSessionKey = new URL(source, window.location.origin).pathname.split("/")[5];

@@ -701,6 +701,118 @@ test("sessions.delete serializes a patch behind asynchronous runtime cleanup", a
   }
 });
 
+test("sessions.delete finishes while a change to the main chat and its side chat is waiting", async ({
+  signal,
+}) => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const hold = lifecycleHold(undefined);
+  disposeRuntime.mockImplementation(async (...args: unknown[]) => {
+    if (JSON.stringify(args).includes("main-chat")) {
+      await hold.run();
+    }
+  });
+  onTestFinished(() => {
+    disposeRuntime.mockReset();
+  });
+  const deletion = deleteSession({ key: mainChat });
+  await hold.started;
+  const both = runSessionMutation({
+    targets: [
+      { scope: storePath, identities: [mainChat, "main-chat"] },
+      { scope: storePath, identities: [sideChat, "side-chat"] },
+    ],
+    run: async () => {},
+  });
+  hold.release();
+  const [deleted] = await withinTest(Promise.all([deletion, both]), signal);
+  expect(deleted.ok, deleted.error?.message).toBe(true);
+  expect([read(mainChat), read(sideChat)]).toEqual([undefined, undefined]);
+});
+
+test("sessions.delete keeps side chats when their main chat is replaced meanwhile", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const target = (sessionKey: string) => ({ agentId: "main", storePath, sessionKey });
+  const hold = lifecycleHold(undefined);
+  disposeRuntime.mockImplementation(async (...args: unknown[]) => {
+    if (JSON.stringify(args).includes("side-chat")) {
+      await hold.run();
+    }
+  });
+  onTestFinished(() => {
+    disposeRuntime.mockReset();
+  });
+  const deletion = deleteSession({ key: mainChat, expectedSessionId: "main-chat" });
+  await hold.started;
+  await replaceSessionEntry(target(mainChat), sessionStoreEntry("replacement"));
+  hold.release();
+  expect((await deletion).ok).toBe(false);
+  expect(loadSessionEntry(target(mainChat))?.sessionId).toBe("replacement");
+  expect(loadSessionEntry(target(sideChat))?.sessionId).toBe("side-chat");
+});
+
+test("sessions.delete limited to archived chats keeps an active side chat", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat", { archivedAt: 1 }],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const refused = await deleteSession({ key: mainChat, archivedOnly: true });
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect([read(mainChat)?.sessionId, read(sideChat)?.sessionId]).toEqual([
+    "main-chat",
+    "side-chat",
+  ]);
+});
+
+test("sessions.delete purges side chats with their main chat", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const purged = await deleteSession({
+    key: mainChat,
+    purge: true,
+    expectedSessionId: "main-chat",
+  });
+  expect(purged.ok, purged.error?.message).toBe(true);
+  expect(purged.payload).toMatchObject({ purgeStatus: "purged" });
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  expect([read(mainChat), read(sideChat)]).toEqual([undefined, undefined]);
+});
+
+test("sessions.delete removes an incognito main chat's side chats", async () => {
+  const mainChat = await seedIncognito("main");
+  const sideChat = await seedIncognito("side", {
+    parentSessionKey: mainChat.key,
+    createdSurface: "side-chat",
+    modelSelectionLocked: true,
+  });
+  const refused = await deleteSession({
+    key: mainChat.key,
+    purge: true,
+    expectedSessionId: mainChat.id,
+  });
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  await sideChat.write(sideChat.id, { modelSelectionLocked: undefined });
+  await expectSessionDeleteSucceeds({ key: mainChat.key });
+  expect([mainChat.read(), sideChat.read()]).toEqual([undefined, undefined]);
+});
+
 test("sessions.patch waits for an in-flight session lifecycle mutation", async () => {
   const session = await seedSession();
   const hold = lifecycleHold(undefined);

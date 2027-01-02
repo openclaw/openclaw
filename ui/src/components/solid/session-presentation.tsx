@@ -562,7 +562,13 @@ export function renderSessionLeadingState(props: {
       </Match>
     </Switch>
   );
-  const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
+  const unreadBadge = createMemo(
+    () =>
+      (session().unread ||
+        session().subagentSummary?.unreadHiddenRuns?.some((run) => run.isSideChat)) &&
+      !running() &&
+      !props.trailingState,
+  );
   const leadingIndicator = (
     <Show
       when={showGlyph()}

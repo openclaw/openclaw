@@ -12,6 +12,7 @@ import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
+import ai.openclaw.app.gateway.gatewayWebSocketUpgrade
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.GatewayConnectConfig
 import ai.openclaw.app.ui.GatewayConnectPlan
@@ -67,9 +68,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -623,7 +621,7 @@ class NodeForegroundServiceTest {
             .toString(),
         )
         assertNull(update.publicVersion.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
-        assertEquals("Reply queued", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Reply queued. You: $text", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         assertTrue(
           update.extras
             .getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -631,7 +629,7 @@ class NodeForegroundServiceTest {
             .contains(text),
         )
         assertEquals(
-          "Open conversation",
+          "Open chat",
           update.actions
             .single()
             .title
@@ -804,7 +802,7 @@ class NodeForegroundServiceTest {
       assertEquals(commandId, sent["idempotencyKey"]?.jsonPrimitive?.content)
       assertTrue("The approved Reply must produce exactly one chat.send", sends.isEmpty())
       val update = manager.activeNotifications.single { it.tag == target.notificationTag }.notification
-      assertEquals("Reply queued", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+      assertEquals("Reply queued. You: $text", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
       assertTrue(
         update.extras
           .getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -1016,7 +1014,7 @@ class NodeForegroundServiceTest {
         } finally {
           trampoline.destroy()
         }
-      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
+      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take)).target
       assertEquals(target, delivered)
       val existingOperations =
         viewModel.viewModelScope.coroutineContext.job.children
@@ -1175,7 +1173,7 @@ class NodeForegroundServiceTest {
       assertTrue(ConversationReplyNotifier(app).show(target.toComposerOwner(), target.runId, "Synthetic stale reply"))
       val posted = notificationManager.activeNotifications.single { it.tag == target.notificationTag }
       val notification = posted.notification
-      val draft = ChatDraft("Keep this B draft", ChatDraftPlacement.Replace, ConversationNotificationTarget(active.stableId, "main", "agent:main:healthy-b", "draft").toComposerOwner())
+      val draft = ChatDraft("Keep this B draft", ChatDraftPlacement.AfterExisting, ConversationNotificationTarget(active.stableId, "main", "agent:main:healthy-b", "draft").toComposerOwner())
       viewModel.setChatDraft(draft)
       val beforeForget =
         viewModel.viewModelScope.coroutineContext.job.children
@@ -1190,6 +1188,7 @@ class NodeForegroundServiceTest {
         app.prefs.gatewayRegistry.entries.value
           .any { it.stableId == forgotten.stableId },
       )
+      assertFalse(notificationManager.activeNotifications.any { it.tag == target.notificationTag })
       val beforeConnection = runtime.gatewayConnectionDisplay.value
       val beforeCredentials = app.prefs.loadGatewayCredentials(active.stableId)
       val beforeSession = runtime.chat.sessionKey.value
@@ -1205,7 +1204,7 @@ class NodeForegroundServiceTest {
         } finally {
           trampoline.destroy()
         }
-      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
+      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take)).target
       assertEquals(target, delivered)
       val beforeOpen =
         viewModel.viewModelScope.coroutineContext.job.children
@@ -2412,6 +2411,7 @@ class NodeForegroundServiceTest {
   fun buildNotificationSetsLaunchIntent() {
     val service = Robolectric.buildService(NodeForegroundService::class.java).get()
     val notification = buildNotification(service)
+    assertEquals(R.drawable.ic_notification, notification.smallIcon.resId)
 
     val pendingIntent = notification.contentIntent
     assertNotNull(pendingIntent)
@@ -2752,41 +2752,27 @@ class NodeForegroundServiceTest {
       dispatcher =
         object : Dispatcher() {
           override fun dispatch(request: RecordedRequest): MockResponse =
-            MockResponse().withWebSocketUpgrade(
-              object : WebSocketListener() {
-                override fun onOpen(
-                  webSocket: WebSocket,
-                  response: Response,
-                ) {
-                  webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"lifetime-proof","ts":${System.currentTimeMillis()}}}""")
+            gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"lifetime-proof","ts":${System.currentTimeMillis()}}}""" }) { webSocket, text ->
+              val frame = Json.parseToJsonElement(text).jsonObject
+              val id = frame["id"] ?: return@gatewayWebSocketUpgrade
+              val payload =
+                if (frame["method"]?.jsonPrimitive?.content == "connect") {
+                  onConnect?.invoke(frame)
+                  hello(
+                    frame["params"]
+                      ?.jsonObject
+                      ?.get("role")
+                      ?.jsonPrimitive
+                      ?.content
+                      .orEmpty(),
+                  )
+                } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
+                  """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+                } else {
+                  onRequest(frame)
                 }
-
-                override fun onMessage(
-                  webSocket: WebSocket,
-                  text: String,
-                ) {
-                  val frame = Json.parseToJsonElement(text).jsonObject
-                  val id = frame["id"] ?: return
-                  val payload =
-                    if (frame["method"]?.jsonPrimitive?.content == "connect") {
-                      onConnect?.invoke(frame)
-                      hello(
-                        frame["params"]
-                          ?.jsonObject
-                          ?.get("role")
-                          ?.jsonPrimitive
-                          ?.content
-                          .orEmpty(),
-                      )
-                    } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
-                      """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
-                    } else {
-                      onRequest(frame)
-                    }
-                  webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
-                }
-              },
-            )
+              webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
+            }
         }
       start(InetAddress.getByName("127.0.0.1"), 0)
     }

@@ -33,6 +33,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import type {
   CliBackendConfig,
   CliBackendExecuteV2,
@@ -1929,6 +1930,12 @@ describe("runCliAgent reliability", () => {
       runId: "run-blocked-fixed-owner",
     });
     context.preparedBackend.backend.sessionMode = "none";
+    await upsertSessionEntry({
+      agentId: "ops",
+      sessionKey,
+      storePath,
+      entry: { sessionId: context.params.sessionId, updatedAt: 1 },
+    });
 
     await expect(
       runPreparedCliAgent(

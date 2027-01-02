@@ -9,10 +9,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { bundledPluginFileAt } from "openclaw/plugin-sdk/test-fixtures";
 import { expect } from "vitest";
 import { z } from "zod";
-import type {
-  EventFrame,
-  SessionsResolveResult,
-} from "../../packages/gateway-protocol/src/index.js";
+import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import {
   finalizeManagedChild,
   loadManagedChildSpawner,
@@ -116,44 +113,22 @@ export async function verifyManagedCodexDelegation(params: {
       )
       .toBeGreaterThan(0);
   }
-  let childKey: string;
-  try {
-    const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
-      label,
-      spawnedBy: params.sessionKey,
-    });
-    if (!child.ok) {
-      throw new Error("sessions.resolve did not return a unique child");
-    }
-    childKey = child.key;
-  } catch (cause) {
-    const spawnEvidence = (
-      receipts.length ? receipts : await readSpawnReceipts().catch(() => [])
-    ).map(({ runId, childSessionKey, label: spawnLabel }) => ({
-      runId,
-      childSessionKey,
-      label: spawnLabel ?? null,
-    }));
-    const childRows = await Promise.all(
-      spawnEvidence.map(async ({ childSessionKey: key }) => {
-        try {
-          const { session } = await params.client.request<{
-            session: { label?: string; spawnedBy?: string } | null;
-          }>("sessions.describe", { key });
-          return session
-            ? { key, label: session.label ?? null, spawnedBy: session.spawnedBy ?? null }
-            : { key, missing: true };
-        } catch (error) {
-          return { key, describeError: String(error) };
-        }
-      }),
-    );
+  if (receipts.length === 0) {
+    receipts = await readSpawnReceipts();
+  }
+  const [receipt] = receipts;
+  if (receipts.length !== 1 || !receipt) {
     throw new Error(
-      `Could not resolve managed child label ${label} spawned by ${params.sessionKey} for parent run ${parent.runId}; accepted spawns: ${JSON.stringify(spawnEvidence)}; child rows: ${JSON.stringify(childRows)}; resolver error: ${String(cause)}`,
-      { cause },
+      `Expected one accepted sessions_spawn receipt for parent run ${parent.runId}; received ${receipts.length}`,
     );
   }
+  const childKey = receipt.childSessionKey;
   expect(childKey).toContain(":subagent:");
+  const { session } = await params.client.request<{
+    session: { label?: string; spawnedBy?: string } | null;
+  }>("sessions.describe", { key: childKey });
+  expect(session?.spawnedBy).toBe(params.sessionKey);
+  expect(session?.label).toBe(receipt.label);
   const replies = async (sessionKey: string) =>
     extractAssistantTexts(await history(sessionKey)).map((text) => text.trim());
   await expect

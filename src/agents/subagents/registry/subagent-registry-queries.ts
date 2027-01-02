@@ -33,7 +33,7 @@ import {
   getSubagentSessionStartedAt,
   isSubagentRunPausedForContinuation,
   resolveSubagentCollectorCompletion,
-  resolveSubagentSessionStatus,
+  resolveSubagentVisibleStatus,
 } from "./subagent-session-metrics.js";
 import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
 
@@ -51,7 +51,7 @@ function readSessionDisplayFacts(entry: SubagentRunReadRecord | null, now: numbe
     ownerSessionKey: resolveControllerSessionKey(entry).trim() || undefined,
     active: isSubagentRunLive(entry) || isSubagentRunQueued(entry),
     paused: isSubagentRunPausedForContinuation(entry),
-    status: resolveSubagentSessionStatus(entry),
+    status: resolveSubagentVisibleStatus(entry),
     startedAt: getSubagentSessionStartedAt(entry),
     endedAt: entry.execution.endedAt,
     runtimeMs: getSubagentSessionRuntimeMs(entry, now),
