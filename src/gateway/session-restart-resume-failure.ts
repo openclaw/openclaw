@@ -161,7 +161,20 @@ export async function recordRestartResumeFailure(params: {
       : source.kind === "channel-owner" && isChannelOwner(cfg, source.sender)
         ? source.sender
         : undefined;
-  const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
+  const currentRoute = entry.resumeAfterRestart?.route;
+  const turnRoute = currentRoute === undefined ? saved?.route : currentRoute;
+  if (
+    turnRoute !== undefined &&
+    (!turnRoute ||
+      typeof turnRoute.channel !== "string" ||
+      typeof turnRoute.to !== "string" ||
+      typeof turnRoute.accountId !== "string" ||
+      (turnRoute.threadId !== undefined &&
+        typeof turnRoute.threadId !== "string" &&
+        typeof turnRoute.threadId !== "number"))
+  ) {
+    return;
+  }
   const sessionRoute = deliveryContextFromSession(entry);
   const origin = sessionDeliveryOrigin(entry);
   const directChannel =
