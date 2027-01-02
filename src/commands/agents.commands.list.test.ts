@@ -83,12 +83,16 @@ describe("agentsListCommand", () => {
   });
   it.each([false, true])("shows rules for an unlisted main agent with tree=%s", async (tree) => {
     setEntries({ office: {} }, [
-      { agentId: "main", match: { channel: "telegram", accountId: "sun" } },
+      {
+        agentId: "main",
+        match: { channel: "telegram", accountId: "sun" },
+        session: { groupScope: "per-group" },
+      },
       { agentId: "office", match: { channel: "telegram", accountId: "moon" } },
     ]);
     const { text } = await list({ tree, bindings: true });
     expect(text).toContain("Routing rules for unlisted agents:");
-    expect(text).toContain("main: telegram accountId=sun");
+    expect(text).toContain("main: telegram accountId=sun session.groupScope=per-group");
     expect(text.match(/accountId=moon/g)).toHaveLength(1);
     expect((await list({ tree })).text).not.toContain("unlisted agents");
     setEntries({ main: {} }, telegramBinding);
@@ -156,6 +160,16 @@ describe("agentsListCommand", () => {
       { id: "legacy" },
       { id: "orphan" },
     ]);
+  });
+  it("distinguishes explicit group scopes in full routing rules", async () => {
+    const binding = { agentId: "main", match: { channel: "telegram" } };
+    setEntries({ main: {} }, [
+      { ...binding, session: { groupScope: "main" } },
+      { ...binding, session: { groupScope: "per-group" } },
+    ]);
+    expect((await list({ bindings: true })).text).toContain(
+      "    - telegram session.groupScope=main\n    - telegram session.groupScope=per-group",
+    );
   });
   it("lists configured, inherited, and local avatar identities without changing the workspace", async () => {
     await withTestDir({ prefix: "openclaw-agent-identity-list-" }, async (workspace) => {
