@@ -1876,11 +1876,16 @@ final class NodeAppModel {
             // Permission prompts and Settings changes return through activation.
             self.refreshMediaAuthorizationSnapshot()
             if let clientDatabases, !self.isResettingClientDatabases {
-                let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-                self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
                 let justImported = self.launchRestoredClientDatabases
                 self.launchRestoredClientDatabases = false
-                if !justImported || clientDatabases.hasUnreadLegacyDatabase {
+                let needsPendingRemovalRetry = !justImported || clientDatabases.hasUnfinishedGatewayRemovals
+                if needsPendingRemovalRetry || clientDatabases.hasUnreadLegacyDatabase {
+                    let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+                    if needsPendingRemovalRetry {
+                        self.resolvePendingChatOfflineRemovals(
+                            clientDatabases,
+                            registeredGatewayIDs: registeredGatewayIDs)
+                    }
                     clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
                 }
             } else {
