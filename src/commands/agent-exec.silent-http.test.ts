@@ -128,7 +128,7 @@ it.each([
           expect(result.exitCode).not.toBe(0);
           if (emptyAt.length === 0) {
             expect(shown).toContain(
-              "Some steps may already have finished. Check what changed before trying again.",
+              "Some steps may already have finished. Check what was already done before trying again.",
             );
           }
           expect(shown).not.toContain("saved in this chat");
