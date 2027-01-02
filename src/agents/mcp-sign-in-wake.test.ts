@@ -50,7 +50,13 @@ async function signIn(
     usesPublicOrigin: true,
   });
   const result = await withGatewayToolCallerIdentity(
-    { agentId: "main", sessionKey, turnSourceChannel, turnSourceAccountId },
+    {
+      agentId: "main",
+      sessionKey,
+      turnSourceChannel,
+      turnSourceAccountId,
+      turnSourceTo: turnSourceChannel === "telegram" ? "telegram:42" : undefined,
+    },
     () =>
       startChatMcpSignIn(
         { cfg, serverName: "my:docs" },
@@ -108,7 +114,7 @@ it.each([
 
 it.each([
   { asked: "webchat", answers: { channel: "webchat" } },
-  { asked: "telegram", answers: undefined },
+  { asked: "telegram", answers: { channel: "telegram", to: "telegram:42" } },
 ])("answers where the person asked: $asked", async ({ asked, answers }) => {
   await signIn("agent:main:route", "route", ["read"], asked);
   wakeChatAfterMcpSignIn("route");
@@ -124,7 +130,11 @@ it("keeps the first destination when channels or accounts share a chat", async (
   expect(await ask("telegram", "second-bot")).toContain(NEXT_MESSAGE);
   wakeChatAfterMcpSignIn("both");
   await vi.waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
-  expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toBeUndefined();
+  expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toEqual({
+    channel: "telegram",
+    to: "telegram:42",
+    accountId: "first-bot",
+  });
 });
 
 it("stops waiting when the sign-in link expires", async () => {

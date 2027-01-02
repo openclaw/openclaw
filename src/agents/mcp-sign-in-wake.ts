@@ -76,7 +76,11 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
     }
     expectedTarget.toolsAllow = turnTools && [...turnTools, `${safeName}${TOOL_NAME_SEPARATOR}*`];
     const askedInternally = isInternalRouteContext({ channel }) && (!to || to === sessionKey);
-    const deliveryContext = askedInternally ? { channel: INTERNAL_MESSAGE_CHANNEL } : undefined;
+    const deliveryContext = askedInternally
+      ? { channel: INTERNAL_MESSAGE_CHANNEL }
+      : channel && to
+        ? { channel, to, accountId: account, threadId: thread }
+        : undefined;
     const wake = async () => {
       const text = `MCP server "${serverName}" is connected and its tools are available now. Continue the user's request.`;
       const contextKey = `mcp-sign-in:${randomUUID()}`;
