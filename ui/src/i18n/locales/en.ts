@@ -1723,14 +1723,11 @@ const startupEnglish = {
       queueMessage: "Queue message",
       stop: "Stop",
       stopGenerating: "Stop generating",
-      stopping: "Stopping…",
-      noActiveRun: "There’s no active reply to stop. Refresh the chat to see its latest status.",
       send: "Send",
       sendMessage: "Send message",
     },
     // First-turn admission can fail before the chat composer catalog loads.
     queue: {
-      historyPending: "Chat history is still loading. Try again in a moment.",
       admissionUnverified:
         "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
     },

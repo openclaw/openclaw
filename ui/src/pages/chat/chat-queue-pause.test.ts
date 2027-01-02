@@ -28,6 +28,7 @@ async function reloadPage() {
   const page = await import("./chat-host.test-support.ts");
   const { chatOutboxOwner } = await import("./chat-outbox-owner.ts");
   const actions = await import("./chat-send-actions.ts");
+  const controls = await import("./chat-queue-controls.ts");
   const { shouldRenderQueuedSendInThread } = await import("./chat-progress.ts");
   const host = page.makeChatHost({
     ...anchor,
@@ -47,7 +48,7 @@ async function reloadPage() {
   const sends = () =>
     requestCalls(host.request, "chat.send").map(([, params]) => requireRecord(params, "send"));
   await actions.resumeStoredChatOutboxes(host);
-  return { host, sends, ...actions, shouldRenderQueuedSendInThread };
+  return { host, sends, ...actions, ...controls, shouldRenderQueuedSendInThread };
 }
 
 it.each([

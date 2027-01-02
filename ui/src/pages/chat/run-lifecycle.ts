@@ -14,6 +14,7 @@ import {
 } from "../../app/interaction-timing.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import {
   accumulatedStreamText,
@@ -72,6 +73,8 @@ import {
 } from "./tool-stream-state.ts";
 
 const CHAT_RUN_STATUS_TOAST_DURATION_MS = 5_000;
+
+registerChatSystemNoticeEnglish();
 
 export type ChatHistoryRunObservation = {
   runId: string;
@@ -396,7 +399,7 @@ async function settleChatAbortResponse(
         ) {
           setChatError(
             state,
-            refresh === "refreshed" ? t("chat.runControls.noActiveRun") : refresh.error,
+            refresh === "refreshed" ? t("chat.pendingInputs.noActiveRun") : refresh.error,
           );
         }
       }
