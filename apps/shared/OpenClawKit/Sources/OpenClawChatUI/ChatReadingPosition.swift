@@ -903,6 +903,10 @@ final class ChatReadingPosition {
         self.sentinel?.setNeedsLayout()
     }
 
+    var isReaderScrolling: Bool {
+        self.scroller.map { self.readerOwnsScroll($0) } ?? false
+    }
+
     func imageWillResize() {
         guard self.mode == nil, self.policy.prepend == nil, self.policy.disclosure == nil,
               let collection = self.scroller, !self.readerOwnsScroll(collection),

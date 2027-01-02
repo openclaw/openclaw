@@ -546,10 +546,17 @@ struct ChatMediaImageBoxTests {
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
     func testReadingLineStaysStillWhenClippedPhotoGrows() async throws {
+        try await self.checkReadingLine(scrolling: false)
+        try await self.checkReadingLine(scrolling: true)
+    }
+
+    private func checkReadingLine(scrolling: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
-        let position = ChatReadingPosition()
+        let follow = ChatScrollFollowState()
+        defer { follow.isUserScrolling = false }
+        let position = follow.readingPosition
         position.setMode(nil)
         let release = AsyncStream<Void>.makeStream()
         defer {
@@ -561,11 +568,21 @@ final class TranscriptImageShareTests: XCTestCase {
         let id = UUID().uuidString
         let ids = (0..<24).map { _ in UUID() }
         let bytes = UIGraphicsImageRenderer(size: CGSize(width: 150, height: 450)).pngData { _ in }
+        let scope = OpenClawChatImageScope(memory: OpenClawChatImageMemory()) { artifact in
+            .init(
+                gatewayID: "home",
+                credentialBinding: "a",
+                sessionKey: "main",
+                agentID: "main",
+                artifactID: artifact,
+                variant: .intermediate)
+        }
         let photo = ChatMediaImageAttachment(
             artifactId: id,
             label: "Portrait",
             width: nil,
             height: nil,
+            imageScope: scope,
             resolverReady: true,
             load: { _ in
                 var iterator = release.stream.makeAsyncIterator()
@@ -574,7 +591,7 @@ final class TranscriptImageShareTests: XCTestCase {
             })
         let host = UIHostingController(rootView: List(0..<ids.count, id: \.self) { index in
             Group {
-                if index == 2 {
+                if index == 2 || (scrolling && index == 3) {
                     photo
                 } else {
                     Color.clear.frame(height: 74)
@@ -598,15 +615,25 @@ final class TranscriptImageShareTests: XCTestCase {
         list.setContentOffset(CGPoint(x: 0, y: placeholder.midY), animated: false)
         list.layoutIfNeeded()
         position.readerSettled()
-        let before = try row(3).minY - list.contentOffset.y
+        follow.isUserScrolling = scrolling
+        let readingIndex = scrolling ? 4 : 3
+        let before = try row(readingIndex).minY - list.contentOffset.y
         XCTAssertGreaterThan(before, 0)
         release.continuation.yield()
-        for _ in 0..<100 where try row(2).height <= placeholder.height + 20 {
+        for _ in 0..<100 where ChatImageViewerSources.view(for: id)?.image == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        let thumbnail = try XCTUnwrap(ChatImageViewerSources.view(for: id))
+        XCTAssertNotNil(thumbnail.image)
         list.layoutIfNeeded()
-        XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
+        if scrolling {
+            XCTAssertEqual(try row(2).height, placeholder.height, accuracy: 1)
+            XCTAssertEqual(try row(3).height, placeholder.height, accuracy: 1)
+            XCTAssertEqual(thumbnail.bounds.width * 3, thumbnail.bounds.height, accuracy: 1)
+        } else {
+            XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        }
+        XCTAssertEqual(try row(readingIndex).minY - list.contentOffset.y, before, accuracy: 1)
     }
 
     func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
