@@ -334,11 +334,11 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   }
   if (
     !job.schedule.tz &&
-    nextRun - nowMs > MIN_REFIRE_GAP_MS &&
     !job.state.admissionDeferred &&
     resolveJobLastRunStatus(job) !== "error"
   ) {
-    return true;
+    const lastEnd = resolveJobLastRunEndedAtMs(job);
+    return lastEnd === undefined || nextRun !== lastEnd + MIN_REFIRE_GAP_MS;
   }
   if (nextRun < naturalNext) {
     return job.payload.kind !== "agentTurn";

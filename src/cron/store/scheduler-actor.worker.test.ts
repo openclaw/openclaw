@@ -863,6 +863,25 @@ it.each([false, true])("recovers stale cron slots unless skipMissedJobs=%s", (sk
   }
 });
 
+it("keeps the local cron refire gap when the worker restarts after a clock rollback", async () => {
+  const id = "local-refire";
+  const scheduler = singleJobScheduler(id, now, {
+    schedule: { kind: "cron", expr: "* * * * * *" },
+    payload: { kind: "agentTurn", message: "Report" },
+  });
+  const options = {
+    snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs: true } } },
+  };
+  scheduler.start(now - 100, options);
+  const started = scheduler.tick(now, 100);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 100);
+  expect(scheduler.job(id).state.nextRunAtMs).toBe(now + 2_100);
+
+  expect((await scheduler.restart(now + 50, options)).launches).toEqual([]);
+  expect(jobIds(scheduler.tick(now + 1_000, 950).launches)).toEqual([]);
+  expect(jobIds(scheduler.tick(now + 2_100, 2_050).launches)).toEqual([id]);
+});
+
 it("keeps the persisted next deadline when the wall clock moves backward", () => {
   const deadline = now + minute;
   const scheduler = singleJobScheduler("backward", deadline, { schedule: cronSchedule });
