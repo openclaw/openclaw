@@ -137,6 +137,7 @@ final class VoicePushToTalk {
 
     private struct Config {
         let localeID: String?
+        let micID: String?
         let triggerChime: VoiceWakeChime
         let sendChime: VoiceWakeChime
     }
@@ -207,7 +208,10 @@ final class VoicePushToTalk {
             forwardEnabled: true)
 
         do {
-            try self.capture.start(localeID: config.localeID ?? Locale.current.identifier) { [weak self] update in
+            try self.capture.start(
+                localeID: config.localeID ?? Locale.current.identifier,
+                inputUID: config.micID)
+            { [weak self] update in
                 let message = update.error?.localizedDescription
                 Task { @MainActor [weak self] in
                     if let message {
@@ -324,6 +328,7 @@ final class VoicePushToTalk {
         guard let state = self.state() else { return nil }
         return Config(
             localeID: state.voiceWakeLocaleID,
+            micID: state.voiceWakeMicID.isEmpty ? nil : state.voiceWakeMicID,
             triggerChime: state.voiceWakeTriggerChime,
             sendChime: state.voiceWakeSendChime)
     }
