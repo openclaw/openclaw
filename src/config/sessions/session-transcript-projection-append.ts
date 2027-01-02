@@ -96,7 +96,9 @@ export function extractTranscriptIndexEntry(
   ) {
     return undefined;
   }
-  const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
+  const text = readMessageText(projectAssistantDisplayContent(message))
+    ?.replaceAll("\0", " ")
+    .normalize("NFC");
   if (!text) {
     return undefined;
   }

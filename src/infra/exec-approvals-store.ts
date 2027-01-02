@@ -29,7 +29,10 @@ import {
   resolveDatabasePath,
   resolveOpenClawStateDirForDatabasePath,
 } from "../state/openclaw-state-db.paths.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import type { ExecAuthorizationWorkerOperations } from "./exec-approvals-authorization.worker-contract.js";
@@ -177,8 +180,24 @@ export function loadExecApprovals(): ExecApprovalsFile {
     if (!(error instanceof ExecApprovalsStoreUnavailableError)) {
       throw error;
     }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return createFailClosedExecApprovalsFallback();
+    return failClosedExecApprovals(error);
+  }
+}
+
+function failClosedExecApprovals(error: unknown): ExecApprovalsFile {
+  if (error instanceof ExecApprovalsMigrationRequiredError) {
+    throw error;
+  }
+  warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
+  return createFailClosedExecApprovalsFallback();
+}
+
+export async function loadCurrentExecApprovalsPolicy(): Promise<ExecApprovalsFile> {
+  try {
+    const { file } = await readPreparedExecApprovals(captureOpenClawStateReadWorkerContext());
+    return file.socket ? stripExecApprovalsSocketCredentials(file) : file;
+  } catch (error) {
+    return failClosedExecApprovals(error);
   }
 }
 
@@ -191,11 +210,7 @@ export function loadExecApprovalsReadOnly(): ExecApprovalsFile {
       ) ?? snapshotFromExecApprovalsRow({ path: displayPath })
     ).file;
   } catch (error) {
-    if (error instanceof ExecApprovalsMigrationRequiredError) {
-      throw error;
-    }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return createFailClosedExecApprovalsFallback();
+    return failClosedExecApprovals(error);
   }
 }
 
@@ -232,11 +247,7 @@ export async function readExecApprovalsPolicyReadOnlyAsync(
         : await readPreparedExecApprovals(captureOpenClawStateWorkerContext(owner));
     return { file: snapshot.file, revision: JSON.stringify([stateDbPath, snapshot.hash]) };
   } catch (error) {
-    if (error instanceof ExecApprovalsMigrationRequiredError) {
-      throw error;
-    }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return { file: createFailClosedExecApprovalsFallback() };
+    return { file: failClosedExecApprovals(error) };
   }
 }
 

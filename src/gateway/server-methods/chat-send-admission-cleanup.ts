@@ -1,3 +1,4 @@
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gateway-work-admission.js";
 import { retireProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
@@ -99,6 +100,7 @@ export function createAdmittedChatSendCleanup(params: {
 }
 
 export function finishAbortedChatSend(params: {
+  unsubmittedRecording?: boolean;
   context: Pick<GatewayRequestContext, "dedupe">;
   respond: RespondFn;
   runId: string;
@@ -108,11 +110,19 @@ export function finishAbortedChatSend(params: {
   cleanup: () => void;
 }) {
   const endedAt = Date.now();
-  const payload = buildAbortedChatSendPayload({
-    runId: params.runId,
-    stopReason: params.stopReason ?? "rpc",
-    endedAt,
-  });
+  const error =
+    params.unsubmittedRecording && params.stopReason === "rpc"
+      ? errorShape(ErrorCodes.INVALID_REQUEST, "Recording stopped before submission.", {
+          details: { reason: "chat-input-cancelled", endCause: "user-stop" },
+        })
+      : undefined;
+  const payload = error
+    ? undefined
+    : buildAbortedChatSendPayload({
+        runId: params.runId,
+        stopReason: params.stopReason ?? "rpc",
+        endedAt,
+      });
   setGatewayDedupeEntry({
     dedupe: params.context.dedupe,
     key: `chat:${params.runId}`,
@@ -120,11 +130,11 @@ export function finishAbortedChatSend(params: {
       ...getRpcSourceIdentity(params.sourceRef),
       lifecycleGeneration: params.lifecycleGeneration,
     }),
-    entry: { ts: endedAt, ok: true, payload },
+    entry: { ts: endedAt, ok: !error, payload, error },
   });
   params.cleanup();
   clearAgentRunContext(params.runId, params.lifecycleGeneration);
-  params.respond(true, payload, undefined, { runId: params.runId });
+  params.respond(!error, payload, error, { runId: params.runId });
 }
 
 export function releaseChatSendCaller(params: {

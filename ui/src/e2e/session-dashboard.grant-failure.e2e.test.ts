@@ -142,6 +142,7 @@ suite.define(() => {
         .locator(".board-widget__menu-panel:popover-open")
         .getByText("Delete", { exact: true })
         .click();
+      await page.getByRole("button", { name: "Delete widget", exact: true }).click();
       const notice = widget.locator('[data-test-id="board-widget-action-error"]');
       const summary = notice.getByText("Show details", { exact: true });
       const detail = notice.locator("code");

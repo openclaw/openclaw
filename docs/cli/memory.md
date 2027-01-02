@@ -60,6 +60,11 @@ keeps using the old index until the new one is ready.
 The command exits with code 1 when indexing fails. It warns when it can build only a
 keyword index, without semantic search.
 
+A file denied by filesystem permissions is skipped while readable notes are indexed.
+Previously indexed notes from that file are kept, and status and search warn that the
+index is incomplete. A full rebuild stops if it would discard those notes. Make the
+file readable again, or exclude it from the memory paths, then index again.
+
 If status warns about an **index identity** mismatch after you change the embedding
 provider, model, or sources, rebuild the index:
 

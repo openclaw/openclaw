@@ -819,7 +819,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     // Transient projection fields; deliberately absent from CodingKeys.
-    var presentationHasLiveReview = false
+    var presentationHasLiveRefusedReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var isTransientNarration = false
@@ -1202,6 +1202,13 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     private static let streamErrorFallbackText = "[assistant turn failed before producing content]"
     private static let transcriptTruncationMarker = "\n...(truncated)..."
 
+    var branchEntryID: String? {
+        guard self.sourceMetadata?.transcriptPosition != nil || self.sourceMetadata?.importedFrom == nil else {
+            return nil
+        }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.transcriptMessageID)
+    }
+
     var inlinePreviewID: String? {
         guard self.isTruncated, self.role.lowercased() == "assistant" else { return nil }
         if self.presentationBlockIndex != nil,
@@ -1543,6 +1550,10 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         }
         let held = self.heldInputRunIDs
         return runIDs.filter { !held.contains($0) }
+    }
+
+    var answersInputReceipts: Bool {
+        self.inputReceipts != nil
     }
 
     func hasInputReceipt(for runID: String) -> Bool {

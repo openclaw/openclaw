@@ -65,7 +65,6 @@ it("recovers prompts missed offline after foreground dispatch but before ACK or 
   const send = requestChatSend(host, {
     message: "Follow up",
     runId: "new-input",
-    requireIdle: true,
   });
   try {
     await vi.waitFor(() => {
@@ -137,7 +136,6 @@ it("keeps prompt recovery behind the successor when an unattempted head is disca
   const send = requestChatSend(host, {
     message: "Follow up",
     runId,
-    requireIdle: true,
   });
   try {
     await vi.waitFor(() => {

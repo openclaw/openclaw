@@ -95,7 +95,7 @@ Automations and subagents get this view too when they can use `sessions_history`
 
 ### Summary before the limit
 
-When a turn leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. This includes turns that wait for helpers and turns without a visible reply.
+When a turn leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. This includes turns that wait for helpers and turns without a visible reply. A long turn starts it between two tool calls once it gets that close. If you stop that turn, OpenClaw stops the summary too, but the provider can still charge for it.
 
 A session can also need compaction because its stored history is large, for example from saved reasoning or images, while it still has room for tokens. OpenClaw compacts at 80% of 16 MiB or 10,000 entries, and starts the background summary once a request finds the history at 70%. If the recent messages alone take up more than half of that limit, OpenClaw compacts in front of the request instead.
 
@@ -264,6 +264,11 @@ For `gemini-2.5*` and `gemini-3*`, set `cacheRetention` to make OpenClaw create 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 
 The CLI manages its own cache. `cacheRetention` has no effect; OpenClaw only reports the cached tokens. The first compaction after a Gateway restart can miss the cache once.
+
+### vLLM and SGLang
+
+To see cache hits in `cacheRead`, start [vLLM](/providers/vllm#report-prompt-cache-hits)
+with `--enable-prompt-tokens-details` or [SGLang](/providers/sglang) with `--enable-cache-report`.
 
 ### Other providers
 

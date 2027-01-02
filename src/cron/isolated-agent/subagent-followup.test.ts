@@ -139,6 +139,49 @@ describe("readDescendantSubagentFallbackReply", () => {
   });
 
   it.each([
+    [["alert", "", "", "", ""], "alert"],
+    [["A", "B", "C", "D", null], "A\n\nB\n\nC\n\nD"],
+    [["A", "B", "C", "D", "E"], "B\n\nC\n\nD\n\nE"],
+  ] as const)("keeps the latest four visible child replies from %j", async (results, expected) => {
+    listRuns.mockResolvedValue(
+      results.map((text, index) =>
+        createDescendantRun({
+          runId: `run-${index}`,
+          childSessionKey: `child-${index}`,
+          endedAt: 2000 + index,
+          ...(text
+            ? { resultText: text }
+            : text === null
+              ? { resultText: null }
+              : { completion: { required: true, terminalReply: { disposition: "silent" } } }),
+        }),
+      ),
+    );
+    await expect(fallbackReply()).resolves.toBe(expected);
+  });
+
+  it.each([
+    [
+      "joined report followed by three ordinary reports",
+      ["old", "B", "C", "D", "E"].map((text, index) =>
+        createDescendantRun({
+          runId: `run-${index}`,
+          childSessionKey: `child-${index}`,
+          endedAt: 2000 + index,
+          resultText: text,
+          ...(text === "B"
+            ? {
+                completion: {
+                  required: true,
+                  resultText: "early\n\nB",
+                  terminalReply: { disposition: "visible", text },
+                },
+              }
+            : {}),
+        }),
+      ),
+      "early\n\nB\n\nC\n\nD\n\nE",
+    ],
     ["private child", [privateChild], undefined],
     ["private and public children", [privateChild, publicChild], "public"],
     [

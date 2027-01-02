@@ -854,6 +854,32 @@ button.systems-card:hover {
   padding: 8px var(--sidebar-inset, 8px);
   line-height: 1.6;
 }
+.systems-sidebar--page {
+  .systems-filter {
+    min-height: 48px;
+    margin-bottom: 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+  .systems-filter input {
+    min-height: 46px;
+    font-size: 16px;
+  }
+  .systems-filter .systems-small-icon {
+    width: 44px;
+    height: 44px;
+  }
+  .systems-filter__refresh:not(:disabled) {
+    opacity: 1;
+  }
+  .systems-machine,
+  .systems-group summary {
+    min-height: 48px;
+  }
+  .systems-machine {
+    align-items: center;
+  }
+}
 .systems-desktop .desktop-toolbar select.desktop-sizing {
   display: inline-block;
   width: max-content;
