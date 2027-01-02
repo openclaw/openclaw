@@ -204,12 +204,92 @@ openclaw gateway restart
 ```
 
 You can also set `OPENCLAW_WRAPPER` when you run `gateway install`. Later
-reinstalls, updates, and repairs keep the wrapper. To remove it:
+reinstalls, updates, and repairs keep the wrapper. Before installing or removing
+one, check the service from the owning account and profile.
+
+- Run `openclaw gateway status --no-probe` and save the original command,
+  runtime and port after `--port`. Pass that port on every forced reinstall
+  if it is saved only in the service command. After you install a wrapper,
+  status shows the wrapper instead of the original launcher. If the service
+  is already wrapped, consult the wrapper and your install records before
+  choosing a command to remove it.
+- Run `openclaw gateway status --runtime-intent-only`. The launch command alone
+  cannot tell you whether the runtime is pinned. In the JSON, check that
+  `service.runtimeIntent.status` is `known`. If it is missing or unknown,
+  resolve the inspection problem first. For `migrationPending`, run
+  `openclaw doctor` and check again.
+- If `service.runtimeIntent.pin` is present, save its `runtime` and `path`.
+  Passing `--runtime` alone clears the pin. When removing the wrapper, supply
+  both `--runtime` and `--runtime-path` with those values.
+
+To remove a wrapper from an unpinned Node service on port `19001`, run
 
 ```bash
-OPENCLAW_WRAPPER= openclaw gateway install --force
+OPENCLAW_WRAPPER= openclaw gateway install --runtime node --port 19001 --force
 openclaw gateway restart
 ```
+
+Use your recorded port. For unpinned Bun, replace `--runtime node` with
+`--runtime bun`. These family-only flags select an executable again; they can
+choose a different Node or Bun even when the original remains installed.
+To keep the recorded executable, add `--runtime-path /absolute/path/to/node`
+or the corresponding Bun path. This pins a previously unpinned service.
+For an existing pin, use the saved pair, for example
+`--runtime bun --runtime-path /absolute/path/to/bun`. For standalone, use
+`--runtime standalone --runtime-path /absolute/path/to/standalone-aot/openclaw`
+with the recorded executable from the [complete standalone artifact](/install/standalone#managed-gateway-service).
+This also works when the CLI removing the wrapper comes from npm.
+
+#### Set the macOS LaunchAgent umask
+
+The macOS LaunchAgent sets `Umask` to `077` (`63` in the plist), and the Gateway
+and its child processes inherit it. Files they create in a shared directory can
+then be inaccessible to another account. OpenClaw can replace manual plist edits
+when it reinstalls or repairs the service.
+
+If you already use a wrapper, add `umask 007` before its final `exec` and restart
+the Gateway. Keep any existing environment or secrets setup.
+
+The following example is only for a packaged Node installation without a
+wrapper or custom working directory. A source checkout can depend on its
+working directory to resolve `--import tsx`. Do not use this recipe for it.
+
+From the account and profile that own the Gateway, record the service settings
+as described above. Replace the sample paths with the installed Node and CLI
+paths from `Command:`, keep any runtime options before the CLI path, and use
+the recorded port. Putting the same Node directory first on `PATH` also
+preserves the runtime for child commands that use `/usr/bin/env node`.
+The example creates a new wrapper and prints its path. Save it for later.
+
+```bash
+(
+set -e
+mkdir -p "$HOME/.local/bin"
+wrapper=$(mktemp "$HOME/.local/bin/openclaw-shared.XXXXXXXX")
+printf '%s\n' "$wrapper"
+cat > "$wrapper" <<'EOF_WRAPPER'
+#!/bin/sh
+node_bin="/absolute/path/to/node"
+export PATH="${node_bin%/*}:$PATH"
+umask 007
+exec "$node_bin" "/absolute/path/to/openclaw/dist/index.js" "$@"
+EOF_WRAPPER
+chmod 700 "$wrapper"
+openclaw gateway install --port 19001 --wrapper "$wrapper" --force
+openclaw gateway restart
+)
+```
+
+The wider umask also applies to new Gateway state files. Use it only with a
+trusted group. File modes and directory permissions still limit access.
+Removing the added `umask 007` line restores the wrapper's previous behavior.
+An existing wrapper may already set a different mask. To explicitly restore
+the private default, put `umask 077` immediately before the final `exec`.
+After either edit, run `openclaw gateway restart`. This keeps the same launcher
+and port.
+If you also want to remove a dedicated wrapper, follow the removal steps above
+with your recorded runtime and port. To keep the same launcher without adding
+a runtime pin, keep the wrapper and set `umask 077` in it instead.
 
 ### Inside distrobox or Toolbx
 
