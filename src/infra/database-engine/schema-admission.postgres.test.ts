@@ -63,7 +63,7 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
         db.exec("SET lock_timeout = '250ms'");
         return db;
       });
-    writer.runTransaction(check, { postgresSessionKey: "session:writing" });
+    writer.runTransaction(check);
   }
 
   it.each(["fresh", "outdated", "unsealed"] as const)(
