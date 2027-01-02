@@ -97,6 +97,8 @@ impl RecvStream {
     }
 }
 
+const MAX_READ_BYTES: u32 = 1_048_576;
+
 #[napi]
 impl RecvStream {
     /// Reads whatever is available (at least 1 byte, at most `max`), gathering every chunk QUIC has
@@ -104,18 +106,19 @@ impl RecvStream {
     /// Rejects if the peer reset the stream (message contains the reset code).
     #[napi(ts_return_type = "Promise<Buffer | null>")]
     pub async fn read(&self, max: u32) -> Result<Option<ReadBytes>> {
-        if max == 0 {
-            return Err(js_err("max must be > 0"));
+        if max == 0 || max > MAX_READ_BYTES {
+            return Err(js_err("max must be between 1 and 1048576"));
         }
-        // read_buf fills spare capacity without zeroing it; 0 bytes read with room left means EOF.
-        let mut buf = Vec::with_capacity(max as usize);
         // A stop abandons the read; otherwise wait for data, end of stream or a peer reset.
-        let n = tokio::select! {
+        let (buf, n) = tokio::select! {
             biased;
             () = cancelled(self.cancel.subscribe()) => return Err(js_err("stream stopped")),
-            read = async { self.inner.lock().await.read_buf(&mut buf).await } => {
-                read.map_err(js_err)?
-            }
+            read = async {
+                let mut inner = self.inner.lock().await;
+                let mut buf = Vec::with_capacity(max as usize);
+                let n = inner.read_buf(&mut buf).await.map_err(js_err)?;
+                Ok::<_, Error>((buf, n))
+            } => read?
         };
         Ok((n > 0).then_some(ReadBytes(buf)))
     }
