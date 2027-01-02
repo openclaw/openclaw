@@ -290,6 +290,7 @@ function readSessionEntryPage(
         acp: { state: true },
         modelSelectionLocked: true,
         createdVia: true,
+        $reportsToParent: true,
         incognito: true,
         lifecycleRevision: true,
         lifecycleRunId: true,
