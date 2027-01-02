@@ -102,6 +102,7 @@ export function createManagedMediaSourceLoader(params: {
     localMediaPath?: string;
     maxBytes: number;
   }) => {
+    params.abortSignal?.throwIfAborted();
     if (localMediaPath && !params.mediaAccess) {
       const localRoots = params.localRoots;
       await assertLocalMediaAllowed(

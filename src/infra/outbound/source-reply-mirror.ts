@@ -484,10 +484,13 @@ export async function mirrorDeliveredSourceReplyToTranscript(
   const contentRuntime = mediaRuntime
     ? await import("../../gateway/server-methods/chat-assistant-content.js")
     : undefined;
+  const transcriptSignal =
+    mediaRuntime && !deliveryFact?.primaryPlatformMessageId ? params.abortSignal : undefined;
+  const assertCurrent = () => transcriptSignal?.throwIfAborted();
   let preparedBlocks: Record<string, unknown>[] = [];
   let committed = false;
   return await withChannelReadAuthority(
-    mediaRuntime ? () => params.abortSignal?.throwIfAborted() : undefined,
+    mediaRuntime ? assertCurrent : undefined,
     async () => {
       try {
         const result = await appendAssistantMessageToSessionTranscript({
@@ -517,14 +520,14 @@ export async function mirrorDeliveredSourceReplyToTranscript(
           config: params.cfg,
           ...(mediaRuntime && contentRuntime
             ? {
-                assertCurrent: () => params.abortSignal?.throwIfAborted(),
+                assertCurrent,
                 prepareDisplayContent: async () => {
                   const { assistantContent } = await contentRuntime.buildAssistantReplyContent({
                     sessionKey: params.sessionKey,
                     agentId: params.agentId,
                     payloads: plan.map(({ payload }) => payload),
                     mediaAccess: params.mediaAccess,
-                    assertCurrent: () => params.abortSignal?.throwIfAborted(),
+                    assertCurrent,
                     abortSignal: params.abortSignal,
                     includeSensitiveMedia: false,
                   });
@@ -572,6 +575,6 @@ export async function mirrorDeliveredSourceReplyToTranscript(
         }
       }
     },
-    mediaRuntime ? params.abortSignal : undefined,
+    transcriptSignal,
   );
 }

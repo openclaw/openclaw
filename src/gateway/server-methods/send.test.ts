@@ -1069,9 +1069,13 @@ describe("gateway send conversation ownership", () => {
     mocks.dispatchChannelMessageAction.mockResolvedValue(
       jsonResult({ ok: true, messageId: "tg-ordered" }),
     );
+    let displayed: unknown;
     mocks.appendAssistantMessageToSessionTranscript
       .mockImplementationOnce(async () => {
-        await appendTranscriptCall(0)?.prepareDisplayContent();
+        const append = appendTranscriptCall(0);
+        const blocks = await append?.prepareDisplayContent();
+        append?.assertCurrent?.();
+        displayed = blocks;
         return transcriptResult("message-first");
       })
       .mockResolvedValueOnce(transcriptResult("message-second"));
@@ -1111,6 +1115,13 @@ describe("gateway send conversation ownership", () => {
     expect(download.mock.calls[0]?.[0].abortSignal).toBe(controller.signal);
     await first.promise;
     await second.promise;
+    expect(displayed).toEqual([
+      { type: "text", text: "first visible reply" },
+      {
+        type: "text",
+        text: "Attachment sent to the channel. Preview unavailable in chat history.",
+      },
+    ]);
 
     expect(firstRespondCall(first.respond)[0]).toBe(true);
     expect(firstRespondCall(second.respond)[0]).toBe(true);
