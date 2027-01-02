@@ -160,6 +160,26 @@ enum ChatSideChat {
 struct ChatSideChatOwner: Equatable {
     let gateway: String
     let profileID: String?
+    var login: GatewayConnectConfig.ControlUIInputs?
+}
+
+extension ChatSideChatOwner {
+    @MainActor
+    init?(_ appModel: NodeAppModel) {
+        guard let gateway = appModel.chatTranscriptCacheGatewayID else { return nil }
+        self.init(
+            gateway: appModel.chatViewModelOwnerID(for: gateway),
+            profileID: appModel.sidebarProfileID,
+            login: appModel.sidebarProfileID == nil ? appModel.activeGatewayConnectConfig?.controlUIInputs : nil)
+    }
+
+    @MainActor
+    static func current(_ appModel: NodeAppModel, continuing visits: [ChatSideChatVisit]) -> ChatSideChatOwner? {
+        guard let current = ChatSideChatOwner(appModel), current.profileID == nil else {
+            return ChatSideChatOwner(appModel)
+        }
+        return visits.first { $0.login == current.login && $0.owner?.gateway == current.gateway }?.owner ?? current
+    }
 }
 
 struct ChatSideChatLookup {
@@ -181,8 +201,7 @@ struct ChatSideChatLookup {
     }
 }
 
-/// An unsent side chat. A reconnect to the same Gateway and person closes its sheet but keeps it, so reopening
-/// Side chat on the same chat brings back the text, attachments and any create that may have reached the Gateway.
+/// An unsent side chat, with its text, attachments and any create that may have reached the Gateway.
 @MainActor
 struct ChatSideChatDraft {
     let visit: ChatSideChatVisit
@@ -297,8 +316,12 @@ final class ChatSideChatOpening {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    let owner: ChatSideChatOwner?
+    let login: GatewayConnectConfig.ControlUIInputs?
 
-    init(key: String, appModel: NodeAppModel, incognito: Bool) {
+    init(key: String, appModel: NodeAppModel, incognito: Bool, owner: ChatSideChatOwner? = nil) {
+        self.owner = owner ?? ChatSideChatOwner(appModel)
+        self.login = appModel.activeGatewayConnectConfig?.controlUIInputs
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
@@ -361,7 +384,7 @@ struct ChatSideChatSheet: View {
     /// The app's dictation and voice-note capture; each composer receives what it starts.
     let dictationControl: OpenClawChatDictationControl?
     let voiceNoteControl: OpenClawChatVoiceNoteControl?
-    /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
+    /// The presenter decides whether a closed sheet's chat ends or is set aside.
     let onClose: () -> Void
     var switcher: ChatSideChatSwitcher?
     @Environment(\.dismiss) private var dismiss
