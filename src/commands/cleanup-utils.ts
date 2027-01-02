@@ -31,7 +31,11 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
+import {
+  GIT_RELEASE_LAUNCHER,
+  resolveGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
@@ -830,7 +834,8 @@ async function resolveStateCleanupWorkspaces(
           () => false,
         )
       ) {
-        paths.add(prefix);
+        paths.add(path.join(prefix, GIT_RELEASE_LAUNCHER));
+        paths.add(servingGitReleaseSlot(prefix));
       }
     }
   }

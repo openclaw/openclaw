@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -81,6 +81,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -781,13 +782,14 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.runIf(process.platform === "linux").for([
-  ["state-only uninstall", true],
-  ["reset", true],
-  ["full uninstall", true],
-  ["state-only uninstall", false],
+  ["state-only uninstall", true, true],
+  ["reset", true, true],
+  ["full uninstall", true, true],
+  ["state-only uninstall", false, true],
+  ["state-only uninstall", false, false],
 ] as const)(
-  "retains the selected release without a terminal shim during %s (managed: %s)",
-  async ([scope, managed]) => {
+  "retains the selected release without a terminal shim during %s (managed: %s, slot: %s)",
+  async ([scope, managed, validSlot]) => {
     const state = await makeState();
     const { writeLauncher } = await import("../update/launcher.js");
     const prefix = state.statePath("git-install");
@@ -800,6 +802,8 @@ it.runIf(process.platform === "linux").for([
     const launcher = await writeLauncher(prefix);
     if (!managed) {
       await fs.writeFile(launcher, "unmanaged");
+    }
+    if (!validSlot) {
       await fs.unlink(path.join(prefix, "openclaw"));
       await fs.writeFile(path.join(prefix, "releases", ".trial"), "invalid");
     }
@@ -815,6 +819,86 @@ it.runIf(process.platform === "linux").for([
       await expect(fs.lstat(prefix)).rejects.toMatchObject({ code: "ENOENT" });
     }
     for (const file of [state.configPath, other]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
+it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
+  "reaches the retained Gateway after state cleanup removes %s recovery data",
+  async (phase) => {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      scenario: "minimal",
+      applyEnv: true,
+    });
+    testStates.add(state);
+    const { writeLauncher, TRIAL_BUDGET_MS } = await import("../update/launcher.js");
+    const { createTrialPending, writeTrial } = await import("../update/store.js");
+    const { beginStateUpgradeRestore, publishStateUpgradeRestore } =
+      await import("../state/state-upgrade-restore.js");
+    const prefix = state.statePath("git-install");
+    const target = "releases/current/openclaw";
+    const entry = [
+      'console.log("retained gateway");',
+      'process.send({ type: "openclaw.usage-error", exitCode: 78 }, () => process.exit(78));',
+    ].join("\n");
+    for (const release of [target, "releases/previous/openclaw"]) {
+      await state.writeText("git-install/" + release + "/dist/index.js", entry);
+    }
+    await fs.symlink(target, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    const pending = await createTrialPending(
+      {
+        runId: "cleanup-recovery",
+        target,
+        previous: "releases/previous/openclaw",
+        version: "1.0.0",
+      },
+      prefix,
+    );
+    const trial = {
+      ...pending,
+      phase: "trial" as const,
+      createdAt: Date.now() - TRIAL_BUDGET_MS - 1,
+    };
+    await writeTrial(trial, prefix);
+    const restore = await beginStateUpgradeRestore(state.env, trial);
+    if (!restore) {
+      throw new Error("Expected trial recovery capture");
+    }
+    await publishStateUpgradeRestore(restore, {
+      targets: [{ path: state.configPath, engine: "file" }],
+      config: {},
+    });
+    if (phase === "restoring") {
+      await writeTrial(
+        {
+          ...trial,
+          phase,
+          outcome: { status: "rolled-back", reason: "candidate stopped", at: Date.now() },
+        },
+        prefix,
+      );
+    }
+
+    await runCleanup(true, quietRuntime());
+
+    const started = spawnSync(resolveTestNodeExecPath(), [launcher, "gateway"], {
+      env: state.env,
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    expect(started.error).toBeUndefined();
+    expect(started.status, started.stderr).toBe(78);
+    expect(started.stdout).toContain("retained gateway");
+    const removed = [
+      state.configPath,
+      path.join(prefix, "releases", ".trial"),
+      restore.file,
+      ...(restore.existing?.files.flatMap(({ preimage }) => (preimage ? [preimage] : [])) ?? []),
+    ];
+    for (const file of removed) {
       await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
     }
   },
