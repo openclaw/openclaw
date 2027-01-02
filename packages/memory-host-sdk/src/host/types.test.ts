@@ -33,8 +33,7 @@ describe("memory search staleness", () => {
       expect(staleness(status, "support")).toMatchObject({
         stale: true,
         warning: expect.stringContaining("pending updates"),
-        action:
-          "Retry after background indexing, or run: openclaw memory status --index --agent support. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+        action: "Retry the search after background indexing completes.",
       });
     },
   );

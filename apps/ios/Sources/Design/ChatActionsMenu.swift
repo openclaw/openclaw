@@ -8,6 +8,7 @@ struct ChatActionsMenu: View {
     enum Item: Hashable {
         case newChat
         case share
+        case copyLink
         case sideChat
         case pin
         case rename
@@ -27,11 +28,12 @@ struct ChatActionsMenu: View {
         hasContextUsage: Bool,
         offersArchive: Bool,
         canShare: Bool = false,
-        canSideChat: Bool = false) -> [[Item]]
+        canSideChat: Bool = false,
+        canCopyLink: Bool = false) -> [[Item]]
     {
         let sections: [[Item]] = [
             (isMainChat ? [] : [.newChat]) + (isSaved && canSideChat ? [.sideChat] : []) +
-                (isSaved && canShare ? [.share] : []),
+                (isSaved && canShare ? [.share] : []) + (isSaved && canCopyLink ? [.copyLink] : []),
             isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
             isSaved && offersArchive ? [.archive] : [],
@@ -97,7 +99,8 @@ struct ChatActionsMenu: View {
             offersArchive: session.map { ChatSessionSidebarModel.offersArchive($0, mainSessionKey: mainKey) }
                 ?? false,
             canShare: self.share != nil,
-            canSideChat: self.sideChat != nil)
+            canSideChat: self.sideChat != nil,
+            canCopyLink: session.flatMap(self.appModel.sessionLink) != nil)
     }
 
     var body: some View {
@@ -231,6 +234,17 @@ struct ChatActionsMenu: View {
         case .share:
             Button { self.share?() } label: {
                 Label("Share…", systemImage: Self.shareSymbol)
+            }
+            .disabled(state.isDisabled)
+        case .copyLink:
+            Button {
+                if let session = self.session, self.viewModel?.currentSessionTarget == state.target,
+                   session.sessionId == state.sessionID
+                {
+                    UIPasteboard.general.url = self.appModel.sessionLink(for: session)
+                }
+            } label: {
+                Label("Copy link", systemImage: "link")
             }
             .disabled(state.isDisabled)
         case .sideChat:
