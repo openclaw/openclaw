@@ -121,14 +121,13 @@ openclaw-systems-page .sessions-hub-header .page-subtitle {
   padding: 16px 18px 14px;
 }
 .systems-band__stats {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
   gap: var(--space-4) var(--space-6);
   margin: 0;
 
   & > div {
-    flex: 1 1 0;
-    min-width: max-content;
+    min-width: 0;
   }
 
   & dt {
