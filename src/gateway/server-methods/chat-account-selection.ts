@@ -1,9 +1,11 @@
 import { toUSVString } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ChatAccountSelection } from "../../../packages/gateway-protocol/src/schema/users.js";
+import { resolveAuthProfileDisplayName } from "../../agents/auth-profiles/identity.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -20,6 +22,7 @@ import {
 import type { ChatMetadataSessionEntry } from "./chat-metadata-contract.js";
 
 export async function prepareChatAccountSelection(params: {
+  cfg?: OpenClawConfig;
   authStore: AuthProfileStore;
   sessionEntry?: ChatMetadataSessionEntry;
   requesterProfileId?: string;
@@ -77,6 +80,7 @@ export async function prepareChatAccountSelection(params: {
 }
 
 export function resolveChatAccountSelection(params: {
+  cfg?: OpenClawConfig;
   authStore: AuthProfileStore;
   sessionEntry?: ChatMetadataSessionEntry;
   personal?: UserModelAccount;
@@ -88,11 +92,15 @@ export function resolveChatAccountSelection(params: {
   }
   const source = resolveSessionAuthProfileOverrideSource(params.sessionEntry);
   if (!isUserModelAuthProfileId(authProfileId)) {
-    const credential = params.authStore.profiles[authProfileId];
+    const name = resolveAuthProfileDisplayName({
+      cfg: params.cfg,
+      store: params.authStore,
+      profileId: authProfileId,
+    });
     return {
       kind: "shared",
       authProfileId,
-      label: truncateUtf16Safe(toUSVString(credential?.displayName?.trim() || authProfileId), 256),
+      label: truncateUtf16Safe(toUSVString(name || authProfileId), 256),
       source,
     };
   }

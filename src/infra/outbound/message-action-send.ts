@@ -31,7 +31,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
-import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
+import { resolveAgentScopedOutboundMediaAccessAsync } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
@@ -307,6 +307,7 @@ export async function buildMessagePayload(params: {
     readBooleanParam(actionParams, "asVoice") ??
     readBooleanParam(actionParams, "audioAsVoice") ??
     parsed.audioAsVoice;
+  const spokenText = input.gatewayOwnedDelivery && readToolStringParam(actionParams, "spokenText");
   const asVideoNote = readBooleanParam(actionParams, "asVideoNote") ?? false;
   const bestEffort = readBooleanParam(actionParams, "bestEffort");
   const silent = readBooleanParam(actionParams, "silent");
@@ -328,6 +329,8 @@ export async function buildMessagePayload(params: {
       ? { attachments: mediaAttachments }
       : {}),
     ...(asVoice ? { audioAsVoice: true } : {}),
+    // Only marks speech; the text stays out so history and hooks do not save it.
+    ...(spokenText ? { spokenText: "" } : {}),
     ...(asVideoNote ? { videoAsNote: true } : {}),
     ...(location ? { location } : {}),
     ...(presentation ? { presentation } : {}),
@@ -416,7 +419,8 @@ export async function executeMessageSend(
     responsePrefix &&
     !prefixHasUnresolvedVar &&
     sendPayload.message &&
-    !sendPayload.message.startsWith(responsePrefix)
+    !sendPayload.message.startsWith(responsePrefix) &&
+    !sendPayload.message.startsWith(`${responsePrefix.replace(/^[ \t](?=\S)/u, "")} `)
   ) {
     const prefixedMessage = `${responsePrefix} ${sendPayload.message}`;
     sendPayload = {
@@ -523,6 +527,7 @@ export async function executeMessageSend(
       const { maybeApplyTtsToPayload } = await loadMessageActionTtsRuntime();
       ttsPayload = await maybeApplyTtsToPayload({
         payload: ttsPayload,
+        textOnly: input.checkSessionRoute !== undefined,
         preparedTtsPreferences,
         cfg,
         channel,
@@ -544,14 +549,14 @@ export async function executeMessageSend(
   throwIfAborted(abortSignal);
   const mediaAccess =
     input.mediaAccess ??
-    resolveAgentScopedOutboundMediaAccess({
+    (await resolveAgentScopedOutboundMediaAccessAsync({
       cfg,
       agentId,
       mediaSources: sendPayload.mediaUrls,
       ...messageActionRequesterMediaContext(input),
       messageProvider: input.sessionKey ? undefined : channel,
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
-    });
+    }));
 
   const requiresCoreDelivery =
     input.forceCoreDelivery === true || input.requireQueuePersistence === true;

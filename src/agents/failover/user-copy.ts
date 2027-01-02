@@ -27,6 +27,7 @@ import {
   renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
+  formatDataPolicyErrorCopy,
 } from "./assistant-request-failure-copy.js";
 import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-error-detail.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
@@ -98,12 +99,38 @@ const PROVIDER_PROMPT_SIZE_ERROR_PARSE_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
 
+const RETRY_DELAY_SECONDS_RE =
+  /\b((?:retry in|retry[- ]after:?|try again in|resets? in)\s+)(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b/iu;
+
+function formatLongRetryDelay(message: string): string {
+  return message.replace(RETRY_DELAY_SECONDS_RE, (match, prefix: string, seconds: string) => {
+    const delay = Number(seconds);
+    if (!Number.isSafeInteger(Math.ceil(delay)) || delay < 60) {
+      return match;
+    }
+    const minutes = Math.ceil(delay / 60);
+    const parts = [
+      [Math.floor(minutes / 1_440), "day"],
+      [Math.floor(minutes / 60) % 24, "hour"],
+      [minutes % 60, "minute"],
+    ] as const;
+    const wait = parts
+      .filter(([count]) => count > 0)
+      .map(([count, unit]) => `${count} ${unit}${count === 1 ? "" : "s"}`)
+      .join(", ");
+    return prefix + wait;
+  });
+}
+
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
   const info = parseApiErrorInfo(raw) ?? parseApiErrorInfo(withoutPrefix);
   const candidate =
     info?.message ?? (extractLeadingHttpStatus(withoutPrefix)?.rest || withoutPrefix);
-  if (!candidate || !RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate)) {
+  if (
+    !candidate ||
+    (!RATE_LIMIT_SPECIFIC_HINT_RE.test(candidate) && !RETRY_DELAY_SECONDS_RE.test(candidate))
+  ) {
     return undefined;
   }
   if (isCloudflareOrHtmlErrorPage(withoutPrefix)) {
@@ -117,7 +144,7 @@ function extractProviderRateLimitMessage(raw: string): string | undefined {
   ) {
     return undefined;
   }
-  return `⚠️ ${trimmed}`;
+  return `⚠️ ${formatLongRetryDelay(trimmed)}`;
 }
 
 function renderProviderPromptSizeLimitCopy(raw: string): string | undefined {
@@ -322,6 +349,7 @@ export function renderSanitizedUserFacingText(
     renderCodexCredentialPlaceholderCopy,
     formatCommandErrorForUser,
     formatExecDeniedUserMessage,
+    formatDataPolicyErrorCopy,
     formatDiskSpaceErrorCopy,
   ]) {
     const copy = format(trimmed);
@@ -611,7 +639,14 @@ export function renderRateLimitReplyCopy(
         params.sanitizeText?.(providerMessage) ?? providerMessage,
         { errorContext: true },
       );
-      return copy.startsWith("⚠️") ? copy : `⚠️ ${copy}`;
+      const formatted = formatLongRetryDelay(copy);
+      return formatted.startsWith("⚠️") ? formatted : `⚠️ ${formatted}`;
+    }
+    if (params.reason === "rate_limit" && RETRY_DELAY_SECONDS_RE.test(providerMessage)) {
+      const hint = extractProviderRateLimitMessage(providerMessage);
+      if (hint) {
+        return params.sanitizeText?.(hint) ?? hint;
+      }
     }
     return RATE_LIMIT_ERROR_USER_MESSAGE;
   }
@@ -819,6 +854,9 @@ const AUTH_PROFILE_RECOVERY_REASONS = new Set<FailoverReason>([
   "unclassified",
   "unknown",
 ]);
+
+export const MODELS_SIGN_IN_HINT =
+  "Open Models in the OpenClaw app to sign in again or choose another login.";
 
 export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyParams): string {
   const provider = resolveProviderDisplayName(params.provider);

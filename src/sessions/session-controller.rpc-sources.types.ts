@@ -30,6 +30,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
+  captureQueuedChatStop?: () => (() => boolean) | undefined;
   sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;
@@ -38,6 +39,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
   suppressErrorNotice?: true;
   chatErrorDispatchOwned?: true;
+  foregroundInput?: true;
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;
   };

@@ -5,17 +5,20 @@ import type {
   SessionsListParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { resolveConfiguredAgentIdSelector } from "../agents/agent-scope.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
 import {
+  isSideChatEntry,
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
+  wasArchivedWithMainChat,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -205,6 +208,7 @@ function matchesSessionListSearch(fields: Array<string | undefined>, search: str
   );
 }
 
+const keyOnlyAgentSearch = new WeakMap<SessionEntry, string>();
 const staticSearchFields = new WeakMap<
   object,
   { key: string; literal: string; titles: string; titleLiteralEnd: number; titleWordsEnd: number }
@@ -387,8 +391,18 @@ export function filterSessionEntries(
   const spawnedBy = typeof opts.spawnedBy === "string" ? opts.spawnedBy : "";
   const label = normalizeOptionalString(opts.label) ?? "";
   const boardFace = opts.boardFace;
-  const agentFilter =
-    !params.agentScoped && typeof opts.agentId === "string" && normalizeAgentId(opts.agentId);
+  let agentFilter: string | false = false;
+  if (!params.agentScoped && typeof opts.agentId === "string") {
+    if (opts.agentId.trim()) {
+      const resolved = resolveConfiguredAgentIdSelector(cfg, opts.agentId);
+      if (resolved === undefined) {
+        throw new Error(`Unknown agent id "${opts.agentId}"`);
+      }
+      agentFilter = resolved;
+    } else {
+      agentFilter = normalizeAgentId(opts.agentId);
+    }
+  }
   const titleSearch = search && normalizeSessionSearchTitleFromLiteral(search);
   const titlesOnly = opts.searchTitlesOnly === true;
   const modelSeparator = titlesOnly ? -1 : search.indexOf("/");
@@ -408,7 +422,8 @@ export function filterSessionEntries(
   let modelMatches: Map<string, boolean> | undefined;
   let runtimeMatches: Map<string, boolean> | undefined;
   let sourceMatches: Map<object, boolean> | undefined;
-  let searchModels = search.startsWith("agent:") ? false : undefined;
+  const keySearch = search.startsWith("agent:");
+  let searchModels = keySearch ? false : undefined;
   const matchesModelRefs = (
     key: string,
     read: () => Array<Parameters<typeof addSessionListSearchModelFields>[1]>,
@@ -465,7 +480,7 @@ export function filterSessionEntries(
         }
         if (!titlesOnly && fields.literal.length === fields.titleLiteralEnd) {
           const category = normalizeSessionSearchLiteral(entry.category);
-          const rawFields = [storeKey, entry.sessionId, resolveGatewaySessionKind(storeKey, entry)];
+          const rawFields = [entry.sessionId, resolveGatewaySessionKind(storeKey, entry)];
           addSessionListSearchModelFields(rawFields, {
             provider: entry.modelProvider,
             model: entry.model,
@@ -482,6 +497,15 @@ export function filterSessionEntries(
             LITERAL_SEPARATOR +
             rawFields.map(normalizeSessionSearchLiteral).join(LITERAL_SEPARATOR);
           fields.titles += TITLE_SEPARATOR + normalizeSessionSearchTitleFromLiteral(category);
+          const foldedKey = normalizeSessionSearchLiteral(storeKey);
+          if (
+            foldedKey === storeKey &&
+            !fields.literal.includes("agent:") &&
+            !fields.titles.includes("agent")
+          ) {
+            keyOnlyAgentSearch.set(entry, storeKey);
+          }
+          fields.literal += LITERAL_SEPARATOR + foldedKey;
         }
         if (titlesOnly) {
           const literalIndex = fields.literal.indexOf(search);
@@ -579,7 +603,7 @@ export function filterSessionEntries(
         ]);
         let matched = matchesModelRefs(modelKey, () => [
           source.selectedModel ?? {},
-          source.rowModelIdentity,
+          isAcpSessionKey(storeKey) && !source.selectedModel ? {} : source.rowModelIdentity,
         ]);
         if (!matched) {
           const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
@@ -606,7 +630,7 @@ export function filterSessionEntries(
     opts.sortBy === "activity" &&
     !params.personalPins?.size;
   const searchBeforeDisclosure =
-    params.entryFilter !== undefined &&
+    (params.entryFilter !== undefined || keySearch) &&
     !opts.involvingProfileId &&
     !facetsOnly &&
     !searchRunState &&
@@ -615,6 +639,11 @@ export function filterSessionEntries(
     !params.personalPins?.size
       ? matchesSearch
       : undefined;
+  const canRejectByKey =
+    keySearch &&
+    searchBeforeDisclosure &&
+    !titlesOnly &&
+    !matchesSessionListSearch(Array.from(params.identityNames?.values() ?? []), search);
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -665,6 +694,9 @@ export function filterSessionEntries(
     if (opts.group !== undefined && (entry.category ?? "") !== opts.group) {
       continue;
     }
+    if (canRejectByKey && keyOnlyAgentSearch.get(entry) === key && !key.includes(search)) {
+      continue;
+    }
     const target = expectDefined(params.getTarget(key), "selection row owner");
     const { selection } = target;
     const storeKey = target.storeKey ?? key;
@@ -674,6 +706,11 @@ export function filterSessionEntries(
       (opts.excludeCronKeys === true && selection.isCron) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
+      (opts.excludeSideChats === true &&
+        isSideChatEntry(entry) &&
+        (entry.archivedAt === undefined ||
+          (wasArchivedWithMainChat(entry) &&
+            params.getTarget(entry.parentSessionKey ?? "")?.entry.archivedAt !== undefined))) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
       (opts.excludeSubagentKeys === true && isSubagentSessionKey(storeKey)) ||
       (!includeGlobal && storeKey === "global") ||

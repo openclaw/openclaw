@@ -47,6 +47,16 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
     private let legacyDirectoryURLs: [URL]
+    private let unreadLegacyDatabase = OSAllocatedUnfairLock(initialState: false)
+    public var hasUnreadLegacyDatabase: Bool {
+        self.unreadLegacyDatabase.withLock { $0 }
+    }
+
+    private let unfinishedGatewayRemovals = OSAllocatedUnfairLock(initialState: false)
+    public var hasUnfinishedGatewayRemovals: Bool {
+        self.unfinishedGatewayRemovals.withLock { $0 }
+    }
+
     private let requestWatchImportIfNeeded: @Sendable () -> Bool
 
     public init(
@@ -429,15 +439,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     """)
             }
         } catch {
+            self.unfinishedGatewayRemovals.withLock { $0 = true }
             databaseLogger.error(
                 "pending gateway removal read failed: \(error.localizedDescription, privacy: .public)")
             return
         }
+        var hasUnfinished = false
         for row in pending {
             let gatewayHash: String = row["gateway_hash"]
             let gatewayID: String? = row["gateway_id"]
             let phase: Int = row["cleanup_phase"]
-            if let gatewayID, active.contains(gatewayID) { continue }
+            if let gatewayID, active.contains(gatewayID) {
+                hasUnfinished = true
+                continue
+            }
             do {
                 if phase == GatewayRemovalPhase.scrubbing.rawValue {
                     try self.finishGatewayRemovalScrub(gatewayHash: gatewayHash)
@@ -449,13 +464,18 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                     } else {
                         try self.commitGatewayRemoval(gatewayID: gatewayID, onClientStateErased: onClientStateErased)
                     }
+                } else {
+                    hasUnfinished = true
                 }
             } catch {
+                hasUnfinished = true
                 let reason = error.localizedDescription
                 databaseLogger.error(
                     "pending removal \(gatewayHash.prefix(12), privacy: .public) failed: \(reason, privacy: .public)")
             }
         }
+        let stillUnfinished = hasUnfinished
+        self.unfinishedGatewayRemovals.withLock { $0 = stillUnfinished }
     }
 
     /// Fail closed while an irreversible or cancelable removal marker still
@@ -597,6 +617,7 @@ extension OpenClawClientDatabases {
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
+        self.registerOutboxNewChatMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }
@@ -800,6 +821,7 @@ extension OpenClawClientDatabases {
                     Self.removeDatabaseFiles(at: legacyURL)
                 }
             } catch {
+                self.unreadLegacyDatabase.withLock { $0 = true }
                 // The new stores remain usable, but unknown/corrupt durable
                 // bytes stay untouched for a future compatible importer.
                 let filename = legacyURL.lastPathComponent

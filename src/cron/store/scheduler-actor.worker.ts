@@ -6,6 +6,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { eligibleRetirementTime, retiredJobRetentionMs } from "../retired-jobs.js";
 import {
   computeJobPreviousRunAtOrBeforeMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
@@ -235,7 +236,14 @@ function armActor(
   }
   let nextWakeAtMs: number | undefined;
   let enabled = false;
+  const retentionMs = retiredJobRetentionMs(snapshot.config.cronConfig?.retiredJobRetention);
   for (const job of jobs) {
+    const retiredAtMs = eligibleRetirementTime(job);
+    if (retiredAtMs !== undefined && retentionMs !== undefined) {
+      const deadline = retiredAtMs + retentionMs;
+      const wake = deadline > nowMs ? deadline : nowMs + MAX_CRON_TIMER_DELAY_MS;
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, wake);
+    }
     if (
       !isJobEnabled(job) ||
       !isTimeScheduledJob(job) ||
@@ -261,7 +269,7 @@ function armActor(
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
-  if (!enabled) {
+  if (!enabled && nextWakeAtMs === undefined) {
     return undefined;
   }
   const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
@@ -299,6 +307,14 @@ function boundedCatchup(
     config.startupDeferredMissedAgentJobDelayMs ??
       DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
   );
+  const isLateLiveSlot = (job: CronJob) => {
+    const dueAtMs = job.state.nextRunAtMs;
+    return (
+      dueAtMs !== undefined &&
+      dueAtMs <= nowMs &&
+      (lateWake || (options?.liveSinceMs !== undefined && dueAtMs >= options.liveSinceMs))
+    );
+  };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const active = listActiveCronRunReceiptJobIdsInDatabase(db, storeKey);
@@ -351,7 +367,7 @@ function boundedCatchup(
         if (
           config.cronConfig?.skipMissedJobs &&
           isRecurringTimeSchedule(job.schedule) &&
-          !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)
+          !isLateLiveSlot(job)
         ) {
           if (
             recomputeJobNextRunAtMs({ state, job, nowMs, deferredNotifications: notifications })
@@ -363,15 +379,6 @@ function boundedCatchup(
         }
       }
       missed.sort((left, right) => (left.state.nextRunAtMs ?? 0) - (right.state.nextRunAtMs ?? 0));
-      const isLateLiveSlot = (job: CronJob) => {
-        const dueAtMs = job.state.nextRunAtMs;
-        return (
-          options?.liveSinceMs !== undefined &&
-          dueAtMs !== undefined &&
-          dueAtMs >= options.liveSinceMs &&
-          dueAtMs <= nowMs
-        );
-      };
       const deferAgentWork = (job: CronJob) =>
         options?.deferAgentWork === true && isAgentWork(job) && !isLateLiveSlot(job);
       const eligible = missed.filter((job) => !deferAgentWork(job));
@@ -639,9 +646,10 @@ export function runCronSchedulerInWorker(
       result.jobs.push(...requested.launches.map((entry) => entry.job));
       result.jobs.push(...requested.skipped.flatMap((entry) => (entry.job ? [entry.job] : [])));
     }
-    if (overflow.size > 0 && (actor.startupBatch || result.accepted.length > 0)) {
+    const gating = result.accepted.filter((entry) => !isAgentWork(entry.job));
+    if (overflow.size > 0 && (actor.startupBatch || gating.length > 0)) {
       actor.startupBatch ??= { immediateReceiptIds: new Map(), overflow: new Map() };
-      for (const entry of result.accepted) {
+      for (const entry of gating) {
         actor.startupBatch.immediateReceiptIds.set(entry.runReceipt.receiptId, entry.job.id);
       }
       for (const [id, pending] of overflow) {
@@ -654,14 +662,24 @@ export function runCronSchedulerInWorker(
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
     };
     if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
-      collectChanges(
-        result,
-        scheduleUnownedCronJobsInWorker(database, {
-          storeKey: input.storeKey,
-          options,
-          snapshot: { nowMs },
-        }).outcome,
-      );
+      try {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      } catch (err) {
+        if (result.launches.length === 0) {
+          throw err;
+        }
+        createCronMutationLogger(result.logs).warn(
+          { err: String(err) },
+          "cron timer maintenance failed after claims committed; retrying on a later tick",
+        );
+      }
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];

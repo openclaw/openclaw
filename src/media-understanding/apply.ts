@@ -16,6 +16,7 @@ import type {
 } from "../../packages/media-understanding-common/src/types.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
@@ -33,6 +34,7 @@ import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from 
 
 export type ApplyMediaUnderstandingResult = {
   extractedFileImages: ExtractedFileImage[];
+  renderMediaBody?: (body: string) => string;
   enableLocalPathSelfServe?: (
     contexts: MsgContext[],
     stagedPaths?: ReadonlyMap<number, string>,
@@ -60,10 +62,15 @@ export async function applyMediaUnderstanding(params: {
   deliveredImageIndexes?: ReadonlySet<number>;
 }): Promise<ApplyMediaUnderstandingResult> {
   const { ctx, cfg } = params;
-  const commandCandidates = [ctx.CommandBody, ctx.RawBody, ctx.Body];
-  const originalUserText = commandCandidates
-    .map((value) => normalizeOptionalString(value))
-    .find(Boolean);
+  // Body can carry channel history. Use it only when the channel supplied no separate user text;
+  // an empty RawBody or CommandBody means the sender typed nothing.
+  const senderText =
+    normalizeOptionalString(ctx.CommandBody) ?? normalizeOptionalString(ctx.RawBody);
+  const originalUserText =
+    senderText ??
+    ((ctx.CommandBody ?? ctx.RawBody) === undefined
+      ? normalizeOptionalString(ctx.Body)
+      : undefined);
 
   const media = normalizeMediaFacts(ctx.media);
   const attachments = normalizeMediaAttachments(ctx);
@@ -181,6 +188,15 @@ export async function applyMediaUnderstanding(params: {
     const prepared = ctx.MediaUnderstandingTranscriptText;
     const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
     if (audioOutputs.length > 0 || preflight) {
+      if (senderText) {
+        // Preflight can project normalized speech into CommandBody while the raw caption stays empty.
+        markTranscriptCommand(
+          ctx,
+          preflight && ctx.RawBody !== undefined
+            ? !ctx.RawBody.trim()
+            : isTranscriptCommand(ctx, senderText),
+        );
+      }
       const quoted =
         preflight &&
         attachments.some(
@@ -221,22 +237,22 @@ export async function applyMediaUnderstanding(params: {
           }
           ctx.media = facts;
         }
-        if (originalUserText) {
-          ctx.CommandBody = originalUserText;
-          ctx.RawBody = originalUserText;
-        } else {
-          ctx.CommandBody = transcript;
-          ctx.RawBody = transcript;
-        }
-        const audioCfg = cfg.tools?.media?.audio;
-        const echoTranscript = formatAudioTranscripts(
-          audioOutputs.filter((output) => media[output.attachmentIndex]?.source !== "quote"),
+        const senderOutputs = audioOutputs.filter(
+          (output) => media[output.attachmentIndex]?.source !== "quote",
         );
-        if (audioCfg?.echoTranscript && echoTranscript) {
+        const senderTranscript =
+          senderOutputs.length > 0 ? formatAudioTranscripts(senderOutputs) : "";
+        if (originalUserText == null && senderTranscript) {
+          markTranscriptCommand(ctx, true);
+        }
+        ctx.CommandBody = originalUserText ?? senderTranscript;
+        ctx.RawBody = originalUserText ?? senderTranscript;
+        const audioCfg = cfg.tools?.media?.audio;
+        if (audioCfg?.echoTranscript && senderTranscript) {
           await sendTranscriptEcho({
             ctx,
             cfg,
-            transcript: echoTranscript,
+            transcript: senderTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
           });
         }
@@ -297,6 +313,7 @@ export async function applyMediaUnderstanding(params: {
       return text ? [{ text, consumesMarkerBudget: true }] : [];
     });
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
+    let renderMediaBody: ApplyMediaUnderstandingResult["renderMediaBody"];
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
       const enrich = (body?: string, suffix = fileSuffix) => {
@@ -307,6 +324,7 @@ export async function applyMediaUnderstanding(params: {
         const base = typeof formatted === "string" ? formatted.trim() : "";
         return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
+      renderMediaBody = enrich;
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
       if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
@@ -321,6 +339,7 @@ export async function applyMediaUnderstanding(params: {
 
     return {
       extractedFileImages: fileContext.images,
+      renderMediaBody,
       ...(fileContext.localPathSelfServeUpgrades.length > 0
         ? {
             enableLocalPathSelfServe: (

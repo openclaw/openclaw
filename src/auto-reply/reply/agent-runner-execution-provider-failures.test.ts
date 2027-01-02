@@ -924,7 +924,7 @@ describe("executeAgentTurn: provider failures", () => {
     {
       rawError: '401 {"error":{"code":"api_key_expired","message":"This key expired"}}',
       status: 401,
-      copy: "Your API key has expired",
+      copy: "Your API key has expired. Create a new key with fixture and replace",
     },
     {
       rawError: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',
@@ -1553,39 +1553,52 @@ describe("executeAgentTurn: provider failures", () => {
     }
   });
 
-  it("filters already-appended native timeout details for direct and group delivery", async () => {
-    const detail =
-      "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
-    for (const shared of [false, true]) {
-      for (const enabled of [false, true]) {
-        const text = "The request timed out.\n\nError details: " + detail;
-        const payload: ReplyPayload = { text, isError: true };
-        setReplyPayloadMetadata(payload, {
-          providerFailure: { reason: "timeout", rawError: detail },
-        });
-        state.runEmbeddedAgentMock.mockResolvedValueOnce({
-          payloads: [payload],
-          meta: { durationMs: 1 },
-        });
-        const followupRun = createFollowupRun({
-          config: { messages: { providerErrorDetails: { direct: enabled, group: enabled } } },
-        });
-        const result = await executeTestTurn({
-          followupRun,
-          ...(shared
-            ? { sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]) }
-            : {}),
-        });
-        expect(result.kind).toBe("success");
-        if (result.kind !== "success") {
-          throw new Error("Expected returned native timeout payload");
+  it.each([
+    {
+      detail:
+        "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
+      code: undefined,
+    },
+    {
+      detail: "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+      code: "openclaw.provider_headers_timeout",
+    },
+  ])(
+    "filters appended timeout details for direct and group delivery: $detail",
+    async ({ detail, code }) => {
+      for (const shared of [false, true]) {
+        for (const enabled of [false, true]) {
+          const text = "The request timed out.\n\nError details: " + detail;
+          const payload: ReplyPayload = { text, isError: true };
+          setReplyPayloadMetadata(payload, {
+            providerFailure: { reason: "timeout", rawError: detail, code },
+          });
+          state.runEmbeddedAgentMock.mockResolvedValueOnce({
+            payloads: [payload],
+            meta: { durationMs: 1 },
+          });
+          const followupRun = createFollowupRun({
+            config: { messages: { providerErrorDetails: { direct: enabled, group: enabled } } },
+          });
+          const result = await executeTestTurn({
+            followupRun,
+            ...(shared
+              ? {
+                  sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+                }
+              : {}),
+          });
+          expect(result.kind).toBe("success");
+          if (result.kind !== "success") {
+            throw new Error("Expected returned native timeout payload");
+          }
+          expect(result.runResult.payloads?.[0]?.text).toBe(
+            enabled ? text : "The request timed out.",
+          );
         }
-        expect(result.runResult.payloads?.[0]?.text).toBe(
-          enabled ? text : "The request timed out.",
-        );
       }
-    }
-  });
+    },
+  );
 
   it.each([
     { audience: "direct", shared: false, showDetail: true },

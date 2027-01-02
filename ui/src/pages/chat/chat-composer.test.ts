@@ -193,7 +193,7 @@ it("keeps offline outbox rows editable across connection and sending updates", a
     ]).toEqual([offline, sending, offline]);
   await waitForSolid(() => expect(query(".chat-queue__item")).not.toBeNull());
   assertState(false, false);
-  renderComposerInto(container, { ...initial, offline: true, sending: true });
+  renderComposerInto(container, { ...initial, draft: "", offline: true, sending: true });
   assertState(true, true);
   await waitForSolid(() =>
     expect(container.querySelectorAll(".chat-queue__badge--reconnect")).toHaveLength(2),
@@ -396,6 +396,29 @@ it.each([
     expect(query(".agent-chat__disabled-banner")).toBeNull();
     expect(query(".agent-chat__input")).not.toBeNull();
   }
+});
+
+it("shares the visible read-only notice with the disabled queue editor", async () => {
+  const reason = "This session is read-only.";
+  const source = { id: "queued", text: "Original", createdAt: 1 };
+  const onCancel = vi.fn();
+  const { container, query } = renderComposer({
+    canSend: false,
+    disabledReason: reason,
+    queue: [source],
+    queuedEdit: { editingId: source.id, editingText: "Correction", source, onCancel },
+  });
+  await waitForSolid(() => expect(query(".chat-queue__edit-input")).not.toBeNull());
+  const notice = query(".agent-chat__composer-status-band");
+  expect(notice?.textContent).toContain(reason);
+  expect(notice?.id).toBeTruthy();
+  expect(container.textContent?.split(reason)).toHaveLength(2);
+  for (const control of [".chat-queue__edit-input", ".chat-queue__edit-submit"]) {
+    expect(query(control)).toMatchObject({ disabled: true });
+    expect(query(control)?.getAttribute("aria-describedby")).toBe(notice?.id);
+  }
+  query<HTMLButtonElement>(".chat-queue__edit-cancel")?.click();
+  expect(onCancel).toHaveBeenCalledOnce();
 });
 
 it("keeps send and dictation distinct for attachment-only drafts", () => {

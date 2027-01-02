@@ -209,6 +209,104 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     },
   );
 
+  it.each([
+    {
+      name: "Copilot two-call aggregate",
+      api: "openai-completions",
+      usage: { input: 700, output: 70, total: 770 },
+      expectedInput: 400,
+      expectedContext: undefined,
+      expectedTotal: 1100,
+    },
+    {
+      name: "Copilot missing earlier receipt",
+      api: "openai-completions",
+      usage: { usageReport: { state: "unavailable" as const } },
+      expectedInput: 400,
+      expectedContext: undefined,
+      expectedTotal: undefined,
+    },
+    {
+      name: "native single call",
+      api: "openai-completions",
+      usage: { input: 400, output: 40, total: 440 },
+      expectedInput: 400,
+      expectedContext: undefined,
+      expectedTotal: 770,
+    },
+    {
+      name: "Codex explicit context",
+      api: "openai-codex-responses",
+      usage: {
+        input: 700,
+        output: 70,
+        total: 770,
+        contextUsage: { state: "available" as const, promptTokens: 80, totalTokens: 90 },
+      },
+      expectedTotal: 1100,
+      expectedInput: 700,
+      expectedContext: { state: "available", promptTokens: 80, totalTokens: 90 },
+    },
+    {
+      name: "Claude CLI explicit context",
+      api: "cli",
+      usage: {
+        input: 700,
+        output: 70,
+        total: 770,
+        contextUsage: { state: "available" as const, promptTokens: 90, totalTokens: 100 },
+      },
+      expectedPrompt: 90,
+      expectedTotal: 1100,
+      expectedInput: 700,
+      expectedContext: { state: "available", promptTokens: 90, totalTokens: 100 },
+    },
+  ])(
+    "keeps finalization context separate from billing: $name",
+    async ({ api, usage, expectedInput, expectedContext, expectedTotal, expectedPrompt }) => {
+      const input = finalizationInput(settledAttempt(false));
+      input.lastRunPromptUsage = { input: 200, output: 20, total: 220 };
+      mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, {
+        input: 300,
+        output: 30,
+        total: 330,
+      });
+      const assistant = textAssistant("finished");
+      Object.assign(assistant, { api });
+      Object.assign(assistant.usage, {
+        input: 400,
+        output: 40,
+        totalTokens: 440,
+        ...(api === "cli" ? { contextUsage: expectedContext } : {}),
+      });
+      backendMocks.finalize.mockResolvedValueOnce(
+        finalizationReply("answered", "finished", { assistant, usage }),
+      );
+      const actual = await finalize(input);
+      expect(actual.lastRunPromptUsage?.input).toBe(expectedInput);
+      expect(actual.lastRunPromptUsage?.contextUsage).toEqual(expectedContext);
+      expect(actual.prepared.agentMeta.usage?.total).toBe(expectedTotal);
+      expect(actual.prepared.agentMeta.promptTokens).toBe(expectedPrompt ?? 400);
+    },
+  );
+
+  it("keeps prior context when finalization returns no assistant", async () => {
+    const input = finalizationInput(settledAttempt(false));
+    input.lastRunPromptUsage = { input: 200, output: 20, total: 220 };
+    mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, {
+      input: 300,
+      output: 30,
+      total: 330,
+    });
+    backendMocks.finalize.mockRejectedValueOnce(
+      new Error("Settled-turn finalization attempt returned no completed assistant message"),
+    );
+    const actual = await finalize(input);
+    expect(actual.finalizationOutcome).toBe("failed");
+    expect(actual.lastRunPromptUsage).toEqual({ input: 200, output: 20, total: 220 });
+    expect(actual.prepared.agentMeta.usage?.total).toBe(330);
+  });
+
   it.each<{ name: string; usage: NormalizedUsage; expected?: number }>([
     {
       name: "recorded zero",

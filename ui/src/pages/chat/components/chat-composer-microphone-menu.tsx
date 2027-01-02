@@ -4,10 +4,13 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import type { MenuEntry, MenuHandle } from "../../../components/solid/menu.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { type RealtimeTalkDeviceIssue, realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
 import { voiceApiKeyMessage } from "../voice-api-key-notice.tsx";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 export type MicrophoneMenuActions = { items: () => MenuEntry[]; select: (id: string) => void };
 

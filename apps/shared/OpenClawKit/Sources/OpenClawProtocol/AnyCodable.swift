@@ -17,6 +17,10 @@ public struct AnyCodable: Codable, @unchecked Sendable, Hashable {
             self.value = NSNull()
             return
         }
+        if let stringVal = try? container.decode(String.self) {
+            self.value = stringVal
+            return
+        }
         if let boolVal = try? container.decode(Bool.self) {
             self.value = boolVal
             return
@@ -29,10 +33,6 @@ public struct AnyCodable: Codable, @unchecked Sendable, Hashable {
             // Only probe for a wide unsigned integer on a number. Keep its exact wire
             // value instead of converting the rounded Double back to an integer.
             self.value = (try? container.decode(UInt64.self)) ?? double
-            return
-        }
-        if let stringVal = try? container.decode(String.self) {
-            self.value = stringVal
             return
         }
         if let dict = try? container.decode([String: AnyCodable].self) {

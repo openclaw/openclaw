@@ -603,7 +603,7 @@ suite.define(() => {
     );
     expect(paneEmphasis).toEqual([
       { active: true, boxShadow: "none", filter: "none", opacity: "1" },
-      { active: false, boxShadow: "none", filter: "saturate(0.45)", opacity: "1" },
+      { active: false, boxShadow: "none", filter: "none", opacity: "1" },
     ]);
 
     const lastPane = page.locator(".chat-split-view__pane").last();
@@ -771,7 +771,7 @@ suite.define(() => {
       }
       const run = popover.locator('[data-chat-usage-row="run"]');
       expect(await run.locator('[role="rowheader"]').getAttribute("title")).toBe(
-        "In 757.3k · Out 42.3k",
+        "In (excluding reported cache) 757.3k · Out 42.3k",
       );
       const costBreakdown = await run.locator('[role="cell"][title]').getAttribute("title");
       for (const amount of ["$0.0035", "$0.018", "$0.0015", "$0.0005"]) {

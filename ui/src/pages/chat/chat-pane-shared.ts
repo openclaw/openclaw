@@ -12,6 +12,7 @@ import { hasModalSurface, registryFor } from "../../components/overlay-registry.
 import type { BoardProvider } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { BoardSnapshot } from "../../lib/board/types.ts";
+import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { composedAncestors } from "../../lib/navigation-click.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -23,14 +24,52 @@ import {
   type PendingPaneSessionHandoff,
 } from "./chat-pane-handoff-lifecycle.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatSplitLayout, SplitPaneSource } from "./split-layout-types.ts";
 
+export type SplitPaneRestore = {
+  attachments: ChatAttachment[];
+  mentions?: readonly HumanMention[];
+  dictate?: boolean;
+};
 export type PendingSplitPane = {
-  open: (draft: string) => void;
+  id: string;
+  hasPane: (paneId: string) => boolean;
+  visible: () => boolean;
+  activate: () => void;
+  selected: () => boolean;
+  isOpen: () => boolean;
+  open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;
+  select: (sessionKey: string) => void;
+};
+export type SplitPanePage = {
+  forget: (paneId: string, sessionKey: string) => void;
+  focus: (paneId: string, sessionKey: string) => void;
+  context: () => ApplicationContext;
+  paneId: string;
+  sourceSessionKey: string;
+  sessionKey: string;
+  next: ChatSplitLayout;
+  sources: Map<string, SplitPaneSource>;
+  layout: () => ChatSplitLayout | undefined;
+  narrow: () => boolean;
+  navigable: () => boolean;
+  routeSessionKey: () => string;
+  persist: (layout: ChatSplitLayout) => void;
+  navigate: (sessionKey: string) => void;
+  /** `keepStaged` hands the pane's attachments over, for when the same chat returns to it. */
+  close: (
+    layout: ChatSplitLayout,
+    paneId: string,
+    provisional: boolean,
+    keepStaged?: boolean,
+  ) => void;
 };
 export type PaneSessionChangeOptions = {
   replace?: boolean;
-  splitRight?: { draft: string; pending?: (pane: PendingSplitPane) => void };
+  splitRight?: (page: SplitPanePage) => boolean;
+  /** Take over this pane instead of opening one beside it. */
+  takeOver?: (page: SplitPanePage) => boolean;
 };
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 
@@ -131,7 +170,8 @@ export type ResolvedBoardView = {
   activeTabId: string;
 };
 
-export const CHAT_HISTORY_PREFETCH_EDGE_PX = 1200;
+export const CHAT_HISTORY_FIRST_EDGE_PX = 1200;
+export const CHAT_HISTORY_PREFETCH_SCREENS = 6;
 export const CHAT_HISTORY_INTENT_IDLE_MS = 200;
 
 export type ChatPaneConnectionScope = {

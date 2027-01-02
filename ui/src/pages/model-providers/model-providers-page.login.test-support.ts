@@ -111,10 +111,14 @@ async function clickEnabled(page: ModelProvidersPageTestElement, selector: strin
 
 export async function openPicker(page: ModelProvidersPageTestElement) {
   await waitForProviders(page);
+  if (!page.querySelector("[data-models-catalog]")) {
+    page.view.props.onDiscover();
+    await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
+  }
 }
 
 export async function selectProvider(page: ModelProvidersPageTestElement, provider: string) {
-  await clickEnabled(page, `[data-models-catalog-provider="${provider}"] button`);
+  await clickEnabled(page, `[data-models-catalog-provider="account:${provider}"] button`);
 }
 
 export async function chooseLogin(page: ModelProvidersPageTestElement, label = "Example API key") {

@@ -117,6 +117,21 @@ it.each([
   },
 );
 
+it("anchors running children to their original receipt across unchanged pages and deltas", async () => {
+  using clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const child = makeRow("child", { status: "running", subagentRunState: "active", runtimeMs: 500 });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ ...revised([child], "first"), sharedFacts: [] })
+    .mockResolvedValueOnce({ ...revised([], "first"), rowsUnchanged: true })
+    .mockResolvedValueOnce({ ...delta([makeRow("other")], "second", [1, 0]), sharedFacts: [] });
+  const read = sidebarReader(request);
+  await read();
+  clock.mockReturnValue(13_000);
+  expect((await read())?.sessions[0]?.runtimeSampledAt).toBe(1_000);
+  expect((await read())?.sessions[1]).toMatchObject({ runtimeSampledAt: 1_000, runtimeMs: 500 });
+});
+
 it("reconstructs sidebar delta membership, order and facts before capability publication", async () => {
   const labelled = (id: string) => makeRow(id, { label: id, updatedAt: 1 });
   const [a, b, c, d] = [labelled("a"), labelled("b"), labelled("c"), labelled("d")] as const;

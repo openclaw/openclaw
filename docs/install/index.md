@@ -141,7 +141,7 @@ If you already manage Node yourself:
 For contributors or anyone who wants to run from a local checkout:
 
 ```bash
-git clone https://github.com/openclaw/openclaw.git
+git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
 cd openclaw
 corepack enable
 pnpm install && pnpm build && pnpm ui:build
@@ -226,10 +226,8 @@ login item in the Startup folder.
 
 ## Hosting and deployment
 
-Deploy OpenClaw on a cloud server or VPS. See [Linux server](/vps) for the full
-list of providers, deploy declaratively on
-[Render](/install/render), or try the experimental [Cloudflare Containers](/install/cloudflare)
-template.
+Install OpenClaw on a server you manage or deploy it with the
+[Render Blueprint](/install/render).
 
 <CardGroup cols={3}>
   <Card title="Cloudflare" href="/install/cloudflare">
@@ -244,11 +242,8 @@ template.
   <Card title="macOS VM" href="/install/macos-vm">
     Isolated local or hosted macOS deployment.
   </Card>
-  <Card title="Upstash Box" href="/install/upstash">
-    Managed Linux host with SSH-tunneled access.
-  </Card>
   <Card title="VPS" href="/vps">
-    Pick a provider.
+    Set up a Linux server and connect privately.
   </Card>
 </CardGroup>
 

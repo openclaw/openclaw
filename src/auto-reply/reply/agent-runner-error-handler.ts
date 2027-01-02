@@ -17,7 +17,10 @@ import {
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
-import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
+import {
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  isCliPartialOutputRejected,
+} from "../../agents/failover/error.js";
 import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
@@ -40,6 +43,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isSharedChat } from "../../sessions/session-chat-type-shared.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -140,6 +144,7 @@ export async function handleAgentExecutionError(params: {
         runId: params.runId,
         sessionKey: turn.sessionKey,
         onTerminalEvent: run.internalEventExecution?.onTerminalEvent,
+        suppressErrorNotice: run.internalEventExecution?.suppressErrorNotice,
         startedAt: params.state.turnStartedAtMs,
         getLifecycleGeneration: () => params.state.lifecycleGeneration,
         resolveTerminationFields: (error) =>
@@ -223,7 +228,8 @@ export async function handleAgentExecutionError(params: {
     if (reason === "restart") {
       turn.replyOperation?.abortForRestart();
     }
-    if (isCliPartialOutputRejected(abortError)) {
+    const partialRejected = isCliPartialOutputRejected(abortError);
+    if (partialRejected) {
       turn.replyOperation?.fail("run_failed", abortError);
     }
     const terminalMetadata = {
@@ -237,7 +243,7 @@ export async function handleAgentExecutionError(params: {
       abortError,
       terminalMetadata,
     );
-    return { kind: "aborted", reason };
+    return { kind: "aborted", reason, ...(partialRejected ? { partialRejected } : {}) };
   };
   const finalFailure = (text: string) => ({
     kind: "final" as const,
@@ -319,24 +325,31 @@ export async function handleAgentExecutionError(params: {
     outcome: "error",
     error: message,
   });
-  if (isAgentHarnessThreadBusyRefusal(err) && !params.nativeWorkStarted) {
+  const execSlotRefused =
+    run.internalEventExecution?.execCompletion === true &&
+    isFailoverError(err) &&
+    (err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE ||
+      err.attempts?.some((attempt) => attempt.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) === true);
+  if (!params.nativeWorkStarted && (execSlotRefused || isAgentHarnessThreadBusyRefusal(err))) {
+    const exhausted = execSlotRefused
+      ? "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result."
+      : THREAD_BUSY_EXHAUSTED_TEXT;
     const delayMs = resolveThreadBusyRetryDelayMs(params.threadBusyRetry, Date.now());
     if (delayMs === undefined) {
       defaultRuntime.error(
-        `Agent thread stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
+        `Agent runtime stayed busy; giving up run ${params.runId} after ${params.threadBusyRetry.attempts} retries: ${message}`,
       );
-      return await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT });
+      return await settleFailure({ text: exhausted });
     }
     params.threadBusyRetry.attempts += 1;
     defaultRuntime.log(
-      `Agent thread busy before any native turn; retrying run ${params.runId} in ${delayMs}ms (retry ${params.threadBusyRetry.attempts}): ${message}`,
+      `Agent runtime busy before any native turn; retrying run ${params.runId} in ${delayMs}ms (retry ${params.threadBusyRetry.attempts}): ${message}`,
     );
     try {
       await sleepWithAbort(delayMs, turn.replyOperation?.abortSignal ?? turn.opts?.abortSignal);
     } catch (abortError) {
       return (
-        resolveReplyOperationAbortAction(abortError) ??
-        (await settleFailure({ text: THREAD_BUSY_EXHAUSTED_TEXT }))
+        resolveReplyOperationAbortAction(abortError) ?? (await settleFailure({ text: exhausted }))
       );
     }
     params.state.pendingLifecycleTerminal = undefined;
@@ -365,6 +378,15 @@ export async function handleAgentExecutionError(params: {
     );
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
+  if (
+    params.shouldSurfaceToControlUi &&
+    failoverFacts.code === "runner-offline" &&
+    run.inputProvenance?.kind !== "internal_system"
+  ) {
+    const recorder =
+      turn.followupRun.userTurnTranscriptRecorder ?? turn.opts?.userTurnTranscriptRecorder;
+    await recorder?.persistFallback().catch(() => undefined);
+  }
   const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
     error: err,
@@ -473,7 +495,12 @@ export async function handleAgentExecutionError(params: {
   );
   const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";
   const specificAccessCopy = !reply.summaryAsTitle
-    ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure)
+    ? renderSpecificProviderAccessFailureCopy(
+        failoverFacts.specificProviderAccessFailure,
+        isSharedChat(turn.sessionCtx.ChatType, turn.sessionKey)
+          ? undefined
+          : failoverFacts.provider,
+      )
     : undefined;
   if (specificAccessCopy) {
     return await settleFailure({ text: specificAccessCopy }, terminalMetadata);

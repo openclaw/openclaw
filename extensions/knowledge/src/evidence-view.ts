@@ -1,3 +1,4 @@
+/// <reference lib="es2026.typedarrays" />
 import type { FeatureClient, FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
@@ -12,6 +13,18 @@ declare global {
 
 type Detail = FeatureOutput<FullOutputContract, "record_detail">;
 type FileEvidence = NonNullable<Detail["evidence"]>[number];
+function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(data);
+  }
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
   const n = document.createElement(tag);
   if (text) {
@@ -318,38 +331,96 @@ export function originalDownload(
       if (picker) {
         writer = await (await picker.call(window, { suggestedName: name })).createWritable();
       }
-      const chunks: ArrayBuffer[] = [];
-      let offset = 0;
-      while (true) {
+      const DOWNLOAD_CONCURRENCY = 4;
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      const fetchChunk = (chunkOffset: number) =>
+        feature.invoke("attachment", {
+          id,
+          path: e.path,
+          sha256: e.sha256,
+          offset: chunkOffset,
+        });
+      const consume = async (
+        page: Awaited<ReturnType<typeof fetchChunk>>,
+        expectedOffset: number,
+        expectedSize?: number,
+      ): Promise<number> => {
         if (!alive()) {
           failureKey = "knowledge.evidence.downloadCanceled";
           throw new Error();
         }
-        const page = await feature.invoke("attachment", {
-          id,
-          path: e.path,
-          sha256: e.sha256,
-          offset,
-        });
-        const binary = atob(page.data),
-          bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-        if (page.offset !== offset || page.sha256 !== e.sha256) {
+        const bytes = decodeBase64(page.data);
+        if (
+          page.offset !== expectedOffset ||
+          page.sha256 !== e.sha256 ||
+          (expectedSize !== undefined && page.size !== expectedSize)
+        ) {
           failureKey = "knowledge.evidence.downloadSourceChanged";
           throw new Error();
         }
         if (writer) {
           await writer.write(bytes);
         } else {
-          chunks.push(bytes.buffer);
+          chunks.push(bytes);
         }
         status.textContent = t("knowledge.evidence.progress", {
-          done: (offset + bytes.length).toLocaleString(),
+          done: (expectedOffset + bytes.length).toLocaleString(),
           total: page.size.toLocaleString(),
         });
-        if (page.nextOffset === null) {
-          break;
+        return bytes.length;
+      };
+      if (!alive()) {
+        failureKey = "knowledge.evidence.downloadCanceled";
+        throw new Error();
+      }
+      const first = await fetchChunk(0);
+      const firstLength = await consume(first, 0);
+      if (first.nextOffset !== null) {
+        const chunkSize = first.nextOffset;
+        if (chunkSize <= 0 || chunkSize !== firstLength || chunkSize >= first.size) {
+          failureKey = "knowledge.evidence.downloadSourceChanged";
+          throw new Error();
         }
-        offset = page.nextOffset;
+        const pending = new Map<number, ReturnType<typeof fetchChunk>>();
+        let nextDispatch = chunkSize;
+        const fill = () => {
+          while (alive() && pending.size < DOWNLOAD_CONCURRENCY && nextDispatch < first.size) {
+            const target = nextDispatch;
+            nextDispatch += chunkSize;
+            const request = fetchChunk(target);
+            void request.catch(() => {});
+            pending.set(target, request);
+          }
+        };
+        let expectedOffset = chunkSize;
+        fill();
+        while (expectedOffset < first.size) {
+          if (!alive()) {
+            failureKey = "knowledge.evidence.downloadCanceled";
+            throw new Error();
+          }
+          const request = pending.get(expectedOffset) ?? fetchChunk(expectedOffset);
+          const page = await request;
+          pending.delete(expectedOffset);
+          const length = await consume(page, expectedOffset, first.size);
+          if (page.nextOffset === null) {
+            if (expectedOffset + length !== first.size) {
+              failureKey = "knowledge.evidence.downloadSourceChanged";
+              throw new Error();
+            }
+            break;
+          }
+          if (page.nextOffset !== expectedOffset + length || page.nextOffset >= first.size) {
+            failureKey = "knowledge.evidence.downloadSourceChanged";
+            throw new Error();
+          }
+          if (length !== chunkSize) {
+            pending.clear();
+            nextDispatch = page.nextOffset;
+          }
+          expectedOffset = page.nextOffset;
+          fill();
+        }
       }
       if (writer) {
         await writer.close();

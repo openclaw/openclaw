@@ -86,6 +86,7 @@ export function registerCronSessionCompletionEventTests({
           job,
           deliveryAttemptFence: null,
           agentId: "main",
+          workspaceDir: "/tmp/openclaw-cron-test-workspace",
           agentSessionKey: "cron:job-webchat",
           sourceSessionKey: sessionKey,
           sourceSessionGeneration: {

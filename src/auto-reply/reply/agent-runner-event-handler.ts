@@ -79,14 +79,29 @@ export function createAgentRunEventHandler(params: {
         : phase === "retrying"
           ? reason === "timeout"
             ? "Connection dropped, retrying…"
-            : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
-              ? "Model busy, retrying…"
-              : "Still working. Retrying…"
+            : reason === "offline"
+              ? "Waiting for network"
+              : reason === "silent"
+                ? "Waiting for the AI service"
+                : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
+                  ? "Model busy, retrying…"
+                  : "Still working. Retrying…"
           : phase === "waiting_for_model"
             ? reason === "slot"
-              ? "Waiting for a free model slot"
+              ? "Waiting for a model slot. Your request will continue automatically."
               : "Waiting for the local model to respond"
             : undefined;
+      if (status && evt.data.tellPerson === true) {
+        await deliverCompactionNoticePayload(
+          createCompactionNoticePayload({
+            phase: "incomplete",
+            text: "The AI service isn't answering right now. I'm still trying.",
+            currentMessageId,
+            applyReplyToMode: params.turn.applyReplyToMode,
+          }),
+          "silent model",
+        );
+      }
       const modelResumed = status
         ? phase === "starting_model"
         : evt.stream === "assistant" ||

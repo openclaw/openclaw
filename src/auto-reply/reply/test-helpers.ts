@@ -101,6 +101,8 @@ export function createMockReplyOperation(
     captureOwnedSessionIds: vi.fn(() => new Set([sessionId])),
     recordActivity: vi.fn(),
     setPhase: vi.fn(),
+    backendReadinessHeld: false,
+    holdBackendReadiness: vi.fn(() => () => {}),
     markWaitingForDeferredMaintenance: vi.fn(),
     markDeferredMaintenanceWaitEnded: vi.fn(),
     markWaitingForGlobalLane: vi.fn(),

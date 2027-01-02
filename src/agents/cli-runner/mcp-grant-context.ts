@@ -178,6 +178,7 @@ export function buildCliMcpGrantContext(params: {
     resolveGatewayMessageChannel(params.run.messageChannel ?? params.run.messageProvider) ??
     (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
+  const currentMessagingTarget = normalizeOptionalString(params.run.currentMessagingTarget);
   const nativeChannelId = normalizeOptionalString(params.run.chatId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
@@ -213,6 +214,7 @@ export function buildCliMcpGrantContext(params: {
         ? { recordedInputProvenance: factoryInputProvenance }
         : {}),
     runtimePolicySessionKey,
+    sessionReadScopeKey: normalizeOptionalString(params.run.sessionReadScopeKey),
     // The grant's eventual toolsAllow can be a generated inventory. Only the
     // original run policy can explicitly preserve optional tools in Lean mode.
     localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({
@@ -266,6 +268,7 @@ export function buildCliMcpGrantContext(params: {
       ? { progressCardVisibleInChat: params.run.progressCardVisibleInChat }
       : {}),
     currentChannelId,
+    ...(currentMessagingTarget ? { currentMessagingTarget } : {}),
     ...(nativeChannelId ? { nativeChannelId } : {}),
     currentThreadTs: normalizeOptionalString(params.run.currentThreadTs),
     currentMessageId:

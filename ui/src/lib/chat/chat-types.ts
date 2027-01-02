@@ -61,6 +61,12 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
+export type RecordingTarget = {
+  runId: string;
+  sessionId: string;
+  leaf: string | null;
+};
+
 export type ChatAttachment = {
   id: string;
   dataUrl?: string;
@@ -69,8 +75,10 @@ export type ChatAttachment = {
   origin?: "paste" | "file";
   recordedAudio?: true;
   recordingRevision?: string;
+  recordingTarget?: RecordingTarget;
   fileName?: string;
   sizeBytes?: number;
+  imageSize?: { width: number; height: number };
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
   workContext?: ChatWorkContext;
@@ -78,7 +86,7 @@ export type ChatAttachment = {
 
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
+  "id" | "dataUrl" | "previewUrl" | "imageSize"
 > & {
   blob: Blob;
 };
@@ -185,13 +193,19 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  paused?: true;
+  editable?: boolean;
+  unconfirmed?: true;
   waitingFor?: "automation" | "background";
+  steering?: true;
+  sendNow?: true;
   removing?: boolean;
   cancelled?: true;
 };
 
 export type ChatQueueItem = {
   id: string;
+  savedRecording?: "send" | "local";
   storageScope?: string;
   asyncQuestionItemId?: string;
   appContext?: ChatAppContextAttachment[];
@@ -210,15 +224,16 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
-  offlineTarget?: "captured" | "guarded";
-  displayTargetRunId?: string | null;
+  offlineTarget?: "captured";
   waitingForInjection?: true;
+  paused?: true;
   sendAttempts?: number;
+  admissionPending?: true;
   sendError?: string;
   sendRunId?: string;
-  retryAbortedAttempt?: string;
   retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
+  replacesQueued?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;
@@ -284,6 +299,7 @@ export type ChatItem =
       collapsedBody?: true;
       showTimestamp?: true;
       handoffBoundary?: true;
+      continuationSource?: "exec" | "restart" | "subagent";
       activityBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
@@ -300,7 +316,7 @@ export type ChatItem =
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
       helperSessionKey?: string;
-      retiredPendingInput?: { id: string; preview: string };
+      retiredPendingInput?: { id: string; preview?: string };
     }
   | {
       kind: "divider";
@@ -324,7 +340,6 @@ export type ChatItem =
       replyToMessage?: MessageGroup["replyToMessage"];
       replyPreviousMessageId?: string;
       runId?: string;
-      boundaryId?: string;
     }
   | {
       kind: "reading-indicator";
@@ -333,7 +348,6 @@ export type ChatItem =
       waitingOn?: "subagents";
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
-      boundaryId?: string;
     }
   | { kind: "question"; key: string; questionId: string; startedAt: number };
 
@@ -397,11 +411,13 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   compaction?: ChatCompaction;
   startsActivityGroup?: true;
+  continuesTurn?: true;
   kind: "group";
   key: string;
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  recipientSession?: MessageGroup["senderSession"];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];

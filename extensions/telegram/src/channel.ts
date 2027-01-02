@@ -63,6 +63,7 @@ import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { telegramMessageActions } from "./channel-actions.js";
 import {
   buildTelegramCommandsListChannelData,
+  buildTelegramSkillsListChannelData,
   buildTelegramModelBrowseChannelData,
   buildTelegramModelsAddProviderChannelData,
   buildTelegramModelsListChannelData,
@@ -84,6 +85,7 @@ import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forward
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveTelegramGroupRequireMention,
+  resolveTelegramGroupSystemPrompt,
   resolveTelegramGroupToolPolicy,
 } from "./group-policy.js";
 import * as monitorModule from "./monitor.js";
@@ -95,7 +97,6 @@ import * as probeModule from "./probe.js";
 import { telegramDurableFinalPolicy } from "./prompt-context-projection.js";
 import { resolveTelegramStartupProbeTimeoutMs } from "./request-timeouts.js";
 import { getTelegramRuntime } from "./runtime.js";
-import { telegramSecurityAdapter } from "./security.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import {
   resolveTelegramSessionConversation,
@@ -279,6 +280,7 @@ export const telegramPlugin = createChatChannelPlugin({
       nativeCommandsAutoEnabled: true,
       nativeSkillsAutoEnabled: true,
       buildCommandsListChannelData: buildTelegramCommandsListChannelData,
+      buildSkillsListChannelData: buildTelegramSkillsListChannelData,
       buildModelsMenuChannelData: buildTelegramModelsProviderChannelData,
       buildModelsProviderChannelData: buildTelegramModelsProviderChannelData,
       buildModelsAddProviderChannelData: buildTelegramModelsAddProviderChannelData,
@@ -286,7 +288,6 @@ export const telegramPlugin = createChatChannelPlugin({
       buildModelBrowseChannelData: buildTelegramModelBrowseChannelData,
     },
     doctor: telegramDoctor,
-    security: telegramSecurityAdapter,
     allowlist: buildDmGroupAccountAllowlistAdapter({
       channelId: "telegram",
       resolveAccount: resolveTelegramAccount,
@@ -373,6 +374,7 @@ export const telegramPlugin = createChatChannelPlugin({
     groups: {
       resolveRequireMention: resolveTelegramGroupRequireMention,
       resolveToolPolicy: resolveTelegramGroupToolPolicy,
+      resolveSystemPrompt: resolveTelegramGroupSystemPrompt,
     },
     agentPrompt: telegramAgentPrompt,
     messaging: {
@@ -849,7 +851,6 @@ export const telegramPlugin = createChatChannelPlugin({
       },
     },
   },
-  security: telegramSecurityAdapter,
   threading: {
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>

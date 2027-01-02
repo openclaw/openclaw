@@ -363,3 +363,20 @@ describe("Telegram setup", () => {
     expect(globalFetch).not.toHaveBeenCalled();
   });
 });
+
+it.each(["open", "disabled"] as const)(
+  "keeps a %s DM policy for the default bot away from other bots",
+  (policy) => {
+    const alerts = { botToken: "alerts-token" };
+    const cfg = { channels: { telegram: { accounts: { alerts } } } } as OpenClawConfig;
+    const next = telegramSetupDmPolicy.setPolicy(cfg, policy, "default");
+    expect(next.channels?.telegram?.accounts?.default?.dmPolicy).toBe(policy);
+    expect(next.channels?.telegram?.accounts?.alerts).toEqual(alerts);
+    expect(next.channels?.telegram?.dmPolicy).toBeUndefined();
+    expect(next.channels?.telegram?.allowFrom).toBeUndefined();
+    expect(telegramSetupDmPolicy.resolveConfigKeys?.(cfg, "default")).toEqual({
+      policyKey: "channels.telegram.accounts.default.dmPolicy",
+      allowFromKey: "channels.telegram.accounts.default.allowFrom",
+    });
+  },
+);

@@ -39,12 +39,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
   const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
-  const refuse = (reason: string): CheckReleaseResult => ({
-    ok: false,
-    reason,
-    surfaces,
-    warnings,
-  });
+  const refuse = (reason: string) => ({ ok: false, reason, surfaces, warnings });
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
@@ -127,7 +122,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       getPersistedInstalledPluginIndexCacheEntry({ env }, () =>
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
-      return withArtifactPreservingStateReads(() => {
+      return withArtifactPreservingStateReads(async () => {
         const report = buildPluginRegistrySnapshotReport({
           config,
           env,

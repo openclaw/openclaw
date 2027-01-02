@@ -33,8 +33,11 @@ type StartupParams = Parameters<typeof startCodexAttemptThread>[0];
 type HarnessMessage = { id?: number; method?: string; params?: unknown };
 const requestWait = { interval: 1, timeout: 15_000 };
 
-export function createAttemptClientHarness(): AttemptClientHarness {
+export function createAttemptClientHarness(options?: {
+  autoEmitExit?: boolean;
+}): AttemptClientHarness {
   return createInferenceReadyClientHarness({
+    autoEmitExit: options?.autoEmitExit,
     onWrite: (line, send) => {
       const request = JSON.parse(line) as { id: number; method: string };
       if (request.method === "configRequirements/read") {
