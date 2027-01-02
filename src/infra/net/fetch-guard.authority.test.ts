@@ -88,7 +88,8 @@ it.each(["success", "failed", "refused"])(
     const pending = request({
       url: "https://public.example:8443/result?fixture=1",
       onDispatch,
-      beforeRequest: () => {
+      beforeRequest: (...args) => {
+        expect(args).toEqual([]);
         if (mode === "refused") {
           throw new Error("not sent");
         }

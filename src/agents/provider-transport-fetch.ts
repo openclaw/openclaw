@@ -16,6 +16,7 @@ import {
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
+import { withProxyDispatchObserver } from "../infra/net/proxy-dispatch-observer.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import {
   formatModelTransportContext,
@@ -50,6 +51,7 @@ import type { ProviderLocalServiceLease } from "./provider-local-service-target.
 import { ensureModelProviderLocalService } from "./provider-local-service.js";
 import {
   resolveProviderTransportSsrFPolicy,
+  withConfirmedLoopbackRefusal,
   withModelProviderNetworkRemediation,
 } from "./provider-network-policy.js";
 import {
@@ -362,6 +364,8 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    let receivedResponse = false;
+    let proxied = dispatcherPolicy?.mode === "explicit-proxy";
     const onEndpoint = getModelTransportContext()?.onEndpoint;
     let requestOrigin: string | undefined;
     if (ownedHeaders && matchesSelectedBearer) {
@@ -397,6 +401,9 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
+      onResponse: () => {
+        receivedResponse = true;
+      },
       onDispatch: requestOrigin
         ? (origin: string) => {
             dispatched = true;
@@ -447,17 +454,31 @@ export function buildGuardedModelFetch(
       if (wait) {
         await wait;
       }
-      result = await fetchWithProviderHttpGuard(
-        useEnvProxy
-          ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
-          : guardedFetchOptions,
+      result = await withProxyDispatchObserver(
+        () => {
+          proxied = true;
+        },
+        () =>
+          fetchWithProviderHttpGuard(
+            useEnvProxy
+              ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
+              : guardedFetchOptions,
+          ),
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
-        await attachLocalServiceDiagnostics(
-          error,
-          localServiceLease,
-          headersController.signal.aborted ? headersController.signal : localServiceSignal,
+        withConfirmedLoopbackRefusal(
+          await attachLocalServiceDiagnostics(
+            error,
+            localServiceLease,
+            headersController.signal.aborted ? headersController.signal : localServiceSignal,
+          ),
+          {
+            baseUrl: model.baseUrl,
+            url,
+            proxied,
+            receivedResponse,
+          },
         ),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );

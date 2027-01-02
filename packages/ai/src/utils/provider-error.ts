@@ -20,6 +20,33 @@ import {
 const MAX_ERROR_BODY_LENGTH = 4000;
 
 export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
+export const LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC = "local_loopback_connection_refused";
+const LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK = Symbol.for(
+  "openclaw.local_loopback_connection_refused",
+);
+const MAX_ERROR_GRAPH_NODES = 16;
+
+export function markLocalLoopbackConnectionRefused(error: Error): Error {
+  Object.defineProperty(error, LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK, {
+    value: true,
+    configurable: true,
+  });
+  return error;
+}
+
+export function hasLocalLoopbackConnectionRefusedMark(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < MAX_ERROR_GRAPH_NODES && current instanceof Error; depth++) {
+    if (
+      Object.getOwnPropertyDescriptor(current, LOCAL_LOOPBACK_CONNECTION_REFUSED_MARK)?.value ===
+      true
+    ) {
+      return true;
+    }
+    current = Object.getOwnPropertyDescriptor(current, "cause")?.value;
+  }
+  return false;
+}
 
 export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
   if (typeof value === "number") {
@@ -374,11 +401,13 @@ export function projectProviderError(
       "openclaw.provider_headers_timeout",
     ]);
     let ownedErrorCode: string | undefined;
+    const seenCauses = new Set<Record<string, unknown>>();
     for (
       let cause = asOptionalRecord(localSnapshot);
-      cause;
+      cause && seenCauses.size < MAX_ERROR_GRAPH_NODES && !seenCauses.has(cause);
       cause = asOptionalRecord(cause.cause)
     ) {
+      seenCauses.add(cause);
       const code = typeof cause.code === "symbol" ? Symbol.keyFor(cause.code) : undefined;
       if (code && ownedErrorCodes.has(code)) {
         localSnapshot = cause.message;

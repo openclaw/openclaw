@@ -305,6 +305,67 @@ describe("handleEmbeddedAssistantFailure", () => {
     expect(fixture.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
   });
 
+  it("shows local model service guidance after a confirmed loopback refusal", async () => {
+    const input = makeAssistantFailureInput(
+      {
+        provider: "custom-local",
+        model: "demo-local",
+        content: [],
+        errorMessage: "Connection error.",
+        errorCode: "ECONNREFUSED",
+        diagnostics: [
+          {
+            type: "local_loopback_connection_refused",
+            timestamp: 1,
+            error: { message: "Connection error." },
+          },
+        ],
+      },
+      { fallbackConfigured: false },
+    );
+    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    const text = buildExternalRunFailureReply(
+      { message, error },
+      {
+        failoverFacts,
+        failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+      },
+    ).text;
+    expect(text).toContain(
+      "The local model service refused the connection. Check that it is running and listening on the configured port.",
+    );
+    expect(text).not.toMatch(/127\.0\.0\.1|localhost|https?:\/\//u);
+    expect(text).not.toContain("Check your connection, then try again.");
+  });
+
+  it("keeps generic network advice for an unconfirmed connection refusal", async () => {
+    const input = makeAssistantFailureInput(
+      {
+        provider: "custom-local",
+        model: "demo-local",
+        content: [],
+        errorMessage: "Connection error.",
+        errorCode: "ECONNREFUSED",
+        errorType: "local_loopback_connection_refused",
+      },
+      { fallbackConfigured: false },
+    );
+    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    expect(
+      buildExternalRunFailureReply(
+        { message, error },
+        {
+          failoverFacts,
+          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+        },
+      ).text,
+    ).toContain("Couldn't connect to the AI service.");
+  });
+
   it("shows a refused local Ollama as not responding in the reply", async () => {
     const input = makeAssistantFailureInput(
       {

@@ -349,6 +349,9 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
 
 const CONNECTION_FAILED_MESSAGE =
   "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+export const LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC = "local_loopback_connection_refused";
+export const LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE =
+  "The local model service refused the connection. Check that it is running and listening on the configured port.";
 const TRANSPORT_ERRORS = [
   {
     code: /\beconnrefused\b/i,

@@ -80,6 +80,22 @@ describe("transport stream shared helpers", () => {
     }
   });
 
+  it("records a host-owned loopback refusal diagnostic from the marked fetch error", () => {
+    const fetchError = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:65534"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    Object.defineProperty(fetchError, Symbol.for("openclaw.local_loopback_connection_refused"), {
+      value: true,
+    });
+    const output = projectFailure(new OpenAI.APIConnectionError({ cause: fetchError }));
+    expect(output.diagnostics).toContainEqual(
+      expect.objectContaining({ type: "local_loopback_connection_refused" }),
+    );
+    expect(output.errorCode).toBe("ECONNREFUSED");
+  });
+
   it("extracts Undici codes through the OpenAI SDK error wrapper", () => {
     const socketError = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:65534"), {
       code: "ECONNREFUSED",

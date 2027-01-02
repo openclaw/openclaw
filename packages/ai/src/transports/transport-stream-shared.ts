@@ -19,6 +19,8 @@ import { shortHash } from "../utils/hash.js";
 import { headersToRecord } from "../utils/headers.js";
 import { repairJson } from "../utils/json-parse.js";
 import {
+  hasLocalLoopbackConnectionRefusedMark,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC,
   LOCAL_SERVICE_ERROR_CODE,
   projectProviderError,
   readTransportDiagnosticLabel,
@@ -657,6 +659,15 @@ export function assignTransportErrorDetails(
     appendAssistantMessageDiagnostic(
       output,
       createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
+    );
+  }
+  if (projection.stopReason === "error" && hasLocalLoopbackConnectionRefusedMark(error)) {
+    appendAssistantMessageDiagnostic(
+      output,
+      createAssistantMessageDiagnostic(
+        LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC,
+        projection.errorMessage,
+      ),
     );
   }
   if (

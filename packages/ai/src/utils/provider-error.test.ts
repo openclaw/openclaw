@@ -5,6 +5,12 @@ import { configureProviderErrorRedactor, projectProviderError } from "./provider
 import { captureApiRejection, linkProviderFailure } from "./provider-failure.js";
 
 describe("projectProviderError", () => {
+  it("settles a cyclic error cause without walking forever", () => {
+    const cyclic = new Error("Connection error.");
+    Object.assign(cyclic, { cause: cyclic });
+    expect(projectProviderError(cyclic).errorMessage).toBe("Connection error.");
+  });
+
   it("preserves the header budget reason through an SDK connection wrapper", () => {
     const reason = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
     const cause = Object.assign(new Error(reason), {

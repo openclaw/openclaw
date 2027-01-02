@@ -1,4 +1,5 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { observeProxyDispatch } from "./proxy-dispatch-observer.js";
 import { matchesNoProxy } from "./proxy-env.js";
 import {
   buildHttp1AgentOptions,
@@ -162,9 +163,11 @@ export function createHttp1EnvHttpProxyAgent(
           const proxy = uri && proxies.get(uri);
           const bypassEnv =
             options?.noProxy === undefined ? process.env : { no_proxy: options.noProxy };
-          return proxy && origin && !matchesNoProxy(origin, bypassEnv)
-            ? proxy.dispatch(request, handler)
-            : target.dispatch(request, handler);
+          if (proxy && origin && !matchesNoProxy(origin, bypassEnv)) {
+            observeProxyDispatch();
+            return proxy.dispatch(request, handler);
+          }
+          return target.dispatch(request, handler);
         };
       }
       if (property === "close") {

@@ -23,6 +23,8 @@ import {
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
   formatTransportErrorCopy,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC,
+  LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
   parseApiErrorInfo,
@@ -292,6 +294,12 @@ export function formatAssistantErrorText(
     return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
+  if (
+    msg.diagnostics?.some((entry) => entry.type === LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC)
+  ) {
+    return LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE;
+  }
+
   const transportCopy =
     classifiedFacts.signal.messageVerdict?.transportCopy ??
     formatTransportErrorCopy(
@@ -407,6 +415,12 @@ export function formatUserFacingAssistantError(
     if (refused) {
       return { text: formatRunFailurePresentationText(refused) };
     }
+  }
+  if (
+    !facts.storageFailure &&
+    msg.diagnostics?.some((entry) => entry.type === LOCAL_LOOPBACK_CONNECTION_REFUSED_DIAGNOSTIC)
+  ) {
+    return { text: LOCAL_LOOPBACK_CONNECTION_REFUSED_MESSAGE };
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
