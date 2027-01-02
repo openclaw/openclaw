@@ -252,6 +252,8 @@ const catalog = {
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
     rewindInProgress: "Rewinding…",
     rewindDraftKept: "The rewound message wasn’t added to your draft.",
+    rewindDraftTooLarge:
+      "Together, these attachments are over the size limit. Remove one from your draft, then try again.",
     rewindAddToDraft: "Add to draft",
     rewindMessageMoved:
       "This message isn’t in the current version of the conversation. Open Versions to find it.",

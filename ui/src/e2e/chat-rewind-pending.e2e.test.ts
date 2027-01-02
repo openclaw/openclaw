@@ -1,5 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.ts";
+import { createSessionGoalFixture } from "../../../src/gateway/session-goal.test-support.js";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -32,7 +34,10 @@ const isUncovered = (target: Locator) =>
     );
   });
 
-async function openChatWithHeldRewind(page: Page) {
+async function openChatWithHeldRewind(
+  page: Page,
+  options: { maxPayload?: number; goal?: SessionGoal } = {},
+) {
   const prefix = [
     { role: "user", content: firstText, __openclaw: { id: "rewind-first", seq: 1 } },
     {
@@ -42,6 +47,7 @@ async function openChatWithHeldRewind(page: Page) {
     },
   ];
   const gateway = await installMockGateway(page, {
+    ...(options.maxPayload ? { maxPayload: options.maxPayload } : {}),
     historyMessages: [
       ...prefix,
       { role: "user", content: earlierText, __openclaw: { id: "rewind-user", seq: 3 } },
@@ -57,7 +63,12 @@ async function openChatWithHeldRewind(page: Page) {
         defaults: { contextTokens: null, model: "gpt-5.5", modelProvider: "openai" },
         path: "",
         sessions: [
-          { key: rewoundSession, kind: "direct", updatedAt: 2 },
+          {
+            key: rewoundSession,
+            kind: "direct",
+            updatedAt: 2,
+            ...(options.goal ? { goal: options.goal, sessionId: "rewound-goal-session" } : {}),
+          },
           ...otherSessions.map((key) => ({ key, kind: "direct", updatedAt: 1 })),
         ],
         ts: Date.now(),
@@ -335,6 +346,67 @@ suite.define(() => {
       });
     },
   );
+
+  it("drops the offer when the Gateway can’t say which conversation changed", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page);
+      await chat.composer.fill("N");
+      await chat.finish();
+      await chat.offer.waitFor();
+      await chat.gateway.emitGatewayEvent("sessions.changed", { reason: "update", ts: Date.now() });
+      await expect.poll(() => chat.offer.count()).toBe(0);
+      expect(await chat.composer.inputValue()).toBe("N");
+    });
+  });
+
+  it("holds the offer back while a goal is being edited", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const objective = "Verify the sample deployment";
+      const chat = await openChatWithHeldRewind(page, {
+        goal: createSessionGoalFixture("rewind-goal", objective, { status: "paused" }),
+      });
+      await chat.composer.fill("N");
+      await page.getByRole("button", { name: "Edit goal", exact: true }).click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(objective);
+      await chat.finish();
+      await page.waitForTimeout(300);
+      expect(await chat.offer.count()).toBe(0);
+      await page.getByRole("button", { name: "Cancel goal entry", exact: true }).click();
+      await expect.poll(() => chat.composer.inputValue()).toBe("N");
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+    });
+  });
+
+  it("keeps the offer when its images don’t fit beside the draft’s attachments", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page, { maxPayload: 256 * 1024 + 400 });
+      await chat.composer.fill("N");
+      await page
+        .locator(".agent-chat__file-input")
+        .first()
+        .setInputFiles({
+          name: "notes.pdf",
+          mimeType: "application/pdf",
+          buffer: Buffer.alloc(200, "a"),
+        });
+      const attached = page.locator(".chat-attachments-preview").getByText("notes.pdf");
+      await attached.waitFor();
+      await chat.finish();
+      await chat.offer.click();
+      await page.getByText("these attachments are over the size limit").waitFor();
+      expect(await chat.composer.inputValue()).toBe("N");
+      expect(await chat.images.count()).toBe(0);
+      await page
+        .getByRole("button", { name: /^Remove (attachment|notes\.pdf)$/ })
+        .first()
+        .click();
+      await expect.poll(() => attached.count()).toBe(0);
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+      await expect.poll(() => chat.images.count()).toBe(2);
+    });
+  });
 
   it("keeps trailing spaces in the draft when adding the message", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {

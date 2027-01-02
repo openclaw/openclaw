@@ -57,6 +57,10 @@ import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
+import {
+  chatAttachmentBatchBytes,
+  resolveChatAttachmentLimits,
+} from "./components/chat-attachment-admission.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import {
@@ -690,17 +694,34 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected readRewindNotice(state: ChatPageHost): ChatRewindNotice | undefined {
-    return rewindRecoveriesForPane(this.context, this.paneId).notice(state, (result) =>
+    const notice = rewindRecoveriesForPane(this.context, this.paneId).notice(state, (result) =>
       this.addRewindToDraft(result),
     );
+    return notice?.status === "kept" && state.chatGoalDraftMode ? undefined : notice;
   }
 
-  private addRewindToDraft(result: SessionsRewindResult): void {
+  private addRewindToDraft(result: SessionsRewindResult): boolean {
     const state = this.state;
-    if (!state) {
-      return;
+    if (!state || state.chatGoalDraftMode) {
+      return false;
     }
     const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);
+    const limits = resolveChatAttachmentLimits(state.hello?.policy);
+    const stagedBytes =
+      chatAttachmentBatchBytes(state.chatAttachments) +
+      this.chatState.attachmentReads.pendingBytes(limits);
+    if (
+      limits &&
+      stagedBytes > 0 &&
+      stagedBytes + chatAttachmentBatchBytes(attachments) > limits.maxBatchBytes
+    ) {
+      showToast({
+        message: t("chat.rewindDraftTooLarge"),
+        anchor: this.composerShell ?? this.element,
+        severity: "error",
+      });
+      return false;
+    }
     this.chatState
       .attachmentInputProps(state)
       .onAttachmentsChange([...state.chatAttachments, ...attachments]);
@@ -715,6 +736,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.showIncompleteEditorRestore();
     }
     focusComposerInput(getChatComposerState(this.presentationId).composerTextarea);
+    return true;
   }
 
   protected async forkFromMessage(entryId: string): Promise<void> {

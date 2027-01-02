@@ -67,7 +67,7 @@ class ChatRewindRecoveries {
 
   notice(
     state: ChatPageHost,
-    addToDraft: (result: SessionsRewindResult) => void,
+    addToDraft: (result: SessionsRewindResult) => boolean,
   ): ChatRewindNotice | undefined {
     this.revision[0]();
     const recovery = this.find(state);
@@ -78,22 +78,21 @@ class ChatRewindRecoveries {
     if (!recovery || !result) {
       return undefined;
     }
-    const take = () => {
-      const current = recovery.kept === result && !recovery.pending;
-      if (current) {
+    const isCurrent = () => recovery.kept === result && !recovery.pending;
+    const retire = () => {
+      if (isCurrent()) {
         recovery.kept = undefined;
         this.publish();
       }
-      return current;
     };
     return {
       status: "kept",
       onAddToDraft: () => {
-        if (take()) {
-          addToDraft(result);
+        if (isCurrent() && addToDraft(result)) {
+          retire();
         }
       },
-      onDismiss: take,
+      onDismiss: retire,
     };
   }
 
@@ -130,6 +129,10 @@ class ChatRewindRecoveries {
   private retireChangedSession(gateway: ApplicationContext["gateway"], payload: unknown): void {
     const reason = asNullableRecord(payload)?.reason;
     const changed = readSessionChangedEvent(payload);
+    if (!changed && reason === "update") {
+      this.keepEntries([]);
+      return;
+    }
     if (!changed || (reason !== "reset" && reason !== "new" && reason !== "delete")) {
       return;
     }
