@@ -1150,9 +1150,13 @@ function executedCiProof(snapshot, statusesOnly = false) {
 }
 
 export function verifiedReadyHandoff(snapshot, now = Date.now()) {
+  return snapshot.pr.state === "open" ? verifiedReadyHead(snapshot, now) : { state: "not-ready" };
+}
+
+export function verifiedReadyHead(snapshot, now) {
   const { pr } = snapshot;
   const labels = labelsOf(pr);
-  if (pr.state !== "open" || pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
+  if (pr.merged || pr.draft || !labels.includes(READY_FOR_MAINTAINER)) {
     return { state: "not-ready" };
   }
   if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {

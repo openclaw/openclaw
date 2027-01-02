@@ -22,6 +22,7 @@ import {
   currentCapacityEvent,
   openingRewrite,
   readContributorCapacity,
+  reportCapacityWithdrawal,
 } from "./pr-capacity.mjs";
 
 const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
@@ -1057,6 +1058,10 @@ export async function runBarnacleAutoResponse({
   }
   if (![...BARNACLE.values()].includes(expectedAppId)) {
     throw new Error("A selected Barnacle app identity is required");
+  }
+  if (context.payload.action === "closed") {
+    await reportCapacityWithdrawal({ github, checksGithub, context, core, expectedAppId });
+    return;
   }
   const io = reader(github, github, context, 4500);
   let expectedTarget;

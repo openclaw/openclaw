@@ -572,6 +572,20 @@ describe("Auto response admission", () => {
     },
   );
 
+  it("serializes author withdrawals separately from pushes and ignores merges and other closers", async () => {
+    const close = event(101, "closed");
+    const withdrawal = await admission(workflow, close);
+    expectUseful(withdrawal);
+    expect(withdrawal.cancel).toBe(false);
+    expect(withdrawal.group).toBe((await admission(workflow, event(102, "closed"))).group);
+    expect(withdrawal.group).not.toBe((await admission(workflow, event(103, "synchronize"))).group);
+    close.actor = "other";
+    expect((await eligibleJobs(workflow, close)).jobs["auto-response"]).toBe(false);
+    close.actor = "contributor";
+    Object.assign(close.event.pull_request!, { merged: true });
+    expect((await eligibleJobs(workflow, close)).jobs["auto-response"]).toBe(false);
+  });
+
   it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
     "rejects the owner's known %s exemption before allocation",
     async (association) => {
