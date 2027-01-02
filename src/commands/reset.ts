@@ -149,7 +149,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       runtime.exit(1);
     } else if (!dryRun) {
       runtime.log(
-        `Config-only reset does not stop a running Gateway or clear its loaded settings. Stop it, then run ${formatCliCommand("openclaw setup")} to set up again.`,
+        "Config-only reset does not stop a running Gateway or clear its loaded settings. They stay in use until it stops.",
       );
     }
     return;

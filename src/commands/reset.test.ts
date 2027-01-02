@@ -1,5 +1,5 @@
 import { confirm } from "@clack/prompts";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as cleanup from "./cleanup-command.test-support.js";
 import { resetCommand } from "./reset.js";
 
@@ -18,27 +18,14 @@ beforeEach(() => {
   cleanup.silenceCleanupCommandRuntime(runtime);
 });
 
-afterEach(() => vi.unstubAllEnvs());
+it("explains what a running Gateway keeps after a config-only reset", async () => {
+  await run("config");
 
-it.each([
-  [undefined, undefined, "openclaw setup"],
-  ["work", undefined, "openclaw --profile work setup"],
-  [undefined, "fixture", "openclaw --container fixture setup"],
-  ["work", "fixture", "openclaw --container fixture setup"],
-])(
-  "explains config-only reset with profile %s and container %s",
-  async (profile, container, command) => {
-    vi.stubEnv("OPENCLAW_PROFILE", profile);
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
-
-    await run("config");
-
-    expect(cleanup.cleanupCommandLogMessages(runtime)).toContain(
-      `Config-only reset does not stop a running Gateway or clear its loaded settings. Stop it, then run ${command} to set up again.`,
-    );
-    expect(cleanup.gatewayService.stop).not.toHaveBeenCalled();
-  },
-);
+  expect(cleanup.cleanupCommandLogMessages(runtime)).toContain(
+    "Config-only reset does not stop a running Gateway or clear its loaded settings. They stay in use until it stops.",
+  );
+  expect(cleanup.gatewayService.stop).not.toHaveBeenCalled();
+});
 
 it("previews config removal without confirmation", async () => {
   await resetCommand(runtime, { scope: "config", dryRun: true });
