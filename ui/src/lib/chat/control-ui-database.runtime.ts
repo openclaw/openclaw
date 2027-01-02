@@ -2,7 +2,12 @@ import { listen } from "../reactive/listener.ts";
 import type { DurableComposerDraftScope } from "./chat-types.ts";
 
 const DATABASE_NAME = "openclaw-control-ui";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
+export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
+export const OUTBOX_OWNER_INDEX = "outboxPayloadOwner";
+export const OUTBOX_USAGE_STORE = "outboxPayloadUsage";
+export const OUTBOX_TOTALS_KEY = "totals";
+export const OUTBOX_BACKFILL_PENDING = "backfill-pending";
 const STORE_NAME = "composerDrafts";
 const OWNER_INDEX = "ownerKey";
 let databasePromise: Promise<IDBDatabase> | null = null;
@@ -62,10 +67,17 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
     listen(
       request,
       "upgradeneeded",
-      () => {
+      (event) => {
         const database = request.result;
-        if (!database.objectStoreNames.contains("outboxPayloads")) {
-          database.createObjectStore("outboxPayloads", { keyPath: "key" });
+        const hadPayloads = database.objectStoreNames.contains(OUTBOX_PAYLOAD_STORE);
+        const payloads = hadPayloads
+          ? request.transaction?.objectStore(OUTBOX_PAYLOAD_STORE)
+          : database.createObjectStore(OUTBOX_PAYLOAD_STORE, { keyPath: "key" });
+        payloads?.createIndex(OUTBOX_OWNER_INDEX, ["owner.tabId", "owner.recoveryScope", "key"]);
+        if ("oldVersion" in event && typeof event.oldVersion === "number" && event.oldVersion < 3) {
+          const usage = database.createObjectStore(OUTBOX_USAGE_STORE);
+          const initial = hadPayloads ? OUTBOX_BACKFILL_PENDING : { count: 0, bytes: 0n };
+          usage.add(initial, OUTBOX_TOTALS_KEY);
         }
         const store = database.objectStoreNames.contains(STORE_NAME)
           ? request.transaction?.objectStore(STORE_NAME)

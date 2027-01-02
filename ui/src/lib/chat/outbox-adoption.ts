@@ -1,17 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSafeLocalStorage, getSafeSessionStorage } from "../../local-storage.ts";
 import { generateUUID } from "../uuid.ts";
-import {
-  openControlUiDatabase,
-  requestResult,
-  transactionComplete,
-} from "./control-ui-database.runtime.ts";
 import { listOutboxMirrors, mirrorOutboxes } from "./outbox-mirror.ts";
 import {
-  OUTBOX_PAYLOAD_STORE,
+  moveOutboxPayloads,
   outboxPayloadTab,
   removeOutboxPayloads,
-  type PayloadReference,
+  type PayloadMove,
 } from "./outbox-payload-store.runtime.ts";
 import { normalizeStoredSession } from "./outbox-store-codec.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
@@ -25,29 +20,6 @@ import {
 } from "./outbox-store.ts";
 
 const adoptions = new Map<string, Promise<void>>();
-
-type PayloadMove = { from: PayloadReference; to: PayloadReference };
-
-async function moveOutboxPayloads(moves: readonly PayloadMove[]): Promise<void> {
-  if (!moves.length) {
-    return;
-  }
-  const database = await openControlUiDatabase();
-  const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
-    durability: "strict",
-  });
-  const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-  await Promise.all([
-    transactionComplete(transaction),
-    ...moves.map(async ({ from, to }) => {
-      const row: unknown = await requestResult(store.get(from.key));
-      if (isRecord(row) && isRecord(row.owner) && row.owner.tabId === from.tabId) {
-        store.delete(from.key);
-        store.put({ ...row, key: to.key, owner: { ...row.owner, tabId: to.tabId } });
-      }
-    }),
-  ]);
-}
 
 async function adoptMirror(
   local: Storage,

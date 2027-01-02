@@ -492,7 +492,7 @@ suite.define(() => {
       await stage(page, "Mock Gateway: captured before storage wait");
       const gate = await page.evaluateHandle(async () => {
         const database = await new Promise<IDBDatabase>((resolve, reject) => {
-          const request = indexedDB.open("openclaw-control-ui", 2);
+          const request = indexedDB.open("openclaw-control-ui");
           request.onsuccess = () => resolve(request.result);
           request.addEventListener("error", () =>
             reject(request.error ?? new Error("IndexedDB request failed")),

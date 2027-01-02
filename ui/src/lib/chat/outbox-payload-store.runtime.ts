@@ -10,6 +10,11 @@ import {
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
   openControlUiDatabase,
+  OUTBOX_BACKFILL_PENDING,
+  OUTBOX_OWNER_INDEX,
+  OUTBOX_PAYLOAD_STORE,
+  OUTBOX_TOTALS_KEY,
+  OUTBOX_USAGE_STORE,
   requestResult,
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
@@ -17,10 +22,10 @@ import { normalizeStoredQueueItem } from "./outbox-store-codec.ts";
 import { storedChatOutboxScopeKey, type StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import { recordingTarget, saveRecording } from "./recording-target.ts";
 
-export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
+export { OUTBOX_PAYLOAD_STORE };
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
-const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
+const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
 export type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
 export type PayloadOwner = {
@@ -53,59 +58,142 @@ export function outboxPayloadStorageFailure(error: unknown): {
   };
 }
 
-function readRetainedPayloadUsage(
-  store: IDBObjectStore,
-  submission?: { prefix: string; item: ChatQueueItem },
-): Promise<{ count: number; bytes: number; localOnly: boolean }> {
-  return new Promise((resolve, reject) => {
-    const request = store.openCursor();
-    let count = 0;
-    let bytes = 0;
-    let localOnly = false;
-    // Quota accounting must not retain an array containing every queued attachment.
+type PayloadTotals = { count: number; bytes: bigint };
+
+type StoredPayloadTotals = PayloadTotals | typeof OUTBOX_BACKFILL_PENDING;
+
+async function readPayloadTotals(usage: IDBObjectStore): Promise<StoredPayloadTotals> {
+  const stored: unknown = await requestResult(usage.get(OUTBOX_TOTALS_KEY));
+  if (stored === OUTBOX_BACKFILL_PENDING) {
+    return stored;
+  }
+  if (
+    !isRecord(stored) ||
+    typeof stored.count !== "number" ||
+    !Number.isSafeInteger(stored.count) ||
+    stored.count < 0 ||
+    typeof stored.bytes !== "bigint" ||
+    stored.bytes < 0n ||
+    (stored.count === 0 && stored.bytes !== 0n)
+  ) {
+    throw new Error("Invalid outbox payload totals");
+  }
+  return { count: stored.count, bytes: stored.bytes };
+}
+
+async function backfillPayloadTotals(
+  payloads: IDBObjectStore,
+  usage: IDBObjectStore,
+): Promise<PayloadTotals> {
+  const totals = { count: 0, bytes: 0n };
+  const request = payloads.openCursor();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = usage.transaction;
+    listen(
+      transaction,
+      "abort",
+      () => reject(transaction.error ?? new Error("Outbox scan aborted")),
+      { once: true },
+    );
+    listen(request, "error", () => reject(request.error ?? new Error("Outbox scan failed")), {
+      once: true,
+    });
     listen(request, "success", () => {
       try {
         const cursor = request.result;
         if (!cursor) {
-          resolve({ count, bytes, localOnly });
+          resolve();
           return;
         }
-        const value: unknown = cursor.value;
-        if (
-          submission &&
-          !localOnly &&
-          typeof cursor.key === "string" &&
-          cursor.key.startsWith(submission.prefix) &&
-          isRecord(value) &&
-          isRecord(value.recording) &&
-          value.recording.sendRunId === submission.item.sendRunId
-        ) {
-          const earlier = normalizeStoredQueueItem(value.recording);
-          const previous = recordingTarget(earlier?.attachments);
-          const target = recordingTarget(submission.item.attachments);
-          localOnly =
-            earlier?.savedRecording === "local" ||
-            !previous ||
-            previous.sessionId !== target?.sessionId ||
-            previous.leaf !== target.leaf;
-        }
-        count += 1;
-        bytes +=
-          isRecord(value) &&
-          typeof value.bytes === "number" &&
-          Number.isSafeInteger(value.bytes) &&
-          value.bytes >= 0
-            ? value.bytes
+        const row: unknown = cursor.value;
+        const charge =
+          isRecord(row) &&
+          typeof row.bytes === "number" &&
+          Number.isSafeInteger(row.bytes) &&
+          row.bytes >= 0
+            ? row.bytes
             : MAX_RETAINED_BYTES;
+        const owner = isRecord(row) && isRecord(row.owner) ? row.owner : undefined;
+        usage.add(
+          {
+            bytes: charge,
+            tabId: typeof owner?.tabId === "string" ? owner.tabId : null,
+            recoveryScope: typeof owner?.recoveryScope === "string" ? owner.recoveryScope : null,
+          },
+          [cursor.primaryKey],
+        );
+        totals.count += 1;
+        totals.bytes += BigInt(charge);
         cursor.continue();
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
-    listen(request, "error", () => reject(request.error ?? new Error("IndexedDB request failed")), {
-      once: true,
-    });
   });
+  usage.put(totals, OUTBOX_TOTALS_KEY);
+  return totals;
+}
+
+async function updatePayloadUsage<T>(
+  change: (
+    payloads: IDBObjectStore,
+    usage: IDBObjectStore,
+    totals: StoredPayloadTotals,
+  ) => T | Promise<T>,
+  options?: IDBTransactionOptions,
+): Promise<T> {
+  const database = await openControlUiDatabase();
+  const transaction = database.transaction(
+    [OUTBOX_PAYLOAD_STORE, OUTBOX_USAGE_STORE],
+    "readwrite",
+    options,
+  );
+  const completed = transactionComplete(transaction);
+  try {
+    const payloads = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
+    const usage = transaction.objectStore(OUTBOX_USAGE_STORE);
+    const [result] = await Promise.all([
+      readPayloadTotals(usage).then((totals) => change(payloads, usage, totals)),
+      completed,
+    ]);
+    return result;
+  } catch (error) {
+    try {
+      transaction.abort();
+    } catch {}
+    await completed.catch(() => {});
+    throw error;
+  }
+}
+
+async function recordingMustStayLocal(store: IDBObjectStore, prefix: string, item: ChatQueueItem) {
+  const range =
+    typeof IDBKeyRange === "undefined" ? undefined : IDBKeyRange.bound(prefix, prefix + "\uffff");
+  const keys = await requestResult(store.getAllKeys(range));
+  const target = recordingTarget(item.attachments);
+  for (const key of keys) {
+    if (typeof key !== "string" || !key.startsWith(prefix)) {
+      continue;
+    }
+    const value: unknown = await requestResult(store.get(key));
+    if (
+      isRecord(value) &&
+      isRecord(value.recording) &&
+      value.recording.sendRunId === item.sendRunId
+    ) {
+      const earlier = normalizeStoredQueueItem(value.recording);
+      const previous = recordingTarget(earlier?.attachments);
+      if (
+        earlier?.savedRecording === "local" ||
+        !previous ||
+        previous.sessionId !== target?.sessionId ||
+        previous.leaf !== target.leaf
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export async function writeOutboxPayload(
@@ -127,12 +215,6 @@ export async function writeOutboxPayload(
             })),
           )
         : attachments;
-    const database = await openControlUiDatabase();
-    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
-      durability: "strict",
-    });
-    const completed = transactionComplete(transaction);
-    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
     const submission =
       item?.sessionKey && item.sendRunId && recordingTarget(item.attachments)
         ? {
@@ -140,45 +222,112 @@ export async function writeOutboxPayload(
             item,
           }
         : undefined;
-    const {
-      count,
-      bytes: retainedBytes,
-      localOnly,
-    } = await readRetainedPayloadUsage(store, submission).catch(async (error: unknown) => {
-      await completed;
-      throw error;
-    });
-    if (count >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
-      await completed;
-      return { status: "failed", reason: "capacity" };
-    }
-    const recording = submission?.item;
-    const key = submission
-      ? submission.prefix + generateUUID()
-      : JSON.stringify([owner.gatewayOwner, owner.recoveryScope, owner.queueId, generateUUID()]);
-    const payload: StoredPayload = { key, owner, bytes, attachments: stored };
-    if (recording) {
-      payload.recording = {
-        ...(localOnly ? saveRecording(recording, "local") : recording),
-        attachments: recording.attachments?.map(
-          ({ dataUrl: _data, previewUrl: _preview, ...meta }) => meta,
-        ),
-      };
-    }
-    store.add(payload);
-    await completed;
-    return {
-      status: "ready",
-      ...(localOnly ? { localOnly } : {}),
-      value: {
-        key,
-        recoveryScope: owner.recoveryScope,
-        tabId: owner.tabId,
+    return await updatePayloadUsage<PayloadResult<PayloadReference> & { localOnly?: boolean }>(
+      async (payloads, usage, storedTotals) => {
+        const totals =
+          storedTotals === OUTBOX_BACKFILL_PENDING
+            ? await backfillPayloadTotals(payloads, usage)
+            : storedTotals;
+        const nextBytes = totals.bytes + BigInt(bytes);
+        if (totals.count >= MAX_RETAINED_PAYLOADS || nextBytes > MAX_RETAINED_BYTES) {
+          return { status: "failed", reason: "capacity" };
+        }
+        const localOnly =
+          submission &&
+          (await recordingMustStayLocal(payloads, submission.prefix, submission.item));
+        const recording = submission?.item;
+        const key = submission
+          ? submission.prefix + generateUUID()
+          : JSON.stringify([
+              owner.gatewayOwner,
+              owner.recoveryScope,
+              owner.queueId,
+              generateUUID(),
+            ]);
+        const payload: StoredPayload = { key, owner, bytes, attachments: stored };
+        if (recording) {
+          payload.recording = {
+            ...(localOnly ? saveRecording(recording, "local") : recording),
+            attachments: recording.attachments?.map(
+              ({ dataUrl: _data, previewUrl: _preview, ...meta }) => meta,
+            ),
+          };
+        }
+        payloads.add(payload);
+        usage.add({ bytes, tabId: owner.tabId, recoveryScope: owner.recoveryScope }, [key]);
+        usage.put({ count: totals.count + 1, bytes: nextBytes }, OUTBOX_TOTALS_KEY);
+        return {
+          status: "ready",
+          ...(localOnly ? { localOnly } : {}),
+          value: { key, recoveryScope: owner.recoveryScope, tabId: owner.tabId },
+        };
       },
-    };
+      { durability: "strict" },
+    );
   } catch (error) {
     return outboxPayloadStorageFailure(error);
   }
+}
+
+function checkPayloadCharge(charge: unknown) {
+  if (
+    !isRecord(charge) ||
+    typeof charge.bytes !== "number" ||
+    !Number.isSafeInteger(charge.bytes) ||
+    charge.bytes < 0
+  ) {
+    throw new Error("Invalid outbox payload charge");
+  }
+  return { bytes: charge.bytes, tabId: charge.tabId, recoveryScope: charge.recoveryScope };
+}
+
+async function readPayloadCharge(usage: IDBObjectStore, key: string) {
+  return checkPayloadCharge(await requestResult(usage.get([key])));
+}
+
+function releaseCharge(usage: IDBObjectStore, totals: PayloadTotals, key: string, bytes: number) {
+  totals.count -= 1;
+  totals.bytes -= BigInt(bytes);
+  if (totals.count < 0 || totals.bytes < 0n || (!totals.count && totals.bytes !== 0n)) {
+    throw new Error("Invalid outbox payload totals");
+  }
+  usage.delete([key]);
+  usage.put(totals, OUTBOX_TOTALS_KEY);
+}
+
+export type PayloadMove = { from: PayloadReference; to: PayloadReference };
+
+export async function moveOutboxPayloads(moves: readonly PayloadMove[]): Promise<void> {
+  if (!moves.length) {
+    return;
+  }
+  await updatePayloadUsage(
+    async (payloads, usage, totals) => {
+      for (const { from, to } of moves) {
+        const row: unknown = await requestResult(payloads.get(from.key));
+        if (!isRecord(row) || !isRecord(row.owner) || row.owner.tabId !== from.tabId) {
+          continue;
+        }
+        if (
+          row.owner.recoveryScope !== from.recoveryScope ||
+          from.recoveryScope !== to.recoveryScope
+        ) {
+          throw new Error("Outbox payload scope changed");
+        }
+        if (totals !== OUTBOX_BACKFILL_PENDING) {
+          const charge = await readPayloadCharge(usage, from.key);
+          if (charge.tabId !== from.tabId || charge.recoveryScope !== from.recoveryScope) {
+            throw new Error("Outbox payload charge owner changed");
+          }
+          usage.delete([from.key]);
+          usage.add({ ...charge, tabId: to.tabId }, [to.key]);
+        }
+        payloads.delete(from.key);
+        payloads.add({ ...row, key: to.key, owner: { ...row.owner, tabId: to.tabId } });
+      }
+    },
+    { durability: "strict" },
+  );
 }
 
 export async function removeOutboxPayloads(references: readonly PayloadReference[]): Promise<void> {
@@ -188,13 +337,37 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     if (!owned.length) {
       return;
     }
-    const database = await openControlUiDatabase();
-    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
-    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    for (const reference of owned) {
-      store.delete(reference.key);
-    }
-    await transactionComplete(transaction);
+    await updatePayloadUsage(async (payloads, usage, totals) => {
+      if (totals === OUTBOX_BACKFILL_PENDING) {
+        const owners = payloads.index(OUTBOX_OWNER_INDEX);
+        for (const { key, recoveryScope } of owned) {
+          if ((await requestResult(owners.getKey([tabId, recoveryScope, key]))) === key) {
+            payloads.delete(key);
+          }
+        }
+        return;
+      }
+      for (const { key, recoveryScope } of owned) {
+        const payloadKey = payloads.getKey(key);
+        const chargeRow = usage.get([key]);
+        const [present, rawCharge]: [IDBValidKey | undefined, unknown] = await Promise.all([
+          requestResult(payloadKey),
+          requestResult(chargeRow),
+        ]);
+        if (present === undefined && rawCharge === undefined) {
+          continue;
+        }
+        if (present === undefined) {
+          throw new Error("Missing outbox payload");
+        }
+        const charge = checkPayloadCharge(rawCharge);
+        if (charge.tabId !== tabId || charge.recoveryScope !== recoveryScope) {
+          continue;
+        }
+        releaseCharge(usage, totals, key, charge.bytes);
+        payloads.delete(key);
+      }
+    });
   } catch {}
 }
 
@@ -237,58 +410,67 @@ export async function recoverClosedRecordings(
   const locks = await globalThis.navigator?.locks?.query?.();
   const active = new Set(locks?.held?.map((lock) => lock.name));
   const result = new Map<string, ChatQueueItem>();
-  const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
-  const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-  const completed = transactionComplete(transaction);
-  for (const key of keys) {
-    const value: unknown = await requestResult(store.get(key));
-    if (!current()) {
-      break;
-    }
-    if (
-      typeof key !== "string" ||
-      !isRecord(value) ||
-      !isRecord(value.owner) ||
-      !isRecord(value.recording) ||
-      value.key !== key ||
-      value.owner.gatewayOwner !== owner.gatewayOwner ||
-      value.owner.recoveryScope !== owner.recoveryScope ||
-      typeof value.owner.tabId !== "string" ||
-      (value.owner.tabId !== tabId && active.has(`openclaw-outbox:${value.owner.tabId}`))
-    ) {
-      continue;
-    }
-    const attachmentPayload = { key, tabId, recoveryScope: owner.recoveryScope };
-    const item = normalizeStoredQueueItem({ ...value.recording, attachmentPayload }, scope);
-    const target = recordingTarget(item?.attachments);
-    if (
-      !item ||
-      !target ||
-      item.id !== value.owner.queueId ||
-      item.sessionKey !== scope.sessionKey ||
-      item.agentId !== scope.agentId ||
-      !item.sendRunId ||
-      known(item.id)
-    ) {
-      continue;
-    }
-    if (accepted(item.sendRunId)) {
+  return updatePayloadUsage(async (store, usage, totals) => {
+    const retire = async (key: string) => {
+      if (totals !== OUTBOX_BACKFILL_PENDING) {
+        const charge = await readPayloadCharge(usage, key);
+        releaseCharge(usage, totals, key, charge.bytes);
+      }
       store.delete(key);
-      continue;
-    }
-    const previous = result.get(item.sendRunId);
-    if (previous?.attachmentPayload) {
-      if (item.savedRecording !== "local" || previous.savedRecording === "local") {
-        store.delete(key);
+    };
+    for (const key of keys) {
+      const value: unknown = await requestResult(store.get(key));
+      if (!current()) {
+        break;
+      }
+      if (
+        typeof key !== "string" ||
+        !isRecord(value) ||
+        !isRecord(value.owner) ||
+        !isRecord(value.recording) ||
+        value.key !== key ||
+        value.owner.gatewayOwner !== owner.gatewayOwner ||
+        value.owner.recoveryScope !== owner.recoveryScope ||
+        typeof value.owner.tabId !== "string" ||
+        (value.owner.tabId !== tabId && active.has(`openclaw-outbox:${value.owner.tabId}`))
+      ) {
         continue;
       }
-      store.delete(previous.attachmentPayload.key);
+      const attachmentPayload = { key, tabId, recoveryScope: owner.recoveryScope };
+      const item = normalizeStoredQueueItem({ ...value.recording, attachmentPayload }, scope);
+      const target = recordingTarget(item?.attachments);
+      if (
+        !item ||
+        !target ||
+        item.id !== value.owner.queueId ||
+        item.sessionKey !== scope.sessionKey ||
+        item.agentId !== scope.agentId ||
+        !item.sendRunId ||
+        known(item.id)
+      ) {
+        continue;
+      }
+      if (accepted(item.sendRunId)) {
+        await retire(key);
+        continue;
+      }
+      const previous = result.get(item.sendRunId);
+      if (previous?.attachmentPayload) {
+        if (item.savedRecording !== "local" || previous.savedRecording === "local") {
+          await retire(key);
+          continue;
+        }
+        await retire(previous.attachmentPayload.key);
+      }
+      if (totals !== OUTBOX_BACKFILL_PENDING && value.owner.tabId !== tabId) {
+        const charge = await readPayloadCharge(usage, key);
+        usage.put({ ...charge, tabId }, [key]);
+      }
+      store.put({ ...value, owner: { ...value.owner, tabId } });
+      result.set(item.sendRunId, item);
     }
-    store.put({ ...value, owner: { ...value.owner, tabId } });
-    result.set(item.sendRunId, item);
-  }
-  await completed;
-  return [...result.values()];
+    return [...result.values()];
+  });
 }
 
 export async function persistRecordingOutcome(item: ChatQueueItem, next: string | null) {
