@@ -4,6 +4,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveApiKeyForProvider } from "../plugin-sdk/provider-auth-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
@@ -38,33 +39,46 @@ const plugin = (
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
 
-it("keeps the automatic chat key available to discovery when audio uses it too", async () => {
+it("offers media profiles to chat discovery only for shared endpoints or explicit sharing", async () => {
   await withOpenClawTestState(
-    { label: "shared-audio", env: { OPENAI_API_KEY: undefined } },
+    { label: "shared-media", env: { OPENAI_API_KEY: undefined, OPENAI_BASE_URL: undefined } },
     async (state) => {
       const profile = "openai:shared";
-      const run = vi.fn<Catalog["run"]>(async (ctx) => {
-        expect(ctx.resolveProviderAuth("openai")).toMatchObject({
-          profileId: profile,
-          discoveryApiKey: "synthetic-shared",
+      const media = { provider: "openai", profile, baseUrl: "https://media.example.test/v1" };
+      const discover = async (config: OpenClawConfig) => {
+        const observed: { profileId?: string; discoveryApiKey?: string }[] = [];
+        fixture.providers = [
+          plugin("openai", "simple", async (ctx) => {
+            const { profileId, discoveryApiKey } = ctx.resolveProviderAuth("openai");
+            observed.push({ profileId, discoveryApiKey });
+            return null;
+          }),
+        ];
+        await resolveImplicitProviders({
+          agentDir: state.agentDir(),
+          env: state.env,
+          config,
+          authStore: {
+            version: 1,
+            profiles: { [profile]: createApiKeyCredential("openai", "synthetic-shared") },
+          },
         });
-        return { provider: catalog("Chat") };
-      });
-      fixture.providers = [plugin("openai", "simple", run)];
-      await resolveImplicitProviders({
-        agentDir: state.agentDir(),
-        env: state.env,
-        config: {
+        return observed;
+      };
+      const shared = [{ profileId: profile, discoveryApiKey: "synthetic-shared" }];
+      const tools = { media: { models: [media] } };
+      expect(await discover({ tools })).toEqual([
+        { profileId: undefined, discoveryApiKey: undefined },
+      ]);
+      expect(await discover({ tools, auth: { order: { openai: [profile] } } })).toEqual(shared);
+      const platform = { ...media, baseUrl: "https://api.openai.com/v1/" };
+      expect(await discover({ tools: { media: { models: [media, platform] } } })).toEqual(shared);
+      expect(
+        await discover({
           agents: { defaults: { model: "openai/gpt-5.5" } },
           tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
-        },
-        authStore: {
-          version: 1,
-          profiles: { [profile]: createApiKeyCredential("openai", "synthetic-shared") },
-        },
-      });
-      expect(run).toHaveBeenCalledOnce();
-      await run.mock.results[0]!.value;
+        }),
+      ).toEqual(shared);
     },
   );
 });

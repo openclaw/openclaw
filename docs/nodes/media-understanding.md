@@ -115,6 +115,8 @@ An unset placeholder becomes an **empty argument**, not a dropped one. With no l
 
 Media providers use the same auth as normal model calls: auth profiles, environment variables, then `models.providers.<providerId>.apiKey`. `tools.media.models[]` entries do not accept an inline `apiKey`. See [Tools and custom providers](/gateway/config-tools).
 
+For a self-hosted media server, set `baseUrl` and `profile` on the same entry and use a dedicated API key. OpenClaw skips that key when discovering or checking chat models at a different endpoint, even if you omit `capabilities`. To share the key with chat, include the account in the provider's `auth.order`.
+
 ## Rules and behavior
 
 - Audio files under 1024 bytes are skipped as empty or corrupt; the agent gets a placeholder transcript.

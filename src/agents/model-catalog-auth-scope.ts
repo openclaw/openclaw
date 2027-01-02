@@ -103,6 +103,7 @@ export function scopeModelCatalogAuth(params: {
     }
   }
   let providerRegistry: ReturnType<typeof buildMediaUnderstandingCapabilityRegistry> | undefined;
+  let catalogPlugins: ReturnType<typeof resolveEligibleManifestCatalogPlugins> | undefined;
   const profiles = Object.fromEntries(
     Object.entries(store.profiles).filter(([id, credential]) => {
       if (
@@ -120,8 +121,37 @@ export function scopeModelCatalogAuth(params: {
           entry.provider &&
           providerForAuth(entry.provider) === provider,
       );
+      if (!uses.length) {
+        return true;
+      }
+      const defaultApiKeyBaseUrl = (providerId: string, modelId?: string) => {
+        const routes = resolveProviderModelRoutes({
+          provider: providerId,
+          modelId,
+          env: params.env,
+        });
+        if (routes?.kind === "routes") {
+          return routes.routes.find((route) => route.authRequirement === "api-key")?.baseUrl;
+        }
+        if (routes?.kind === "incompatible" || (modelId && routes?.kind === "indeterminate")) {
+          return undefined;
+        }
+        if (!config.tools?.media?.audio?.baseUrl && !uses.some((entry) => entry.baseUrl)) {
+          return undefined;
+        }
+        catalogPlugins ??= resolveEligibleManifestCatalogPlugins(
+          loadManifestMetadataSnapshot({ config, env: params.env }),
+          config,
+        );
+        for (const plugin of catalogPlugins) {
+          const baseUrl = plugin.modelCatalog?.providers?.[providerId]?.baseUrl;
+          if (baseUrl) {
+            return baseUrl;
+          }
+        }
+        return undefined;
+      };
       if (
-        !uses.length ||
         uses.some((entry) => {
           const capabilities =
             resolveConfiguredMediaEntryCapabilities(entry) ??
@@ -130,7 +160,17 @@ export function scopeModelCatalogAuth(params: {
               providerRegistry: (providerRegistry ??=
                 buildMediaUnderstandingCapabilityRegistry(config)),
             });
-          return capabilities?.length !== 1 || capabilities[0] !== "audio";
+          if (capabilities?.length === 1 && capabilities[0] === "audio") {
+            return false;
+          }
+          const mediaEndpoint = normalizeCatalogRouteBaseUrl(entry.baseUrl?.trim());
+          if (!mediaEndpoint) {
+            return true;
+          }
+          const baseUrl =
+            resolveMergedModelProviderConfig(config, provider)?.baseUrl ||
+            defaultApiKeyBaseUrl(provider);
+          return mediaEndpoint === normalizeCatalogRouteBaseUrl(baseUrl?.trim());
         })
       ) {
         return true;
@@ -190,28 +230,7 @@ export function scopeModelCatalogAuth(params: {
         if (hasConfiguredSecretInput(connection?.apiKey, config.secrets?.defaults)) {
           return false;
         }
-        let baseUrl = connection?.baseUrl;
-        if (!baseUrl) {
-          const routes = resolveProviderModelRoutes({
-            provider: chat.provider,
-            modelId: chat.model,
-            env: params.env,
-          });
-          if (routes?.kind === "routes") {
-            baseUrl = routes.routes.find((route) => route.authRequirement === "api-key")?.baseUrl;
-          } else if (
-            !routes &&
-            uses.some((entry) => entry.baseUrl || config.tools?.media?.audio?.baseUrl)
-          ) {
-            const snapshot = loadManifestMetadataSnapshot({ config, env: params.env });
-            for (const plugin of resolveEligibleManifestCatalogPlugins(snapshot, config)) {
-              baseUrl = plugin.modelCatalog?.providers?.[chat.provider]?.baseUrl;
-              if (baseUrl) {
-                break;
-              }
-            }
-          }
-        }
+        const baseUrl = connection?.baseUrl || defaultApiKeyBaseUrl(chat.provider, chat.model);
         const configuredModel = findConfiguredProviderModel(connection, chat.provider, chat.model);
         const endpoint = (url?: string) => normalizeCatalogRouteBaseUrl((url ?? baseUrl)?.trim());
         const modelEndpoint = endpoint(configuredModel?.baseUrl);
