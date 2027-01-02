@@ -61,6 +61,7 @@ import {
 } from "../../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
+import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
 import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsOtelService } from "./service.js";
 import {
@@ -1065,6 +1066,104 @@ test.each([
   const failed = mode === "exhausted" || mode.startsWith("failed-");
   expect(turns()[0]?.attributes["openclaw.outcome"]).toBe(failed ? "error" : "skipped");
   expect(turns()[0]?.status.code).toBe(failed ? SpanStatusCode.ERROR : SpanStatusCode.UNSET);
+});
+
+test("keeps harness, usage and delivery under the turn or caller after tool churn", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  const local = createDiagnosticTraceContext();
+  emit({ type: "message.processed", channel: "webchat", trace: local, ...completed });
+  const tracked = createDiagnosticTraceContext();
+  emit({ type: "message.dispatch.started", channel: "web", source: "web", trace: tracked });
+  emit({ type: "message.processed", channel: "web", trace: tracked, ...completed });
+  await waitForDiagnosticEventsDrained();
+  for (let i = 0; i < MAX_RETAINED_TRUSTED_SPAN_CONTEXTS; i++) {
+    const tool = {
+      runId: "other",
+      toolName: "exec",
+      toolSource: "core" as const,
+      trace: createDiagnosticTraceContext(),
+    };
+    emit({ type: "tool.execution.started", ...tool });
+    emit({ type: "tool.execution.completed", ...tool, durationMs: 1 });
+  }
+  await waitForDiagnosticEventsDrained();
+  const caller = createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID });
+  const usage = {
+    type: "model.usage",
+    ...runBase,
+    usage: { input: 10, output: 5, total: 15 },
+  } as const;
+  emit({ ...usage, trace: createChildDiagnosticTraceContext(caller, { traceFlags: "00" }) });
+  for (const parent of [local, tracked, caller]) {
+    const harness = {
+      ...runBase,
+      harnessId: "claude-cli",
+      trigger: "user" as const,
+      trace: createChildDiagnosticTraceContext(parent),
+    };
+    emit({ type: "harness.run.started", ...harness });
+    emit({ type: "harness.run.completed", ...harness, ...completed });
+    emit({ ...usage, trace: createChildDiagnosticTraceContext(parent) });
+    emit({
+      type: "message.delivery.completed",
+      channel: "telegram",
+      deliveryKind: "text",
+      durationMs: 5,
+      resultCount: 1,
+      trace: parent === local ? createChildDiagnosticTraceContext(parent) : parent,
+    });
+  }
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  const spans = receiver.capturedSpans;
+  const turns = spans.filter((span) => span.name === "openclaw.message.processed");
+  expect(turns).toHaveLength(2);
+  expect(turns[0]?.spanId).not.toBe(local.spanId);
+  expect(spans.filter((s) => s.name === "openclaw.tool.execution")).toHaveLength(
+    MAX_RETAINED_TRUSTED_SPAN_CONTEXTS,
+  );
+  for (const name of [
+    "openclaw.harness.run",
+    "openclaw.model.usage",
+    "openclaw.message.delivery",
+  ]) {
+    const children = spans.filter((span) => span.name === name);
+    expect(children, name).toHaveLength(3);
+    for (const { traceId, spanId } of [...turns, caller]) {
+      expect
+        .soft(children, name)
+        .toContainEqual(expect.objectContaining({ traceId, parentSpanId: spanId }));
+    }
+    expect(children.every((span) => span.attributes["openclaw.parent_missing"] === undefined)).toBe(
+      true,
+    );
+  }
+});
+
+test("does not use public, malformed or unresolved local IDs as remote parents", async () => {
+  await startOtelService({ traces: true });
+  const usage = { type: "model.usage", ...runBase, usage: { input: 1 } } as const;
+  const caller = createChildDiagnosticTraceContext(
+    createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID }),
+  );
+  emitDiagnosticEvent({ ...usage, trace: caller });
+  emit({ ...usage, trace: { ...caller, parentSpanId: "0000000000000000" } });
+  emit({ ...usage, trace: { ...caller, parentKind: "local" } });
+  emit({ ...usage, trace: { ...caller, parentKind: "http" } });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spans).toHaveLength(4);
+  for (const span of spans) {
+    expect(span.parentSpanContext).toBeUndefined();
+    expect(span.spanContext().traceId).not.toBe(TRACE_ID);
+  }
 });
 
 test("links early, late and deferred channel deliveries to the exported turn", async () => {
