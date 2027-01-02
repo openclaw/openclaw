@@ -3,6 +3,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
@@ -12,6 +13,7 @@ import {
   resolveToolUseId,
   type ToolContentBlock,
 } from "../../chat/tool-content.js";
+import { matchesCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import {
   type SessionTranscriptRuntimeTarget,
   waitForSessionTranscriptProjection,
@@ -34,6 +36,7 @@ import {
 } from "../agent-run-terminal-reply.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-approval-output.js";
+import type { CliNativeToolResultCheckpoint } from "../cli-output-contracts.js";
 import {
   isClaudeCliProvider,
   isClaudeToolResultBlockType,
@@ -78,11 +81,88 @@ async function readCliTranscriptFile<T>(
   }
 }
 
-async function scanJsonlFile(filePath: string): Promise<JsonlFileScan> {
+async function visitClaudeTranscriptTail(
+  fh: FileHandle,
+  size: number,
+  visit: (row: Record<string, unknown> | undefined) => void,
+): Promise<void> {
+  const tailBytes = Math.min(size, CLAUDE_CLI_TRANSCRIPT_PROBE_TAIL_BYTES);
+  const start = size - tailBytes;
+  const buffer = Buffer.alloc(tailBytes);
+  const { bytesRead } = await fh.read(buffer, 0, tailBytes, start);
+  let tailText = buffer.toString("utf-8", 0, bytesRead);
+  if (start > 0) {
+    const firstNewline = tailText.indexOf("\n");
+    tailText = firstNewline === -1 ? "" : tailText.slice(firstNewline + 1);
+  }
+  for (const line of tailText.split(/\r?\n/)) {
+    if (line.trim()) {
+      visit(safeParseJsonRecord(line));
+    }
+  }
+}
+
+function isAssistantToolUse(role: unknown, block: ToolContentBlock): boolean {
+  return role === "assistant" && isClaudeToolUseBlockType(block.type);
+}
+
+async function scanJsonlFile(
+  filePath: string,
+  requiredToolResult?: CliNativeToolResultCheckpoint,
+  throughCheckpoint = false,
+): Promise<JsonlFileScan> {
   return await readCliTranscriptFile<JsonlFileScan>(
     filePath,
     { fileExists: false, hasResumableHistory: false },
-    async (fh) => {
+    async (fh, size) => {
+      if (requiredToolResult) {
+        let sawCall = false;
+        let sawResult = false;
+        const visit = (row: Record<string, unknown> | undefined) => {
+          if (
+            !row ||
+            row.isSidechain === true ||
+            (row.sessionId !== undefined &&
+              !matchesCliSessionBinding(requiredToolResult, row.sessionId))
+          ) {
+            return;
+          }
+          const message = asOptionalRecord(row.message);
+          const blocks = toToolContentBlocks(message?.content) ?? [];
+          if (message?.role !== row.type) {
+            return;
+          }
+          const resultRole = requiredToolResult.resultType === "tool_result" ? "user" : "assistant";
+          for (const block of blocks) {
+            if (
+              row.uuid === requiredToolResult.assistantId &&
+              isAssistantToolUse(row.type, block) &&
+              normalizeOptionalString(block.id) === requiredToolResult.toolCallId
+            ) {
+              sawCall = true;
+            } else if (
+              sawCall &&
+              row.type === resultRole &&
+              row.uuid === requiredToolResult.resultId &&
+              block.type === requiredToolResult.resultType &&
+              normalizeOptionalString(block.tool_use_id) === requiredToolResult.toolCallId
+            ) {
+              sawResult = true;
+            }
+          }
+        };
+        if (throughCheckpoint) {
+          const found = await visitClaudeCliProjectEntries(
+            filePath,
+            requiredToolResult.resultId,
+            visit,
+            size,
+          );
+          return { fileExists: true, hasResumableHistory: found && sawResult };
+        }
+        await visitClaudeTranscriptTail(fh, size, visit);
+        return { fileExists: true, hasResumableHistory: sawResult };
+      }
       const rl = readline.createInterface({ input: fh.createReadStream({ encoding: "utf-8" }) });
       let recordCount = 0;
       for await (const line of rl) {
@@ -165,21 +245,23 @@ function claudeCliSessionTranscriptPath(params: {
 }
 
 const CLAUDE_CLI_TRANSCRIPT_FLUSH_GRACE_MS = 250;
-const CLAUDE_CLI_ORPHAN_PROBE_TAIL_BYTES = 1024 * 1024;
+const CLAUDE_CLI_TRANSCRIPT_PROBE_TAIL_BYTES = 1024 * 1024;
 
 export async function claudeCliSessionTranscriptHasContent(
-  params: Parameters<typeof claudeCliSessionTranscriptPath>[0],
+  params: Parameters<typeof claudeCliSessionTranscriptPath>[0] & {
+    requiredToolResult?: CliNativeToolResultCheckpoint;
+  },
 ): Promise<boolean> {
   const expectedPath = claudeCliSessionTranscriptPath(params);
   if (!expectedPath) {
     return false;
   }
-  const first = await scanJsonlFile(expectedPath);
+  const first = await scanJsonlFile(expectedPath, params.requiredToolResult);
   if (first.hasResumableHistory) {
     return true;
   }
   await sleep(CLAUDE_CLI_TRANSCRIPT_FLUSH_GRACE_MS);
-  const second = await scanJsonlFile(expectedPath);
+  const second = await scanJsonlFile(expectedPath, params.requiredToolResult, true);
   if (second.hasResumableHistory) {
     return true;
   }
@@ -219,15 +301,20 @@ export async function visitClaudeCliForkMessages(
 }
 
 export async function claudeCliSessionTranscriptHasOrphanedToolUse(
-  params: Parameters<typeof claudeCliSessionTranscriptPath>[0] & { throughCheckpointId?: string },
+  params: Parameters<typeof claudeCliSessionTranscriptPath>[0] & {
+    throughCheckpointId?: string;
+    scanCompleteTranscript?: boolean;
+  },
 ): Promise<boolean> {
+  const requireCompleteScan = params.scanCompleteTranscript === true;
   const expectedPath = claudeCliSessionTranscriptPath(params);
   if (!expectedPath) {
-    return false;
+    return requireCompleteScan;
   }
-  return await readCliTranscriptFile(expectedPath, false, async (fh, size) => {
+  return await readCliTranscriptFile(expectedPath, requireCompleteScan, async (fh, size) => {
     let lastAssistantToolUseIds: Set<string> = new Set();
     let answeredToolResultIds: Set<string> = new Set();
+    let activeAssistantMessageId: string | undefined;
     const visit = (rec: Record<string, unknown> | undefined) => {
       if (rec?.isSidechain === true || (rec?.type !== "user" && rec?.type !== "assistant")) {
         return;
@@ -235,18 +322,23 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
       const message = asOptionalRecord(rec.message);
       const role = message?.role;
       if (role === "assistant") {
-        lastAssistantToolUseIds = new Set();
-        answeredToolResultIds = new Set();
+        const messageId = normalizeOptionalString(message?.id);
+        const sameAssistantMessage =
+          messageId !== undefined && messageId === activeAssistantMessageId;
+        if (!sameAssistantMessage) {
+          lastAssistantToolUseIds = new Set();
+          answeredToolResultIds = new Set();
+        }
+        activeAssistantMessageId = messageId;
       } else if (role !== "user") {
         return;
       }
       for (const block of toToolContentBlocks(message?.content) ?? []) {
-        const target =
-          role === "assistant" && isClaudeToolUseBlockType(block.type)
-            ? lastAssistantToolUseIds
-            : isClaudeToolResultBlockType(block.type)
-              ? answeredToolResultIds
-              : undefined;
+        const target = isAssistantToolUse(role, block)
+          ? lastAssistantToolUseIds
+          : isClaudeToolResultBlockType(block.type)
+            ? answeredToolResultIds
+            : undefined;
         if (target) {
           const id = resolveToolUseId(block);
           if (id) {
@@ -255,31 +347,18 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
         }
       }
     };
-    if (params.throughCheckpointId !== undefined) {
-      const found = await visitClaudeCliProjectEntries(
+    if (requireCompleteScan || params.throughCheckpointId !== undefined) {
+      const complete = await visitClaudeCliProjectEntries(
         expectedPath,
-        params.throughCheckpointId,
+        requireCompleteScan ? undefined : params.throughCheckpointId,
         visit,
         size,
       );
-      if (!found) {
-        return false;
+      if (!complete) {
+        return requireCompleteScan;
       }
     } else {
-      const tailBytes = Math.min(size, CLAUDE_CLI_ORPHAN_PROBE_TAIL_BYTES);
-      const start = size - tailBytes;
-      const buffer = Buffer.alloc(tailBytes);
-      const { bytesRead } = await fh.read(buffer, 0, tailBytes, start);
-      let tailText = buffer.toString("utf-8", 0, bytesRead);
-      if (start > 0) {
-        const firstNewline = tailText.indexOf("\n");
-        tailText = firstNewline === -1 ? "" : tailText.slice(firstNewline + 1);
-      }
-      for (const line of tailText.split(/\r?\n/)) {
-        if (line.trim()) {
-          visit(safeParseJsonRecord(line));
-        }
-      }
+      await visitClaudeTranscriptTail(fh, size, visit);
     }
     for (const id of lastAssistantToolUseIds) {
       if (!answeredToolResultIds.has(id)) {

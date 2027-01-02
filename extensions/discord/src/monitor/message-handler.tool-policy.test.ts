@@ -61,11 +61,16 @@ it.each([
       tools: isThread ? allowExec : denyExec,
       channels: {
         "246": {
+          systemPrompt: "Parent rule",
           tools: denyExec,
           toolsBySender: { "id:111": { allow: ["read"] } },
           includeThreadStarter: false,
         },
-        general: { tools: allowExec, toolsBySender: { "id:111": { allow: ["write"] } } },
+        general: {
+          systemPrompt: "Name rule",
+          tools: allowExec,
+          toolsBySender: { "id:111": { allow: ["write"] } },
+        },
       },
     };
     const guildEntries = {
@@ -122,6 +127,19 @@ it.each([
       expect(result).not.toBeNull();
       const payload = result!.ctxPayload;
       expect(turnPolicy(cfg, payload, channelId)).toEqual(expected);
+      expect(payload.GroupSystemPrompt).toBeUndefined();
+      expect(
+        discordPlugin.groups?.resolveSystemPrompt?.({
+          cfg,
+          chatType: "channel",
+          recorded: false,
+          accountId: payload.AccountId,
+          groupId: channelId,
+          groupParentId: payload.ThreadParentId,
+          groupChannel: payload.GroupPolicyChannel,
+          groupSpace: payload.GroupSpace,
+        }),
+      ).toBe(isThread ? "Parent rule" : "Name rule");
     }
   });
 });

@@ -188,6 +188,11 @@ Declare `"onProgress"` to receive the `compact()` progress callback. Call it dur
 long compactions so that they do not time out. See
 [Compaction progress](/plugins/architecture-internals/context-engines#compaction-progress).
 
+When you summarize history in `assemble()`, use `runtimeContext.llm.complete` if
+the host provides it. Await each call before returning. Each successful, nonempty
+completion resets the reply's inactivity timer without extending its execution
+deadline. OpenClaw cancels pending calls when the reply stops or `assemble()` ends.
+
 Optional members:
 
 | Member                         | Kind   | Purpose                                                                                                              |

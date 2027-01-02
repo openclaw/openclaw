@@ -512,6 +512,8 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     if (!searchText) {
       throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
     }
+    const trailing = untrimmedText?.slice(searchText.length);
+    const alternate = trailing === " " ? "\t" : trailing === "\t" ? " " : undefined;
     let occurrences = 0;
     const firstCandidate = matchIndex;
     matchIndex = -1;
@@ -521,9 +523,11 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
         matchIndex = at;
         matchLength = length;
         occurrences++;
+      } else if (alternate && searchContent[at + searchText.length] === alternate) {
+        occurrences++;
       }
     }
-    if (occurrences > 1) {
+    if (matchIndex !== -1 && occurrences > 1) {
       throw new ToolInputError(
         normalizedEdits.length === 1
           ? `Found ${occurrences} occurrences of the text in ${path}. The text must be unique. Please provide more context to make it unique.`
