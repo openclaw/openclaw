@@ -12,7 +12,7 @@ import {
   runIsolatedCompletion,
 } from "./isolated-completion.test-support.js";
 
-const hoisted = vi.hoisted(() => ({ dispatch: vi.fn(), markAuthProfileFailure: vi.fn() }));
+const hoisted = vi.hoisted(() => ({ dispatch: vi.fn() }));
 
 vi.mock("./harness/builtin-openclaw.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./harness/builtin-openclaw.js")>()),
@@ -21,10 +21,6 @@ vi.mock("./harness/builtin-openclaw.js", async (importOriginal) => ({
     label: "OpenClaw",
     runIsolatedCompletionV2: hoisted.dispatch,
   }),
-}));
-vi.mock("./auth-profiles/usage.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./auth-profiles/usage.js")>()),
-  markAuthProfileFailure: hoisted.markAuthProfileFailure,
 }));
 
 const first = "openai:first";
@@ -45,23 +41,29 @@ const prepareAttempts = (profileIds: string[]) =>
   });
 
 let store: ReturnType<typeof prepareQuotaProfiles>;
+type PrepareParams = { profileId?: string; onAuthStore?: (value: typeof store) => void };
 
 beforeEach(() => {
   resetIsolatedCompletionTestState();
-  hoisted.markAuthProfileFailure.mockResolvedValue(undefined);
   store = prepareQuotaProfiles();
   store.profiles[third] = { type: "token", provider: "openai", token: third };
   prepareAttempts([first, backup, third]);
   mocks.prepareSimpleCompletionModel.mockImplementation(
-    async ({ profileId = first }: { profileId?: string }) => ({
-      model: { provider: "openai", id: "gpt-test", api: "openai-responses" },
-      auth: {
-        apiKey: store.profiles[profileId]!.token,
-        source: `profile:${profileId}`,
-        mode: "token",
-        profileId,
-      },
-    }),
+    async ({ profileId = first, onAuthStore }: PrepareParams) => {
+      onAuthStore?.(store);
+      const profile = store.profiles[profileId];
+      return profile
+        ? {
+            model: { provider: "openai", id: "gpt-test", api: "openai-responses" },
+            auth: {
+              apiKey: profile.token,
+              source: `profile:${profileId}`,
+              mode: "token",
+              profileId,
+            },
+          }
+        : { error: `No credentials found for profile "${profileId}".` };
+    },
   );
 });
 
@@ -77,23 +79,13 @@ function complete(replies: Record<string, string>, overrides: { authProfileId?: 
 
 const usedProfiles = () =>
   hoisted.dispatch.mock.calls.map(([params]) => params.authorization.auth.profileId);
-const expectSaved = (saved: string[][]) =>
-  vi.waitFor(() =>
-    expect(
-      hoisted.markAuthProfileFailure.mock.calls.map(([params]) => [
-        params.profileId,
-        params.reason,
-      ]),
-    ).toEqual(saved),
-  );
 
 it.each([
   ["rate_limit", rateLimit],
   ["billing", billing],
-])("answers from the next account after a %s failure", async (reason, message) => {
+])("answers from the next account after a %s failure", async (_reason, message) => {
   await expect(complete({ [first]: message })).resolves.toMatchObject({ text: backup });
   expect(usedProfiles()).toEqual([first, backup]);
-  await expectSaved([[first, reason]]);
 });
 
 it("reports the first limit after every account was tried once", async () => {
@@ -102,16 +94,11 @@ it("reports the first limit after every account was tried once", async () => {
     complete({ [first]: rateLimit, [backup]: "429 Too many requests. Retry after 120 seconds." }),
   ).rejects.toMatchObject({ code: "output-rejected", cause: { retryAfterMs: 90_000 } });
   expect(usedProfiles()).toEqual([first, backup]);
-  await expectSaved([
-    [first, "rate_limit"],
-    [backup, "rate_limit"],
-  ]);
 });
 
 it("skips an account that is cooling down for the same model", async () => {
   prepareAttempts([first, backup]);
-  mocks.ensureAuthProfileStore.mockReturnValue({
-    ...store,
+  Object.assign(store, {
     usageStats: {
       [backup]: {
         cooldownUntil: Date.now() + 60_000,
@@ -125,22 +112,13 @@ it("skips an account that is cooling down for the same model", async () => {
 });
 
 it.each([
-  ["sign-in refusal", "401 Invalid API key", "auth", [first, backup, third]],
-  ["request error", "400 Invalid request", undefined, [first, backup]],
-])("keeps the first limit after a second account's %s", async (_name, message, reason, used) => {
+  ["sign-in refusal", "401 Invalid API key", [first, backup, third]],
+  ["request error", "400 Invalid request", [first, backup]],
+])("keeps the first limit after a second account's %s", async (_name, message, used) => {
   await expect(
     complete({ [first]: rateLimit, [backup]: message, [third]: rateLimit }),
   ).rejects.toMatchObject({ retryableRateLimit: true, cause: { retryAfterMs: 90_000 } });
   expect(usedProfiles()).toEqual(used);
-  await expectSaved([
-    [first, "rate_limit"],
-    ...(reason
-      ? [
-          [backup, reason],
-          [third, "rate_limit"],
-        ]
-      : []),
-  ]);
 });
 
 it("stops when a second account's error carries a tool call", async () => {
@@ -149,40 +127,21 @@ it("stops when a second account's error carries a tool call", async () => {
     assistant: { ...isolatedAssistant([toolCall], "error"), errorMessage: "429 from backup" },
   });
   const request = isolatedRequest({ agentHarnessRuntimeOverride: undefined });
-  await expect(runIsolatedCompletion(request)).rejects.toThrow("429 from backup");
+  await expect(runIsolatedCompletion(request)).rejects.toMatchObject({
+    message: "429 from backup",
+    cause: { status: 429 },
+  });
   expect(usedProfiles()).toEqual([first, backup]);
 });
 
-it("records the limit when no other account can be tried", async () => {
-  prepareAttempts([first]);
-  await expect(complete({ [first]: rateLimit })).rejects.toThrow(rateLimit);
-  expect(usedProfiles()).toEqual([first]);
-  await expectSaved([[first, "rate_limit"]]);
-});
-
-it("tries the next account when the limit cannot be saved", async () => {
-  hoisted.markAuthProfileFailure.mockRejectedValueOnce(new Error("store is read-only"));
-  await expect(complete({ [first]: rateLimit })).resolves.toMatchObject({ text: backup });
-});
-
-it("returns the limit without waiting for account storage", async () => {
-  prepareAttempts([first]);
-  mocks.ensureAuthProfileStore
-    .mockReturnValueOnce(store)
-    .mockReturnValueOnce(new Promise(() => {}));
-  await expect(complete({ [first]: rateLimit })).rejects.toThrow(rateLimit);
-  expect(mocks.ensureAuthProfileStore).toHaveBeenCalledTimes(2);
-});
-
-it("does not save a limit against a key that was replaced meanwhile", async () => {
-  const replaced = { ...store.profiles, [first]: { ...store.profiles[first]!, token: "new" } };
-  mocks.ensureAuthProfileStore
-    .mockReturnValueOnce(store)
-    .mockReturnValueOnce({ ...store, profiles: replaced });
-  await expect(complete({ [first]: rateLimit, [backup]: billing })).resolves.toMatchObject({
-    text: third,
+it("skips an account that was disconnected while the first request ran", async () => {
+  const pending = complete({ [first]: rateLimit });
+  hoisted.dispatch.mockImplementationOnce(async () => {
+    delete store.profiles[backup];
+    return isolatedErrorReply(rateLimit);
   });
-  await expectSaved([[backup, "billing"]]);
+  await expect(pending).resolves.toMatchObject({ text: third });
+  expect(usedProfiles()).toEqual([first, third]);
 });
 
 it("tries the next account when the first is held back before sending", async () => {
@@ -193,21 +152,23 @@ it("tries the next account when the first is held back before sending", async ()
   const request = isolatedRequest({ agentHarnessRuntimeOverride: undefined });
   await expect(runIsolatedCompletion(request)).resolves.toMatchObject({ text: "done" });
   expect(usedProfiles()).toEqual([first, backup]);
-  await expectSaved([]);
 });
 
 it.each([
   ["a chosen account", rateLimit, { authProfileId: first }, () => {}],
   ["a refused sign-in", "403 Permission denied", {}, () => {}],
+  ["the only account", rateLimit, {}, () => prepareAttempts([first])],
   [
     "a failed account lookup",
     rateLimit,
     {},
-    () => mocks.ensureAuthProfileStore.mockRejectedValueOnce(new Error("store unavailable")),
+    () =>
+      mocks.prepareAgentRuntimeAuth.mockImplementation(() => {
+        throw new Error("lookup failed");
+      }),
   ],
 ])("keeps one attempt and the original error for %s", async (_name, message, overrides, setup) => {
   setup();
   await expect(complete({ [first]: message }, overrides)).rejects.toThrow(message);
   expect(usedProfiles()).toEqual([first]);
-  await expectSaved([]);
 });

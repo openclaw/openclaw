@@ -1,17 +1,10 @@
-import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { trackAsyncWork } from "../shared/async-work-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { markAuthProfileFailure } from "./auth-profiles/usage.js";
-import {
-  buildAssistantFailoverSignal,
-  classifyAssistantFailoverReason,
-} from "./embedded-agent-helpers/assistant-message-failures.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import { resolveAuthProfileFailureReason } from "./embedded-agent-runner/run/auth-profile-failure-policy.js";
 import type { IsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
-import { ensureAuthProfileStoreAsync } from "./model-auth.js";
 import {
   createModelCatalogSnapshotView,
   listModelCatalogObservedRoutes,
@@ -22,52 +15,25 @@ import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 
 const log = createSubsystemLogger("agents/isolated-completion");
 
-export async function prepareIsolatedProfileRotation(params: {
+export function canTryAnotherAccount(assistant: AssistantMessage): boolean {
+  const failoverReason = classifyAssistantFailoverReason(assistant);
+  return resolveAuthProfileFailureReason({ failoverReason, providerStarted: true }) !== null;
+}
+
+export function planOtherAccounts(params: {
   harnessId: string;
   context: { config: OpenClawConfig; agentId: string; agentDir: string; workspaceDir: string };
   snapshot: PreparedModelRuntimeSnapshot;
-}) {
-  const { harnessId, context, snapshot } = params;
-  const { config } = context;
-  const agentDir = snapshot.agentDir;
-  const loadStore = () =>
-    ensureAuthProfileStoreAsync(agentDir, { readOnly: true, allowKeychainPrompt: false, config });
-  let store: AuthProfileStore;
+  store: AuthProfileStore;
+  model: Model;
+  profileId: string;
+}): IsolatedHarnessAuth | undefined {
+  const { harnessId, context, snapshot, store, model, profileId } = params;
   try {
-    store = await loadStore();
-  } catch {
-    return undefined;
-  }
-
-  const saveFailure = async (
-    assistant: AssistantMessage,
-    failure: Pick<Parameters<typeof markAuthProfileFailure>[0], "profileId" | "reason" | "modelId">,
-  ) => {
-    try {
-      const sent = store.profiles[failure.profileId];
-      if (
-        sent?.type !== "oauth" &&
-        !isDeepStrictEqual((await loadStore()).profiles[failure.profileId], sent)
-      ) {
-        return;
-      }
-      await markAuthProfileFailure({
-        ...buildAssistantFailoverSignal(assistant),
-        ...failure,
-        store,
-        cfg: config,
-        agentDir,
-      });
-    } catch (error) {
-      log.warn("Could not save an account's provider failure.", { error });
-    }
-  };
-
-  const planAccounts = (model: Model): IsolatedHarnessAuth => {
     const catalog = readAdmittedPublishedModelCatalog(snapshot) ?? snapshot.modelCatalog;
     const variants =
       catalog &&
-      createModelCatalogSnapshotView(config, catalog).variantsOf({
+      createModelCatalogSnapshotView(context.config, catalog).variantsOf({
         provider: model.provider,
         id: model.id,
       });
@@ -83,41 +49,15 @@ export async function prepareIsolatedProfileRotation(params: {
       harnessId,
       harnessRuntime: harnessId,
     });
-    return { model, store, attempts };
-  };
-
-  return {
-    store,
-    next(failure: {
-      assistant?: AssistantMessage;
-      profileId: string;
-      model: Model;
-    }): IsolatedHarnessAuth | undefined {
-      const { assistant, profileId, model } = failure;
-      if (assistant) {
-        const failoverReason = classifyAssistantFailoverReason(assistant);
-        if (!resolveAuthProfileFailureReason({ failoverReason, providerStarted: true })) {
-          return undefined;
-        }
-        const reason = resolveAuthProfileFailureReason({ failoverReason });
-        if (reason) {
-          void trackAsyncWork(() =>
-            saveFailure(assistant, { profileId, reason, modelId: model.id }),
-          );
-        }
-      }
-      try {
-        const auth = planAccounts(model);
-        return {
-          ...auth,
-          attempts: auth.attempts.filter(
-            (attempt) => attempt.kind === "profile" && attempt.profileId !== profileId,
-          ),
-        };
-      } catch (error) {
-        log.warn("Could not look up other accounts after a provider failure.", { error });
-        return undefined;
-      }
-    },
-  };
+    return {
+      model,
+      store,
+      attempts: attempts.filter(
+        (attempt) => attempt.kind === "profile" && attempt.profileId !== profileId,
+      ),
+    };
+  } catch (error) {
+    log.warn("Could not look up other accounts after a usage limit.", { error });
+    return undefined;
+  }
 }

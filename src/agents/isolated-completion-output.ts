@@ -24,7 +24,8 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
       "output-rejected",
       assistant.errorMessage?.trim() ||
         `Isolated completion failed with stop reason ${assistant.stopReason}.`,
-      isRetryableIsolatedFailure(assistant) || assistant.stopReason === "aborted"
+      (assistant.stopReason === "error" && !isTerminalAssistantError(assistant)) ||
+        assistant.stopReason === "aborted"
         ? {
             cause: buildAssistantFailoverSignal(assistant),
             retryableRateLimit: resolveRetryableQuotaReason(assistant) === "rate_limit",

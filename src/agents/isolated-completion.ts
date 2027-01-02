@@ -6,7 +6,7 @@ import { requiredWorkerHelperError } from "../config/required-worker-profile.js"
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { withTargetedRateLimitProbe } from "../llm/provider-rate-limit.js";
-import type { AssistantMessage, Model } from "../llm/types.js";
+import type { Model } from "../llm/types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -16,6 +16,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
@@ -45,7 +46,7 @@ import {
   requireIsolatedAssistantText,
   type IsolatedCompletionResult,
 } from "./isolated-completion-output.js";
-import { prepareIsolatedProfileRotation } from "./isolated-completion-profile-rotation.js";
+import { canTryAnotherAccount, planOtherAccounts } from "./isolated-completion-profile-rotation.js";
 import {
   resolveIsolatedCompletionAuthorizationOwner,
   selectIsolatedHarnessAuthAttempt,
@@ -453,7 +454,7 @@ async function runIsolatedCompletionOwned(
       };
       const prepareHostAuthorization = async (
         authProfileId: string | undefined,
-        authStore = accountProbe?.authStore,
+        onAuthStore?: (store: AuthProfileStore) => void,
       ): Promise<Extract<AgentHarnessIsolatedCompletionAuthorization, { owner: "host" }>> => {
         const prepared = await prepareSimpleCompletionModel(
           {
@@ -463,7 +464,8 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
-            authStore,
+            authStore: accountProbe?.authStore,
+            onAuthStore,
             modelIdSource: accountProbe ? "selected" : undefined,
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
@@ -511,15 +513,7 @@ async function runIsolatedCompletionOwned(
                 assertCurrent,
               })
             : undefined;
-        const rotation =
-          selection.builtIn && !request.authProfileId
-            ? await prepareIsolatedProfileRotation({
-                harnessId: harness.id,
-                context,
-                snapshot: lease.snapshot,
-              })
-            : undefined;
-        assertCurrent();
+        const canRotate = selection.builtIn && !request.authProfileId;
         const hasAuthCandidate = (attempt: PreparedAgentRuntimeAuthAttempt | undefined) =>
           attempt?.kind !== "profile" ||
           !harnessAuth ||
@@ -544,18 +538,20 @@ async function runIsolatedCompletionOwned(
         let firstError: unknown;
         let priorProfileAttempted = false;
         const pendingAttempts = [...(harnessAuth?.attempts ?? [undefined])];
+        let accountStore: AuthProfileStore | undefined;
         let dispatched: { profileId: string; model: Model } | undefined;
-        const queueOtherAccounts = (assistant?: AssistantMessage) => {
-          if (!rotation || !dispatched) {
+        const queueOtherAccounts = () => {
+          if (!canRotate || harnessAuth || !accountStore || !dispatched) {
             return;
           }
-          const next = rotation.next({ ...dispatched, assistant });
-          if (!next) {
-            pendingAttempts.length = 0;
-          } else if (!harnessAuth) {
-            harnessAuth = next;
-            pendingAttempts.push(...next.attempts);
-          }
+          harnessAuth = planOtherAccounts({
+            ...dispatched,
+            harnessId: harness.id,
+            context,
+            snapshot: lease.snapshot,
+            store: accountStore,
+          });
+          pendingAttempts.push(...(harnessAuth?.attempts ?? []));
         };
         while (pendingAttempts.length > 0) {
           const preparedAttempt = pendingAttempts.shift();
@@ -620,7 +616,9 @@ async function runIsolatedCompletionOwned(
             } else {
               authorization = await prepareHostAuthorization(
                 attempt?.kind === "profile" ? attempt.profileId : request.authProfileId,
-                rotation?.store,
+                (store) => {
+                  accountStore = store;
+                },
               );
               completionModel = authorization.model;
               const { profileId } = authorization.auth;
@@ -660,9 +658,12 @@ async function runIsolatedCompletionOwned(
             assertCurrent();
             if (
               isRetryableIsolatedQuotaFailure(candidate.assistant) ||
-              (rotation && harnessAuth && isRetryableIsolatedFailure(candidate.assistant))
+              (canRotate && harnessAuth && isRetryableIsolatedFailure(candidate.assistant))
             ) {
-              queueOtherAccounts(candidate.assistant);
+              queueOtherAccounts();
+              if (canRotate && !canTryAnotherAccount(candidate.assistant)) {
+                pendingAttempts.length = 0;
+              }
               requireIsolatedAssistantText(candidate.assistant);
             }
             result = candidate;
