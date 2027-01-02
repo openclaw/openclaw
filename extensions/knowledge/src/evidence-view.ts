@@ -395,10 +395,13 @@ export function originalDownload(
         let expectedOffset = chunkSize;
         fill();
         while (expectedOffset < first.size) {
+          if (!alive()) {
+            failureKey = "knowledge.evidence.downloadCanceled";
+            throw new Error();
+          }
           const request = pending.get(expectedOffset) ?? fetchChunk(expectedOffset);
-          pending.delete(expectedOffset);
-          fill();
           const page = await request;
+          pending.delete(expectedOffset);
           const length = await consume(page, expectedOffset, first.size);
           if (page.nextOffset === null) {
             if (expectedOffset + length !== first.size) {

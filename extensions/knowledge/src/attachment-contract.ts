@@ -5,7 +5,7 @@ const uuid = Type.String({
   pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
 });
 export const ATTACHMENT_CHUNK_BYTES = 48 * 1024;
-export const ATTACHMENT_DOWNLOAD_CHUNK_BYTES = 45 * 1024;
+export const ATTACHMENT_DOWNLOAD_CHUNK_BYTES = 32 * 1024;
 export const AttachInput = Type.Object(
   {
     requestId: Type.String({

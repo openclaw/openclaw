@@ -236,31 +236,34 @@ function evidenceVerificationKey(e: Evidence): string {
   ]);
 }
 
-export function verifyEvidenceFileHandle(
-  fd: number,
-  size: number,
-  stamp: string,
-  e: Evidence,
-  verified?: VerifiedEvidence,
-): void {
-  const key = evidenceVerificationKey(e);
-  const settled = settledStamp(stamp);
-  const entry = verified?.get(key);
-  if (settled && entry?.stamp === stamp) {
-    if (entry.outcome instanceof Error) {
-      throw entry.outcome;
+function verifySettledEvidence(
+  verified: VerifiedEvidence | undefined,
+  key: string,
+  stamp: string | undefined,
+  verify: () => ReturnType<typeof inspectEvidence>,
+): ReturnType<typeof inspectEvidence> {
+  const settled = stamp !== undefined && settledStamp(stamp);
+  const existing = verified?.get(key);
+  if (settled && existing?.stamp === stamp) {
+    if (existing.outcome instanceof Error) {
+      throw existing.outcome;
     }
-    return;
+    return { ...existing.outcome, excerpt: "", excerptTruncated: false };
   }
   try {
-    const result = evidencePassageReader(e, 0)(fd, size);
+    const result = verify();
     if (verified) {
       if (settled) {
-        verified.set(key, { stamp, outcome: { size: result.size, sha256: result.sha256 } });
+        verified.set(key, {
+          stamp,
+          outcome: { size: result.size, sha256: result.sha256 },
+          ...(existing?.stamp === stamp && existing.passage ? { passage: existing.passage } : {}),
+        });
       } else {
         verified.delete(key);
       }
     }
+    return result;
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
     if (verified) {
@@ -273,6 +276,18 @@ export function verifyEvidenceFileHandle(
     }
     throw failure;
   }
+}
+
+export function verifyEvidenceFileHandle(
+  fd: number,
+  size: number,
+  stamp: string,
+  e: Evidence,
+  verified?: VerifiedEvidence,
+): void {
+  verifySettledEvidence(verified, evidenceVerificationKey(e), stamp, () =>
+    evidencePassageReader(e, 0)(fd, size),
+  );
 }
 
 export class EvidenceInspector {
@@ -309,31 +324,8 @@ export class EvidenceInspector {
     if (previewChars || !this.verified) {
       return this.check(e, previewChars);
     }
-    const { key, stamp, settled, known } = this.verification(e);
-    if (known) {
-      if (known.outcome instanceof Error) {
-        throw known.outcome;
-      }
-      return { ...known.outcome, excerpt: "", excerptTruncated: false };
-    }
-    try {
-      const result = this.check(e, 0);
-      if (settled) {
-        this.verified.set(key, { stamp, outcome: { size: result.size, sha256: result.sha256 } });
-      } else {
-        this.verified.delete(key);
-      }
-      return result;
-    } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      if (settled && DETERMINISTIC.test(failure.message)) {
-        failure.stack = String(failure.stack);
-        this.verified.set(key, { stamp, outcome: failure });
-      } else {
-        this.verified.delete(key);
-      }
-      throw failure;
-    }
+    const { key, stamp } = this.verification(e);
+    return verifySettledEvidence(this.verified, key, stamp, () => this.check(e, 0));
   }
   passageDigest(e: Evidence, maxBytes: number): string | undefined {
     const { key, stamp, settled, known } = this.verification(e);
