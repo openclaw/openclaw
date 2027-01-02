@@ -241,6 +241,7 @@ describe("install.sh", () => {
           require_sudo() { :; }
           install_build_tools_linux() { return 0; }
           is_root() { return 0; }
+          is_opensuse() { return 1; }
           command() {
             if [[ "\${1:-}" == "-v" ]]; then
               case "\${2:-}" in
@@ -298,6 +299,7 @@ describe("install.sh", () => {
           is_root() { [[ "$ROOT_MODE" == "root" ]]; }
           is_arch_linux() { return 1; }
           is_alpine_linux() { return 1; }
+          is_opensuse() { return 1; }
           command() {
             if [[ "\${1:-}" == "-v" ]]; then
               case "\${2:-}" in
@@ -650,6 +652,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return ${root ? 0 : 1}; }
       is_alpine_linux() { return 0; }
+      is_opensuse() { return 1; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { printf 'success:%s\\n' "$*"; }
       run_quiet_step() { printf 'step:%s|%s\\n' "$1" "\${*:2}"; }
@@ -675,7 +678,31 @@ NODE
     expect(result.stdout).not.toContain("Installing Node.js via NodeSource");
   });
 
-  it("ignores an unrelated pacman command on Debian", () => {
+  it("uses managed Node and native Git on openSUSE with zypper", () => {
+    const result = runSuccessfulInstall(`${strictInstaller}
+      PATH="$HOME"
+      OS=linux
+      is_root() { return 1; }
+      require_sudo() { :; }
+      is_opensuse() { return 0; }
+      zypper() { :; }
+      install_node_with_user_prefix() { echo managed-node; }
+      run_quiet_step() { echo "\${*:2}"; }
+      install_node
+      install_build_tools_linux
+      install_git
+    `);
+    expect(result.stdout).toContain("managed-node");
+    expect(result.stdout).toContain(
+      "sudo zypper --non-interactive install --no-recommends git-core",
+    );
+    expect(result.stdout).toContain(
+      "sudo zypper --non-interactive install --no-recommends gcc-c++ make cmake python3",
+    );
+    expect(result.stdout).not.toContain("NodeSource");
+  });
+
+  it("ignores unrelated pacman and zypper commands on Debian", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
@@ -683,6 +710,8 @@ NODE
       is_root() { return 0; }
       is_arch_linux() { return 1; }
       is_alpine_linux() { return 1; }
+      is_opensuse() { return 1; }
+      zypper() { return 99; }
       pacman() { printf 'pacman:%s\\n' "$*"; }
       apt-get() { :; }
       download_validated_script() { :; }
@@ -737,6 +766,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return 0; }
       is_alpine_linux() { return 0; }
+      is_opensuse() { return 1; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { printf 'success:%s\\n' "$*"; }
       ui_warn() { printf 'warn:%s\\n' "$*"; }
@@ -874,6 +904,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return 0; }
       is_alpine_linux() { return 1; }
+      is_opensuse() { return 1; }
       apt-get() { :; }
       download_validated_script() { return 0; }
       ui_info() { printf 'info:%s\\n' "$*"; }
