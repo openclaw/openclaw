@@ -37,6 +37,7 @@ export async function startScopedMcpServer() {
     writeStatus: number;
     writeChallenge: string;
     keepsRefusalsOpen?: boolean;
+    beforeRefusal?: () => void;
   } = {
     expiresIn: 3600,
     unauthorizedError: "invalid_token",
@@ -45,6 +46,7 @@ export async function startScopedMcpServer() {
   };
   const openRefusals = new Set<ServerResponse>();
   const refuse = (response: ServerResponse, status: number, challenge: string) => {
+    control.beforeRefusal?.();
     response.writeHead(status, { "WWW-Authenticate": `Bearer ${challenge}` });
     if (!control.keepsRefusalsOpen) {
       return response.end();

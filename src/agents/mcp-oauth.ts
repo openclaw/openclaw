@@ -127,6 +127,7 @@ type ResolveMcpOAuthAccessTokenParams = {
   allowMissingToken?: boolean;
   authorizationChallenge?: boolean;
   interactiveAuthorizationRequired?: boolean;
+  onGrantedScope?: (scope: string | undefined) => void;
   signal?: AbortSignal;
 };
 
@@ -183,6 +184,7 @@ export async function resolveMcpOAuthAccessToken(
       !store.refreshClaim &&
       isStoredMcpOAuthAccessTokenUsable(store, params)
     ) {
+      params.onGrantedScope?.(store.tokens?.scope);
       return store.tokens?.access_token;
     }
   }
@@ -299,6 +301,7 @@ export async function resolveMcpOAuthAccessToken(
       }
 
       if (isStoredMcpOAuthAccessTokenUsable(store, params)) {
+        params.onGrantedScope?.(tokens.scope);
         return tokens.access_token;
       }
       if (!tokens.refresh_token) {
@@ -361,6 +364,7 @@ export async function resolveMcpOAuthAccessToken(
       if (result !== "AUTHORIZED" || !refreshedTokens?.access_token) {
         throw new McpOAuthDiagnosticError(params.identity, "could not refresh OAuth credentials.");
       }
+      params.onGrantedScope?.(refreshedTokens.scope);
       return refreshedTokens.access_token;
     },
     waiting.signal,

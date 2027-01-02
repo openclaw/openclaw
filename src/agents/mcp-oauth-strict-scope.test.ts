@@ -16,6 +16,7 @@ import type { ServerMcpCatalogs } from "./agent-bundle-mcp-runtime-shared.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./cli-runner/bundle-mcp-codex.js";
+import { bindCodexMcpOAuth } from "./codex-mcp-oauth.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { buildMcpHttpFetch } from "./mcp-http-fetch.js";
@@ -373,6 +374,124 @@ it("closes a refused retry whose body stays open", async () => {
   ).rejects.toThrow(REFUSED_SCOPE);
   expect(permissionsSent()).toEqual([undefined, "docs.read"]);
   await expect.poll(() => fixture.openRefusals.size).toBe(0);
+});
+
+async function openCodexRelay(oauth: ScopedMcpOAuthConfig) {
+  const client = new AbortController();
+  const binding = await bindCodexMcpOAuth(
+    { signal: client.signal, bindingKey: "strict-scope" },
+    operator(),
+    configFor(oauth),
+  );
+  return {
+    call: (name: string) =>
+      fetch(binding.url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${binding.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: {} },
+        }),
+      }),
+    [Symbol.dispose]: () => client.abort(),
+  };
+}
+
+it.each([
+  {
+    refusal: "a wider scope",
+    requested: "docs.write",
+    status: 403,
+    message: `${REFUSED_SCOPE} An operator can allow this by adding the scope to \`oauth.scope\` and signing in again.`,
+  },
+  {
+    refusal: "a wider scope",
+    requested: "docs.write",
+    status: 401,
+    message: `${REFUSED_SCOPE} An operator can allow this by adding the scope to \`oauth.scope\` and signing in again.`,
+  },
+  {
+    refusal: "a scope the grant already has",
+    requested: "docs.read",
+    status: 403,
+    message:
+      'MCP server "docs" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under `oauth.strictScope`, so signing in again would not change this. An operator can change the allowed scopes in `oauth.scope`.',
+  },
+])(
+  "tells native Codex why strictScope refused $refusal named by a $status",
+  async ({ requested, status, message }) => {
+    seedGrant("docs.read");
+    Object.assign(fixture.control, {
+      writeStatus: status,
+      writeChallenge: `error="insufficient_scope", scope="${requested}"`,
+      keepsRefusalsOpen: true,
+    });
+    using relay = await openCodexRelay(READ_ONLY);
+    const saved = await readStore();
+    const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    try {
+      const response = await relay.call("write_page");
+      const body = await response.text();
+      expect(response.status).toBe(403);
+      expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(response.headers.has("www-authenticate")).toBe(false);
+      expect(body).toBe(message);
+      expect(warn.mock.calls).toEqual([[`bundle-mcp: OAuth scope limit: ${message}`]]);
+      expect(JSON.stringify([...response.headers, body, warn.mock.calls])).not.toContain(requested);
+    } finally {
+      warn.mockRestore();
+    }
+    await vi.waitFor(() => expect(fixture.openRefusals.size).toBe(0));
+    expect(fixture.bearers).toEqual(["fixture-saved"]);
+    expect(await readStore()).toEqual(saved);
+    const read = await relay.call("read_page");
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ result: { content: [{ text: "page text" }] } });
+    expect(fixture.bearers).toEqual(["fixture-saved", "fixture-saved"]);
+    expect(fixture.refreshRequests).toEqual([]);
+  },
+);
+
+it.each([
+  { rule: "an allowed scope the grant lacks", oauth: READ_WRITE, renewed: undefined },
+  {
+    rule: "an allowed scope the grant gained during the request",
+    oauth: READ_WRITE,
+    renewed: READ_WRITE.scope,
+  },
+  { rule: "a wider scope without strictScope", oauth: { scope: "docs.read" }, renewed: undefined },
+])("relays the provider's challenge to native Codex for $rule", async ({ oauth, renewed }) => {
+  seedGrant("docs.read");
+  using relay = await openCodexRelay(oauth);
+  let expected = await readStore();
+  if (renewed !== undefined) {
+    const { tokens } = expected;
+    if (!tokens) {
+      throw new Error("Expected a saved grant");
+    }
+    expected = { ...expected, tokens: { ...tokens, scope: renewed } };
+    const next = expected;
+    fixture.control.beforeRefusal = () => seedMcpOAuthStoreForTest(operator().storeKey, next);
+  }
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  try {
+    const response = await relay.call("write_page");
+    expect(response.status).toBe(403);
+    expect(response.headers.get("www-authenticate")).toBe(
+      'Bearer error="insufficient_scope", scope="docs.write"',
+    );
+    expect(await response.text()).toBe("");
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+  expect(fixture.bearers).toEqual(["fixture-saved"]);
+  expect(await readStore()).toEqual(expected);
 });
 
 it("signs in with the configured scopes after a rejected token names a wider scope", async () => {

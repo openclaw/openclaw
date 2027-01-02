@@ -29,6 +29,14 @@ async function toFetchInit(request: Request): Promise<RequestInit> {
   };
 }
 
+export function readMcpOAuthRefusal(response: Response, strictScope: boolean) {
+  const challenge = extractWWWAuthenticateParams(response);
+  const insufficientScope =
+    challenge.error === "insufficient_scope" &&
+    (response.status === 403 || (response.status === 401 && strictScope));
+  return { challenge, insufficientScope, refused: insufficientScope || response.status === 401 };
+}
+
 export function withMcpOAuthBearer(params: {
   fetchFn: FetchLike;
   authFetchFn: FetchLike;
@@ -37,13 +45,6 @@ export function withMcpOAuthBearer(params: {
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
   const strictScope = resolveMcpOAuthScopeLimit(params.config) !== undefined;
-  const readRefusal = (response: Response) => {
-    const challenge = extractWWWAuthenticateParams(response);
-    const insufficientScope =
-      challenge.error === "insufficient_scope" &&
-      (response.status === 403 || (response.status === 401 && strictScope));
-    return { challenge, insufficientScope, refused: insufficientScope || response.status === 401 };
-  };
   return async (input, init) => {
     const source = input instanceof Request ? input.clone() : input;
     const request = new Request(source, init);
@@ -65,7 +66,7 @@ export function withMcpOAuthBearer(params: {
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
     const response = await params.fetchFn(requestUrl, firstInit);
-    const { challenge, insufficientScope, refused } = readRefusal(response);
+    const { challenge, insufficientScope, refused } = readMcpOAuthRefusal(response, strictScope);
     if (!refused) {
       return response;
     }
@@ -85,7 +86,7 @@ export function withMcpOAuthBearer(params: {
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
     const retryResponse = await params.fetchFn(requestUrl, retryInit);
-    const retry = readRefusal(retryResponse);
+    const retry = readMcpOAuthRefusal(retryResponse, strictScope);
     if (retry.refused) {
       const rejectedAccessToken = nextAccessToken;
       try {
