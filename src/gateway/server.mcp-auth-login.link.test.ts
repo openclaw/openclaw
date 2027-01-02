@@ -2,7 +2,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { beforeAll, describe, expect, it } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type {
   McpAuthLoginLinkResult,
   McpAuthStatusResult,
@@ -19,6 +22,27 @@ import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { connectOk, rpcReq } from "./test-helpers.server.js";
 import { getGatewayWsLogStyle, setGatewayWsLogStyle } from "./ws-logging.js";
+
+const publishedStatusSchema = Type.Object(
+  {
+    servers: Type.Array(
+      Type.Object(
+        {
+          serverName: Type.String({ minLength: 1 }),
+          state: Type.Union([
+            Type.Literal("authorized"),
+            Type.Literal("requires-authorization"),
+            Type.Literal("pending-authorization"),
+            Type.Literal("unauthenticated"),
+          ]),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    recheckAfterMs: Type.Optional(Type.Integer({ minimum: 1 })),
+  },
+  { additionalProperties: false },
+);
 
 describe("registered mcp.authLogin shared links", () => {
   const suite = installMcpAuthLoginSuite();
@@ -295,7 +319,7 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
-  it("reports a saved grant that lacks an allowed scope until Settings sign-in adds it", async () => {
+  it("reports a saved grant that lacks an allowed scope only to clients that opted in", async () => {
     await suite.configure({
       ...suite.config,
       oauth: { scope: "docs.read docs.search", strictScope: true },
@@ -322,27 +346,40 @@ describe("registered mcp.authLogin shared links", () => {
         scope: "docs.read",
       },
     });
-    const servers = async () =>
-      (await rpcReq<McpAuthStatusResult>(readOnly, "mcp.authStatus", {})).payload?.servers;
-    const partial = [{ serverName: "docs", state: "authorized", missingAllowedScopes: true }];
+    const optedIn = await gateway.openWs();
+    const authorized = { serverName: "docs", state: "authorized" };
+    const expectStatus = async (hint: { missingAllowedScopes?: true }) => {
+      const published = (await rpcReq(readOnly, "mcp.authStatus", {})).payload;
+      expect(published).toEqual({ servers: [authorized] });
+      expect(Value.Check(publishedStatusSchema, published)).toBe(true);
+      expect((await rpcReq(optedIn, "mcp.authStatus", {})).payload).toEqual({
+        servers: [{ ...authorized, ...hint }],
+      });
+    };
+    const partial = { missingAllowedScopes: true } as const;
     const signIn = async () => {
       const prior = (await store()).tokens;
       const settings = await begin();
       expect(settings.opened.searchParams.get("scope")).toBe("docs.read docs.search");
       expect((await store()).tokens).toEqual(prior);
-      expect(await servers()).toEqual(partial);
+      await expectStatus(partial);
       expect((await callback(settings.state)).status).toBe(200);
       expect(await terminal(settings.sessionId)).toMatchObject({ status: "done" });
       expect((await store()).tokens?.access_token).toBe(`access for ${grantedScope}`);
     };
     try {
-      expect(await servers()).toEqual(partial);
+      await connectOk(optedIn, {
+        scopes: ["operator.read"],
+        caps: [GATEWAY_CLIENT_CAPS.MCP_AUTH_MISSING_SCOPES],
+      });
+      await expectStatus(partial);
       await signIn();
-      expect(await servers()).toEqual(partial);
+      await expectStatus(partial);
       grantedScope = "docs.read docs.search";
       await signIn();
-      expect(await servers()).toEqual([{ serverName: "docs", state: "authorized" }]);
+      await expectStatus({});
     } finally {
+      optedIn.close();
       suite.effects.endpoint = undefined;
       await suite.configure();
       await clearMcpOAuthCredentials(identity());

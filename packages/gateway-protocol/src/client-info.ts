@@ -92,6 +92,7 @@ export const GATEWAY_CLIENT_CAPS = {
   INLINE_WIDGETS: "inline-widgets",
   INVITE_PENDING_PROFILES: "invite-pending-profiles",
   LONG_OPERATION_RECEIPTS,
+  MCP_AUTH_MISSING_SCOPES: "mcp-auth-missing-scopes",
   MODEL_CATALOG_REFRESH_WAIT: "model-catalog-refresh-wait",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   MODEL_LISTING_EXPIRY: "model-listing-expiry",

@@ -331,6 +331,7 @@ export async function buildBrowserGatewayConnectPlan({
             : []),
           "inline-widgets",
           "invite-pending-profiles",
+          "mcp-auth-missing-scopes",
           "model-listing-ttl",
           "model-selection-policy",
           "model-wait-status",

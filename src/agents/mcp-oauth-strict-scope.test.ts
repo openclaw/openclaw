@@ -1323,6 +1323,9 @@ describe("consent for added scopes from another callback", () => {
       const { pending } = await begin();
       fixture.control.expiresIn = 1;
       await finishSignIn(oauth);
+      expect(
+        fixture.codeRequests.map((body) => new URLSearchParams(body).get("client_id")),
+      ).toEqual(["fixture-client"]);
       const replaced = await readStore();
       expect(replaced.clientInformation).toEqual(pending.pendingClientInformation);
       expect(replaced.tokens).toMatchObject({

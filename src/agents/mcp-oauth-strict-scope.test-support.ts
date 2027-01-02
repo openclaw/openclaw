@@ -18,6 +18,7 @@ export async function startScopedMcpServer() {
   let authorizedScope = "";
   const accessScopes = new Map<string, string>();
   const refreshScopes = new Map<string, string>();
+  const codeRequests: string[] = [];
   const refreshRequests: string[] = [];
   const registrations: Record<string, unknown>[] = [];
   const bearers: string[] = [];
@@ -96,9 +97,7 @@ export async function startScopedMcpServer() {
         return respondJson(response, { error: "invalid_grant" }, 400);
       }
       const requestedScope = refreshes ? form.get("scope") : null;
-      if (refreshes) {
-        refreshRequests.push(body);
-      }
+      (refreshes ? refreshRequests : codeRequests).push(body);
       if (
         requestedScope !== null &&
         (control.rejectsRefreshScope ||
@@ -188,6 +187,7 @@ export async function startScopedMcpServer() {
     control,
     registrations,
     bearers,
+    codeRequests,
     refreshRequests,
     openRefusals,
     permissionsOf: (accessToken: string) => accessScopes.get(accessToken),

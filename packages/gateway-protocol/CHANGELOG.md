@@ -8,7 +8,7 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
-- `mcp.authStatus` server entries may carry optional `missingAllowedScopes: true` when a usable saved sign-in lacks a scope that `oauth.strictScope` allows. `state` stays `authorized`. No scope names are sent. Additive; protocol stays v4.
+- Clients advertising `mcp-auth-missing-scopes` may receive optional `missingAllowedScopes: true` on `mcp.authStatus` server entries when a usable saved sign-in lacks a scope that `oauth.strictScope` allows. `state` stays `authorized`. No scope names are sent. Clients that do not opt in retain the previous entry shape. Additive; protocol stays v4.
 
 - Add `node.update` `{ nodeId }` (scope `operator.pairing`), which asks a connected node to update itself now. Nodes that support it advertise the private command `node.update.v1` and report progress with the `node.update.status` node event. `node.list`, `node.describe`, and environment summaries may carry optional `updateSupported` (the node supports the request and is older than the Gateway or must update) and `updateStatus`. Additive; protocol stays v4.
 
