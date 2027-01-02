@@ -53,7 +53,6 @@ import {
 } from "./agents-config-mutations.js";
 import { AgentSharedAuthStoreOwnerError, deleteGatewayAgent } from "./agents-delete.js";
 import {
-  agentFileHandlers,
   buildIdentityMarkdownOrRespondUnsafe,
   writeWorkspaceFileOrRespond,
 } from "./agents-files.js";
@@ -514,5 +513,4 @@ export const agentsHandlers: GatewayRequestHandlers = {
       throw error;
     }
   },
-  ...agentFileHandlers,
 };

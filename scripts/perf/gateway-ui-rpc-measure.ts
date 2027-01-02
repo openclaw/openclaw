@@ -434,6 +434,7 @@ const rpcCases = [
     method: "agents.list",
     params: { includeSessionPlacement: true },
   },
+  { id: "agents.files.list", method: "agents.files.list", params: { agentId: "main" } },
   {
     id: "cron.list.all",
     method: "cron.list",

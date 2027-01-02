@@ -466,7 +466,7 @@ vi.mock(import("./agents-onboarding.js"), () => ({
 const agentConfigOwner = await vi.importActual<typeof import("../../commands/agents.config.js")>(
   "../../commands/agents.config.js",
 );
-const { agentsHandlers } = await import("./agents.js");
+const { coreGatewayHandlers: agentsHandlers } = await import("./core-handlers.js");
 let restoreLifecyclePersistence: (() => void) | undefined;
 
 afterEach(() => {
