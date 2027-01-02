@@ -192,6 +192,7 @@ export async function extractFileContext(params: {
   }
 
   const blocks: AttachmentContextBlock[] = [];
+  const extractedTexts: { attachmentIndex: number; text: string }[] = [];
   const images: ExtractedFileImage[] = [];
   const localPathSelfServeUpgrades: Array<{
     attachmentIndex: number;
@@ -203,6 +204,9 @@ export async function extractFileContext(params: {
       cache.releaseBuffer(attachment.index),
     );
     params.assertCurrent?.();
+    if (outcome.kind === "extracted") {
+      extractedTexts.push({ attachmentIndex: attachment.index, text: outcome.text });
+    }
     if (outcome.kind === "extracted" || outcome.kind === "rendered-to-images") {
       images.push(
         ...outcome.images.map((image) => ({
@@ -247,7 +251,7 @@ export async function extractFileContext(params: {
       }
     }
   }
-  return { blocks, images, localPathSelfServeUpgrades };
+  return { blocks, images, extractedTexts, localPathSelfServeUpgrades };
 }
 
 export async function prepareFileContextFromMedia(params: {

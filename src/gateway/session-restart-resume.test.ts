@@ -74,6 +74,7 @@ import {
 } from "./session-restart-resume.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
+const MISSING_REQUESTER_NOTICE = "the permissions it ran with were not saved";
 const MISSING_REQUESTER_REASON =
   "The original requester's sign-in was not saved, so its permissions cannot be checked.";
 
@@ -368,7 +369,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
                   { ...target, sessionId: "prepared" },
                   ["run-failed-before-reply"],
                 );
-                expect(report.ok && report.value?.content).toContain(MISSING_REQUESTER_REASON);
+                expect(report.ok && report.value?.content).toContain(MISSING_REQUESTER_NOTICE);
               } else {
                 expect(warnings.some((line) => line.includes("Skipped restart resume"))).toBe(
                   false,
@@ -543,7 +544,7 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
             { ...sessionTarget(name), sessionId: name },
             ["run-failed-before-reply"],
           );
-          expect(report.ok && report.value?.content, name).toContain(MISSING_REQUESTER_REASON);
+          expect(report.ok && report.value?.content, name).toContain(MISSING_REQUESTER_NOTICE);
         }
         expect(
           loadExactSessionEntry({ agentId: "main", sessionKey: "agent:main:stale" })?.entry,
@@ -1364,7 +1365,7 @@ it("refuses recent source-less legacy cycles once and settles crash inputs", () 
         { agentId: "main", sessionKey: "agent:main:legacy", sessionId: "legacy" },
         ["run-failed-before-reply"],
       );
-      expect(report.ok && report.value?.content).toContain(MISSING_REQUESTER_REASON);
+      expect(report.ok && report.value?.content).toContain(MISSING_REQUESTER_NOTICE);
       for (const name of [
         "legacy",
         "stale",

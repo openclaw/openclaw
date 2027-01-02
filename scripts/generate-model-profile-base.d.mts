@@ -96,31 +96,45 @@ type NamedHostProfileSource = Readonly<{
 }>;
 
 type NamedHostProfileBinding = Readonly<{
-  provider: string;
   canonicalModelId: string;
   defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+}>;
+
+type NamedCatalogProfileSource = Readonly<{
+  profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+  pluginId: string;
+  outputBasename?: never;
 }>;
 
 export type ProfileRegistration =
   | ProfileSource
   | readonly [
       exportStem: string,
-      source: Readonly<{
-        profileFile: `extensions/${string}/model-profiles/${string}.yml`;
-        profileName?: string;
-        outputBasename?: never;
-      }>,
+      source: NamedCatalogProfileSource & Readonly<{ profileName?: string }>,
       binding: Readonly<{ provider: string; model: string; scope: "catalog" }>,
     ]
   | readonly [
       exportStem: string,
+      source: NamedCatalogProfileSource & Readonly<{ profileName: string }>,
+      binding: Readonly<{
+        provider: string;
+        model: readonly [string, ...string[]];
+        scope: "catalog";
+      }>,
+    ]
+  | readonly [
+      exportStem: string,
       source: NamedHostProfileSource & Readonly<{ outputBasename?: never }>,
-      binding: NamedHostProfileBinding & Readonly<{ fallback?: never }>,
+      binding: NamedHostProfileBinding & Readonly<{ provider: string; fallback?: never }>,
     ]
   | readonly [
       exportStem: string,
       source: NamedHostProfileSource & Readonly<{ outputBasename: string }>,
-      binding: NamedHostProfileBinding & Readonly<{ fallback: "defaultThinkingLevel" }>,
+      binding: NamedHostProfileBinding &
+        Readonly<{
+          provider: string | readonly [string, ...string[]];
+          fallback: "defaultThinkingLevel";
+        }>,
     ]
   | readonly [
       exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",

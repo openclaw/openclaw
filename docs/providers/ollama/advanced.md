@@ -23,7 +23,8 @@ the `ollama` provider must have `apiKey: "ollama-local"`. If you set
     **Tool calling is not reliable in this mode.** Use it only when a proxy needs OpenAI format and you do not depend on native tool calling.
     </Warning>
 
-    Set `api: "openai-completions"` for a proxy behind `/v1/chat/completions`:
+    For a proxy that serves `/v1/chat/completions`, use `openai-completions`.
+    Replace `ollama-host` with your proxy host and `qwen3:32b` with a model your proxy serves.
 
     ```json5
     {
@@ -34,7 +35,7 @@ the `ollama` provider must have `apiKey: "ollama-local"`. If you set
             api: "openai-completions",
             injectNumCtxForOpenAICompat: true, // default: true
             apiKey: "ollama-local",
-            models: [...]
+            models: [{ id: "qwen3:32b", name: "qwen3:32b" }],
           }
         }
       }
@@ -49,23 +50,7 @@ the `ollama` provider must have `apiKey: "ollama-local"`. If you set
     create the model, and select it in OpenClaw. Set `contextWindow` and
     `contextTokens` to match.
 
-    If your proxy rejects unknown `options` fields, turn off forwarding:
-
-    ```json5
-    {
-      models: {
-        providers: {
-          ollama: {
-            baseUrl: "http://ollama-host:11434/v1",
-            api: "openai-completions",
-            injectNumCtxForOpenAICompat: false,
-            apiKey: "ollama-local",
-            models: [...]
-          }
-        }
-      }
-    }
-    ```
+    If your proxy rejects the `options` field, set `injectNumCtxForOpenAICompat` to `false` in the same provider entry.
 
   </Accordion>
 

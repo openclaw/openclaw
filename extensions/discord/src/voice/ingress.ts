@@ -5,18 +5,27 @@ import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDiscordPolicyScope } from "../group-policy.js";
 import type { Client } from "../internal/discord.js";
-import { normalizeDiscordSlug } from "../monitor/allow-list.js";
+import {
+  normalizeDiscordSlug,
+  resolveDiscordChannelConfigWithFallback,
+  resolveDiscordGuildEntry,
+  resolveDiscordMemberAccessState,
+} from "../monitor/allow-list.js";
+import { resolveDiscordDmCommandAccess } from "../monitor/dm-command-auth.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
 import { getDiscordRuntime } from "../runtime.js";
+import { canReadDiscordChannelHistory } from "../send.permissions.js";
 import { formatMention } from "../target-parsing.js";
 import { authorizeDiscordVoiceIngress } from "./access.js";
 import type { VoiceRealtimeSpeakerContext, VoiceSessionEntry } from "./session.js";
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
 
 const DISCORD_VOICE_MESSAGE_PROVIDER = "discord-voice";
+const TARGET_ACCESS_RETRY_MS = 10_000;
 
 const logger = createSubsystemLogger("discord/voice");
 
@@ -45,6 +54,66 @@ export async function loadVoiceChannelName(client: Client, id?: string) {
   return channel?.name ?? undefined;
 }
 
+async function canUseTarget(
+  params: Parameters<typeof resolveDiscordVoiceIngressContext>[0],
+  speaker: Awaited<ReturnType<DiscordVoiceSpeakerContextResolver["resolveIdentity"]>>,
+): Promise<boolean> {
+  const { client, entry, userId } = params;
+  const session = entry.agentSessionContext;
+  const { groupId = "", groupSpace: guildId, groupParentId } = session;
+  const policy = await params.readPolicy?.();
+  if (!guildId) {
+    return (
+      policy?.dmEnabled === true &&
+      entry.targetUserId === userId &&
+      (
+        await resolveDiscordDmCommandAccess({
+          ...policy,
+          sender: speaker,
+          configuredAllowFrom: policy.allowFrom,
+          rest: client.rest,
+          eventKind: "message",
+        })
+      ).senderAccess.allowed
+    );
+  }
+  const isThread = groupParentId !== undefined;
+  const [source, parent, { rawData: guild }, member] = await Promise.all([
+    client.fetchChannel(groupId),
+    isThread ? client.fetchChannel(groupParentId) : undefined,
+    client.fetchGuild(guildId),
+    client.fetchMember(guildId, userId),
+  ]);
+  const channel = parent ?? source;
+  session.groupChannel ??= channel.name ?? undefined;
+  const { groupChannel } = session;
+  const access = guild && { guildId, userId, guild, member, channel, source };
+  const readThreadMember = () => client.fetchThreadMember(groupId, userId);
+  if (!access || !groupChannel || !(await canReadDiscordChannelHistory(access, readThreadMember))) {
+    return false;
+  }
+  const guildInfo = resolveDiscordGuildEntry({
+    guild: { id: guildId, name: "" },
+    guildEntries: (policy ?? params).discordConfig.guilds,
+  });
+  const channelConfig = resolveDiscordChannelConfigWithFallback({
+    guildInfo,
+    channelId: groupId,
+    channelName: groupChannel,
+    channelSlug: normalizeDiscordSlug(groupChannel),
+    parentId: groupParentId,
+    parentName: isThread ? groupChannel : undefined,
+    scope: isThread ? "thread" : "channel",
+  });
+  return resolveDiscordMemberAccessState({
+    channelConfig,
+    guildInfo,
+    memberRoleIds: member.roles,
+    sender: speaker,
+    allowNameMatching: policy?.allowNameMatching,
+  }).memberAllowed;
+}
+
 export async function resolveDiscordVoiceIngressContext(params: {
   readPolicy?: DiscordLivePolicyReader;
   accountId: string;
@@ -55,6 +124,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
   admissionAllowFrom?: string[];
   client: Client;
   speakerContext: DiscordVoiceSpeakerContextResolver;
+  onVoiceAllowed?: (allowed: boolean) => void;
 }): Promise<DiscordVoiceIngressContext | null> {
   const { entry, userId } = params;
   if (!entry.guildName) {
@@ -83,7 +153,19 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
-  const session = entry.agentSessionContext;
+  params.onVoiceAllowed?.(true);
+  const paused = (entry.voiceSession?.retryAt.get(userId) ?? 0) > performance.now();
+  const inTarget = withTimeout(
+    entry.voiceSession && !paused ? canUseTarget(params, speaker) : Promise.resolve(!paused),
+    params.cfg.timeouts?.["discord.voice-target-access"] ?? 2_000,
+    "access check",
+  ).catch((error: unknown) => {
+    entry.voiceSession?.retryAt.set(userId, performance.now() + TARGET_ACCESS_RETRY_MS);
+    logger.warn(`discord voice: target access unavailable: ${formatErrorMessage(error)}`);
+    return false;
+  });
+  const turn = (await inTarget) ? entry : (entry.voiceSession ?? entry);
+  const session = turn.agentSessionContext;
   const scope = resolveDiscordPolicyScope({ ...params, ...session });
   const needsName = session.groupSpace && scope.needsName;
   if (needsName && !session.groupChannel) {
@@ -126,6 +208,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
     senderIsOwner: speaker.senderIsOwner,
     ...policySpeaker,
     speakerLabel: speaker.label,
+    session: turn,
   };
 }
 
@@ -171,14 +254,14 @@ export async function runDiscordVoiceAgentTurn(params: {
     result = await getDiscordRuntime().agent.runCommandFromIngress(
       {
         message: params.message,
-        sessionKey: params.entry.route.sessionKey,
-        agentId: params.entry.route.agentId,
+        sessionKey: context.session.route.sessionKey,
+        agentId: context.session.route.agentId,
         messageChannel: "discord",
         messageProvider: DISCORD_VOICE_MESSAGE_PROVIDER,
         accountId: params.accountId,
         extraSystemPrompt: context.extraSystemPrompt,
         runContext: {
-          ...params.entry.agentSessionContext,
+          ...context.session.agentSessionContext,
           channelContext: { chat: { voiceChannelId: params.entry.channelId } },
           senderId: params.userId,
           senderName: context.senderName,
@@ -204,7 +287,7 @@ export async function runDiscordVoiceAgentTurn(params: {
     .trim();
   if (!text) {
     logger.info(
-      `discord voice: agent turn produced no speakable payloads guild=${params.entry.guildId} channel=${params.entry.channelId} voiceSession=${params.entry.voiceSessionKey} supervisorSession=${params.entry.route.sessionKey} agent=${params.entry.route.agentId} user=${params.userId} ${summarizeAgentTurnPayloads(payloads)}`,
+      `discord voice: agent turn produced no speakable payloads guild=${params.entry.guildId} channel=${params.entry.channelId} voiceSession=${params.entry.voiceSessionKey} supervisorSession=${context.session.route.sessionKey} agent=${context.session.route.agentId} user=${params.userId} ${summarizeAgentTurnPayloads(payloads)}`,
     );
   }
   return text;

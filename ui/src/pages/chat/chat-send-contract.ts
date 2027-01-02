@@ -4,6 +4,7 @@ import type { ApplicationChatSubmissions } from "../../app/chat-submissions.ts";
 import type { CommandClientPresentationAction } from "../../app/command-client-presentation.ts";
 import type { UiSettings } from "../../app/settings.ts";
 import type {
+  RecordingSendTarget,
   ChatAttachment,
   ChatGoalDraftMode,
   ChatQueueItem,
@@ -22,6 +23,7 @@ export type ChatComposerRecoveryOwner = {
 };
 
 export type ChatSendSubmitOptions = {
+  recordingSend?: RecordingSendTarget;
   recoveryRunId?: string;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;

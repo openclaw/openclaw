@@ -43,7 +43,7 @@ const DISCORD_STICKER_ASSET_BASE_URL = "https://media.discordapp.net/stickers";
 export type DiscordMediaInfo = Pick<
   ChannelInboundMediaInput,
   "contentType" | "fileName" | "kind" | "messageId" | "path"
->;
+> & { forwarded?: true };
 
 type DiscordMediaResolveOptions = {
   fetchImpl?: FetchLike;
@@ -246,8 +246,14 @@ export async function resolveDiscordMessageBatchMedia(
     if (options.abortSignal?.aborted) {
       return [];
     }
-    for (const item of [...native, ...forwarded]) {
-      media.push(messages.length > 1 ? { ...item, messageId: message.id } : item);
+    if (messages.length === 1) {
+      return [...native, ...forwarded];
+    }
+    for (const item of native) {
+      media.push({ ...item, messageId: message.id });
+    }
+    for (const item of forwarded) {
+      media.push({ ...item, messageId: message.id, forwarded: true });
     }
   }
   return media;
