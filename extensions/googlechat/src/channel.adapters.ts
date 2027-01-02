@@ -24,8 +24,12 @@ import {
 import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeOptionalString,
+  normalizeOptionalStringifiedId,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
+import { isUsableGoogleChatThreadName } from "./api.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupPayload } from "./approval-card-actions.js";
 import { formatGoogleChatAllowFromEntry } from "./channel-base.js";
 import {
@@ -174,6 +178,10 @@ export const googlechatPairingTextAdapter = {
 
 export const googlechatOutboundAdapter = {
   base: {
+    adoptTargetFromDelivery: ({ result }: { result: { meta?: Record<string, unknown> } }) => {
+      const adopted = normalizeOptionalStringifiedId(result.meta?.adoptedThreadId);
+      return adopted ? { threadId: adopted } : null;
+    },
     deliveryMode: "direct" as const,
     chunker: formatGoogleChatTextChunks,
     chunkerMode: "markdown" as const,
@@ -218,8 +226,12 @@ export const googlechatOutboundAdapter = {
         target: to,
         assertDirectAdapterHandoff,
       });
-      const thread =
+      const requestedThread =
         typeof threadId === "number" ? String(threadId) : (threadId ?? replyToId ?? undefined);
+      const thread =
+        requestedThread && isUsableGoogleChatThreadName(requestedThread, space)
+          ? requestedThread
+          : undefined;
       const { sendGoogleChatMessage } = await loadGoogleChatChannelRuntime();
       const result = await sendGoogleChatMessage({
         account,
@@ -231,6 +243,9 @@ export const googlechatOutboundAdapter = {
       });
       const messageId = result?.messageName ?? "";
       const receiptMessageId = messageId.trim();
+      const deliveredThread = result?.threadName?.trim();
+      const adoptedThread =
+        thread && deliveredThread && deliveredThread !== thread ? deliveredThread : undefined;
       return {
         messageId,
         chatId: space,
@@ -245,9 +260,10 @@ export const googlechatOutboundAdapter = {
                 },
               ]
             : [],
-          threadId: result?.threadName ?? thread,
+          threadId: deliveredThread ?? thread,
           kind: "text",
         }),
+        ...(adoptedThread ? { meta: { adoptedThreadId: adoptedThread } } : {}),
       };
     },
   },
@@ -259,6 +275,7 @@ export const googlechatMessageAdapter = defineChannelMessageAdapter({
     capabilities: {
       text: true,
       media: true,
+      replyTo: true,
       thread: true,
       messageSendingHooks: true,
     },

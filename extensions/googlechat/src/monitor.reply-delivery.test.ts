@@ -66,6 +66,15 @@ function expectUpdated(text: string) {
   expect(mocks.updateGoogleChatMessage).toHaveBeenCalledWith({ ...typingTarget, text });
 }
 
+type Delivery = Parameters<Parameters<typeof harness.process>[1]>[0];
+function requireDurableCallback(delivery: Delivery) {
+  expect(typeof delivery.durable).toBe("function");
+  if (typeof delivery.durable !== "function") {
+    throw new Error("Expected durable callback");
+  }
+  return delivery.durable;
+}
+
 function deliver(
   payload: ReplyPayload,
   {
@@ -203,7 +212,7 @@ describe("Google Chat reply delivery", () => {
     expectSent("retargeted reply", "spaces/AAA/threads/other");
   });
 
-  it.each([
+  it.each<{ payload: ReplyPayload; chunks?: string[]; reason: string }>([
     {
       payload: { mediaUrl: "/tmp/reply.png" },
       reason: "Google Chat outbound attachments require remote HTTP(S) URLs.",
@@ -212,8 +221,13 @@ describe("Google Chat reply delivery", () => {
       payload: { text: "<div></div>" },
       reason: "Google Chat reply has no visible text after formatting.",
     },
-  ])("cleans up typing and rejects undeliverable replies: $reason", async ({ payload, reason }) => {
-    await expect(deliver({ ...payload, replyToId: ROOT })).rejects.toSatisfy(
+    {
+      payload: { text: "[ref]: https://example.com" },
+      chunks: [""],
+      reason: "Google Chat reply has no visible text after formatting.",
+    },
+  ])("cleans up typing and rejects undeliverable replies: $reason", async ({ payload, chunks, reason }) => {
+    await expect(deliver({ ...payload, replyToId: ROOT }, { chunks })).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof PlatformMessageNotDispatchedError &&
         !error.retryable &&
@@ -224,5 +238,32 @@ describe("Google Chat reply delivery", () => {
     expect(readMedia).not.toHaveBeenCalled();
     expect(mocks.updateGoogleChatMessage).not.toHaveBeenCalled();
     expect(mocks.sendGoogleChatMessage).not.toHaveBeenCalled();
+  });
+
+  it.each<ReplyPayload & { chunks?: string[] }>([
+    { mediaUrl: "/tmp/reply.png", replyToId: ROOT },
+    { text: "<div></div>", replyToId: ROOT },
+    { text: "[ref]: https://example.com", replyToId: ROOT, chunks: [""] },
+  ])("defers durable admission for undeliverable threaded replies: %j", async (payload) => {
+    if (payload.chunks) {
+      chunkText.mockReturnValue(payload.chunks);
+    }
+    await harness.process(
+      { account: noTypingAccount, runtime: createRuntimeSpies(), core, config: {} },
+      async (delivery) => {
+        expect(await requireDurableCallback(delivery)(payload, { kind: "final" })).toBe(false);
+      },
+    );
+  });
+
+  it("leaves thread adoption to durable delivery for explicit reply targets", async () => {
+    await harness.process(
+      { account: noTypingAccount, runtime: createRuntimeSpies(), core, config: {} },
+      async (delivery) => {
+        expect(
+          await requireDurableCallback(delivery)({ text: "hello", replyToId: ROOT }, { kind: "final" }),
+        ).toEqual({ to: SPACE, replyToId: ROOT, threadId: undefined });
+      },
+    );
   });
 });

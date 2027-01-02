@@ -14,6 +14,7 @@ import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { parseDateStringTimestampMs as resolveGoogleChatTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
@@ -26,7 +27,11 @@ import {
   updateGoogleChatMessage,
 } from "./api.js";
 import { maybeHandleGoogleChatApprovalCardClick } from "./approval-card-click.js";
-import { formatGoogleChatMediaText, formatGoogleChatTextChunks } from "./format.js";
+import {
+  formatGoogleChatMediaText,
+  formatGoogleChatTextChunks,
+  sanitizeGoogleChatText,
+} from "./format.js";
 import { applyGoogleChatInboundAccessPolicy } from "./monitor-access.js";
 import {
   createGoogleChatIngressMonitor,
@@ -73,6 +78,32 @@ function createGoogleChatTypingMessage(params: {
 function logVerbose(core: GoogleChatCoreRuntime, runtime: GoogleChatRuntimeEnv, message: string) {
   if (core.logging.shouldLogVerbose()) {
     runtime.log?.(`[googlechat] ${message}`);
+  }
+}
+
+function resolveGoogleChatReplyPresentation(
+  payload: ReplyPayload,
+  renderChunks: (text: string) => string[],
+):
+  | { ok: true; text: string; chunks: string[] }
+  | { ok: false; reason: string; cause?: unknown } {
+  const reply = resolveSendableOutboundReplyParts(payload);
+  try {
+    const text = formatGoogleChatMediaText(reply.text, reply.mediaUrls);
+    if (text && !sanitizeGoogleChatText(text).trim()) {
+      return { ok: false, reason: "Google Chat reply has no visible text after formatting." };
+    }
+    const chunks = renderChunks(text);
+    if (text && !chunks.some((chunk) => chunk)) {
+      return { ok: false, reason: "Google Chat reply has no visible text after formatting." };
+    }
+    return { ok: true, text, chunks };
+  } catch (cause) {
+    return {
+      ok: false,
+      reason: cause instanceof Error ? cause.message : String(cause),
+      cause,
+    };
   }
 }
 
@@ -364,6 +395,15 @@ async function processGoogleChatEvent(
       }
     : turnAdoptionLifecycle;
 
+  const presentGoogleChatReply = (payload: ReplyPayload) =>
+    resolveGoogleChatReplyPresentation(payload, (text) => {
+      const chunkLimit = account.config.textChunkLimit ?? 4000;
+      const chunkMode = core.channel.text.resolveChunkMode(config, "googlechat", account.accountId);
+      return formatGoogleChatTextChunks(text, chunkLimit).flatMap((chunk) =>
+        core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
+      );
+    });
+
   try {
     await core.channel.inbound.run({
       channel: "googlechat",
@@ -386,23 +426,27 @@ async function processGoogleChatEvent(
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
           delivery: {
-            durable: (payload, info) => {
-              const normalizedPayload = normalizeGoogleChatReplyTarget({
+            preparePayload: (payload) =>
+              normalizeGoogleChatReplyTarget({
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
-              });
+              }),
+            durable: (payload, info) => {
               if (info.kind !== "final" || Boolean(typingMessage)) {
                 return false;
               }
-              const threadId = normalizedPayload.replyToId?.trim() || undefined;
+              const threadId = payload.replyToId?.trim() || undefined;
               if (!threadId) {
                 return { to: spaceId, replyToId: null };
+              }
+              if (!presentGoogleChatReply(payload).ok) {
+                return false;
               }
               return {
                 to: spaceId,
                 replyToId: threadId,
-                threadId,
+                threadId: undefined,
               };
             },
             deliver: async (payload) => {
@@ -413,7 +457,6 @@ async function processGoogleChatEvent(
               });
               let deliveryTypingMessage = typingMessage;
               const targetThreadName = normalizedPayload.replyToId?.trim() || undefined;
-              const reply = resolveSendableOutboundReplyParts(normalizedPayload);
               let deliveryThreadName = targetThreadName;
               const acceptedText: Array<{ id?: string; text: string }> = [];
               const runTextOperation = async <T>(operation: Promise<T>): Promise<T> =>
@@ -441,37 +484,16 @@ async function processGoogleChatEvent(
                 deliveryThreadName = deliveryTypingMessage.deliveredThreadName;
               }
 
-              let text: string;
-              try {
-                text = formatGoogleChatMediaText(reply.text, reply.mediaUrls);
-              } catch (cause) {
+              const presentation = presentGoogleChatReply(normalizedPayload);
+              if (!presentation.ok) {
                 await cleanupTypingMessage();
-                throw new PlatformMessageNotDispatchedError(
-                  cause instanceof Error ? cause.message : String(cause),
-                  { cause, retryable: false },
-                );
-              }
-
-              const chunkLimit = account.config.textChunkLimit ?? 4000;
-              const chunkMode = core.channel.text.resolveChunkMode(
-                config,
-                "googlechat",
-                account.accountId,
-              );
-              const chunks = formatGoogleChatTextChunks(text, chunkLimit).flatMap((chunk) =>
-                core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
-              );
-              const rejection =
-                text && !chunks.some((chunk) => chunk)
-                  ? "Google Chat reply has no visible text after formatting."
-                  : undefined;
-              if (rejection) {
-                await cleanupTypingMessage();
-                throw new PlatformMessageNotDispatchedError(rejection, {
-                  cause: undefined,
+                throw new PlatformMessageNotDispatchedError(presentation.reason, {
+                  cause: presentation.cause,
                   retryable: false,
                 });
               }
+              const text = presentation.text;
+              const chunks = presentation.chunks;
 
               const recordOutboundStatus = () => {
                 try {

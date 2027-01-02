@@ -14,6 +14,7 @@ import {
   googlechatSecurityAdapter,
   googlechatThreadingAdapter,
 } from "./channel.adapters.js";
+import { googlechatPlugin } from "./channel.js";
 import { normalizeGoogleChatTarget } from "./targets.js";
 
 const sendGoogleChatMessageMock = vi.hoisted(() => vi.fn());
@@ -80,7 +81,7 @@ function createGoogleChatCfg(): OpenClawConfig {
 }
 
 describe("googlechatPlugin outbound", () => {
-  it("declares durable text and thread delivery with receipt proofs", async () => {
+  it("declares durable text, replyTo, and thread delivery with receipt proofs", async () => {
     sendGoogleChatMessageMock.mockResolvedValue({
       messageName: "spaces/AAA/messages/msg-1",
     });
@@ -99,6 +100,21 @@ describe("googlechatPlugin outbound", () => {
           });
           expect(result?.receipt.parts[0]?.kind).toBe("text");
           expect(result?.receipt.platformMessageIds).toEqual(["spaces/AAA/messages/msg-1"]);
+        },
+        replyTo: async () => {
+          sendGoogleChatMessageMock.mockClear();
+          await googlechatMessageAdapter.send?.text?.({
+            cfg,
+            to: "spaces/AAA",
+            text: "reply",
+            replyToId: "spaces/AAA/threads/thread-1",
+          });
+          expect(sendGoogleChatMessageMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              space: "spaces/AAA",
+              thread: "spaces/AAA/threads/thread-1",
+            }),
+          );
         },
         thread: async () => {
           sendGoogleChatMessageMock.mockClear();
@@ -139,11 +155,78 @@ describe("googlechatPlugin outbound", () => {
       },
     });
     expect(proofs.filter(({ status }) => status === "verified")).toStrictEqual(
-      ["text", "media", "thread", "messageSendingHooks"].map((capability) => ({
+      ["text", "media", "replyTo", "thread", "messageSendingHooks"].map((capability) => ({
         capability,
         status: "verified",
       })),
     );
+  });
+
+  it("adopts only provider-returned replacement threads for explicit reply targets", async () => {
+    const cfg = createGoogleChatCfg();
+    sendGoogleChatMessageMock.mockResolvedValue({
+      messageName: "spaces/AAA/messages/msg-1",
+      threadName: "spaces/AAA/threads/fallback",
+    });
+
+    const replyResult = await googlechatMessageAdapter.send?.text?.({
+      cfg,
+      to: "spaces/AAA",
+      text: "reply",
+      replyToId: "spaces/AAA/threads/requested",
+    });
+    expect(replyResult).toMatchObject({ meta: { adoptedThreadId: "spaces/AAA/threads/fallback" } });
+    const adoptTargetFromDelivery = googlechatPlugin.outbound?.adoptTargetFromDelivery;
+    expect(adoptTargetFromDelivery).toBeDefined();
+    expect(
+      adoptTargetFromDelivery?.({
+        cfg,
+        target: { channel: "googlechat", to: "spaces/AAA" },
+        result: {
+          channel: "googlechat",
+          messageId: replyResult.messageId,
+          meta: replyResult.meta,
+        },
+      }),
+    ).toEqual({ threadId: "spaces/AAA/threads/fallback" });
+
+    sendGoogleChatMessageMock.mockClear();
+    const topLevelResult = await googlechatMessageAdapter.send?.text?.({
+      cfg,
+      to: "spaces/AAA",
+      text: "top-level",
+    });
+    expect(topLevelResult).not.toHaveProperty("meta.adoptedThreadId");
+    expect(
+      adoptTargetFromDelivery?.({
+        cfg,
+        target: { channel: "googlechat", to: "spaces/AAA" },
+        result: {
+          channel: "googlechat",
+          messageId: topLevelResult.messageId,
+          meta: topLevelResult.meta,
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("does not adopt a replacement thread for an unusable message resource reply target", async () => {
+    const cfg = createGoogleChatCfg();
+    sendGoogleChatMessageMock.mockClear().mockResolvedValue({
+      messageName: "spaces/AAA/messages/msg-2",
+      threadName: "spaces/AAA/threads/new",
+    });
+
+    const result = await googlechatMessageAdapter.send?.text?.({
+      cfg,
+      to: "spaces/AAA",
+      text: "top-level",
+      replyToId: "spaces/AAA/messages/123",
+    });
+    expect(sendGoogleChatMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ thread: undefined }),
+    );
+    expect(result).not.toHaveProperty("meta.adoptedThreadId");
   });
 
   it("renders and chunks outbound text without requiring Google Chat runtime initialization", () => {
