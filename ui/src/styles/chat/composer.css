@@ -2004,7 +2004,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 [data-model-pending] .chat-controls__inline-select-label:empty {
-  width: 6ch;
+  width: 6.4ch;
 }
 
 .chat-controls__inline-select summary {
