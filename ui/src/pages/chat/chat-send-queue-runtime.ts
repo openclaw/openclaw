@@ -18,6 +18,7 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { RESET_HOLD } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -140,6 +141,9 @@ export function settleQueuedChatSendFailure(
     finishSending();
     if (!readQueuedMessageById(host, id)) {
       return "pending";
+    }
+    if (queued.localCommandName === "reset") {
+      return setState("held", RESET_HOLD) ? "pending" : storageFailed();
     }
     const retained =
       err instanceof PendingChatAdmission

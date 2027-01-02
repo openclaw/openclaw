@@ -37,6 +37,7 @@ export type GatewayRequestTrace = {
 };
 
 export type GatewayPendingRequestOptions = GatewayProtocolRequestOptions & {
+  bindTimeout?: (expire: (timeoutMs: number) => void) => void;
   onHistoryWindow?: (
     expire: (timeoutMs: number) => void,
     setLimit: (timeoutMs: number) => void,
@@ -164,6 +165,10 @@ export class GatewayPendingRequests {
     return this.#pending.size > 0;
   }
 
+  has(id: string): boolean {
+    return this.#pending.has(id);
+  }
+
   get hasUnboundedPending(): boolean {
     for (const pending of this.#pending.values()) {
       if (pending.unbounded) {
@@ -265,6 +270,7 @@ export class GatewayPendingRequests {
       pending.cleanup = cleanup;
       let deadline: number | undefined;
       const onHistoryWindow = options?.onHistoryWindow;
+      const bindTimeout = onHistoryWindow ?? options?.bindTimeout;
       const mode =
         requestMs === undefined
           ? options?.initialHistoryResponseWindow
@@ -300,9 +306,9 @@ export class GatewayPendingRequests {
           );
           timeout.unref?.();
         }
-        if (notify && onHistoryWindow) {
+        if (notify && bindTimeout) {
           this.#invoke("deadline", () =>
-            onHistoryWindow(
+            bindTimeout(
               expire,
               (ms) => isPending() && armTimeout(resolveSafeTimeoutDelayMs(ms), start, false),
             ),

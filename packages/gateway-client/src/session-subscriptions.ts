@@ -129,7 +129,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     const { retainFailedCleanup, releaseOnTimeout, ...subscriptionOptions } = options;
     const waiter: PendingSubscription = subscriptionOptions;
-    const cleanup = waiter.initialHistory && releaseOnTimeout;
     const agentId = waiter.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
     const signal = waiter.signal;
@@ -241,9 +240,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       });
       return subscription;
     } catch (error) {
-      if (cleanup && error instanceof Expiry && error.requestSent) {
+      if (releaseOnTimeout && error instanceof Expiry && error.requestSent) {
         entry.admission = "uncertain";
-        void cleanup(() => this.#release(entry)).catch(() => {});
+        void releaseOnTimeout(() => this.#release(entry)).catch(() => {});
       }
       throw error;
     } finally {

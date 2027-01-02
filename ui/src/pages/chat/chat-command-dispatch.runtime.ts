@@ -19,6 +19,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
+  RESET_HOLD,
   captureChatCommandTarget,
   dispatchChatSlashCommand,
   readChatCommandTargetAccess,
@@ -361,6 +362,9 @@ export async function executeQueuedChatCommand(
   }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
+    if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined) {
+      return setCommandState("held", RESET_HOLD) ? "blocked" : "stop";
+    }
     const resetTarget = captureChatCommandTarget(host);
     if (!resetTarget) {
       setCommandState("failed", "The Gateway connection changed. Retry the command.");
@@ -391,6 +395,7 @@ export async function executeQueuedChatCommand(
       }
       return "continue";
     }
+    resetTarget.sessionId ??= host.currentSessionId ?? undefined;
     const result = await sendAsChatMessage(resetTarget);
     if (result === "continue" && isChatResetCommand(item.text)) {
       releaseLaterPositions();

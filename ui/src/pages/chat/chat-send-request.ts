@@ -56,6 +56,7 @@ export async function requestChatSend(
   params: {
     message: string;
     detachedCommand?: true;
+    confirmedReset?: boolean;
     resentOnReconnect?: true;
     recordingRunId?: string;
     appContext?: ChatAppContextAttachment[];
@@ -173,6 +174,7 @@ export async function requestChatSend(
       },
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        ...(params.confirmedReset && { confirmedReset: true }),
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand

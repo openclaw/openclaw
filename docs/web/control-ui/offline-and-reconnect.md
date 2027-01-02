@@ -48,10 +48,21 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
 | Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
 
-A reply in one chat does not extend the wait for another request. When assistant
-text arrives for a send with a finite timeout, Chat keeps waiting for the
-acknowledgment within that original timeout. Without a client timeout, the
-60-second check still applies. The idle-tab setting does not change it.
+A reply in one chat does not extend the wait for another request. If data is
+still arriving, the browser can time out just the unanswered request. It also
+checks whether the Gateway still answers requests. If only events arrive and
+the check goes unanswered, the browser reconnects after 15 seconds by default.
+
+On a completely silent connection, a send that Chat can retry normally triggers
+a reconnect in about 33 seconds. A confirmed queued `/reset` gets up to 60 seconds
+on a silent connection. While heartbeats keep arriving, Chat waits for the
+original acknowledgment even if a ping goes unanswered. If the reset times
+out, Chat holds it instead of sending it again. Check the conversation before
+choosing **Retry** and confirming the reset again.
+
+When assistant text arrives for a send with a finite timeout, Chat keeps waiting
+for the acknowledgment within that original timeout. Without a client timeout,
+the 60-second check still applies. The idle-tab setting does not change it.
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping
@@ -72,6 +83,7 @@ its dashboard. Use whole milliseconds. Remove a key to restore its default.
 | ---------------------------- | ------- | --------- | ------------------------------------------------------------------- |
 | `control-ui.idle-socket`     | Integer | 33,000 ms | How long a visible, idle tab tolerates silence before reconnecting. |
 | `control-ui.opening-history` | Integer | 30,000 ms | Wait for history bundled with a subscription, not separate reads.   |
+| `control-ui.reply-probe`     | Integer | 15,000 ms | Wait for a reply to the connection check after a request stalls.    |
 
 The browser checks idle connections about once a second. A slow connection or
 an actively arriving history response can extend the opening wait, up to eight

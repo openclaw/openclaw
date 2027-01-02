@@ -15,9 +15,10 @@ const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
   it.each([
+    ["retries a lost acknowledgment after the socket falls silent", false, true],
     ["keeps a responsive socket until a lost chat acknowledgment needs one retry", false],
     ["keeps one send on the original socket while its reply streams before ACK", true],
-  ] as const)("%s", async (_name, streaming) => {
+  ] as const)("%s", async (_name, streaming, silent?: boolean) => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
       const sessionId = "schedule-conversation";
@@ -85,28 +86,39 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         return;
       }
+      await gateway.suspendLatest();
+      if (silent) {
+        await gateway.deferNext("progressCard.get");
+        await gateway.deferNext("cron.list");
+      }
       await advanceTo(20_503);
       expect(await gateway.getRequests("health.ping")).toHaveLength(answeredPings + 2);
-      await gateway.emitGatewayEvent("tick", {});
-      await advanceTo(21_000);
-      expect(await sockets()).toEqual(["open"]);
-      await advanceTo(45_000);
-      await gateway.emitGatewayEvent("presence", { presence: [] });
-      await advanceTo(59_999);
+      if (!silent) {
+        await gateway.emitGatewayEvent("tick", {});
+        await advanceTo(44_000);
+        await gateway.emitGatewayEvent("presence", { presence: [] });
+      }
+      await advanceTo(silent ? 32_999 : 59_999);
       expect(await sockets()).toEqual(["open"]);
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      await advanceTo(60_000);
-      expect((await sockets())?.[0]).toBe("closed");
+      await advanceTo(silent ? 35_000 : 60_000);
+      expect((await sockets())?.[0]).toBe(silent ? "closed" : "open");
+      if (!silent) {
+        await advanceTo(61_000);
+        await gateway.emitGatewayEvent("tick", {});
+        expect(await sockets()).toEqual(["open"]);
+      }
       await page.clock.resume();
 
       const retry = await gateway.waitForRequest("chat.send", { after: 1 });
-      expect(retry.params).toEqual({ ...first, __controlUiReconnectResume: true });
+      expect(retry.params).toEqual(silent ? { ...first, __controlUiReconnectResume: true } : first);
       await gateway.emitChatFinal({ runId, text: reply });
       const assistant = page.locator(".chat-group.assistant").getByText(reply, { exact: true });
       await expectBrowser(assistant).toBeVisible();
       await expectBrowser(user).toBeVisible();
       await expectBrowser(page.locator(".chat-send-status")).toHaveCount(0);
-      expect(await sockets()).toEqual(["closed", "open"]);
+      await expectBrowser(user).toHaveCount(1);
+      expect(await sockets()).toEqual(silent ? ["closed", "open"] : ["open"]);
       expect(await gateway.getRequests("chat.send")).toHaveLength(2);
     });
   });

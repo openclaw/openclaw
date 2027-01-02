@@ -64,6 +64,7 @@ it.each([false, true])(
         : {
             "control-ui.idle-socket": 21_000,
             "control-ui.opening-history": 90_000,
+            "control-ui.reply-probe": 24_000,
             "control-ui.saved-page": 5_000,
             other: 100,
           },
@@ -92,7 +93,9 @@ it.each([false, true])(
     const endpoint = await request("/control/control-ui-config.json", false, true);
     expect(endpoint.res.statusCode).toBe(200);
     expect(JSON.parse(endpoint.body).chatTimeouts).toEqual(
-      catalogFails ? { idleMs: 33_000, historyMs: 30_000 } : { idleMs: 21_000, historyMs: 90_000 },
+      catalogFails
+        ? { idleMs: 33_000, historyMs: 30_000, replyProbeMs: 15_000 }
+        : { idleMs: 21_000, historyMs: 90_000, replyProbeMs: 24_000 },
     );
     expect(JSON.parse(endpoint.body)).toMatchObject({
       assistantName: name,

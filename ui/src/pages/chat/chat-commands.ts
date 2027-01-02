@@ -27,9 +27,12 @@ export type ChatCommandDispatchResult =
   | "cancelled"
   | "deferred";
 
+export const RESET_HOLD = "The reset may have completed. Check the conversation before retrying.";
+
 export type ChatCommandTarget = {
   client: GatewayBrowserClient;
   connectionEpoch: number;
+  sessionId?: string;
   sessionKey: string;
   agentId?: string;
 };
@@ -81,6 +84,7 @@ export function captureChatCommandTarget(host: ChatCommandHost): ChatCommandTarg
   return {
     client: host.client,
     connectionEpoch: host.connectionEpoch,
+    sessionId: host.currentSessionId ?? undefined,
     sessionKey: host.sessionKey,
     agentId: scopedAgentIdForSession(host, host.sessionKey),
   };
