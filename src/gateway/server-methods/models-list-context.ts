@@ -44,7 +44,7 @@ export type BuildModelsListResultParams = {
   bindAccountLinks?: PreparedModelsListRequest["bindAccountLinks"];
   params: ModelsListParams;
   waitForCatalogRefresh?: true;
-  /** Lets pending requests run, two turns at a time: one is too short for a WebSocket request. */
+  /** Stops for two turns, as one is too short for WebSocket requests. Refreshes again once if the catalog is replaced. */
   yieldBetweenSteps?: boolean;
   includeManualSelection?: boolean;
   preloadedCatalog?: {

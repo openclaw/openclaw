@@ -101,6 +101,7 @@ type StatedRuntimeModelChoice = ModelChoice & {
 type PreparedModelsListResult = {
   read: () => ModelsListResult;
   isCurrent: () => boolean;
+  replaced?: boolean;
 };
 
 async function yieldToPendingRequests() {
@@ -112,15 +113,12 @@ export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
   const prepared = await prepareModelsListResult(params);
-  if (params.yieldBetweenSteps) {
+  if (params.yieldBetweenSteps && prepared.isCurrent()) {
     await yieldToPendingRequests();
-    if (!prepared.isCurrent()) {
-      return buildModelsListResult({
-        ...params,
-        params: { ...params.params, refresh: false },
-        yieldBetweenSteps: false,
-      });
-    }
+    prepared.replaced = !prepared.isCurrent();
+  }
+  if (prepared.replaced) {
+    return buildModelsListResult({ ...params, yieldBetweenSteps: false });
   }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
@@ -319,10 +317,14 @@ export async function prepareModelsListResult({
         },
       );
     }
-    if (yieldBetweenSteps) {
+    const stops = yieldBetweenSteps && isCurrent();
+    if (stops) {
       await yieldToPendingRequests();
     }
     await withCurrentReadAuthority(authority, () => {});
+    if (stops && !isCurrent()) {
+      return { read: () => ({ models: [] }), isCurrent: () => false, replaced: true };
+    }
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
     const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
     const catalog = allRows.filter((entry) => entry.inference?.chat !== false);
