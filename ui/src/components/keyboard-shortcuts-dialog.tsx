@@ -73,6 +73,8 @@ const KEYBOARD_SHORTCUT_SECTIONS = [
   keyboardShortcutSection("sidebar", [
     keyboardShortcutEntry("toggleSessionSelect", KEYBOARD_SHORTCUT_COMBOS.toggleSessionSelect),
     keyboardShortcutEntry("extendSessionSelect", KEYBOARD_SHORTCUT_COMBOS.extendSessionSelect),
+    keyboardShortcutEntry("previousSession", KEYBOARD_SHORTCUT_COMBOS.previousSession),
+    keyboardShortcutEntry("nextSession", KEYBOARD_SHORTCUT_COMBOS.nextSession),
   ]),
   keyboardShortcutSection("imageViewer", [
     keyboardShortcutEntry("zoomIn", KEYBOARD_SHORTCUT_COMBOS.zoomIn),

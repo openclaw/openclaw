@@ -18,6 +18,8 @@ export const KEYBOARD_SHORTCUT_COMBOS = {
   archiveSession: { modifiers: ["mod", "shift"], key: "a", platformSpecific: true },
   keyboardShortcuts: { modifiers: ["mod"], key: "/" },
   toggleSidebar: { modifiers: ["mod"], key: "b", platformSpecific: true },
+  previousSession: { modifiers: ["mod"], key: "[", platformSpecific: true },
+  nextSession: { modifiers: ["mod"], key: "]", platformSpecific: true },
   debugOverlay: { modifiers: ["mod", "shift"], key: "d" },
   appearanceSettings: { modifiers: ["mod", "shift"], key: "Comma" },
   escape: { modifiers: [], key: "Escape" },
@@ -85,7 +87,9 @@ export function formatKeyboardShortcutParts(
 }
 
 export function matchesShortcutCombo(combo: KeyboardShortcutCombo, event: KeyboardEvent): boolean {
-  return matchesKeyboardShortcut(combo, event, isApplePlatform(), resolveAsciiShortcutKey(event));
+  // Bracket navigation follows the produced character, not US physical-key positions.
+  const key = combo.key === "[" || combo.key === "]" ? event.key : resolveAsciiShortcutKey(event);
+  return matchesKeyboardShortcut(combo, event, isApplePlatform(), key);
 }
 
 export type KeyboardShortcutsDialogElement = HTMLElement & {

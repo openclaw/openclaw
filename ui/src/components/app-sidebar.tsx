@@ -534,6 +534,7 @@ export type AppSidebarMethods = {
     sessionKey: string,
   ): ReturnType<AppSidebarOwner["findSidebarHovercardRowByKey"]> | undefined;
   promoteCreatedSession(sessionKey: string): void;
+  selectAdjacentSession(direction: -1 | 1): boolean;
   snapshotCaptureStatus(): string | undefined;
 };
 export type AppSidebarElement = SolidBridgeElement<AppSidebarProps, AppSidebarMethods>;
@@ -560,6 +561,8 @@ export const AppSidebar = defineSolidBridge<AppSidebarProps, AppSidebarMethods>(
       findSidebarHovercardRowByKey: (host, key) =>
         sidebarOwners.get(host)?.findSidebarHovercardRowByKey(key),
       promoteCreatedSession: promoteSidebarCreatedSession,
+      selectAdjacentSession: (host, direction) =>
+        sidebarOwners.get(host)?.selectAdjacentSession(direction) ?? false,
     },
   },
 );
