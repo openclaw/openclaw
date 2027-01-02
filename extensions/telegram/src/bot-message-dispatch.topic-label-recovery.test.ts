@@ -1,4 +1,5 @@
 import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import * as replyPayload from "openclaw/plugin-sdk/reply-payload";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -73,6 +74,50 @@ describeTelegramDispatch("DM topic label recovery", () => {
     }
   });
   const http = useTelegramHttpFixture();
+  it.each([
+    ["", "Plan the launch", "Plan the launch"],
+    ["Review this plan", "Plan the launch", "Review this plan"],
+    ["", undefined, undefined],
+  ])(
+    "names a media topic from caption %j or prepared content %j",
+    async (caption, source, expected) => {
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      const context = topicContext(caption, "New Thread", "default", {
+        BodyForAgent: "<media:audio>",
+        Body: "[history] /private/path",
+        media: [{ kind: "audio", path: "/private/path" }],
+      });
+      generateTopicLabel.mockResolvedValueOnce("Launch plan");
+      const titles = resolveGlobalSingleton(
+        Symbol.for("openclaw.inboundMediaTitles"),
+        () => new WeakMap<object, (source: string) => void>(),
+      );
+      dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
+        async ({ dispatcherOptions, replyOptions }) => {
+          expect(generateTopicLabel).not.toHaveBeenCalled();
+          expect(replyOptions).not.toHaveProperty("onMediaTitleSource");
+          if (source) {
+            titles.get(context.ctxPayload)?.(source);
+          }
+          await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+          return { queuedFinal: true };
+        },
+      );
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      expect(titles.has(context.ctxPayload)).toBe(false);
+      await settleTopicLabels();
+      if (expected) {
+        expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ userMessage: expected }),
+        );
+        expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Launch plan" });
+      } else {
+        expect(generateTopicLabel).not.toHaveBeenCalled();
+        expect(edit).not.toHaveBeenCalled();
+      }
+    },
+  );
   it("names from the first task after a greeting and model selection, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockResolvedValueOnce('"no_topic".');

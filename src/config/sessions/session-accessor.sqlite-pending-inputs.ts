@@ -789,11 +789,14 @@ export function resolveSessionPendingInputAppend(
     idempotencyKey === `${row.run_id}:user` &&
     (sourceTool === "subagent_settle"
       ? row.run_id.startsWith("announce:requester-settle:")
-      : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL)
+      : !input.provenance ||
+        sourceTool === "sessions_send" ||
+        sourceTool === SESSION_CREATE_SOURCE_TOOL)
       ? {
           runId: row.run_id,
           originSourceJson: row.origin_source_json,
           independentSessionOnly: sourceTool === "sessions_send",
+          directAgentRequest: !input.provenance,
           sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
         }
       : undefined);

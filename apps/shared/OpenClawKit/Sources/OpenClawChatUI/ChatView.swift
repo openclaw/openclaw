@@ -1175,7 +1175,7 @@ extension OpenClawChatView {
                 .background { if self.chatPane != nil { ChatPaneAnchor(part: .centeredRow) } }
                 #endif
         case let .historyDivider(divider):
-            ChatHistoryDividerRow(divider: divider)
+            ChatHistoryDividerRow(divider: divider, modelChoices: self.viewModel.modelChoices)
                 .frame(maxWidth: .infinity)
                 #if os(iOS)
                 .background { if self.chatPane != nil { ChatPaneAnchor(part: .centeredRow) } }

@@ -103,16 +103,18 @@ Changing `enabled` or `allowedHosts` needs a Gateway restart. See [Secret egress
 
 ### `SecretRef`
 
+Choose one [SecretRef source](/gateway/secrets/secretref-contract#secretref-contract) per setting. For example, to read `OPENAI_API_KEY` from the environment, use this value on a field that accepts a SecretRef.
+
 ```json5
-{ source: "env" | "file" | "exec" | "store", provider: "default", id: "..." }
+{ source: "env", provider: "default", id: "OPENAI_API_KEY" }
 ```
 
-| Field           | Rule                                                                                              |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| `provider`      | `^[a-z][a-z0-9_-]{0,63}$`                                                                         |
-| `id` for `env`  | `^[A-Z][A-Z0-9_]{0,127}$`                                                                         |
-| `id` for `file` | A JSON pointer, such as `"/providers/openai/apiKey"`                                              |
-| `id` for `exec` | `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$`, such as `secret#json_key`. No `.` or `..` path segments. |
+| Field                      | Rule                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `provider`                 | `^[a-z][a-z0-9_-]{0,63}$`                                                                                           |
+| `id` for `env` and `store` | `^[A-Z][A-Z0-9_]{0,127}$`                                                                                           |
+| `id` for `file`            | An absolute JSON pointer such as `"/providers/openai/apiKey"` for JSON files, or `"value"` for `singleValue` files. |
+| `id` for `exec`            | `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$`, such as `secret#json_key`. No `.` or `..` path segments.                   |
 
 ### Supported credential surface
 

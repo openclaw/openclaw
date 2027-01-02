@@ -38,9 +38,9 @@ export async function buildExecAutoReviewInputForShellCommand(params: {
     import("../infra/command-analysis/risks.js"),
     import("../infra/exec-wrapper-resolution.js"),
   ]);
-  const command = params.command.trim();
+  const command = params.command;
   const host: ExecAutoReviewHost = params.host;
-  if (!command) {
+  if (!command.trim()) {
     return undefined;
   }
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
@@ -55,7 +55,7 @@ export async function buildExecAutoReviewInputForShellCommand(params: {
     allowlistEval.analysisOk &&
     allowlistEval.segments.length === 1 &&
     segment !== undefined &&
-    segment.raw.trim() === command;
+    segment.raw.trim() === command.trim();
   if (!boundSingleCommand) {
     return undefined;
   }

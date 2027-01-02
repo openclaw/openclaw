@@ -208,6 +208,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  shellArgv?: readonly [string, ...string[]];
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;

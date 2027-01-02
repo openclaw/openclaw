@@ -7,11 +7,7 @@ import type {
   SkillsLibraryReceipt,
   SkillsLibrarySaveParams,
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.js";
-import {
-  applyChangedLines,
-  isPartialUpdate,
-  splitPromptSections,
-} from "../../../../src/agents/embedded-agent-runner/session-prompt-delta.js";
+import { currentSkillsSection } from "../../../helpers/skills-prompt-section.js";
 import { closeWireServer } from "./paired-node-worker-wire-fixture.js";
 
 type ProviderItem = {
@@ -78,24 +74,6 @@ function contentText(value: unknown): string {
   return value
     .map((part: { text?: unknown }) => (typeof part?.text === "string" ? part.text : ""))
     .join("\n");
-}
-
-function currentSkillsSection(texts: string[]): string {
-  return texts
-    .flatMap(splitPromptSections)
-    .filter((section) => section.startsWith("## Skills\n"))
-    .reduce((known, section) => {
-      if (!isPartialUpdate(section)) {
-        return section;
-      }
-      const end = "\n(End of changes.)";
-      const update = section.slice(0, section.indexOf(end) + end.length);
-      const current = applyChangedLines(known, update);
-      if (current === undefined) {
-        throw new Error("Skills update does not apply to the catalog sent before it");
-      }
-      return current;
-    }, "");
 }
 
 function catalogSkills(instructions: string): CatalogSkill[] {

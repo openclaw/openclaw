@@ -10,7 +10,6 @@ import { GatewayRequestError, toGatewayErrorInfo } from "../../api/gateway-conne
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
-import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isUiGlobalSessionKey,
@@ -19,19 +18,13 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import {
-  getAcceptedChatRetryTarget,
-  getChatHistoryLoadState,
-  isInitialChatHistoryUnavailable,
-  reviewedChatRetryMatches,
-} from "./chat-history-state.ts";
+import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { projectedPrompts, submittedChatLeaves } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
-import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
 export function prepareChatSendSettings(
@@ -53,7 +46,6 @@ export class PendingChatAdmission extends GatewayRequestError {
   constructor(
     error: GatewayRequestError,
     readonly expectedLeafEntryId: string | null | undefined,
-    readonly lifecycleRevision: string | null | undefined,
   ) {
     super(toGatewayErrorInfo(error));
   }
@@ -65,6 +57,7 @@ export async function requestChatSend(
     message: string;
     detachedCommand?: true;
     resentOnReconnect?: true;
+    recordingRunId?: string;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -78,13 +71,12 @@ export async function requestChatSend(
     useTalkSettings?: true;
     sessionId?: string;
     expectedSessionId?: string;
-    retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     settingsPrepared?: boolean;
+    reviewIsCurrent?: () => boolean;
     widgetPrompt?: true;
   },
-  pickerScope: "live" | "stored" = "live",
 ): Promise<ChatSendAck> {
   if (params.attachments?.length) {
     assertUploadsEnabled(state.uploadConfig);
@@ -126,9 +118,6 @@ export async function requestChatSend(
   );
   const head = canReuseCurrentSessionId && state.chatQueue[0];
   let sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
-  const target = canReuseCurrentSessionId ? getAcceptedChatRetryTarget(state) : undefined;
-  const revision =
-    sessionId && target?.sessionId === sessionId ? target.retryLifecycleRevision : undefined;
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
@@ -140,50 +129,8 @@ export async function requestChatSend(
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
-        if (params.retryLifecycleRevision !== undefined) {
-          let history = getChatHistoryLoadState(state);
-          const picker = observeChatPickerPatches(state, sessionKey, selectedAgentId, pickerScope);
-          try {
-            for (;;) {
-              const pending = picker.pending();
-              let ready = true;
-              if (pending) {
-                ready = await pending;
-              } else if (history.phase === "in-flight") {
-                await history.promise;
-              } else {
-                break;
-              }
-              request.signal.throwIfAborted();
-              if (!ready || picker.rejected()) {
-                throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
-              }
-              history = getChatHistoryLoadState(state);
-            }
-          } finally {
-            picker.dispose();
-          }
-          if (history.phase === "failed" && history.retryable) {
-            throw new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: history.message,
-              retryable: true,
-            });
-          }
-          if (
-            state.chatLoading ||
-            !visibleSessionMatches(state, sessionKey, selectedAgentId) ||
-            !reviewedChatRetryMatches(state, params)
-          ) {
-            throw new Error(t("chat.sendErrors.activeLeafChanged"));
-          }
-          if (
-            expectedLeafEntryId !== undefined &&
-            !params.expectedSessionId &&
-            !(sent && sent.admissionPending)
-          ) {
-            expectedLeafEntryId = resolveDisplayedLeafEntryId(state) ?? null;
-          }
+        if (params.reviewIsCurrent?.() === false) {
+          throw new Error(t("chat.sendErrors.activeLeafChanged"));
         }
       }
     }
@@ -208,6 +155,7 @@ export async function requestChatSend(
         ...(sessionId ? { sessionId } : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
+        ...(params.recordingRunId ? { __controlUiRecordingRunId: params.recordingRunId } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
@@ -243,7 +191,7 @@ export async function requestChatSend(
       err.retryable &&
       err.message === "Chat input is being admitted; retry the same request."
     ) {
-      throw new PendingChatAdmission(err, expectedLeafEntryId, revision);
+      throw new PendingChatAdmission(err, expectedLeafEntryId);
     }
     throw err;
   } finally {
@@ -269,7 +217,7 @@ export async function requestStoredChatSend(
   if (storedChatProviderReviewRow(state, key, params.agentId)?.providerReview) {
     throw new Error(t("chat.providerReview.pausedBody"));
   }
-  return requestChatSend(state, params, "stored");
+  return requestChatSend(state, params);
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {

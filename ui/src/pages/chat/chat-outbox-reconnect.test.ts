@@ -6,7 +6,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
-  recoverClosedRecordings,
+  findClosedRecordings,
   removeOutboxPayloads,
 } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -17,6 +17,7 @@ import {
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { recoverClosedRecordings } from "../../lib/chat/recording-recovery.runtime.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -47,6 +48,7 @@ import {
   removeQueuedMessage,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import {
   flushChatQueueForEvent,
   resumeStoredChatOutboxes,
@@ -143,7 +145,7 @@ function subscribeWithPeer(host: ReturnType<typeof makeChatHost>) {
   return { owner, peer };
 }
 
-async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
+function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
   const content = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==";
   const attachments: ChatAttachment[] = [
     {
@@ -155,6 +157,157 @@ async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingT
       recordedAudio: true,
     },
   ];
+  return { attachments, content };
+}
+
+it("takes a peer recording run from the newer of chat history and the session list", async () => {
+  const history = historyAt("anchor", "original", true)({ sessionKey: "agent:main" });
+  const host = makeAnchoredHost({
+    "chat.history": () => ({
+      ...history,
+      sessionId: "original",
+      sessionInfo: {
+        ...history.sessionInfo,
+        updatedAt: 1,
+        snapshotAt: 20,
+        activeRunIds: ["peer"],
+        status: "running",
+      },
+    }),
+  });
+  await loadChatHistory(host, { deferBranches: true });
+  expect(host.chatRunId).toBeFalsy();
+  const idle = {
+    ...idleChatHistory(host.sessionKey).sessionInfo,
+    sessionId: "original",
+    updatedAt: 10,
+    activeRunIds: [],
+  };
+  host.sessionsResult = sessionsResult([idle]);
+  expect(recordingRunAtClick(host)).toBe("peer");
+  host.sessionsResult = sessionsResult([{ ...idle, updatedAt: 30 }]);
+  expect(recordingRunAtClick(host)).toBeUndefined();
+});
+
+it.each([
+  { sessionId: "original", activeRunIds: ["peer"], send: true },
+  { sessionId: "original", activeRunIds: ["peer", "other"], send: false },
+  { sessionId: "replacement", activeRunIds: ["peer"], send: false },
+])(
+  "checks projected runs $activeRunIds in $sessionId for a recording from another tab",
+  async ({ sessionId, activeRunIds, send }) => {
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.chatAttachments = syntheticRecording({
+      runId: crypto.randomUUID(),
+      sessionId: "original",
+      leaf: "anchor",
+    }).attachments;
+    host.sessionsResult = sessionsResult([
+      {
+        ...idleChatHistory(host.sessionKey).sessionInfo,
+        sessionId,
+        activeRunIds,
+        hasActiveRun: true,
+        status: "running",
+      },
+    ]);
+    await handleSendChat(host, undefined, {
+      followUpMode: "followup",
+      onOutboxAdmitted: () => {
+        host.chatDisplayedLeafEntryId = "reply";
+      },
+    });
+    if (!send) {
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue[0]?.savedRecording).toBe("local");
+      return;
+    }
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+      expectedLeafEntryId: "anchor",
+      __controlUiRecordingRunId: "peer",
+    });
+  },
+);
+
+it("keeps the microphone click target when the run finishes before WAV preparation", async () => {
+  const runId = crypto.randomUUID();
+  const { attachments } = syntheticRecording({
+    runId,
+    sessionId: "original",
+    leaf: "before-click",
+  });
+  const host = makeAnchoredHost({ "chat.send": ack("ok") });
+  host.chatAttachments = attachments;
+  host.chatDisplayedLeafEntryId = "reply";
+  await handleSendChat(host, undefined, {
+    recordingSend: {
+      sessionKey: host.sessionKey,
+      sessionId: "original",
+      leaf: "anchor",
+      activeRunId: "turn",
+    },
+  });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { idempotencyKey: runId, expectedLeafEntryId: "anchor", __controlUiRecordingRunId: "turn" },
+  ]);
+});
+
+it.each(["followup", "interrupt", "cleared interrupt"] as const)(
+  "guards the first %s recording after reconnect when the leaf advances",
+  async (mode) => {
+    const followUpMode = mode === "followup" ? mode : "interrupt";
+    const runId = crypto.randomUUID();
+    const { attachments, content } = syntheticRecording({
+      runId,
+      sessionId: "original",
+      leaf: "anchor",
+    });
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.chatAttachments = attachments;
+    host.chatRunId = "turn";
+    host.sessionsResult = sessionsResult([
+      {
+        ...idleChatHistory(host.sessionKey).sessionInfo,
+        sessionId: "original",
+        hasActiveRun: true,
+        activeRunIds: ["turn"],
+        status: "running",
+      },
+    ]);
+    host.reconnectResumeSessionId = "original";
+    await handleSendChat(host, undefined, {
+      followUpMode,
+      onOutboxAdmitted: () => {
+        expect(host.chatQueue[0]?.queueMode).toBe(followUpMode);
+        if (mode === "cleared interrupt") {
+          host.sessionsResult = null;
+          host.chatQueue[0]!.queueMode = undefined;
+        }
+        host.chatRunId = mode === "interrupt" ? "new-run" : null;
+        host.chatDisplayedLeafEntryId = "reply";
+      },
+    });
+    if (followUpMode === "interrupt") {
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue[0]?.savedRecording).toBe("local");
+      expect(host.chatRunId).toBe(mode === "interrupt" ? "new-run" : null);
+      return;
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      {
+        idempotencyKey: runId,
+        __controlUiRecordingRunId: "turn",
+        __controlUiReconnectResume: true,
+        expectedLeafEntryId: "anchor",
+        expectedSessionId: "original",
+        attachments: [{ type: "native-audio", content }],
+      },
+    ]);
+  },
+);
+
+async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
+  const { attachments, content } = syntheticRecording(recordingTarget);
   const prior = makeChatHost({
     connected: false,
     currentSessionId: "original",
@@ -198,6 +351,9 @@ it.each([
       expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
       return;
     }
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).not.toHaveProperty(
+      "__controlUiRecordingRunId",
+    );
     expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
       {
         idempotencyKey: runId,
@@ -251,12 +407,18 @@ it.each(["anchor", "later"])(
   },
 );
 
-function recoverInFreshTab(host: ChatHost) {
+async function recoverInFreshTab(host: ChatHost) {
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
   const admission = captureChatOutboxAdmission(host, host.sessionKey);
-  return recoverClosedRecordings(
+  const selection = await findClosedRecordings(
     { gatewayOwner: admission.gatewayOwner, recoveryScope: admission.owner! },
     admission.scope,
+  );
+  if (!selection) {
+    return [];
+  }
+  return recoverClosedRecordings(
+    selection,
     () => true,
     () => false,
     () => false,
@@ -1231,7 +1393,7 @@ it("keeps an offline message across a reload during a picker wait", async () => 
 });
 
 it.each(["failed history", "active run", "failed subscription", "an active roster entry"])(
-  "checks a reviewed legacy Retry against its own thread, not a sibling with %s",
+  "sends a reviewed Retry to its own thread despite a sibling with %s",
   async (siblingState) => {
     const attempted = siblingState === "failed subscription";
     const saved = idleChatHistory(second);
@@ -1249,8 +1411,9 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       chatQueue: [
         queued("retry", "Retained retry", 1, attempted ? "waiting-reconnect" : "waiting-idle", {
           sessionKey: second,
+          routingSessionKey: second,
           sessionId: "saved-session",
-          retryLifecycleRevision: "reviewed",
+          expectedLeafEntryId: "saved-leaf",
           sendRunId: "saved-key",
           sendAttempts: attempted ? 1 : 0,
         }),
@@ -1285,12 +1448,13 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       requestCalls(host.request, "chat.history").map(
         ([, params]) => requireRecord(params, "history").sessionKey,
       ),
-    ).toEqual([first, second]);
+    ).toEqual(attempted ? [first] : [first, second]);
     const sends = requestCalls(host.request, "chat.send");
     expect(sends).toHaveLength(1);
     expect(sends[0]?.[1]).toMatchObject({
       sessionKey: second,
       sessionId: "saved-session",
+      expectedSessionId: "saved-session",
       expectedLeafEntryId: "saved-leaf",
       idempotencyKey: "saved-key",
     });
@@ -1374,7 +1538,7 @@ it("keeps an unbound legacy attempt held until its saved thread is reviewed", as
 
 it("keeps the original unbound submission key after a local payload rejection", async () => {
   const history = { ...idleChatHistory(), sessionId: "original" };
-  history.sessionInfo.sessionId = history.sessionId;
+  Object.assign(history.sessionInfo, { sessionId: "original", activeLeafEntryId: "leaf" });
   const send = vi.fn(ack("ok")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
   const host = makeChatHost({
     chatQueue: [
@@ -1614,13 +1778,12 @@ it.each([false, true])(
     const item = host.chatQueue[0]!;
     const storedKey = item.sessionKey!;
     const options = explicit ? { routingSessionKey: first } : undefined;
-    expect(finishChatDeliveryAdmission(host, item, "durable", options)).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item, options)).toBe("pending");
     const pending = createDeferred<boolean>();
     host.chatRunId = null;
     const settled = settleDeliverySettings(
       host,
       item,
-      "durable",
       storedKey,
       {
         ...options,
@@ -1666,14 +1829,7 @@ it("waits for a raw Matrix picker before delivering its stored outbox", async ()
   expect(getPendingStoredChatPickerPatch(host, second)).toBe(ownPending);
   const item = host.chatQueue[0]!;
   const deliver = vi.fn(() => "sent" as const);
-  const settled = settleDeliverySettings(
-    host,
-    item,
-    "durable",
-    item.sessionKey!,
-    undefined,
-    deliver,
-  );
+  const settled = settleDeliverySettings(host, item, item.sessionKey!, undefined, deliver);
   try {
     await Promise.resolve();
     expect(deliver).not.toHaveBeenCalled();
@@ -1948,7 +2104,6 @@ it("does not dispatch a changed recorded destination after a settings wait", asy
   const settled = settleDeliverySettings(
     host,
     item,
-    "durable",
     item.sessionKey!,
     { pendingSettings: pending.promise },
     deliver,
@@ -2025,7 +2180,7 @@ it("retires an owned history wait when its recorded route leaves the pane", asyn
   host.sessionKey = second;
   host.chatDisplayedLeafEntryId = "second-leaf";
   history.resolve(idleChatHistory(first));
-  expect(await waiting).toBeNull();
+  expect(await waiting).toBe("pending");
   expect(host.chatQueue[0]).toMatchObject({ queueMode: "steer", routingSessionKey: first });
   expect(requestCalls(host.request, "chat.send")).toEqual([]);
 });
@@ -3240,9 +3395,7 @@ it("settles a consumed memory-only retry while durable storage is unreadable", a
   Object.defineProperty(event, "storageArea", { value: sessionStorage });
   window.dispatchEvent(event);
   try {
-    expect(await sendQueuedChatMessage(host, "memory-consumed", { storageMode: "memory" })).toBe(
-      "sent",
-    );
+    expect(await sendQueuedChatMessage(host, "memory-consumed")).toBe("sent");
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     expect(owner.hasVolatile(host, "memory-consumed")).toBe(false);
     expect(owner.locate(host, "memory-consumed")).toBeUndefined();

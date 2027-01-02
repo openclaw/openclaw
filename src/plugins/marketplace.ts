@@ -24,10 +24,10 @@ import { isImmutableGitCommitRef } from "./git-source-spec.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import type {
+  InstallPluginResult,
   PluginInstallArtifactConsentHandler,
   PluginInstallPolicyRequest,
 } from "./install-types.js";
-import { installPluginFromPath, type InstallPluginResult } from "./install.js";
 
 const DEFAULT_MARKETPLACE_DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_MARKETPLACE_ARCHIVE_BYTES = 256 * 1024 * 1024;
@@ -991,6 +991,7 @@ export async function installPluginFromMarketplace(
     }
     installCleanup = resolved.cleanup;
 
+    const { installPluginFromPath } = await import("./install.js");
     const result = await installPluginFromPath(
       copyPluginInstallTransactionRequest(params, {
         onInstallPolicyWarning: params.onInstallPolicyWarning,

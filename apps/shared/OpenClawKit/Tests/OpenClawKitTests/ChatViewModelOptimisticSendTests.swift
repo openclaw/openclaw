@@ -227,6 +227,7 @@ struct ChatViewModelOptimisticSendTests {
         defer { vm.detachTransport() }
         vm.healthOK = true
         vm.input = "/remote-command"
+        vm.attachments = [Self.photo()]
         let send = try #require(vm.send())
         await transport.state.commandListStarted.wait()
         vm.input = "next"

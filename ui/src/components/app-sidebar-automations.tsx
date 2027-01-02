@@ -90,22 +90,25 @@ export function createCronInventory(agentId: () => string | null = () => null) {
   );
   onSettled(() => subscribeSignInRefused(() => setRevision((value) => value + 1)));
   const visible = createDocumentVisibility();
-  type Inventory = { jobs: CronCompactJob[]; error: string | null };
+  type Inventory = { jobs: CronCompactJob[]; error: string | null; pending?: boolean };
   const inventory = createMemo(async (): Promise<Inventory> => {
     revision();
     gateway.revision();
     const scope = agentId();
     const snapshot = app.gateway.snapshot;
     const key = `${gatewayPresentationScope(app.gateway).key}:${scope ?? ""}`;
-    const retained = () => loadedCronJobs(app.gateway).get(key) ?? [];
+    const retained = (error: string | null = null): Inventory => {
+      const jobs = loadedCronJobs(app.gateway).get(key);
+      return { jobs: jobs ?? [], error, pending: !jobs && !error };
+    };
     if (snapshot.phase !== "connected") {
-      return { jobs: retained(), error: null };
+      return retained();
     }
     if (!snapshot.client || !canCallGatewayMethod(snapshot, "cron.list", "operator.read")) {
       return { jobs: [], error: null };
     }
     if (!visible()) {
-      return { jobs: retained(), error: null };
+      return retained();
     }
     const loaded = loadedCronJobs(app.gateway);
     const rows: CronCompactJob[] = [];
@@ -130,7 +133,7 @@ export function createCronInventory(agentId: () => string | null = () => null) {
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
-        return { jobs: retained(), error: null };
+        return retained();
       }
       if (
         error instanceof GatewayProtocolRequestError &&
@@ -139,7 +142,7 @@ export function createCronInventory(agentId: () => string | null = () => null) {
       ) {
         forgetLoadedCronJobs(app.gateway);
       }
-      return { jobs: retained(), error: formatUiError(error) };
+      return retained(formatUiError(error));
     }
   });
   return { app, inventory, retry: () => setRevision((value) => value + 1) };
@@ -167,10 +170,15 @@ export function SidebarAutomations(props: {
     );
   });
   const listed = createMemo(
-    () =>
-      Boolean(inventory().error) ||
-      typeof automationsFilter().agentId === "string" ||
-      scoped().length > 0,
+    () => {
+      const { pending, error } = inventory();
+      if (pending) {
+        return undefined;
+      }
+      return (
+        Boolean(error) || typeof automationsFilter().agentId === "string" || scoped().length > 0
+      );
+    },
     { loadingValue: undefined },
   );
   createSectionItemsSource("automations", () => latest(listed));

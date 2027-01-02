@@ -196,22 +196,34 @@ async function checkMemberChannelPermissions(
 async function canViewChannel(
   permissions: bigint,
   channel: APIChannel,
-  rest: RequestClient,
-  userId: string,
+  readThreadMember: () => Promise<unknown>,
 ): Promise<boolean> {
-  if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
-    return false;
+  return (
+    hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel) &&
+    (channel.type !== ChannelType.PrivateThread ||
+      hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads) ||
+      (await readThreadMember().then(
+        () => true,
+        () => false,
+      )))
+  );
+}
+
+export async function canReadDiscordChannelHistory(
+  params: Parameters<typeof resolveMemberChannelPermissionBits>[0] & {
+    guild: Pick<APIGuild, "owner_id">;
+    source: APIChannel;
+  },
+  readThreadMember: () => Promise<unknown>,
+): Promise<boolean> {
+  if (params.guild.owner_id === params.userId) {
+    return true;
   }
-  if (channel.type === ChannelType.PrivateThread) {
-    if (!hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)) {
-      try {
-        await getThreadMember(rest, channel.id, userId);
-      } catch {
-        return false;
-      }
-    }
-  }
-  return true;
+  const permissions = resolveMemberChannelPermissionBits(params);
+  return (
+    hasPermissionBit(permissions, PermissionFlagsBits.ReadMessageHistory) &&
+    (await canViewChannel(permissions, params.source, readThreadMember))
+  );
 }
 
 export async function canViewDiscordGuildChannel(
@@ -225,7 +237,8 @@ export async function canViewDiscordGuildChannel(
     channelId,
     userId,
     opts,
-    (permissions, channel, rest) => canViewChannel(permissions, channel, rest, userId),
+    (permissions, channel, rest) =>
+      canViewChannel(permissions, channel, () => getThreadMember(rest, channel.id, userId)),
   );
 }
 
@@ -246,19 +259,10 @@ export async function fetchThreadForkPermissionsDiscord(
   opts.signal?.throwIfAborted();
   const bot = await getGuildMember(rest, guildId, botId);
   opts.signal?.throwIfAborted();
-  const requesterPermissions =
-    guild.owner_id === userId
-      ? ALL_PERMISSIONS
-      : resolveMemberChannelPermissionBits({
-          guildId,
-          userId,
-          guild,
-          member: requester,
-          channel: parent,
-        });
-  const requesterCanRead =
-    hasPermissionBit(requesterPermissions, PermissionFlagsBits.ReadMessageHistory) &&
-    (await canViewChannel(requesterPermissions, source, rest, userId));
+  const requesterCanRead = await canReadDiscordChannelHistory(
+    { guildId, userId, guild, member: requester, channel: parent, source },
+    () => getThreadMember(rest, source.id, userId),
+  );
   opts.signal?.throwIfAborted();
   return {
     requesterCanRead,

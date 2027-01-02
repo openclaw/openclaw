@@ -437,6 +437,14 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     supported: true,
   });
 
+  const wireContext = {
+    systemPrompt: "Stable Mistral fixture.",
+    messages: [{ role: "user" as const, content: "Hello", timestamp: 0 }],
+  };
+  const promptBytes = JSON.stringify([
+    { role: "developer", content: wireContext.systemPrompt },
+    { role: "user", content: wireContext.messages[0]!.content },
+  ]);
   for (const [catalog, runtimeModel] of [
     [cold, coldModel],
     [registered, registered.find((row) => row.id === modelId)],
@@ -477,17 +485,17 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
         ...(override === undefined ? { requestedProfileDefault: true } : {}),
       });
       const reasoning = prepareEmbeddedThinking(selected.level, normalized).agentCoreThinkingLevel;
-      const request = buildOpenAICompletionsParams(
-        normalized,
-        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-        { reasoning, temperature: 0 },
-      );
+      const request = buildOpenAICompletionsParams(normalized, wireContext, {
+        reasoning,
+        temperature: 0,
+      });
       expect(request).toMatchObject({ model: modelId, reasoning_effort: effort });
       if (profileId === "openclaw/mistral-5") {
         expect(request).not.toHaveProperty("temperature");
       }
       const wire = JSON.stringify(request);
       expect(wire).toContain(`"model":"${modelId}"`);
+      expect(wire).toContain(`"messages":${promptBytes}`);
       expect(wire).toContain(`"reasoning_effort":"${effort}"`);
       expect(wire).not.toMatch(/"(?:thinking|reasoning|reasoningEffort|defaultThinkingLevel)":/u);
       expect(wire).not.toContain(profileId);
