@@ -149,6 +149,7 @@ type AgentRunLifecycle = Pick<
   replyOperation?: ReplyOperation;
   cleanupBundleMcpOnRunEnd?: boolean;
   oneShotCliRun?: boolean;
+  cleanupMemoryOnRunEnd?: boolean;
 };
 
 export type AgentRunExecutionContext = AgentRunClientContext &
