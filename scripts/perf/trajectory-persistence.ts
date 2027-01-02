@@ -32,6 +32,8 @@ assert(
     "rolling-save",
     "guarded-cold",
     "guarded-warm",
+    "guarded-append-cold",
+    "guarded-append-warm",
   ].includes(values.mode),
 );
 const turns = parseStrictIntegerOption({
@@ -167,8 +169,10 @@ async function measureRolling(readEachTurn: boolean) {
   console.log(JSON.stringify({ workMs, final }));
 }
 
-async function measureGuardedRoll(cold: boolean) {
-  assert.equal(process.platform, "linux", "Use Linux to count process writes");
+async function measureGuardedPersistence(cold: boolean, appendOnly: boolean) {
+  if (!appendOnly) {
+    assert.equal(process.platform, "linux", "Use Linux to count process writes");
+  }
   const { setRuntimeConfigSnapshot } = await import("../../src/config/runtime-snapshot.js");
   const { trajectoryLogPath } = await import("../../src/trajectory/runtime-log.js");
   const { takeTrajectoryRuntimeWindowFacts, trajectoryWindowOwner } =
@@ -185,7 +189,13 @@ async function measureGuardedRoll(cold: boolean) {
   };
   const file = trajectoryLogPath(target.storePath, target.sessionId);
   setRuntimeConfigSnapshot({ session: { maintenance: { trajectoryArchiveGuard: true } } });
-  await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+  if (appendOnly) {
+    fs.mkdirSync(path.join(root, "workspace"));
+  }
+  await replaceSessionEntry(target, {
+    sessionId: target.sessionId,
+    updatedAt: appendOnly ? Date.now() : 1,
+  });
   const bytesWritten = () => {
     const match = /^wchar:\s+(\d+)/m.exec(fs.readFileSync("/proc/self/io", "utf8"));
     assert(match);
@@ -222,30 +232,39 @@ async function measureGuardedRoll(cold: boolean) {
         await execution.release();
       }
     }
+    // A new run fits its own window. The guard must preserve every earlier run.
+    const runId = appendOnly && turn >= 0 ? "new-" + turn : "active";
     const recorder = await createTrajectoryRuntimeRecorder({
       ...target,
       sessionTarget: target,
       maxRuntimeFileBytes: 1024 * 1024,
-      runId: turn < -1 ? "previous-" + Math.abs(turn) : "active",
+      runId: turn < -1 ? "previous-" + Math.abs(turn) : runId,
     });
     assert(recorder);
     for (const text of payloads) {
       recorder.recordEvent("tool.result", { turn, text });
     }
     const before = turn >= 0 ? fs.statSync(file) : undefined;
-    const written = bytesWritten();
+    const written = appendOnly ? undefined : bytesWritten();
     const cpu = process.cpuUsage();
     const start = performance.now();
     await recorder.flush();
     const flushMs = performance.now() - start;
     const delta = process.cpuUsage(cpu);
-    const bytes = bytesWritten() - written;
+    const processBytes = written === undefined ? undefined : bytesWritten() - written;
     assert.equal(recorder.describeFlushState(), undefined);
     if (before) {
       const after = fs.statSync(file);
-      assert.notEqual(after.ino, before.ino);
+      const replaced = after.ino !== before.ino;
+      if (!appendOnly) {
+        assert(replaced);
+      }
+      // Without trimming there is no prefix clone. Count the log payload alone
+      // on that path, independently of metadata written by other workers.
+      const bytes = processBytes ?? (replaced ? after.size : after.size - before.size);
       samples.push({
         bytes,
+        replaced,
         fileBytes: after.size,
         flushMs,
         cpuMs: (delta.user + delta.system) / 1000,
@@ -255,11 +274,11 @@ async function measureGuardedRoll(cold: boolean) {
   }
   const events = loadSqliteTrajectoryRuntimeEventRowsSync(target);
   const count = payloads.length;
-  assert.equal(events.length, (previous + 1) * count);
+  assert.equal(events.length, (previous + 1 + (appendOnly ? turns : 0)) * count);
   assert.equal(events.at(-1)?.seq, (previous + 1 + turns) * count - 1);
   const digest = createHash("sha256");
   for (const [i, { seq, event }] of events.entries()) {
-    assert.equal(seq, i < previous * count ? i : i + turns * count);
+    assert.equal(seq, appendOnly || i < previous * count ? i : i + turns * count);
     assert.deepEqual(event.data?.text, payloads[i % count]);
     digest.update(JSON.stringify([seq, { ...event, ts: "<time>" }]) + "\n");
   }
@@ -268,7 +287,15 @@ async function measureGuardedRoll(cold: boolean) {
     assert.equal(golden, fs.readFileSync(values["compare-golden"], "utf8"));
   }
   fs.writeFileSync(path.join(root, "persisted.sha256"), golden);
-  const result = { variant: values.variant, mode: values.mode, turns, load, golden, samples };
+  const result = {
+    variant: values.variant,
+    mode: values.mode,
+    turns,
+    load,
+    golden,
+    samples,
+    rows: events.length,
+  };
   fs.writeFileSync(path.join(root, "result.json"), JSON.stringify(result));
   console.log(JSON.stringify(result));
 }
@@ -593,8 +620,11 @@ async function measureIndependentTurns() {
 }
 
 try {
-  if (values.mode === "guarded-cold" || values.mode === "guarded-warm") {
-    await measureGuardedRoll(values.mode === "guarded-cold");
+  if (values.mode.startsWith("guarded-")) {
+    await measureGuardedPersistence(
+      values.mode.endsWith("-cold"),
+      values.mode.startsWith("guarded-append-"),
+    );
   } else if (values.mode === "rolling" || values.mode === "rolling-save") {
     await measureRolling(values.mode === "rolling");
   } else {

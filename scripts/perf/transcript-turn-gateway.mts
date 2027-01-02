@@ -42,6 +42,7 @@ const { values } = parseArgs({
     "warm-followup": { type: "boolean", default: false },
     "workspace-write": { type: "boolean", default: false },
     "state-fixture": { type: "string" },
+    "guarded-trajectory": { type: "boolean", default: false },
     turns: { type: "string", default: "3" },
     live: { type: "boolean", default: false },
     sandbox: { type: "boolean", default: false },
@@ -95,6 +96,49 @@ if (!fixture) {
 const turnCount = Number(values.turns);
 assert(Number.isSafeInteger(turnCount) && turnCount > 0 && turnCount <= 30);
 const steadyMs = Number(values["steady-ms"]);
+const guardedTrajectory = values["guarded-trajectory"];
+async function prepareGuardedTrajectory() {
+  assert(
+    fixture && values.engine === "sqlite" && !values.live && !values["global-session"] && !steadyMs,
+  );
+  const seed: unknown = JSON.parse(readFileSync(path.join(fixture, "result.json"), "utf8"));
+  assert(
+    isRecord(seed) &&
+      (seed.mode === "guarded-append-cold" || seed.mode === "guarded-append-warm") &&
+      typeof seed.turns === "number" &&
+      Number.isSafeInteger(seed.turns) &&
+      seed.turns > 0,
+    "Use a fresh guarded append fixture from trajectory-persistence.ts",
+  );
+  const { readTrajectoryLogSync } = await import("../../src/trajectory/runtime-log.js");
+  const database = path.join(fixture, "agents/main/agent/openclaw-agent.sqlite");
+  const read = () => readTrajectoryLogSync(database, "long")?.records;
+  const initial = read();
+  assert(
+    initial &&
+      initial.length === seed.rows &&
+      initial.at(-1)?.runId === "new-" + (seed.turns - 1) &&
+      initial.every((row, index) => row.seq === index),
+    "Missing or incomplete seeded trajectory",
+  );
+  const seeded = initial.length;
+  const runIds = new Set<string>();
+  return {
+    runIds,
+    verify() {
+      const records = read();
+      assert(records && records.length > seeded && records[seeded - 1]?.seq === seeded - 1);
+      const appended = records.slice(seeded);
+      const persisted = new Set(appended.map((record) => record.runId));
+      assert.equal(runIds.size, turnCount);
+      for (const id of runIds) {
+        assert(persisted.has(id), "Gateway turn missed the seeded trajectory");
+      }
+      return { seeded, appended: appended.length, runs: runIds.size };
+    },
+  };
+}
+const guardedLog = guardedTrajectory ? await prepareGuardedTrajectory() : undefined;
 assert(Number.isSafeInteger(steadyMs) && steadyMs >= 0);
 assert(!steadyMs || (values["sync-fs"] && turnCount > 1));
 const windows = Number(values.windows);
@@ -131,7 +175,11 @@ const config: OpenClawConfig = {
   cron: { enabled: false },
   session: {
     ...(values["global-session"] ? { scope: "global" } : {}),
-    maintenance: { mode: "warn", maxDiskBytes: false },
+    maintenance: {
+      mode: "warn",
+      maxDiskBytes: false,
+      ...(guardedTrajectory ? { trajectoryArchiveGuard: true } : {}),
+    },
   },
 };
 applyMockOpenAiModelConfig(config, {
@@ -371,9 +419,11 @@ async function run() {
     scopes: ["operator.read", "operator.write", "operator.admin"],
     caps: [],
   });
-  const sessionKey = values["global-session"]
-    ? "global"
-    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  const sessionKey = guardedTrajectory
+    ? "agent:main:long"
+    : values["global-session"]
+      ? "global"
+      : `agent:main:transcript-turn-proof-${path.basename(root)}`;
   if (warmFollowup) {
     warmWire = await measureWarmFollowups("agent:main:warm-followup-proof", rpc);
     return;
@@ -433,6 +483,7 @@ async function run() {
       originatingAccountId: "default",
     });
     assert(isRecord(started) && started.status === "started" && typeof started.runId === "string");
+    guardedLog?.runIds.add(started.runId);
     const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 100_000 });
     const end = performance.timeOrigin + performance.now();
     assert(
@@ -544,6 +595,14 @@ try {
   failure = error;
 } finally {
   await cleanup();
+  let trajectory;
+  if (guardedLog && !failure) {
+    try {
+      trajectory = guardedLog.verify();
+    } catch (error) {
+      failure = error;
+    }
+  }
   const events = readFileSync(trace, "utf8")
     .split("\n")
     .filter(Boolean)
@@ -587,6 +646,7 @@ try {
     };
   });
   const evidence = {
+    trajectory,
     ...(warmWire ? { warmWire } : {}),
     scope: warmFollowup
       ? "synthetic Chat Completions carrier bytes and WS first-visible delta, no inference"

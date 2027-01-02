@@ -18,7 +18,8 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
-import { fileLogRevision, fileLogTransport } from "../logging/logger-file-transport.js";
+import { fileLogRevision } from "../logging/logger-file-io.js";
+import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
@@ -442,18 +443,35 @@ export async function readRollingSuffix(
   return undefined;
 }
 
+export async function completeTrajectoryLogRevision(file: string, tail: TrajectoryLogRange) {
+  // A read can succeed after ignoring a partial batch, or hiding expired rows
+  // behind the last committed marker. Both need a rewrite before another batch.
+  if (tail.expired || process.platform === "win32") {
+    return undefined;
+  }
+  const info = await lstat(file, { bigint: true });
+  if (!info.isFile() || info.nlink !== 1n || (info.mode & 0o777n) !== 0o600n) {
+    return undefined;
+  }
+  if (fileLogRevision(info) !== tail.revision) {
+    throw new Error("Trajectory log changed before append");
+  }
+  return info.size === BigInt(tail.end) ? tail.revision : undefined;
+}
+
 export async function appendLogBatch(
   file: string,
   records: LogRecord[],
   assertCurrent: () => void,
   expired?: Expired,
+  expectedRevision?: string,
 ) {
   if (expired) {
     records.at(-1)!.expired = [expired.from, expired.through];
   }
   const append = encodeRecords(records, "", "\n");
   try {
-    await fileLogTransport.writeBatch({ file, append, assertCurrent });
+    await fileLogTransport.writeBatch({ file, append, assertCurrent, expectedRevision });
   } catch (error) {
     assertCurrent();
     await using handle = await open(file, "r");

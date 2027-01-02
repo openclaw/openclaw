@@ -27,6 +27,7 @@ import {
 import {
   appendLogBatch,
   compactedTrajectoryLogBytes,
+  completeTrajectoryLogRevision,
   encodeLogRecord,
   publishTrajectoryLog,
   readLogRecord,
@@ -418,11 +419,14 @@ export async function appendTrajectoryLog(
   }
   const active = new Set(input.events.map((event) => event.runId ?? null));
   let prefix: TrajectoryLogPrefix | undefined;
+  let tail: TrajectoryLogRange | undefined;
   const sizes: number[] = [];
   const existing = await readTrajectoryLog(file, (row, range, index) => {
     if (guard) {
       if (known) {
         sizes.push(range.end - range.start);
+      } else {
+        tail = range;
       }
       const gap = range.expired?.start;
       if (!prefix && process.platform !== "win32" && (gap !== undefined || active.has(row.runId))) {
@@ -470,8 +474,12 @@ export async function appendTrajectoryLog(
         ? withMarker({ from: previous?.from ?? first.seq, through: last.seq, bytes })
         : undefined;
   }
-  if (warm && !trimmed) {
-    await appendLogBatch(file, additions, assertPolicy, expired);
+  const revision =
+    archive && existing && !trimmed && !input.discardPrevious && tail
+      ? await completeTrajectoryLogRevision(file, tail)
+      : undefined;
+  if ((warm && !trimmed) || revision) {
+    await appendLogBatch(file, additions, assertPolicy, expired, revision);
   } else if (warm && expired) {
     await publish(
       { sessionId: input.sessionId, records: additions },
