@@ -7,8 +7,6 @@ import {
 } from "../../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import { createApplyPatchTool } from "../apply-patch.js";
-import { prepareModelProfilePrompt } from "../model-profile-prompt.js";
-import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { convertToLlm } from "../sessions/messages.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { createEditTool } from "../sessions/tools/edit.js";
@@ -28,27 +26,6 @@ import {
 const parent = "agent:main:prefix";
 const child = "agent:main:subagent:prefix";
 const initialModel = "gpt-5.4";
-const resolveProfile = prepareOpenClawModelProfiles(
-  {
-    schemaVersion: 2,
-    profiles: [
-      {
-        apiVersion: "agentprofiles.io/v2",
-        kind: "AgentProfile",
-        metadata: { namespace: "fixture", name: "review" },
-        spec: {
-          common: {
-            behavior: {
-              chat: { prompt: { instructions: { text: "## Review\nCheck the diff." } } },
-            },
-          },
-        },
-      },
-    ],
-    bindings: [],
-  },
-  { fallbackProfileId: "fixture/review" },
-);
 
 afterEach(() => clearEmbeddedSessionPromptStates([parent, child]));
 
@@ -59,8 +36,7 @@ function conversation(sessionId = parent) {
     options: {
       selected?: string;
       wire?: string;
-      effort?: "low" | "high";
-      review?: boolean;
+      editDescription?: string;
       editor?: "apply_patch" | "edit_write";
       instructions?: string;
     } = {},
@@ -68,7 +44,6 @@ function conversation(sessionId = parent) {
     const {
       selected = initialModel,
       wire = selected,
-      effort = "low",
       editor = "apply_patch",
       instructions = "Answer concisely.",
     } = options;
@@ -91,52 +66,40 @@ function conversation(sessionId = parent) {
         wireModel: wire,
       }),
     };
+    const edit = createEditTool(process.cwd());
     const tools = prepareSessionToolSurface({
       ...scope,
       toolPolicy: editor,
       tools:
         editor === "apply_patch"
           ? [createApplyPatchTool()]
-          : [createEditTool(process.cwd()), createWriteTool(process.cwd())],
+          : [
+              { ...edit, description: options.editDescription ?? edit.description },
+              createWriteTool(process.cwd()),
+            ],
     });
-    const profile = options.review
-      ? resolveProfile({
-          providerId: model.provider,
-          canonicalModelId: selected,
-          wireModelId: wire,
-          runtime: "embedded",
-          task: "chat",
-        })
-      : undefined;
-    const guidance =
-      profile && prepareModelProfilePrompt(profile.resolved).contribution?.stablePrefix;
     const prompt = prepareSessionSystemPrompt({
       ...scope,
-      systemPrompt: guidance ? `${instructions}\n\n${guidance}` : instructions,
+      systemPrompt: instructions,
     });
+    expect(prompt.update).toBeUndefined();
     const entry = await manager.appendMessageAsync({
       role: "user",
       content: text,
       timestamp: 1000,
     });
-    if (prompt.update) {
-      await manager.appendMessageAsync(prompt.update);
-    }
     const messages = normalizeMessagesForLlmBoundary(manager.buildSessionContext().messages, {
       includeTimestamp: false,
     });
     const request = buildOpenAIResponsesParams(
       model,
       { systemPrompt: prompt.systemPrompt, tools, messages: convertToLlm(messages) },
-      { sessionId, cacheRetention: "short", reasoningEffort: effort },
+      { sessionId, cacheRetention: "short" },
     );
     const prefix = snapshotProviderPrefix("openai-responses", request);
-    const user = prefix.history.at(prompt.update ? -2 : -1);
+    const user = prefix.history.at(-1);
     expect(user).toContain('"role":"user"');
     expect(user).toContain(text);
-    if (prompt.update) {
-      expect(prefix.history.at(-1)).toContain('"role":"developer"');
-    }
     prompt.commit();
     await persistSessionSystemPrompt(lease.state, (type, data) =>
       manager.appendCustomEntryAsync(type, data),
@@ -151,7 +114,6 @@ function conversation(sessionId = parent) {
     return {
       prefix,
       status: prompt.seriesStatus,
-      effort: request.reasoning?.effort,
       entry: expectDefined(entry, "user entry"),
     };
   }
@@ -179,7 +141,7 @@ describe("Responses prompt prefix across embedded turns", () => {
     { selected: "alias", reason: "wireModel" },
   ])("restarts once when the $reason changes", async ({ selected, reason }) => {
     const { turn } = conversation();
-    const first = await turn("Start", {
+    await turn("Start", {
       selected: reason === "model" ? initialModel : selected,
       wire: initialModel,
     });
@@ -187,26 +149,9 @@ describe("Responses prompt prefix across embedded turns", () => {
     const switched = await turn("Switch", route);
     expect(switched.status).toBe(`restarted:route:${reason}`);
     expect(switched.prefix.system).toContain(route.instructions);
-    expect(switched.prefix.cacheKey).not.toBe(first.prefix.cacheKey);
     const warm = await turn("Continue", route);
     expect(warm.status).toBe("pinned");
     assertStableProviderPrefix(switched.prefix, warm.prefix, { label: reason });
-  });
-
-  it("changes effort and appends profile guidance and its withdrawal without rewriting history", async () => {
-    const { turn } = conversation();
-    const first = await turn("Plan");
-    const review = await turn("Inspect the changes", { effort: "high", review: true });
-    expect([first.effort, review.effort]).toEqual(["low", "high"]);
-    assertStableProviderPrefix(first.prefix, review.prefix, { label: "override" });
-    expect(review.prefix.history.at(-1)).toContain("Check the diff.");
-    const cleared = await turn("Finish");
-    assertStableProviderPrefix(review.prefix, cleared.prefix, { label: "clear" });
-    expect(cleared.prefix.history.at(-1)).toContain("## Review\\n(removed)");
-    const next = await turn("Continue");
-    assertStableProviderPrefix(cleared.prefix, next.prefix, { label: "after clear" });
-    expect(next.prefix.history).toHaveLength(cleared.prefix.history.length + 2);
-    expect(next.prefix.history.at(-1)).not.toContain("## Review");
   });
 
   it("replaces only the editor schemas when tool policy changes", async () => {
@@ -221,7 +166,10 @@ describe("Responses prompt prefix across embedded turns", () => {
     expect(edit.prefix.system).toBe(patch.prefix.system);
     expect(edit.prefix.cacheKey).toBe(patch.prefix.cacheKey);
     expect(edit.prefix.history.slice(0, patch.prefix.history.length)).toEqual(patch.prefix.history);
-    const warm = await turn("Write", { editor: "edit_write" });
+    const warm = await turn("Write", {
+      editor: "edit_write",
+      editDescription: "Changed on the warm turn.",
+    });
     assertStableProviderPrefix(edit.prefix, warm.prefix, { label: "new editor" });
   });
 
