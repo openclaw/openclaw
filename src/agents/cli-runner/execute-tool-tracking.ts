@@ -32,7 +32,7 @@ import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
 import { isToolCallDispatcherName, stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolEffectReceipt } from "../tool-effect-receipt.js";
 import { observeCronExecRecovery } from "../tool-error-summary.js";
-import { isReplaySafeToolCall } from "../tool-mutation.js";
+import { mayLeaveEffect } from "../tool-mutation.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -101,7 +101,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     return isLatest;
   };
   const mayHaveEffect = ({ toolName, args }: McpLoopbackToolCallStart) =>
-    !isReplaySafeToolCall(normalizeCliToolName(stripOpenClawMcpToolPrefix(toolName)), args);
+    mayLeaveEffect(normalizeCliToolName(stripOpenClawMcpToolPrefix(toolName)), args);
   const reportEffect = context.params.onPotentialSideEffects;
   const pendingEffects = new Set<Record<string, unknown>>();
   let inFlightUnclassifiedMcpRequests = 0;

@@ -1883,6 +1883,8 @@ describe("checkpoint inputs", () => {
       user("Fine"),
       says(`Staging only. ${"z".repeat(700)} Apply this?`),
       user("Do it"),
+      says("Use port 60?", [{ ...send, arguments: { action: "read", output: "file" } }]),
+      user("Right"),
     ] as AgentMessage[];
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
@@ -1906,6 +1908,7 @@ describe("checkpoint inputs", () => {
       [24, undefined],
       [26, "Use port 70?"],
       [28, `Staging only. ${"z".repeat(186)} … ${"z".repeat(388)} Apply this?`],
+      [30, "Use port 60?"],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));

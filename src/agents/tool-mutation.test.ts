@@ -3,6 +3,7 @@ import {
   buildToolMutationState,
   isMutatingToolCall,
   isReplaySafeToolCall,
+  mayLeaveEffect,
 } from "./tool-mutation.js";
 
 const words = (value: string) => value.trim().split(/\s+/);
@@ -158,6 +159,22 @@ it.each([
   ["browser", { action: "console", labels: true }, true],
   ["nodes", { action: "status", output: "file" }, true],
   ["theme", { action: "list", output: "file" }, true],
-])("classifies %s %o by what it writes", (name, args, safe) => {
-  expect(isReplaySafeToolCall(name, args)).toBe(safe);
+  ["skills_search", { query: "release" }, true],
+  ["skills_read", { name: "release" }, true],
+  ["pdf", { path: "report.pdf" }, true],
+])("tracks %s %o by what it leaves behind", (name, args, safe) => {
+  expect(mayLeaveEffect(name, args)).toBe(!safe);
+});
+
+it("keeps the shared answers for reads that write a file and for skill tools", () => {
+  for (const [name, args] of [
+    ["message", { action: "read", output: "file" }],
+    ["browser", { action: "snapshot", labels: true }],
+  ] as const) {
+    expect(buildToolMutationState(name, args)).toEqual({
+      mutatingAction: false,
+      replaySafe: true,
+    });
+  }
+  expect(isReplaySafeToolCall("skills_read", { name: "release" })).toBe(false);
 });

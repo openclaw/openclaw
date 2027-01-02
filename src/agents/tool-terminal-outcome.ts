@@ -27,7 +27,12 @@ import {
   resolveCronExecDenial,
   type ToolErrorSummary,
 } from "./tool-error-summary.js";
-import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
+import {
+  buildToolMutationState,
+  isReplaySafeToolCall,
+  mayLeaveEffect,
+  readWritesFile,
+} from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
@@ -70,7 +75,7 @@ export function trackToolEffects(runId: string) {
       return false;
     }
     const args = peekAdjustedParamsForToolCall(id, runId) ?? (toolCallId ? undefined : {});
-    return args === undefined || !isReplaySafeToolCall(tool, args);
+    return args === undefined || mayLeaveEffect(tool, args);
   };
   return {
     start(info: EmbeddedAgentExecutionPhaseInfo) {
@@ -139,10 +144,8 @@ export function createToolTerminalObserver(
       executionStarted &&
       observation.outcome === "success" &&
       !mutation.mutatingAction;
-    const replaySafe =
-      readCompleted ||
-      effectReceipt?.state === "read_completed" ||
-      (observation.replaySafe ?? mutation.replaySafe);
+    const certifiedRead = readCompleted || effectReceipt?.state === "read_completed";
+    const replaySafe = certifiedRead || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
@@ -238,7 +241,8 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
-    onFinished?.(observation.toolCallId ?? "", executionStarted && !replaySafe);
+    const wroteFile = !certifiedRead && readWritesFile(observation.toolName, executedArguments);
+    onFinished?.(observation.toolCallId ?? "", executionStarted && (!replaySafe || wroteFile));
     const unresolved =
       unresolvedPublications.values().next().value ?? lastToolError ?? pendingCatalogMiss;
     return {

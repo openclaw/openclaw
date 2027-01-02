@@ -11,7 +11,11 @@ import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
-import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import {
+  consumeToolReadReceipt,
+  markToolCompletedWithoutEffect,
+  readToolExecutionRefusal,
+} from "../agents/tool-effect-receipt.js";
 import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
@@ -311,6 +315,17 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
+    if (
+      !failureKind &&
+      consumeToolReadReceipt(result, {
+        runId: params.hookContext?.runId ?? "",
+        toolName,
+        toolCallId,
+        arguments: finalizedToolArgs,
+      })
+    ) {
+      markToolCompletedWithoutEffect(result);
+    }
     reportToolCallResult(
       failureKind === "blocked"
         ? {

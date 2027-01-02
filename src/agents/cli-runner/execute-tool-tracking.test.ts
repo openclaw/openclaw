@@ -18,6 +18,7 @@ import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import {
+  captureToolReadReceipt,
   markToolCompletedWithoutEffect,
   markToolExecutionNotStarted,
   markToolExecutionRefused,
@@ -492,6 +493,18 @@ describe("possible side effects", () => {
   const fails = async () => {
     throw new Error("tool failed");
   };
+  const verifiedRead =
+    (certifiedCallId?: string): AnyAgentTool["execute"] =>
+    async (toolCallId, args) => {
+      const verify = captureToolReadReceipt({
+        runId: "run-1",
+        toolName: "browser",
+        toolCallId: certifiedCallId ?? toolCallId,
+        arguments: args,
+      });
+      const page = { content: [], details: {} };
+      return verify?.(page) ?? page;
+    };
   it.each<{
     state: string;
     args: Record<string, unknown>;
@@ -559,6 +572,36 @@ describe("possible side effects", () => {
         },
       },
       reports: 0,
+    },
+    {
+      state: "a page read that the browser verified",
+      toolName: "browser",
+      args: { action: "text" },
+      execute: verifiedRead(),
+      call: { hookContext: { runId: "run-1" } },
+      reports: 0,
+    },
+    {
+      state: "a page read that the browser did not verify",
+      toolName: "browser",
+      args: { action: "text" },
+      call: { hookContext: { runId: "run-1" } },
+      reports: 1,
+    },
+    {
+      state: "a page read verified for another call",
+      toolName: "browser",
+      args: { action: "text" },
+      execute: verifiedRead("another-call"),
+      call: { hookContext: { runId: "run-1" } },
+      reports: 1,
+    },
+    {
+      state: "a labeled snapshot",
+      toolName: "browser",
+      args: { action: "snapshot", labels: true },
+      call: { hookContext: { runId: "run-1" } },
+      reports: 1,
     },
     { state: "a send aborted before it started", args: send, signal: expired.signal, reports: 0 },
     {

@@ -21,7 +21,7 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { removeSpillFiles } from "../sessions/tools/private-temp-file.js";
 import { readToolEffectReceipt } from "../tool-effect-receipt.js";
-import { isReplaySafeToolCall } from "../tool-mutation.js";
+import { mayLeaveEffect } from "../tool-mutation.js";
 import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
@@ -214,7 +214,7 @@ async function run(
       (value) => ({ value, failed: false }),
       (value: unknown) => ({ value, failed: true }),
     );
-  const safe = isReplaySafeToolCall("message", args);
+  const safe = !mayLeaveEffect("message", args);
   const counts = !readToolEffectReceipt(outcome.value) && !safe;
   const names = effects.map(({ name }) => name);
   expect(

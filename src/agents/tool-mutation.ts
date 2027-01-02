@@ -295,11 +295,7 @@ function classifyToolCall(toolName: string, args: unknown): ToolMutationState {
   const action = normalizeActionName(record?.action);
   const readOnlyActions = READ_ONLY_TOOL_ACTIONS.get(normalized);
   if (readOnlyActions) {
-    const writesFile =
-      normalized === "message" &&
-      (action === "read" || action === "channel_list") &&
-      record?.output === "file";
-    const replaySafe = action != null && readOnlyActions.has(action) && !writesFile;
+    const replaySafe = action != null && readOnlyActions.has(action);
     return { mutatingAction: !replaySafe, replaySafe };
   }
   const safety = resolveCoreToolFacts(normalized)?.replay;
@@ -342,10 +338,7 @@ function classifyToolCall(toolName: string, args: unknown): ToolMutationState {
       replaySafe = !mutatingAction;
       break;
     case "browser":
-      replaySafe =
-        action != null &&
-        BROWSER_READ_ONLY_ACTIONS.has(action) &&
-        !(action === "snapshot" && record?.labels === true);
+      replaySafe = action != null && BROWSER_READ_ONLY_ACTIONS.has(action);
       break;
     case "skill_workshop":
     case "skill_library":
@@ -374,6 +367,21 @@ export function isMutatingToolCall(toolName: string, args: unknown): boolean {
 
 export function isReplaySafeToolCall(toolName: string, args: unknown): boolean {
   return classifyToolCall(toolName, args).replaySafe;
+}
+
+export function readWritesFile(toolName: string, args: unknown): boolean {
+  const name = normalizeLowercaseStringOrEmpty(toolName);
+  const record = asRecord(args);
+  const action = normalizeActionName(record?.action);
+  return name === "message"
+    ? (action === "read" || action === "channel_list") && record?.output === "file"
+    : name === "browser" && action === "snapshot" && record?.labels === true;
+}
+
+export function mayLeaveEffect(toolName: string, args: unknown): boolean {
+  const name = normalizeLowercaseStringOrEmpty(toolName);
+  const blindRetrySafe = resolveCoreToolFacts(name)?.replay === "blind";
+  return readWritesFile(name, args) || !(blindRetrySafe || isReplaySafeToolCall(name, args));
 }
 
 export function buildToolMutationState(
