@@ -23,6 +23,7 @@ import { createGatewayRequestContext } from "../../gateway/server-request-contex
 import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
+import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -381,6 +382,15 @@ describe("runReplyAgent stalled turn continuation", () => {
       const stalled = await createStalledRun();
       await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
       const startedAt = Date.now();
+      const isAwaitingBridge = () =>
+        readSessionWatchdogFailure(
+          stalled.operation.watchdog.describeStop().error,
+        )?.pendingTools.some((tool) => tool.toolName === "exec" && tool.awaiting?.length === 1);
+      while (!isAwaitingBridge()) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
       const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
         true,
