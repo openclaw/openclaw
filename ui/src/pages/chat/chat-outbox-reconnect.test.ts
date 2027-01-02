@@ -157,6 +157,29 @@ function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"])
   return { attachments, content };
 }
 
+it("keeps the microphone click target when the run finishes before WAV preparation", async () => {
+  const runId = crypto.randomUUID();
+  const { attachments } = syntheticRecording({
+    runId,
+    sessionId: "original",
+    leaf: "before-click",
+  });
+  const host = makeAnchoredHost({ "chat.send": ack("ok") });
+  host.chatAttachments = attachments;
+  host.chatDisplayedLeafEntryId = "reply";
+  await handleSendChat(host, undefined, {
+    recordingSend: {
+      sessionKey: host.sessionKey,
+      sessionId: "original",
+      leaf: "anchor",
+      activeRunId: "turn",
+    },
+  });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { idempotencyKey: runId, expectedLeafEntryId: "anchor", __controlUiRecordingRunId: "turn" },
+  ]);
+});
+
 it.each(["followup", "interrupt", "cleared interrupt"] as const)(
   "guards the first %s recording after reconnect when the leaf advances",
   async (mode) => {

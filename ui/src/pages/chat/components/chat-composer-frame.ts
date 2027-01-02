@@ -8,7 +8,7 @@ import {
 } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
-import type { HumanMention } from "../../../lib/chat/chat-types.ts";
+import type { RecordingSendTarget, HumanMention } from "../../../lib/chat/chat-types.ts";
 import "../../../components/tooltip.ts";
 import {
   canSubmitBeforeChatHistory,
@@ -311,6 +311,7 @@ export function createChatComposerContext(
     draft: string,
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
+    recordingSend?: RecordingSendTarget,
   ): boolean => {
     if (state.composerDraftScope !== draftScope || recalling() || !canSubmitDraft(draft)) {
       return false;
@@ -327,7 +328,9 @@ export function createChatComposerContext(
       void goalComposer.submit(submissionAction);
       return true;
     }
-    const completion = props.onSend(followUpModeOverride, submissionAction);
+    const completion = recordingSend
+      ? props.onSend(followUpModeOverride, submissionAction, recordingSend)
+      : props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
     if (completion) {
       void completion.then(settleSubmittedCommandMenus, () => undefined);
@@ -599,7 +602,8 @@ export function createChatComposerContext(
     voiceVideoEnabled: Boolean(props.realtimeTalkVideoStream),
     voiceVideoPending: props.realtimeTalkVideoPending,
     onAbort: onStop,
-    onSend: (event?: Event) => submitDraft(state.composerTextarea?.value ?? props.draft, event),
+    onSend: (event?: Event, recordingSend?: RecordingSendTarget) =>
+      submitDraft(state.composerTextarea?.value ?? props.draft, event, undefined, recordingSend),
     onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
     microphonePicker,

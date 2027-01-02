@@ -5,6 +5,7 @@ import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/k
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
 import { isMobileBrowserPlatform } from "../../../lib/browser-platform.ts";
+import type { RecordingSendTarget } from "../../../lib/chat/chat-types.ts";
 import { canSubmitBeforeChatHistory } from "../../../lib/chat/commands.ts";
 import {
   formatKeyboardShortcutParts,
@@ -202,7 +203,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
 
 export function ComposerDictationSendAction(props: {
   readDictation: () => ComposerDictationOwner;
-  onSend: (submissionAction?: Event) => void;
+  captureRecordingSend?: ChatAttachmentControlsProps["captureRecordingSend"];
+  onSend: (submissionAction?: Event, recordingSend?: RecordingSendTarget) => void;
 }) {
   const finishAndSend = async (event: MouseEvent) => {
     const dictation = props.readDictation();
@@ -210,8 +212,9 @@ export function ComposerDictationSendAction(props: {
     if (dictation.finalizing || (dictation.connecting && dictation.recordingAudio)) {
       return;
     }
+    const target = dictation.recordingAudio ? props.captureRecordingSend?.() : undefined;
     if (await dictation.finishForSend()) {
-      send(event);
+      send(event, target);
     }
   };
   return (
@@ -454,7 +457,11 @@ export function renderChatPrimaryActionsSolid(
         <AbortAction {...props} />
       ) : props.readDictation?.()?.active ? (
         !props.submitDisabledReason || canSubmitBeforeChatHistory(props.draft) ? (
-          <ComposerDictationSendAction readDictation={props.readDictation} onSend={props.onSend} />
+          <ComposerDictationSendAction
+            readDictation={props.readDictation}
+            captureRecordingSend={props.recordingControls?.captureRecordingSend}
+            onSend={props.onSend}
+          />
         ) : (
           <SendAction />
         )

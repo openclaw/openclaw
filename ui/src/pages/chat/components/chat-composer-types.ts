@@ -12,6 +12,7 @@ import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
 import type { SessionProgressCardRefreshAction } from "../../../components/session-progress-card.ts";
 import type {
+  RecordingSendTarget,
   ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
@@ -231,6 +232,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
     submissionAction?: Event,
+    recordingSend?: RecordingSendTarget,
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;

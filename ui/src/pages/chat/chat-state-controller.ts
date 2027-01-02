@@ -383,6 +383,13 @@ export function createChatState<TState extends ChatPageHost>(
       reads,
       readSignal,
       callbacks: {
+        captureRecordingSend: () => {
+          const sessionId = state.currentSessionId;
+          const leaf = state.chatDisplayedLeafEntryId;
+          return sessionId && leaf !== undefined
+            ? { sessionKey: state.sessionKey, sessionId, leaf, activeRunId: state.chatRunId }
+            : undefined;
+        },
         recordingTarget: () => {
           const sessionId = state.currentSessionId;
           const leaf = state.chatDisplayedLeafEntryId;
