@@ -302,6 +302,53 @@ it("distinguishes composed selector inputs from copies of authored fields", () =
   expect(check(1)).toContain("composed-model-profile.test.ts: 1 > 0");
 });
 
+it("allows selector choices unless every reachable input is a proven profile copy", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/choice-model-profile.test.ts";
+  for (const options of [
+    "condition ? { ...params, level: authored } : { ...otherParams, level: authored }",
+    "condition ? { level: authored } : params",
+    "params ?? { level: authored }",
+    "buildOptions(authored)",
+    "Object.assign({ level: authored }, { level: 'low' })",
+    "{ ...{ level: authored }, level: 'low' }",
+  ]) {
+    write(
+      file,
+      `import { select } from './thinking.js';
+      it('checks a fallback', () => {
+        const authored = parseYaml(input).spec.level;
+        const options = ${options};
+        expect(select(options).level).toBe('off');
+      });`,
+    );
+    check(0);
+  }
+});
+
+it("counts only the final field values when deciding whether options repeat YAML", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/final-model-profile.test.ts";
+  for (const options of [
+    "Object.assign({ level: 'low' }, { level: authored })",
+    "{ ...{ level: 'low' }, level: authored }",
+    "{ level: 'low', ...{ level: authored } }",
+    "condition ? { level: authored } : { level: authored }",
+    "Object.assign({}, {level: 'low'}, { ['level']: authored })",
+  ]) {
+    write(
+      file,
+      `import { copy } from './copy.js';
+      it('copies the level', () => {
+        const authored = parseYaml(input).spec.level;
+        const options = ${options};
+        expect(copy(options).level).toBe('high');
+      });`,
+    );
+    expect(check(1)).toContain("final-model-profile.test.ts: 1 > 0");
+  }
+});
+
 it("follows namespace imports through a local profile selector", () => {
   const { write, check } = repo();
   write(

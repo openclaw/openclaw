@@ -258,44 +258,74 @@ function mirrorTests(file: string, source: string) {
       }
     },
   });
-  function hasIndependentInput(
-    value: Node,
-    scope: Scope,
-    assertion: NodePath,
-    seen = new Set<Node>(),
-  ): boolean {
-    const origin = originOf(value, scope);
-    if (seen.has(origin)) {
-      return false;
+  function isProfileCopy(value: Node, scope: Scope, assertion: NodePath): boolean {
+    type Provenance = "authored" | "unknown" | Map<string, Provenance>;
+    const memo = new Map<Node, Provenance>();
+    function trace(input: Node): Provenance {
+      const origin = originOf(input, scope);
+      const cached = memo.get(origin);
+      if (cached) {
+        return cached;
+      }
+      memo.set(origin, "unknown");
+      const result = visibleWrites(origin, assertion)?.length ? "unknown" : classify(origin);
+      memo.set(origin, result);
+      return result;
     }
-    seen.add(origin);
-    if (origin.type === "ObjectExpression") {
-      return origin.properties.some((property) => {
-        if (property.type === "SpreadElement") {
-          return hasIndependentInput(property.argument, scope, assertion, seen);
+    function authored(result: Provenance): boolean {
+      return result instanceof Map
+        ? result.size > 0 && [...result.values()].every(authored)
+        : result === "authored";
+    }
+    function classify(origin: Node): Provenance {
+      if (origin.type === "CallExpression" && parsesProfile(text(origin.callee), origin)) {
+        return "authored";
+      }
+      if (origin.type === "ConditionalExpression" || origin.type === "LogicalExpression") {
+        const branches =
+          origin.type === "ConditionalExpression"
+            ? [origin.consequent, origin.alternate]
+            : [origin.left, origin.right];
+        return branches.every((branch) => authored(trace(branch))) ? "authored" : "unknown";
+      }
+      if (origin.type === "ArrayExpression") {
+        return origin.elements.length &&
+          origin.elements.every((item) => item && authored(trace(item)))
+          ? "authored"
+          : "unknown";
+      }
+      const parts =
+        origin.type === "ObjectExpression"
+          ? origin.properties
+          : origin.type === "CallExpression" &&
+              text(origin.callee) === "Object.assign" &&
+              !scope.getBinding("Object")
+            ? origin.arguments
+            : undefined;
+      if (!parts) {
+        return "unknown";
+      }
+      const values = new Map<string, Provenance>();
+      for (const part of parts) {
+        if (part.type === "ObjectProperty") {
+          const key = keyOf(part.key, part.computed);
+          if (key === undefined) {
+            return "unknown";
+          }
+          values.set(key, trace(part.value));
+        } else {
+          const sourceValues = trace(part.type === "SpreadElement" ? part.argument : part);
+          if (!(sourceValues instanceof Map)) {
+            return "unknown";
+          }
+          for (const [key, result] of sourceValues) {
+            values.set(key, result);
+          }
         }
-        return (
-          property.type === "ObjectProperty" &&
-          hasIndependentInput(property.value, scope, assertion, seen)
-        );
-      });
+      }
+      return values;
     }
-    if (origin.type === "ArrayExpression") {
-      return origin.elements.some(
-        (item) => item && hasIndependentInput(item, scope, assertion, seen),
-      );
-    }
-    if (origin.type === "SpreadElement") {
-      return hasIndependentInput(origin.argument, scope, assertion, seen);
-    }
-    if (!usesProfile(value, scope, "input", assertion)) {
-      return true;
-    }
-    return (
-      (origin.type === "CallExpression" || origin.type === "OptionalCallExpression") &&
-      !parsesProfile(text(origin.callee), origin) &&
-      origin.arguments.some((arg) => hasIndependentInput(arg, scope, assertion, seen))
-    );
+    return authored(trace(value));
   }
   function usesProfile(
     value: Node,
@@ -348,7 +378,7 @@ function mirrorTests(file: string, source: string) {
         ) {
           found =
             part.arguments.length === 0 ||
-            part.arguments.some((arg) => hasIndependentInput(arg, scope, assertion));
+            part.arguments.some((arg) => !isProfileCopy(arg, scope, assertion));
         } else if (
           mode === "result" &&
           receiver.type === "Identifier" &&

@@ -3590,7 +3590,7 @@ jobs:
     steps:
       - name: Checkout
         shell: bash
-        env:
+        env: &owned_checkout_env
           CHECKOUT_REPO: ${{ github.repository }}
           CHECKOUT_TOKEN: ${{ github.token }}
           CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
@@ -3960,11 +3960,7 @@ jobs:
     steps:
       - name: Checkout
         shell: bash
-        env:
-          CHECKOUT_REPO: ${{ github.repository }}
-          CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        env: *owned_checkout_env
         run: *owned_checkout_run
       - name: Setup Node environment
         uses: *ci_setup_node_env
@@ -4019,11 +4015,7 @@ jobs:
     steps: &node_test_steps
       - name: Checkout
         shell: bash
-        env:
-          CHECKOUT_REPO: ${{ github.repository }}
-          CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        env: *owned_checkout_env
         run: *owned_checkout_run
       - name: Initialize RunsOn
         if: matrix.runner == 'runson-c8i-8xlarge' && runner.environment == 'self-hosted'
@@ -5040,11 +5032,7 @@ jobs:
     steps:
       - name: Checkout
         shell: bash
-        env:
-          CHECKOUT_REPO: ${{ github.repository }}
-          CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_SHA: ${{ needs.preflight.outputs.checkout_revision }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        env: *owned_checkout_env
         run: *owned_checkout_run
       - *linux_node_setup_step
       - name: Check reader floors
@@ -5182,11 +5170,7 @@ jobs:
     steps:
       - &platform_checkout_step
         name: Checkout
-        env:
-          CHECKOUT_REPO: ${{ github.repository }}
-          CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_SHA: *checkout_sha
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        env: *owned_checkout_env
         run: *owned_checkout_run
 
       - name: Try to exclude workspace from Windows Defender (best-effort)
@@ -7054,11 +7038,7 @@ jobs:
     steps: &docker_seed_steps
       - name: Checkout
         shell: bash
-        env:
-          CHECKOUT_REPO: ${{ github.repository }}
-          CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_SHA: *checkout_sha
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        env: *owned_checkout_env
         run: *owned_checkout_run
       - name: Setup Node environment
         uses: *ci_setup_node_env
@@ -7552,11 +7532,7 @@ jobs:
     steps:
       - name: Checkout
         shell: bash
-        env:
-          CHECKOUT_REPO: ${{ github.repository }}
-          CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_SHA: *checkout_sha
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        env: *owned_checkout_env
         run: *owned_checkout_run
       - *build_artifacts_node_setup
       - name: Download built artifacts for verification
