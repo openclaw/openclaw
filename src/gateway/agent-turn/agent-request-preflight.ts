@@ -342,19 +342,15 @@ export async function prepareAgentRequestPreflight(params: {
     isOneShotModelRun &&
     allowModelOverride &&
     !providerOverride?.trim() &&
-    modelOverride?.trim()
+    modelOverride?.trim() &&
+    hasGatewayClientCap(params.client?.connect?.caps, GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY)
   ) {
     const raw = modelOverride.trim();
     const { model, profile } = splitTrailingAuthProfile(raw);
-    const requireConfiguredBareAlias = hasGatewayClientCap(
-      params.client?.connect?.caps,
-      GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY,
-    );
     if (!model) {
-      if (requireConfiguredBareAlias) {
-        return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
-      }
-    } else if (!model.includes("/")) {
+      return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
+    }
+    if (!model.includes("/")) {
       const defaultProvider =
         resolveDefaultModelForAgent({
           cfg,
@@ -367,14 +363,13 @@ export async function prepareAgentRequestPreflight(params: {
         raw: model,
         defaultProvider,
       });
-      if (resolved?.alias) {
-        providerOverride = resolved.ref.provider;
-        modelOverride = profile
-          ? `${splitTrailingAuthProfile(resolved.ref.model).model}@${profile}`
-          : resolved.ref.model;
-      } else if (requireConfiguredBareAlias) {
+      if (!resolved?.alias) {
         return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
       }
+      providerOverride = resolved.ref.provider;
+      modelOverride = profile
+        ? `${splitTrailingAuthProfile(resolved.ref.model).model}@${profile}`
+        : resolved.ref.model;
     }
   }
   return {

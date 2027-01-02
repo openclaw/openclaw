@@ -155,17 +155,21 @@ describe("one-shot Gateway inference", () => {
     }
   });
 
-  it("expands configured bare aliases on the Gateway while rejecting unconfigured bare names only for bare-alias-only callers", async () => {
+  it("expands configured bare aliases on the Gateway only for bare-alias-only callers and preserves post-routing lookup for existing RPCs", async () => {
     const cfg = {
       agents: {
         defaults: {
           models: {
-            "vllm/demo@home": { alias: "quick" },
+            "vllm/main-demo": { alias: "quick" },
           },
         },
         entries: {
           main: {},
-          work: {},
+          work: {
+            models: {
+              "vllm/demo@home": { alias: "quick" },
+            },
+          },
         },
       },
     };
@@ -188,8 +192,7 @@ describe("one-shot Gateway inference", () => {
     };
 
     for (const [label, client, rawModel, expectedProvider, expectedModel] of [
-      ["rpc-alias", adminClient, "quick", "vllm", "demo@home"],
-      ["rpc-alias-profile", adminClient, "quick@work", "vllm", "demo@work"],
+      ["rpc-bare-alias-passthrough", adminClient, "quick", undefined, "quick"],
       ["rpc-bare-literal", adminClient, "demo", undefined, "demo"],
       ["cli-alias", bareAliasOnlyAdminClient, "quick", "vllm", "demo@home"],
       ["cli-alias-profile", bareAliasOnlyAdminClient, "quick@work", "vllm", "demo@work"],
