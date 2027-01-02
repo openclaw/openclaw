@@ -363,7 +363,9 @@ docker compose run --rm --no-deps --entrypoint node \
   openclaw-gateway openclaw.mjs doctor --fix
 ```
 
-If Doctor reports a syntax error, correct it in `openclaw.json` and validate the config:
+For a syntax error, fix the file named in Doctor's error message. For example, if Doctor
+reports `Failed to parse include file: ./agents.json5`, edit `agents.json5`, not
+`openclaw.json`. Then validate the config:
 
 ```bash
 docker compose run --rm --no-deps --entrypoint node \
