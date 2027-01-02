@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
+import { nextEventLoopTurn } from "../../../../test/helpers/promise.js";
 import type { AgentsListResult } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { ShellLayoutOwner } from "../../app/shell-layout-owner.ts";
@@ -43,7 +46,7 @@ vi.mock("../../lib/reactive/gateway-page.ts", async (importOriginal) => ({
         auth: { role: "operator", scopes: ["operator.admin"] },
       },
     },
-    capture: () => ({ client: {} }),
+    capture: () => ({ client: { request: gateway.apply } }),
     isCurrent: () => gateway.current,
   })),
 }));
@@ -54,7 +57,6 @@ vi.mock("../../lib/blob-data-url.ts", async (importOriginal) => ({
 vi.mock("./templates-catalog-client.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./templates-catalog-client.ts")>()),
   readTemplateAddReviewPlan: gateway.plan,
-  applyTemplateUpload: gateway.apply,
 }));
 
 const plan: TemplateAddReviewPlan = {
@@ -176,9 +178,12 @@ describe("TemplateUpload", () => {
     expect(view.button("Cancel").disabled).toBe(true);
     expect(trigger.disabled).toBe(true);
     expect(gateway.apply).toHaveBeenCalledWith(
-      {},
-      { kind: "upload", archiveBase64: "YQ==" },
-      reviewed,
+      "templates.add.apply",
+      expect.objectContaining({
+        source: { kind: "upload", archiveBase64: "YQ==" },
+        planIntegrity: reviewed.planIntegrity,
+      }),
+      expect.objectContaining({ onSent: expect.any(Function) }),
     );
     const refreshing = Promise.withResolvers<AgentsListResult | null>();
     gateway.refreshList.mockReturnValue(refreshing.promise);
@@ -272,66 +277,102 @@ describe("TemplateUpload", () => {
     },
   );
 
-  it.each([
-    ["disconnect", "presentation"],
-    ["timeout", "presentation"],
-    ["disconnect", "client"],
-  ])("keeps the %s notice until the %s changes", async (first, replacement) => {
-    const applying = Promise.withResolvers<never>();
-    gateway.plan.mockResolvedValue(plan);
-    gateway.apply.mockReturnValue(applying.promise);
-    const view = await submitReviewedUpload();
-    await waitFor(() => expect(gateway.apply).toHaveBeenCalledOnce());
-    const invalidate = vi.mocked(useGatewayPage).mock.calls[0]![0].invalidateRequests!;
-    const change = {
-      snapshot: createApplicationGatewaySnapshot(),
-      initial: false,
-      sourceChanged: false,
-      clientChanged: false,
-      connectionChanged: true,
-      identityChanged: false,
-      presentationChanged: false,
-      becameConnected: false,
-      becameAvailable: false,
-    };
-    if (first === "disconnect") {
-      invalidate(change);
-    }
-    applying.reject(new Error("Request timed out"));
-    const notice =
-      first === "disconnect" ? "Check Agents before importing again" : "Request timed out";
-    await waitFor(() => expect(view.getByRole("alert").textContent).toContain(notice));
-    if (first === "timeout") {
-      invalidate(change);
-    }
-    invalidate({ ...change, becameConnected: true, becameAvailable: true });
-    flush();
-    expect(view.getByRole("alert").textContent).toContain(notice);
-    expect(view.button("Close")).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
-    expect(gateway.apply).toHaveBeenCalledOnce();
-    invalidate({
-      ...change,
-      clientChanged: replacement === "client",
-      presentationChanged: replacement === "presentation",
-      identityChanged: true,
+  const outcomes = [
+    [false, "error"],
+    [false, "timeout"],
+    [false, "close"],
+    [true, "success"],
+    [true, "error"],
+    [true, "timeout"],
+    [true, "close"],
+  ] as const;
+  describe.each(["same", "presentation", "client"])("%s identity", (identity) => {
+    describe.each(["before", "after"])("settles %s disconnect", (order) => {
+      it.each(outcomes)("sent=%s, %s", async (sent, outcome) => {
+        const apply = Promise.withResolvers<unknown>();
+        gateway.plan.mockResolvedValue(plan);
+        gateway.apply.mockImplementationOnce((_method, _params, options) => {
+          if (sent) {
+            options?.onSent?.("add");
+          }
+          return apply.promise;
+        });
+        const view = await submitReviewedUpload();
+        await waitFor(() => expect(gateway.apply).toHaveBeenCalledOnce());
+        const invalidate = vi.mocked(useGatewayPage).mock.calls[0]![0].invalidateRequests!;
+        const change = {
+          snapshot: createApplicationGatewaySnapshot(),
+          initial: false,
+          sourceChanged: false,
+          clientChanged: identity === "client",
+          connectionChanged: true,
+          identityChanged: identity !== "same",
+          presentationChanged: identity === "presentation",
+          becameConnected: false,
+          becameAvailable: false,
+        };
+        const disconnect = () => {
+          gateway.current = false;
+          invalidate(change);
+          flush();
+        };
+        if (order === "after") {
+          disconnect();
+        }
+        const reason = outcome === "close" ? "Connection closed" : "Request timed out";
+        if (outcome === "success") {
+          apply.resolve({
+            status: "complete",
+            agentId: "demo",
+            sessionKey: "demo",
+            greetingPending: true,
+          });
+        } else if (sent && outcome === "error") {
+          const error = new GatewayProtocolRequestError({ message: reason });
+          retainGatewayResponsePayload(error, undefined);
+          apply.reject(error);
+        } else {
+          apply.reject(new Error(reason));
+        }
+        const notice = "Check Agents before importing again";
+        const answered = sent && (outcome === "success" || outcome === "error");
+        if (order === "before") {
+          if (outcome === "success") {
+            await waitFor(() => expect(view.button("Open chat")).toBeTruthy());
+          } else {
+            await waitFor(() =>
+              expect(view.getByRole("alert").textContent).toContain(
+                sent && !answered ? notice : reason,
+              ),
+            );
+          }
+          disconnect();
+        }
+        await nextEventLoopTurn();
+        invalidate({
+          ...change,
+          clientChanged: false,
+          identityChanged: false,
+          presentationChanged: false,
+          becameConnected: true,
+          becameAvailable: true,
+        });
+        flush();
+        if (identity !== "same" || (answered && order === "before")) {
+          expect(view.container.querySelector("openclaw-modal-dialog")).toBeNull();
+        } else {
+          expect(view.getByRole("alert").textContent).toContain(sent ? notice : reason);
+          if (sent) {
+            expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
+          } else {
+            expect(view.button("Change file").disabled).toBe(false);
+          }
+          expect(view.button("Close")).toBeTruthy();
+        }
+        expect(gateway.apply).toHaveBeenCalledOnce();
+        expect(gateway.navigate).not.toHaveBeenCalled();
+      });
     });
-    flush();
-    expect(view.queryByRole("alert")).toBeNull();
-  });
-
-  it("does not offer Change file or another apply after an uncertain installation failure", async () => {
-    gateway.plan.mockResolvedValue(plan);
-    gateway.apply.mockRejectedValue(new Error("Connection lost after submission"));
-    const view = await submitReviewedUpload();
-    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("Connection lost"));
-    expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
-    expect(
-      within(view.container.querySelector("openclaw-modal-dialog")!).queryByRole("button", {
-        name: "Import",
-      }),
-    ).toBeNull();
-    expect(gateway.apply).toHaveBeenCalledOnce();
   });
 
   it.each(["cancelled", "stale"])("does not apply %s package consent", async (outcome) => {
