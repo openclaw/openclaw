@@ -339,6 +339,7 @@ export type GetReplyOptions = {
   isProgressDraftVisible?: () => boolean;
   narrationHideCommandText?: boolean;
   commentaryProgressEnabled?: boolean;
+  nativeProgressCard?: boolean;
   progressPreambleEnabled?: boolean;
   reasoningPayloadsEnabled?: boolean;
   commentaryPayloadsEnabled?: boolean;
