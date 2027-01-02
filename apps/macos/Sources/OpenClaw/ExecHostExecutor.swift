@@ -105,6 +105,7 @@ enum ExecHostExecutor {
             env: context.env,
             reviewed: request.reviewedFiles,
             requireReview: requireReview,
+            useLocalCwd: useLocalBinding && approvalSource == nil && request.requireNodeAllowlist != true,
             check: check)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         guard let wrapped else {
@@ -224,6 +225,7 @@ enum ExecHostExecutor {
         env: [String: String],
         reviewed: ExecReviewedFiles? = nil,
         requireReview: Bool = false,
+        useLocalCwd: Bool = false,
         check: ExecApprovalExecutableSnapshot.Check = .content) async -> [ExecApprovalExecutableSnapshot]?
     {
         guard !command.isEmpty else { return nil }
@@ -237,7 +239,7 @@ enum ExecHostExecutor {
         var selected = indices.map { ($0, command[$0]) }
         if selected.isEmpty, !evidence.isEmpty { selected.append((0, command[0])) }
         if requireReview || reviewed != nil {
-            if name == "cat", reviewed == nil,
+            if name == "cat", reviewed == nil, !useLocalCwd,
                arguments.contains(where: { !$0.hasPrefix("/") && !$0.hasPrefix("-") }) { return nil }
             let operand = ExecInlineCommandParser.reviewedOperand(Array(command[program...]))
             if let index = operand.script, reviewed?.script?.argvIndex != program + index { return nil }

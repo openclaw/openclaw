@@ -225,6 +225,50 @@ struct ExecAllowlistTests {
         }
     }
 
+    @Test(.execApprovalsStateIsolated)
+    func `local file reads use the current directory but forwarded approvals require its identity`() async throws {
+        let root = temporaryDirectoryForTests().appendingPathComponent(UUID().uuidString)
+        let work = root.appendingPathComponent("work")
+        let other = root.appendingPathComponent("other")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directory in [work, other] {
+            let reports = directory.appendingPathComponent("reports")
+            try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+            try Data(directory.lastPathComponent.utf8).write(to: reports.appendingPathComponent("current.txt"))
+        }
+        let rule = ExecAllowlistEntry(pattern: "/bin/cat")
+        try await ExecApprovalsSocketTestSupport.seedPolicy(
+            ExecApprovalsFile(
+                version: 1,
+                defaults: ExecApprovalsDefaults(security: .allowlist, ask: .onMiss, autoAllowSkills: false),
+                agents: ["main": ExecApprovalsAgent(allowlist: [rule])]),
+            in: ExecApprovalsStore.stateDirURL())
+        var request = ExecHostRequest(
+            command: ["/bin/cat", "./reports/current.txt"],
+            rawCommand: "/bin/cat ./reports/current.txt",
+            cwd: work.path,
+            timeoutMs: 2000,
+            agentId: "main")
+        let local = await ExecHostExecutor.handle(request)
+        #expect(local.payload?.success == true)
+        #expect(local.payload?.stdout == "work")
+
+        request.approvalDecision = .allowOnce
+        request.policySnapshot = .init(
+            security: .allowlist,
+            ask: .onMiss,
+            askFallback: .deny,
+            autoAllowSkills: false,
+            allowlistRules: [.init(pattern: rule.pattern)])
+        let missing = await ExecHostExecutor.handle(request)
+        #expect(missing.error?.reason == "allowlist-unbound")
+        let changed = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(other.path))
+        request.reviewedFiles = ExecReviewedFiles(
+            executables: [], script: nil, device: String(changed.device), inode: String(changed.inode))
+        let mismatched = await ExecHostExecutor.handle(request)
+        #expect(mismatched.error?.reason == "cwd-unavailable")
+    }
+
     @Test func `full access leaves nested env search to the launcher unless review is required`() async {
         let command = ["/usr/bin/time", "-p", "/usr/bin/env", "-P", "/bin", "cat", "./summary.txt"]
         #expect(await ExecHostExecutor.wrappedExecutables(
