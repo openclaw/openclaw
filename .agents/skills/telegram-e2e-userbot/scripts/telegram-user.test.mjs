@@ -84,6 +84,109 @@ function fixture(t, active = ["fixture", "second"]) {
   return { client, config, env, calls, path, save, run };
 }
 
+test("doctor inspects the pinned runtime without opening a client or echoing configuration", async (t) => {
+  const { env, save, path } = fixture(t);
+  save({ defaultChatId: -77, sutUsername: "@robot", testerUsername: "tester" });
+  const before = readFileSync(path, "utf8");
+  const output = join(env.TELEGRAM_USER_DRIVER_STATE_DIR, "health.json");
+  const check = (probeRuntime) =>
+    runTelegramUserCommand(["doctor", "--json", "--output", output], {
+      env,
+      open: () => assert.fail("unexpected client"),
+      probeRuntime,
+    });
+  const ok = await check(() => ({ path: process.execPath, version: "1.8.71" }));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.tdjson, process.execPath);
+  assert.equal(ok.testerUsername, "tester");
+  assert.equal(ok.testDc, true);
+  assert.deepEqual(ok, JSON.parse(readFileSync(output, "utf8")));
+  const failure = await check(() => {
+    throw new Error("synthetic");
+  });
+  assert.equal(failure.ok, false);
+  assert.match(failure.next, /npm ci/u);
+  assert.doesNotMatch(JSON.stringify([ok, failure]), /synthetic|databaseEncryptionKey/u);
+  assert.equal(readFileSync(path, "utf8"), before);
+  rmSync(path);
+  const missing = await check(() => ({ path: process.execPath, version: "1.8.71" }));
+  assert.equal(missing.ok, false);
+  assert.equal(missing.hasApiId, false);
+});
+
+test("chats preserves the main order and includes a configured chat only once", async (t) => {
+  for (const id of ["-77", "42", "-900"]) {
+    const { client, run, save } = fixture(t);
+    save({ defaultChatId: id });
+    const invoke = client.invoke.bind(client);
+    client.invoke = async (q) => {
+      if (q._ === "getChats") {
+        assert.deepEqual(q, { _: "getChats", chat_list: { _: "chatListMain" }, limit: 50 });
+        return { chat_ids: [42] };
+      }
+      if (q._ === "getChat") {
+        if (q.chat_id === -900) throw Object.assign(new Error("Chat not found"), { code: 400 });
+        return {
+          id: q.chat_id,
+          title: "Example",
+          type: { _: "chatTypeSupergroup" },
+          unread_count: 4,
+        };
+      }
+      return invoke(q);
+    };
+    const result = await run("chats", "--json");
+    assert.equal(result.configuredChat, id);
+    assert.deepEqual(
+      result.chats.map((c) => [c.id, c.source]),
+      id === "-77"
+        ? [
+            [42, "main"],
+            [-77, "configured"],
+          ]
+        : [[42, "main"]],
+    );
+    assert.equal(result.chats[0].type, "chatTypeSupergroup");
+    assert.equal(result.chats[0].unreadCount, 4);
+    assert.equal(client.closed, 1);
+  }
+});
+
+test("transcript binds the leased user and preserves TDLib order, native entities and output", async (t) => {
+  const { client, run, env } = fixture(t);
+  const output = join(env.TELEGRAM_USER_DRIVER_STATE_DIR, "history.json");
+  const invoke = client.invoke.bind(client);
+  const latest = delivered(83, "hello");
+  latest.content.text.entities = [
+    { _: "textEntity", offset: 0, length: 5, type: { _: "textEntityTypeCode" } },
+  ];
+  client.invoke = async (q) => {
+    if (q._ === "getChatHistory") {
+      assert.deepEqual(q, {
+        _: "getChatHistory",
+        chat_id: 42,
+        from_message_id: 0,
+        offset: 0,
+        limit: 20,
+        only_local: false,
+      });
+      return { messages: [latest, delivered(82, "prior")] };
+    }
+    return invoke(q);
+  };
+  const result = await run("transcript", "--chat", "42", "--output", output);
+  assert.deepEqual(result, JSON.parse(readFileSync(output, "utf8")));
+  assert.deepEqual(
+    result.messages.map((m) => m.messageId),
+    [83, 82],
+  );
+  assert.equal(result.messages[0].raw["@type"], "message");
+  assert.equal(result.messages[0].entities[0].type["@type"], "textEntityTypeCode");
+  assert.equal(client.closed, 1);
+  await assert.rejects(run("transcript", "--limit", "101"), /limit/u);
+  await assert.rejects(run("chats", "--limit", "0"), /limit/u);
+});
+
 test("the tester must be a person before status, chat selection or a send", async (t) => {
   for (const args of [
     ["status", "--require-chat", "42"],

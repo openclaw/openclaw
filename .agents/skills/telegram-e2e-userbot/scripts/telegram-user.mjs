@@ -1,22 +1,53 @@
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { duringWindow, untilAborted } from "./telegram-client.mjs";
 
 function expandHome(path) {
   return path.startsWith("~/") ? homedir() + path.slice(1) : path;
 }
 
-export function restoredTelegramUser(env) {
+function telegramSettings(env, optional = false) {
   const root = expandHome(
     env.TELEGRAM_E2E_STATE_DIR || join(homedir(), ".local/share/telegram-e2e-bot-to-bot"),
   );
   const directory = expandHome(env.TELEGRAM_USER_DRIVER_STATE_DIR || join(root, "user-driver"));
   const configPath = join(directory, "config.local.json");
-  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  let config;
+  try {
+    config = JSON.parse(readFileSync(configPath, "utf8"));
+  } catch (error) {
+    if (!optional || error.code !== "ENOENT") {
+      throw error;
+    }
+    config = {};
+  }
   const apiId = Number(env.TELEGRAM_USER_DRIVER_API_ID || config.apiId);
   const apiHash = env.TELEGRAM_USER_DRIVER_API_HASH || config.apiHash;
   const key = env.TELEGRAM_USER_DRIVER_DB_ENCRYPTION_KEY || config.databaseEncryptionKey;
+  return {
+    apiId,
+    apiHash,
+    key,
+    directory,
+    config,
+    configPath,
+    sutUsername: (env.TELEGRAM_USER_DRIVER_SUT_USERNAME || config.sutUsername || "").replace(
+      /^@+/u,
+      "",
+    ),
+    sutUserId: Number(env.TELEGRAM_USER_DRIVER_SUT_ID || config.sutId) || undefined,
+    defaultChat:
+      env.TELEGRAM_USER_DRIVER_CHAT_ID ||
+      env.TELEGRAM_E2E_GROUP_ID ||
+      env.OPENCLAW_QA_TELEGRAM_GROUP_ID ||
+      String(config.defaultChatId || ""),
+  };
+}
+
+export function restoredTelegramUser(env) {
+  const { apiId, apiHash, key, directory, ...user } = telegramSettings(env);
+  const { config } = user;
   if (!Number.isSafeInteger(apiId) || apiId < 1 || typeof apiHash !== "string" || !apiHash) {
     throw new Error("Missing Telegram API app configuration");
   }
@@ -44,19 +75,104 @@ export function restoredTelegramUser(env) {
   };
   return {
     parameters,
-    config,
-    configPath,
-    sutUsername: (env.TELEGRAM_USER_DRIVER_SUT_USERNAME || config.sutUsername || "").replace(
-      /^@+/u,
-      "",
-    ),
-    sutUserId: Number(env.TELEGRAM_USER_DRIVER_SUT_ID || config.sutId) || undefined,
-    defaultChat:
-      env.TELEGRAM_USER_DRIVER_CHAT_ID ||
-      env.TELEGRAM_E2E_GROUP_ID ||
-      env.OPENCLAW_QA_TELEGRAM_GROUP_ID ||
-      String(config.defaultChatId || ""),
+    ...user,
   };
+}
+
+function hasQrEncoder(env) {
+  const name = process.platform === "win32" ? "qrencode.exe" : "qrencode";
+  return (env.PATH ?? "").split(delimiter).some((dir) => {
+    if (!dir) {
+      return false;
+    }
+    try {
+      const file = join(dir, name);
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function telegramDoctor(env, probe) {
+  const { apiId, apiHash, config, configPath, sutUsername, defaultChat } = telegramSettings(
+    env,
+    true,
+  );
+  let tdjson = "";
+  try {
+    tdjson = probe().path;
+  } catch {
+    // Native loader errors can include private filenames.
+  }
+  const hasApiId = Number.isSafeInteger(apiId) && apiId > 0;
+  const hasApiHash = typeof apiHash === "string" && !!apiHash;
+  const testDc = config.testDc === true;
+  const tdjsonLoads = !!tdjson;
+  const ok = Boolean(
+    tdjsonLoads &&
+    hasApiId &&
+    hasApiHash &&
+    defaultChat &&
+    sutUsername &&
+    testDc &&
+    config.testerUserId,
+  );
+  return {
+    ok,
+    configPath,
+    tdjson,
+    tdjsonLoads,
+    tdjsonError: tdjsonLoads ? "" : "TDLib probe failed",
+    hasApiId,
+    hasApiHash,
+    hasDefaultChat: !!defaultChat,
+    hasSutIdentity: !!sutUsername,
+    hasTesterIdentity: !!config.testerUserId,
+    testDc,
+    testerUsername: typeof config.testerUsername === "string" ? config.testerUsername : "",
+    hasQrencode: hasQrEncoder(env),
+    next: ok
+      ? "run status --json"
+      : tdjsonLoads
+        ? "run run-mock-sut-user-e2e.mjs to restore the leased session"
+        : "run npm ci --include=optional --ignore-scripts in the skill's runtime directory",
+  };
+}
+
+export async function telegramChats(request, configuredChat, limit) {
+  const { chat_ids } = await request({ _: "getChats", chat_list: { _: "chatListMain" }, limit });
+  const chats = [];
+  async function append(id, source) {
+    const chat = await request({ _: "getChat", chat_id: id }, 10000);
+    chats.push({
+      id: chat.id,
+      title: chat.title ?? null,
+      type: chat.type?._ ?? null,
+      unreadCount: chat.unread_count ?? null,
+      source,
+    });
+  }
+  for (const id of chat_ids) {
+    await append(id, "main");
+  }
+  const configured = Number(configuredChat);
+  if (
+    /^-?\d+$/u.test(configuredChat) &&
+    Number.isSafeInteger(configured) &&
+    configured &&
+    !chat_ids.includes(configured)
+  ) {
+    try {
+      await append(configured, "configured");
+    } catch (error) {
+      if (!missingChat(error)) {
+        throw error;
+      }
+    }
+  }
+  return { ok: true, configuredChat, chats };
 }
 
 export async function authorizeTelegramUser(client, user, signal) {

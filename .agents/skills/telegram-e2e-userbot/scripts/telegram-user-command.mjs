@@ -1,10 +1,15 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runBindingForum } from "./telegram-binding-forum.mjs";
-import { duringWindow, openTelegramClient, proofAuthority } from "./telegram-client.mjs";
+import {
+  duringWindow,
+  openTelegramClient,
+  probeTelegramRuntime,
+  proofAuthority,
+} from "./telegram-client.mjs";
 import { sendAndObserve } from "./telegram-delivery.mjs";
 import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
-import { photoFile } from "./telegram-message.mjs";
+import { normalizeMessage, photoFile } from "./telegram-message.mjs";
 import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
 import { serveTelegramUser } from "./telegram-serve.mjs";
 import { forwardPublisher } from "./telegram-test-bot.mjs";
@@ -13,6 +18,8 @@ import {
   leasedTester,
   resolveTelegramChat,
   restoredTelegramUser,
+  telegramChats,
+  telegramDoctor,
   telegramRequest,
   telegramStatus,
 } from "./telegram-user.mjs";
@@ -32,7 +39,11 @@ function argumentsFor(command, args) {
   const common = { json: flag, "timeout-ms": string };
   const multiple = { ...string, multiple: true };
   const delivery = { ...common, chat: string, text: string, output: string };
+  const inspect = { ...common, output: string };
   const options = {
+    doctor: { json: flag, output: string },
+    chats: { ...inspect, limit: string },
+    transcript: { ...inspect, limit: string, chat: string },
     send: delivery,
     serve: { ...common, chat: string, "observe-chat": multiple },
     "binding-forum": { ...common, mode: string, fixture: string },
@@ -43,8 +54,8 @@ function argumentsFor(command, args) {
     "prepare-dm-topic": common,
     "cleanup-dm-topic": common,
     probe: { ...delivery, expect: multiple, "any-sut-reply": flag },
-    status: { ...common, "require-chat": string, "check-chat": string },
-    "resolve-chat": { ...common, chat: string },
+    status: { ...inspect, "require-chat": string, "check-chat": string },
+    "resolve-chat": { ...inspect, chat: string },
     record: {
       ...common,
       chat: string,
@@ -65,7 +76,7 @@ function argumentsFor(command, args) {
   };
   if (!Object.hasOwn(options, command)) {
     throw new Error(
-      "Expected status, resolve-chat, send, probe, record, serve or a fixture command",
+      "Expected doctor, status, chats, transcript, resolve-chat, send, probe, record, serve or a fixture command",
     );
   }
   // The doctor passes negative group ids as separate arguments. parseArgs
@@ -90,6 +101,7 @@ export async function runTelegramUserCommand(
   {
     env = process.env,
     open = openTelegramClient,
+    probeRuntime = probeTelegramRuntime,
     clock = Date.now,
     signal,
     setThreadedMode,
@@ -113,6 +125,22 @@ export async function runTelegramUserCommand(
   const timeoutMs = positive(values["timeout-ms"] ?? 120_000, "timeout");
   if (timeoutMs > 2_147_483_647) {
     throw new Error("Invalid timeout");
+  }
+  function finish(result) {
+    if (values.output) {
+      publishState(values.output, result);
+    }
+    return result;
+  }
+  if (command === "doctor") {
+    return finish(telegramDoctor(env, probeRuntime));
+  }
+  let limit;
+  if (command === "chats" || command === "transcript") {
+    limit = positive(values.limit ?? (command === "chats" ? 50 : 20), "limit");
+    if (limit > (command === "chats" ? 2147483647 : 100)) {
+      throw new Error("Invalid limit");
+    }
   }
   const seconds = Number(values.seconds ?? 30);
   if ((command === "send" || command === "probe") && !values.text?.trim()) {
@@ -214,15 +242,20 @@ export async function runTelegramUserCommand(
       command === "record" || fixture || binding ? Infinity : expires,
     );
     if (command === "status") {
-      return await telegramStatus(request, user, version, {
-        requireChat: values["require-chat"],
-        checkChat: values["check-chat"],
-      });
+      return finish(
+        await telegramStatus(request, user, version, {
+          requireChat: values["require-chat"],
+          checkChat: values["check-chat"],
+        }),
+      );
     }
     if (!version) {
       throw new Error("The leased QA user is not authorized");
     }
     const me = await leasedTester(request, user);
+    if (command === "chats") {
+      return finish(await telegramChats(request, user.defaultChat, limit));
+    }
     const identity = {
       testerUserId: String(me.id),
       sutBotId: String(user.sutUserId),
@@ -243,6 +276,21 @@ export async function runTelegramUserCommand(
       );
     }
     const chatId = await resolveTelegramChat(request, values.chat || user.defaultChat);
+    if (command === "transcript") {
+      const history = await request({
+        _: "getChatHistory",
+        chat_id: chatId,
+        from_message_id: 0,
+        offset: 0,
+        limit,
+        only_local: false,
+      });
+      return finish({
+        ok: true,
+        chatId,
+        messages: history.messages.map((message) => normalizeMessage(message)),
+      });
+    }
     if (command === "resolve-chat") {
       const chat = await request({ _: "getChat", chat_id: chatId });
       const { _: kind, ...fields } = chat.type;
@@ -250,12 +298,12 @@ export async function runTelegramUserCommand(
         kind === "chatTypeSupergroup"
           ? await request({ _: "getSupergroup", supergroup_id: fields.supergroup_id })
           : null;
-      return {
+      return finish({
         ok: true,
         chatId: String(chatId),
         type: { "@type": kind, ...fields },
         isForum: group?.is_forum ?? false,
-      };
+      });
     }
     check();
     const sutUserId = positive(values["sut-user-id"] ?? user.sutUserId, "SUT user id");
@@ -270,10 +318,7 @@ export async function runTelegramUserCommand(
         text: values.text,
         probe,
       });
-      if (values.output) {
-        publishState(values.output, result);
-      }
-      return result;
+      return finish(result);
     }
     const forward = actions?.some((action) => action?.type === "forwardBurst");
     if (
