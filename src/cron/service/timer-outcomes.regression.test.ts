@@ -19,7 +19,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { buildScheduledExecutionContext } from "../execution-context.js";
-import { CronHostRefusalError } from "../host-refusal.js";
+import { cronHostRefusal, CronHostRefusalError } from "../host-refusal.js";
 import { CronTokenBudgetReachedError } from "../isolated-agent/run-token-budget.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
@@ -1208,6 +1208,30 @@ it.each<{ name: string; overrides: Partial<CronStoredJob> }>([
   });
   expect(job.enabled).toBe(true);
   expect(job.state.lastRunStatus).toBe("error");
+});
+
+it.each<CronStoredJob["schedule"]>([
+  { kind: "event", source: "mcp-events", options: {} },
+  { kind: "every", everyMs: 60_000 },
+])("keeps an automation on $kind and reports once while its owner has no access", (kept) => {
+  let now = startedAt;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    {
+      schedule: kept,
+      ownerProfileId: "gateway-owner",
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    },
+    { nowMs: () => now },
+  );
+  const error = operatorRefusalText("channel-access-ended", "run this automation");
+  for (const atMs of [startedAt, startedAt + 60_000, startedAt + 2 * 3_600_000]) {
+    now = atMs;
+    apply({ ...cronHostRefusal(new CronHostRefusalError(error)), startedAt: atMs, endedAt: atMs });
+    expect(job.enabled).toBe(true);
+    expect(job.state.lastError).toBe(error);
+    expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
+  }
 });
 
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {

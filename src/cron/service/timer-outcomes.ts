@@ -395,8 +395,7 @@ export function applyJobResult(
     const canRecover =
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
-        : permanentFailure?.recovery === "occurrence" ||
-          (isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule");
+        : permanentFailure?.recovery === "occurrence" || permanentFailure?.recovery === "schedule";
     const ownerRefused = Boolean(job.ownerProfileId) && result.executionStarted === false;
     if (
       completedOneShot &&

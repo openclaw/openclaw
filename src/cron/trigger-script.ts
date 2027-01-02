@@ -45,7 +45,7 @@ import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import { operatorRefusalText, readOperatorRefusalCause } from "../gateway/operator-refusal.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { getCronExecutionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
@@ -61,6 +61,7 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
+import { CronHostRefusalError } from "./host-refusal.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
@@ -654,6 +655,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     } catch (error) {
       if (isOperatorAuthorityUnavailable(error)) {
         throw error;
+      }
+      if (readOperatorRefusalCause(formatErrorMessageWithCode(error)) === "channel-access-ended") {
+        throw new CronHostRefusalError(error);
       }
       const refusal = cronCreatorChannelRefusal(error);
       if (refusal) {
