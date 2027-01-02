@@ -1195,7 +1195,132 @@ test("direct text, photo and album sends need a verified chat but no bot identit
   }
 });
 
-test("reply checks and active records still require bot identity", async (t) => {
+test("record preserves selected-chat updates across authorization, chat resolution and live capture", async (t) => {
+  const { run, client, emit, root } = deliveryFixture(t, () => assert.fail("unexpected dispatch"));
+  const invoke = client.invoke.bind(client);
+  const record = join(root, "events");
+  client.invoke = async (q) => {
+    if (q._ === "setTdlibParameters") {
+      emit({ _: "updateNewMessage", message: delivered(7, "early") });
+      emit({ _: "updateNewMessage", message: { ...delivered(9, "stale"), date: 1 } });
+    } else if (q._ === "getMe") {
+      emit({
+        _: "updateMessageContent",
+        chat_id: 42,
+        message_id: 7,
+        new_content: delivered(7, "edited").content,
+      });
+    } else if (q._ === "getChat") {
+      emit({ _: "updateNewMessage", message: { ...delivered(7, "foreign"), chat_id: -71 } });
+      emit({ _: "updateDeleteMessages", chat_id: -71, message_ids: [7] });
+      emit({ _: "updateNewMessage", message: delivered(8, "during selection") });
+    }
+    return invoke(q);
+  };
+  const capturing = run("record", "--record", record, "--seconds", "0.08");
+  await setImmediate();
+  emit({ _: "updateDeleteMessages", chat_id: 42, message_ids: [7], is_permanent: true });
+  const summary = await capturing;
+  assert.equal(summary.recordingComplete, true);
+  assert.deepEqual(summary.sutRevisionTexts, ["early", "edited", "during selection"]);
+  const rows = readFileSync(record, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    rows.map((e) => [e.kind, e.messageId, e.isSut]),
+    [
+      ["message", 7, true],
+      ["edit", 7, true],
+      ["message", 8, true],
+      ["delete", 7, true],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(rows), /foreign|stale/u);
+});
+
+test("record fails before readiness or publication on a startup backlog or a wrong tester", async (t) => {
+  for (const overflow of [true, false]) {
+    const { run, client, emit, root, output, save } = deliveryFixture(t, () =>
+      assert.fail("unexpected dispatch"),
+    );
+    if (!overflow) save({ testerUserId: 99, defaultChatId: "42" });
+    const invoke = client.invoke.bind(client);
+    client.invoke = async (q) => {
+      if (q._ === "getMe") {
+        for (let id = 0; id < (overflow ? 1025 : 1); id++)
+          emit({ _: "updateNewMessage", message: delivered(id + 1, "queued") });
+      }
+      return invoke(q);
+    };
+    const record = join(root, "events");
+    const ready = join(root, "ready");
+    await assert.rejects(
+      run(
+        "record",
+        "--record",
+        record,
+        "--output",
+        output,
+        "--ready-file",
+        ready,
+        "--seconds",
+        "0.02",
+      ),
+      overflow ? /too many.*updates/iu : /saved identity/u,
+    );
+    for (const p of [ready, record, output]) assert.equal(existsSync(p), false);
+  }
+});
+
+test("text, photos and timed recording sends work without a configured bot", async (t) => {
+  for (const mode of ["text", "photo", "album", "timed"]) {
+    const { run, root, save } = deliveryFixture(t, (q, emit) => {
+      assert.equal(q.chat_id, -71);
+      assert.equal(q._, mode === "album" ? "sendMessageAlbum" : "sendMessage");
+      emit({ _: "updateNewMessage", message: { ...delivered(13, "reply"), chat_id: -71 } });
+      const first = { ...delivered(10, "hello", 43, null), chat_id: -71 };
+      return mode === "album" ? { _: "messages", messages: [first, { ...first, id: 11 }] } : first;
+    });
+    save({ sutId: undefined });
+    const file = join(root, "photo.jpg");
+    writeFileSync(file, "sample");
+    const scenario = join(root, "scenario.json");
+    writeFileSync(scenario, JSON.stringify({ actions: [{ type: "send", text: "hello" }] }));
+    const modes = {
+      text: ["--send", "hello"],
+      photo: ["--send-photo", file],
+      album: ["--send-photo", file, "--send-photo", file, "--send-caption", "hello"],
+      timed: ["--scenario", scenario],
+    };
+    const record = join(root, "events");
+    const result = await run(
+      "record",
+      "--chat",
+      "-71",
+      "--record",
+      record,
+      "--seconds",
+      "0.08",
+      ...modes[mode],
+    );
+    assert.equal(result.recordingComplete, true);
+    assert.deepEqual(result.sentMessageIds, mode === "album" ? [10, 11] : [10]);
+    assert.deepEqual(result.revisionTexts, ["reply"]);
+    assert.deepEqual(result.sutTotals, {});
+    assert.equal(
+      JSON.parse(
+        readFileSync(record, "utf8")
+          .trim()
+          .split("\n")
+          .find((line) => JSON.parse(line).kind === "message"),
+      ).isSut,
+      false,
+    );
+  }
+});
+
+test("reply checks and attributed recording actions still require bot identity", async (t) => {
   const { run, root, save, calls } = deliveryFixture(t, () =>
     assert.fail("missing identity must not send"),
   );
@@ -1207,12 +1332,39 @@ test("reply checks and active records still require bot identity", async (t) => 
   for (const argv of [
     ["probe", "--text", "hello"],
     ["wait", "--expect", "hello"],
-    ["record", "--record", record, "--send", "hello"],
     ["record", "--record", record, "--sut-user-id", "0"],
     ["record", "--record", record, "--scenario", scenario, "--ready-file", ready],
   ]) {
     await assert.rejects(run(...argv), /Invalid SUT user id/u);
   }
+  for (const dependent of [
+    { type: "click", messageText: "menu", buttonText: "open" },
+    { type: "send", text: "second", replyToSut: { text: "reply" } },
+    { type: "send", text: "second", awaitReply: { text: "reply" } },
+  ]) {
+    writeFileSync(
+      scenario,
+      JSON.stringify({ actions: [{ type: "send", text: "first" }, dependent] }),
+    );
+    await assert.rejects(
+      run("record", "--record", record, "--scenario", scenario, "--ready-file", ready),
+      /Invalid SUT user id/u,
+    );
+  }
+  writeFileSync(scenario, JSON.stringify({ actions: [{ type: "send", text: "hello" }] }));
+  await assert.rejects(
+    run(
+      "record",
+      "--record",
+      record,
+      "--scenario",
+      scenario,
+      "--ready-file",
+      ready,
+      "--proof-dm-peer",
+    ),
+    /Invalid SUT user id/u,
+  );
   assert.equal(
     calls.some((request) => request._.startsWith("send") || request._ === "forwardMessages"),
     false,

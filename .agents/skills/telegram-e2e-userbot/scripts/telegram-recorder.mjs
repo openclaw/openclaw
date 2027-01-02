@@ -86,7 +86,16 @@ function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) 
 
 class ScenarioError extends Error {}
 
-class TelegramRecorder {
+const recordedUpdates = new Set([
+  "updateNewMessage",
+  "updateMessageContent",
+  "updateMessageEdited",
+  "updateDeleteMessages",
+  "updateMessageInteractionInfo",
+  "updateChatAction",
+]);
+
+export class TelegramRecorder {
   #client;
   #updates = [];
   #changed;
@@ -102,40 +111,53 @@ class TelegramRecorder {
 
   events = [];
 
-  constructor({ client, chatId, sutUserId, recordPath, signal, clock = Date.now }) {
+  constructor({ client, signal, clock = Date.now }) {
     // tdl does not replay close to a listener registered after shutdown.
     if (client.isClosed()) {
       throw new Error("TDLib closed before recording began");
     }
     this.#client = client;
     this.#signal = signal;
-    this.#chatId = chatId;
-    this.#sut = sutUserId;
     this.#clock = clock;
-    this.startedAt = clock();
-    mkdirSync(dirname(recordPath), { recursive: true });
-    this.#fd = openSync(recordPath, "w", 0o600);
     try {
       client.on("update", this.#capture);
       client.on("close", this.#finish);
     } catch (error) {
-      client.off("update", this.#capture);
-      closeSync(this.#fd);
+      this.close();
       throw error;
     }
   }
 
+  select(chatId, sutUserId, recordPath) {
+    if (this.#closed) {
+      throw this.#closed.error;
+    }
+    this.#chatId = chatId;
+    this.#sut = sutUserId;
+    this.#updates = this.#updates.filter((entry) => entry.chatId === chatId);
+    this.startedAt = this.#clock();
+    mkdirSync(dirname(recordPath), { recursive: true });
+    this.#fd = openSync(recordPath, "w", 0o600);
+  }
+
   #capture = (update) => {
-    if (
-      this.#closed ||
-      this.#signal?.aborted ||
-      (update.message?.chat_id ?? update.chat_id) !== this.#chatId
-    ) {
+    if (this.#closed || this.#signal?.aborted || !recordedUpdates.has(update._)) {
+      return;
+    }
+    const chatId = update.message?.chat_id ?? update.chat_id;
+    if (this.#chatId !== undefined && chatId !== this.#chatId) {
+      return;
+    }
+    if (this.#chatId === undefined && this.#updates.length >= 1024) {
+      this.#closed = {
+        at: this.#clock(),
+        error: new Error("Too many Telegram updates during chat selection. Retry recording."),
+      };
       return;
     }
     // Capture the arrival time while the driver is awaiting a confirmation.
     // A timeout must still drain all chat updates received within the window.
-    this.#updates.push({ update, at: this.#clock() });
+    this.#updates.push({ update, chatId, at: this.#clock() });
     this.#changed?.resolve();
   };
 
@@ -163,14 +185,21 @@ class TelegramRecorder {
   }
 
   close(drainBefore) {
+    if (!this.#client) {
+      return;
+    }
     this.#client.off("update", this.#capture);
     this.#client.off("close", this.#finish);
+    this.#client = undefined;
     try {
       if (drainBefore !== undefined) {
         this.#drainReceived(drainBefore);
       }
     } finally {
-      closeSync(this.#fd);
+      this.#updates.length = 0;
+      if (this.#fd !== undefined) {
+        closeSync(this.#fd);
+      }
     }
   }
 
@@ -736,6 +765,7 @@ export function publishState(path, data, staging = dirname(path)) {
 
 export async function recordSelectedChat({
   client,
+  recording,
   chatId,
   sutUserId,
   sutUsername = "",
@@ -758,12 +788,14 @@ export async function recordSelectedChat({
   }
   const scheduled = schedule(actions, barrierDir, send, postForwardSources, requireDmPeer);
   const username = sutUsername.replace(/^@+/u, "");
-  const recorder = new TelegramRecorder({ client, chatId, sutUserId, recordPath, signal, clock });
+  const recorder = recording ?? new TelegramRecorder({ client, signal, clock });
   const sentIds = [];
   let actionError;
   let admitted = false;
-  let deadline = recorder.startedAt + seconds * 1000;
+  let deadline;
   try {
+    recorder.select(chatId, sutUserId, recordPath);
+    deadline = recorder.startedAt + seconds * 1000;
     if (readyPath) {
       const data = { schemaVersion: 1, startedAtUnixMs: recorder.startedAt, chatId };
       if (requireDmPeer) {

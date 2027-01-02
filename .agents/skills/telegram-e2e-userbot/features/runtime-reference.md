@@ -252,13 +252,15 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/run-mock-sut-user-e2e.mjs" \
 
 ## Evidence model
 
-For observation only, use `record` with a chat, duration and record path.
-Without a configured bot or `--sut-user-id`, events have `isSut: false`
-and the summary leaves bot totals empty. Direct `send` commands can send text
-or photos to a verified chat without a bot ID. For `wait` and `probe`, pass
-`--from-bot` or save the bot ID or username. The driver resolves a username
-to a private chat and matches replies by numeric sender ID. Active recording
-requires the numeric bot ID.
+Use `record` with a chat, duration and record path. It keeps fresh updates
+for the selected chat that arrive during startup. Direct sends, recording
+sends and timed text or photo sends work without a bot ID. Without a saved
+ID or `--sut-user-id`, events have `isSut: false` and bot totals stay empty.
+
+Set a numeric bot ID before recording clicks, replies to or from the bot,
+private peer checks or forwarding. For `wait` and `probe`, pass `--from-bot`
+or save the bot ID or username. The driver resolves a username to a private
+chat and matches replies by numeric sender ID.
 
 Each recognized event keeps its raw TDLib update in NDJSON. The summary adds a
 normalized timeline:

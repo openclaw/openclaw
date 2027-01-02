@@ -10,7 +10,7 @@ import {
 import { sendAndObserve, verifyReplyTarget, waitForReply } from "./telegram-delivery.mjs";
 import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
 import { normalizeMessage, photoFile } from "./telegram-message.mjs";
-import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
+import { publishState, recordSelectedChat, TelegramRecorder } from "./telegram-recorder.mjs";
 import { serveTelegramUser } from "./telegram-serve.mjs";
 import { forwardPublisher } from "./telegram-test-bot.mjs";
 import {
@@ -269,6 +269,7 @@ export async function runTelegramUserCommand(
   }
   const client = open({ check, library: localTelegramLibrary(env, user.config) });
   let waiting;
+  let recording;
   try {
     // A passive wait can receive its reply while TDLib is authorizing or resolving the chat.
     // Queue now and consume only after verifying the leased tester and the target.
@@ -279,6 +280,9 @@ export async function runTelegramUserCommand(
       client.on("update", rememberUser);
     }
     const stop = signal ? AbortSignal.any([signal, client.signal]) : client.signal;
+    if (command === "record") {
+      recording = new TelegramRecorder({ client, signal: stop, clock });
+    }
     if (command === "serve") {
       return await serveTelegramUser({
         client,
@@ -384,10 +388,15 @@ export async function runTelegramUserCommand(
       return finish(result);
     }
     const configured = values["sut-user-id"] ?? user.sutUserId;
-    const passive = command === "record" && !initial && !actions;
-    const sutUserId =
-      passive && configured === undefined ? undefined : positive(configured, "SUT user id");
     const forward = actions?.some((action) => action?.type === "forwardBurst");
+    const requireDmPeer = forward || values["proof-dm-peer"] === true;
+    const needsBot =
+      requireDmPeer ||
+      actions?.some(
+        (action) => action?.type === "click" || action?.replyToSut || action?.awaitReply,
+      );
+    const sutUserId =
+      configured === undefined && !needsBot ? undefined : positive(configured, "SUT user id");
     if (
       forward &&
       (sutUserId !== user.sutUserId ||
@@ -408,7 +417,8 @@ export async function runTelegramUserCommand(
       outputPath: values.output,
       readyPath: values["ready-file"],
       barrierDir: values["barrier-dir"],
-      requireDmPeer: forward || values["proof-dm-peer"] === true,
+      requireDmPeer,
+      recording,
       postForwardSources: forward
         ? await forwardPublisher({ env, identity, signal: stop, fetchImpl, check })
         : undefined,
@@ -421,6 +431,7 @@ export async function runTelegramUserCommand(
       client.off("update", rememberUser);
     }
     try {
+      recording?.close();
       await waiting?.return();
     } finally {
       await client.close();
