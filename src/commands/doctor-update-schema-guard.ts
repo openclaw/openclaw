@@ -6,6 +6,7 @@ import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
 import { resolveStateDir } from "../config/paths.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
@@ -408,9 +409,8 @@ export async function preflightUpdateDoctorCli(options: {
     });
     return undefined;
   }
-  // Native client startup prepares shared state, not agent stores. Updates still cover both.
   const credentialsOnly =
-    options.clientCredentials && process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1";
+    options.clientCredentials && !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
   const serviceSchemas = getGatewayServiceInstallation()
     ? await prepareDoctorDatabasePreflight(credentialsOnly ? { scope: "state" } : undefined)
     : undefined;

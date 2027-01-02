@@ -214,10 +214,12 @@ it("checks only shared state for client credentials outside updates", async () =
           preflight: { incompatible: [] },
         });
       }
-      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
-      await expect(start("--client-credentials", "--fix", "--non-interactive")).rejects.toThrow(
-        refusal,
-      );
+      for (const marker of ["1", "true"]) {
+        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", marker);
+        await expect(start("--client-credentials", "--fix", "--non-interactive")).rejects.toThrow(
+          refusal,
+        );
+      }
     });
     checkUnchanged();
 
