@@ -78,8 +78,8 @@ it("sends one changed rule without the rest, also after a restart and a compacti
 
   await chat.restart();
   expect(await ask("After the restart")).toEqual({ rules: [NIGHT], fullCopies: 1 });
-  await editRules(DAY);
-  expect(await ask("Edited after the restart")).toEqual({ rules: [DAY], fullCopies: 1 });
+  await editRules(DAY, NIGHT);
+  expect(await ask("Edited after the restart")).toEqual({ rules: [DAY, NIGHT], fullCopies: 1 });
 
   const compaction = await chat.client.request<{ compacted: boolean }>(
     "sessions.compact",
@@ -88,7 +88,9 @@ it("sends one changed rule without the rest, also after a restart and a compacti
   );
   expect(compaction.compacted).toBe(true);
   pinned = undefined;
-  expect(await ask("After the compaction")).toEqual({ rules: [DAY], fullCopies: 1 });
+  expect(await ask("After the compaction")).toEqual({ rules: [DAY, NIGHT], fullCopies: 1 });
+  expect(pinned).toContain(`- ${DAY}\n- ${NIGHT}`);
+  expect(chat.requests.at(-1)).not.toContain("Keep the rest of this section.");
   await editRules(NIGHT);
   expect(await ask("Edited after the compaction")).toEqual({ rules: [NIGHT], fullCopies: 1 });
 }, 240_000);

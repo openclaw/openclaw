@@ -109,10 +109,14 @@ function applyPromptUpdate(view: PromptView, update: string): PromptView {
     const first = next.findIndex(([name]) => name === heading);
     if (isPartialUpdate(group[0]![1])) {
       const known = next.filter(([name]) => name === heading);
-      const patched = known.length === 1 && applyChangedLines(known[0]![1], group[0]![1]);
-      next = patched
-        ? next.map((section) => (section === known[0] ? [heading, patched] : section))
-        : next.filter((section) => !known.includes(section));
+      const unknown = `${heading}\n(unknown)`;
+      const patched =
+        known.length === 1 &&
+        known[0]![1] !== unknown &&
+        applyChangedLines(known[0]![1], group[0]![1]);
+      next = next.map((section) =>
+        section[0] === heading ? [heading, patched || unknown] : section,
+      );
       continue;
     }
     const after = placement?.[1] === OPENING_TEXT ? "" : placement?.[1];

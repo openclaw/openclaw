@@ -100,6 +100,24 @@ describe("prompt updates for a section with few changed lines", () => {
     },
   );
 
+  it("still removes a section whose earlier partial update has left the history", () => {
+    const withHost = (lines: string[], host: string) => `${prompt(lines)}\n${host}`;
+    const states = [
+      withHost(tools, "old host"),
+      withHost([...tools, "- Note."], "new host"),
+      withHost([...tools, "- Note.", "- Later."], "new host"),
+    ];
+    const renderedPrefix = "Opening.\n## Runtime\nhost\nnew host";
+    const update = reconcilePromptUpdate({
+      prefix: states[0]!,
+      renderedPrefix,
+      history: [buildSystemUpdateMessage(updateOf(states[1]!, states[2]!), "prompt-update", false)],
+      fresh: updateOf(states[2]!, renderedPrefix),
+    });
+    expect(update).toContain("## Tooling\n(removed)");
+    expect(update).toContain("## Runtime\nhost\nnew host");
+  });
+
   it("sends the whole section when the chat still has two with that heading", () => {
     const fresh = updateOf(prompt(without("tool_7")), prompt(tools));
     expect(fresh).toContain("Partial update");
