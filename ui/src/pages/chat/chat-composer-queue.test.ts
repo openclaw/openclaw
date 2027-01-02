@@ -87,6 +87,9 @@ function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}, sent
 
 const steerNote = (view: ReturnType<typeof getChatPendingInputs>, runId = input.runId!) =>
   view?.steerFeedback?.get(runId)?.text;
+const pausedNote = (reason: string) =>
+  `${t(`chat.pendingInputs.${reason}`)}\n${t("chat.pendingInputs.steerPaused")}`;
+
 const rowNotes = (view: ChatPendingInputView) =>
   buildPendingInputQueueItems(
     collectUnreadSteers(new Map(), [...view.queuedInputs, ...view.page.items], "active-run"),
@@ -550,7 +553,7 @@ describe("chat composer steering queue", () => {
       steerOutcome: { status: "queued" as const, reason: "target_ended" as const },
     };
     applyChatPendingInputs(host, { items: [paused], total: 1, queuedCount: 1 });
-    expect(queuedNotes(view)).toEqual([undefined]);
+    expect(queuedNotes(view)).toEqual([pausedNote("steerTargetEnded")]);
     await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
     expect(queuedNotes(view)).toEqual([expect.stringContaining("Denied")]);
   });
@@ -569,17 +572,37 @@ describe("chat composer steering queue", () => {
       queuedCount: 1,
     });
     applyChatPendingInputs(host, page("target_ended", true));
-    expect(queuedNotes(view)).toEqual([undefined]);
+    expect(queuedNotes(view)).toEqual([pausedNote("steerTargetEnded")]);
     await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
     for (let refresh = 0; refresh < 2; refresh += 1) {
       applyChatPendingInputs(host, page("incompatible", true));
-      expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerIncompatiblePaused")]);
+      expect(queuedNotes(view)).toEqual([pausedNote("steerIncompatiblePaused")]);
     }
     applyChatPendingInputs(host, page("incompatible"));
     expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerIncompatible")]);
     const reopened = pendingSteerFixture({});
     applyChatPendingInputs(reopened.host, page("incompatible", true));
-    expect(queuedNotes(reopened.view)).toEqual([t("chat.pendingInputs.steerIncompatiblePaused")]);
+    expect(queuedNotes(reopened.view)).toEqual([pausedNote("steerIncompatiblePaused")]);
+  });
+
+  it("keeps the reason on a paused message when the reply ends during the steer", async () => {
+    const { host, queued } = pendingSteerFixture({
+      "chat.steerNow": () => Promise.resolve({ status: "accepted" }),
+      "chat.history": () => Promise.reject(new Error("History unavailable")),
+    });
+    const page = (fields: object) => ({
+      items: [{ ...queued, paused: true as const, ...fields }],
+      total: 1,
+      queuedCount: 1,
+    });
+    applyChatPendingInputs(host, page({}));
+    await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+    const ended = page({ steerOutcome: { status: "queued", reason: "target_ended" } });
+    const reopened = pendingSteerFixture({});
+    for (const pane of [host, reopened.host]) {
+      applyChatPendingInputs(pane, ended);
+      expect(queuedNotes(getChatPendingInputs(pane)!)).toEqual([pausedNote("steerTargetEnded")]);
+    }
   });
 
   it("drops the old steer reason from a message that is being replaced", () => {

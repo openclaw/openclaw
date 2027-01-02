@@ -63,16 +63,20 @@ export function describeQueuedSteer(
   t: PendingInputPreparation["t"],
   paused?: boolean,
 ): NonNullable<ChatQueueDisplayItem["steerNote"]> {
-  if (paused && reason === "incompatible") {
+  const key = (reason && queuedSteerTexts[reason]) ?? "steerQueued";
+  if (!paused) {
+    const label = key === "steerQueued" ? "queued" : reason;
     return {
-      label: t("chat.pendingInputs.steerLabel.refused"),
-      text: t("chat.pendingInputs.steerIncompatiblePaused"),
+      label: t(`chat.pendingInputs.steerLabel.${label}`),
+      text: t(`chat.pendingInputs.${key}`),
     };
   }
-  const text = reason && queuedSteerTexts[reason];
+  const text = t(
+    `chat.pendingInputs.${reason === "incompatible" ? "steerIncompatiblePaused" : key}`,
+  );
   return {
-    label: t(`chat.pendingInputs.steerLabel.${text ? reason : "queued"}`),
-    text: t(`chat.pendingInputs.${text ?? "steerQueued"}`),
+    label: t("chat.pendingInputs.steerLabel.refused"),
+    text: `${text}\n${t("chat.pendingInputs.steerPaused")}`,
   };
 }
 
@@ -84,9 +88,7 @@ function describeSteer(
   const outcome = input.steerOutcome ?? note?.previousOutcome;
   const recorded = outcome && describeQueuedSteer(outcome.reason, t, input.paused);
   if (!note) {
-    const stopped =
-      input.paused && (outcome?.reason === "target_ended" || outcome?.reason === "no_active_run");
-    return input.steering || stopped ? undefined : recorded;
+    return input.steering ? undefined : recorded;
   }
   if (note.kind === "recorded") {
     return recorded;
