@@ -10,15 +10,25 @@ import type { DiscordConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeAtHashSlug as normalizeDiscordSlug } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { resolveDiscordAccountConfig } from "./accounts.js";
+import {
+  mergeDiscordAccountConfig,
+  resolveDefaultDiscordAccountId,
+  resolveDiscordAccountConfig,
+} from "./accounts.js";
 import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
   listDiscordChannelNameRules,
   listDiscordChannelNameKeys,
+  listDiscordGuildChannelSources,
   normalizeDiscordDisplaySlug,
+  resolveDiscordGuildChannels,
 } from "./channel-policy-state.js";
+import {
+  normalizeDiscordSlug as normalizeDiscordChannelSlug,
+  resolveDiscordChannelConfigWithFallback,
+} from "./monitor/allow-list.js";
 
 const log = createSubsystemLogger("discord/channel-rules");
 const reportedKeys = new Set<string>();
@@ -112,6 +122,41 @@ export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
       listDiscordChannelNameRules(channels).some((rule) => rule.tools ?? rule.toolsBySender),
     stricterEntries: nameKeys.flatMap((key) => (key === channelKey ? [] : (channels?.[key] ?? []))),
   };
+}
+
+export function resolveDiscordGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string; recorded: boolean },
+): string | undefined {
+  const { groupId, groupSpace } = params;
+  if (params.chatType !== "channel" || !groupId || !groupSpace) {
+    return undefined;
+  }
+  const accountId = params.accountId ?? resolveDefaultDiscordAccountId(params.cfg);
+  const guilds = mergeDiscordAccountConfig(params.cfg, accountId).guilds ?? {};
+  const fallbackKey = resolveDiscordGuildKey(guilds, groupSpace, accountId);
+  const channels =
+    resolveDiscordGuildChannels(accountId, guilds, groupSpace) ??
+    (fallbackKey ? guilds[fallbackKey]?.channels : undefined);
+  const parentId = params.groupParentId ?? undefined;
+  const givenName = params.groupChannel?.replace(/^#/, "") || undefined;
+  const reassigned =
+    params.recorded &&
+    listDiscordGuildChannelSources(accountId, groupSpace).some(
+      ({ channelKey, channelId }) =>
+        channelKey &&
+        channelId &&
+        channelId !== (parentId ?? groupId) &&
+        normalizeDiscordChannelSlug(channelKey) === normalizeDiscordChannelSlug(givenName ?? ""),
+    );
+  const name = reassigned ? undefined : givenName;
+  return resolveDiscordChannelConfigWithFallback({
+    guildInfo: { channels },
+    channelId: groupId,
+    channelSlug: !parentId && name ? normalizeDiscordChannelSlug(name) : "",
+    ...(parentId
+      ? { parentId, parentName: name, scope: "thread" as const }
+      : { channelName: name }),
+  })?.systemPrompt;
 }
 
 export function resolveDiscordGroupRequireMention(params: ChannelGroupContext): boolean {

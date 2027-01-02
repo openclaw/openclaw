@@ -64,6 +64,7 @@ async function setup(
           accountId: "default",
           chatType: "channel",
           groupId: channelId,
+          groupParentId: "C0PARENT000",
           groupChannel: channelName ? `#${channelName}` : undefined,
           recorded,
         });
@@ -193,7 +194,11 @@ describe("Slack channel settings by name", () => {
   });
 
   const named = { "#ops": { systemPrompt: "Name rule" }, "*": { systemPrompt: "Default rule" } };
-  const byId = (key: string) => ({ ...named, [key]: { systemPrompt: "ID rule" } });
+  const byId = (key: string) => ({
+    ...named,
+    C0PARENT000: { systemPrompt: "Unrelated parent rule" },
+    [key]: { systemPrompt: "ID rule" },
+  });
   it.each([
     ["unconfirmed name", false, named, {}, "Default rule", "Name rule"],
     ["confirmed name", true, named, {}, "Name rule", "Name rule"],
