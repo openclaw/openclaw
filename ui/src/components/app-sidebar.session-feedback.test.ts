@@ -1426,6 +1426,77 @@ describe("sidebar session feedback", () => {
     expect(sidebar.textContent).not.toContain("Loading");
   });
 
+  it("keeps the failed read of an idle nested chat with its visible running ancestor", async () => {
+    const key = "agent:main:project";
+    const follow = "agent:main:dashboard:notes";
+    const leaf: GatewaySessionRow = {
+      key: "agent:main:dashboard:checks",
+      kind: "direct",
+      agentId: "main",
+      label: "Checks",
+      spawnedBy: follow,
+    };
+    const child: GatewaySessionRow = {
+      key: follow,
+      kind: "direct",
+      agentId: "main",
+      label: "Follow up",
+      spawnedBy: key,
+      childSessions: [leaf.key],
+    };
+    const parent: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      agentId: "main",
+      label: "Review notes",
+      childSessions: [follow],
+      hasActiveRun: true,
+      status: "running",
+    };
+    const { sidebar, sessions } = await mountRoster(undefined, [parent, child, leaf]);
+    const list = sessions.list.getMockImplementation()!;
+    const reads: string[] = [];
+    let failed = true;
+    sessions.list.mockImplementation(async (options) => {
+      const target = options?.spawnedBy;
+      if (!target) {
+        return list(options);
+      }
+      reads.push(target);
+      if (target === follow && failed) {
+        throw new Error("Cannot load checks");
+      }
+      return { ...sessions.result, sessions: [target === key ? child : leaf], count: 1 };
+    });
+    const disclosure = (target: string) => `[data-child-session-toggle="${target}"]`;
+    for (const target of [key, follow]) {
+      (await pageButton(sidebar, disclosure(target))).click();
+    }
+    const retry = "[data-retry-child-sessions]";
+    expect((await pageButton(sidebar, retry)).getAttribute("aria-label")).toBe("Retry: Follow up");
+    reads.length = 0;
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(sessionKeys(sidebar)).toEqual([key]);
+    const actions = sidebar.querySelectorAll<HTMLButtonElement>(retry);
+    expect([...actions].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Retry: Review notes",
+    ]);
+    expect(sidebar.textContent).toContain("Cannot load checks");
+    expect(reads).toEqual([]);
+    failed = false;
+    actions[0]!.click();
+    await vi.waitFor(() => expect(sidebar.querySelector(retry)).toBeNull());
+    expect(reads).toEqual([follow]);
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    for (const target of [key, follow]) {
+      expect(sidebar.querySelector(disclosure(target))?.getAttribute("aria-expanded")).toBe("true");
+    }
+    expect(sessionKeys(sidebar)).toEqual([key, follow, leaf.key]);
+    expect(reads).toEqual([follow]);
+  });
+
   it.each(["subagent", "parent", "both"] as const)(
     "retries only the failed read of an expanded chat while running: %s",
     async (source) => {

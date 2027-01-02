@@ -106,9 +106,9 @@ type SidebarProjectionInput = {
 };
 
 type RunningChildParent = {
-  label: string;
+  session: SidebarRecentSession;
+  matches: boolean;
   activityKeys: readonly string[];
-  retryKeys: readonly string[];
 };
 
 export type SidebarVisibleSections = {
@@ -188,22 +188,56 @@ export function runningChildFeedback(
     SessionDataOwner,
     "childSessionErrorsByParent" | "loadingChildSessionKeys" | "loadedChildSessionKeys"
   >,
-  parents?: SidebarVisibleSections["runningChildParents"],
+  parents: readonly RunningChildParent[] = [],
 ) {
-  const failed: { label: string; keys: string[] }[] = [];
-  let pending = false;
-  for (const { label, activityKeys, retryKeys } of parents ?? []) {
-    if (data.childSessionErrorsByParent.size) {
-      const keys = retryKeys.filter((key) => data.childSessionErrorsByParent.has(key));
-      if (keys.length) {
-        failed.push({ keys, label });
-      }
-    }
-    pending ||= activityKeys.some(
+  const pending = parents.some(({ activityKeys }) =>
+    activityKeys.some(
       (key) =>
         !data.childSessionErrorsByParent.has(key) &&
         (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)),
-    );
+    ),
+  );
+  if (!parents.length || !data.childSessionErrorsByParent.size) {
+    return { failed: [], pending };
+  }
+  const remaining = new Set(data.childSessionErrorsByParent.keys());
+  const owners = parents.map(({ session, matches }) => ({
+    session,
+    matches,
+    keys: new Array<string>(),
+  }));
+  const branch = owners.flatMap(({ session, matches, keys }) =>
+    matches ? [{ session, keys }] : [],
+  );
+  const seen = new Set<string>();
+  const collect = (session: SidebarRecentSession, keys: string[]) => {
+    for (const key of sidebarChildReadKeys(session).branch) {
+      if (remaining.delete(key)) {
+        keys.push(key);
+      }
+    }
+  };
+  for (const { session, keys } of branch) {
+    if (!remaining.size) {
+      break;
+    }
+    if (seen.has(session.key)) {
+      continue;
+    }
+    seen.add(session.key);
+    collect(session, keys);
+    for (const child of session.children) {
+      branch.push({ session: child, keys });
+    }
+  }
+  const failed: { label: string; keys: string[] }[] = [];
+  for (const { session, matches, keys } of owners) {
+    if (!matches && remaining.size && !seen.has(session.key)) {
+      collect(session, keys);
+    }
+    if (keys.length) {
+      failed.push({ label: session.label, keys });
+    }
   }
   return { failed, pending };
 }
@@ -501,7 +535,11 @@ export class SidebarSessionProjection {
     }
     const pending = [...rows];
     for (const session of pending) {
-      pending.push(...session.children);
+      for (const child of session.children) {
+        if (!shown.has(child.key)) {
+          pending.push(child);
+        }
+      }
       if (session.hasSidebarMoves) {
         moved?.add(session.key);
       }
@@ -694,11 +732,10 @@ export class SidebarSessionProjection {
         const matches = directlyRunning || session.subagentSummary?.hasRunningDescendant;
         const checkActivity = session.hasActiveSubagentRun && !directlyRunning;
         if (matches || checkActivity) {
-          const { parents, branch } = sidebarChildReadKeys(session);
           runningChildParents?.push({
-            label: session.label,
-            activityKeys: checkActivity ? parents : [],
-            retryKeys: branch,
+            session,
+            matches: Boolean(matches),
+            activityKeys: checkActivity ? sidebarChildReadKeys(session).parents : [],
           });
         }
         if (matches) {

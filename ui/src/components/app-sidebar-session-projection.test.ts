@@ -194,6 +194,24 @@ it("keeps failed reads with their matching chat when the source of activity chan
     pending: false,
   };
   expect(feedback(chat)).toEqual(both);
+  const idleChild = { ...child, hasActiveRun: false, activeRunIds: [] };
+  const branch = { ...chat, children: [idleChild] };
+  expect(feedback(branch)).toEqual({
+    failed: [{ label: chat.label, keys: ["worker", "member", child.key] }],
+    pending: false,
+  });
+  const group = runningRow({
+    key: "group",
+    label: "Group",
+    children: [idleChild],
+    childSessionKeys: [child.key],
+  });
+  expect(feedback({ ...chat, children: [group] }).failed).toEqual([
+    { label: chat.label, keys: ["worker", "member"] },
+    { label: group.label, keys: [child.key] },
+  ]);
+  const quiet = { ...group, hasActiveRun: false, activeRunIds: [] };
+  expect(feedback({ ...chat, children: [quiet] })).toEqual(feedback(branch));
   const idle = { ...chat, hasActiveRun: false, activeRunIds: [] };
   expect(feedback({ ...idle, hasActiveSubagentRun: true })).toEqual(both);
   expect(feedback(idle).failed).toEqual([{ label: child.label, keys: [child.key] }]);

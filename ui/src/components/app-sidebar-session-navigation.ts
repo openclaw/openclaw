@@ -424,17 +424,21 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   childSessionParents(moved?: Set<string>): Set<string> {
+    const running = this.sessionsRunningOnly
+      ? this.zonedVisibleSections(this.selectedAgentSessionRows(this.getSessionNavigationState()))
+          .runningChildParents
+      : undefined;
+    const rows = running
+      ? running.flatMap(({ session, matches }) => (matches ? [session] : []))
+      : this.visibleSessionRowsInOrder();
     const parents = this.sessionProjection.childSessionParents(
-      [...this.visibleSessionRowsInOrder(), ...this.catalogSessionRows().values()],
+      [...rows, ...this.catalogSessionRows().values()],
       this,
       moved,
     );
-    if (this.sessionsRunningOnly) {
-      const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
-      for (const parent of this.zonedVisibleSections(rows).runningChildParents ?? []) {
-        for (const key of parent.activityKeys) {
-          parents.add(key);
-        }
+    for (const parent of running ?? []) {
+      for (const key of parent.activityKeys) {
+        parents.add(key);
       }
     }
     return parents;
