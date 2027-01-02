@@ -40,7 +40,10 @@ import {
   transportAbortError,
   withProviderResponseHook,
 } from "../transports/transport-stream-shared.js";
-import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../transports/transport-utils.js";
+import {
+  MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
+  parseRetryAfterSeconds,
+} from "../transports/transport-utils.js";
 import type {
   AssistantMessage,
   Model,
@@ -67,11 +70,7 @@ import {
   withFirstStreamEventTimeout,
 } from "../utils/stream-first-event-timeout.js";
 import { buildBaseCodexHeaders } from "./openai-chatgpt-request-headers.js";
-import {
-  CodexApiError,
-  mapCodexEvents,
-  formatRetryAfterSuffix,
-} from "./openai-chatgpt-responses-events.js";
+import { CodexApiError, mapCodexEvents } from "./openai-chatgpt-responses-events.js";
 import {
   CodexProtocolError,
   parseOpenAIChatGptResponsesSse,
@@ -1237,7 +1236,10 @@ function parseErrorResponse(raw: string, response: Response): CodexApiError {
     }
   } catch {}
 
-  const retryAfterSuffix = formatRetryAfterSuffix(response.headers);
+  const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
+  const retryAfterSuffix = Number.isFinite(retryAfterSeconds)
+    ? `; Retry-After: ${Math.ceil(retryAfterSeconds ?? 0)} seconds`
+    : "";
   return new CodexApiError(`${friendlyMessage || message}${retryAfterSuffix}`, {
     code,
     status,

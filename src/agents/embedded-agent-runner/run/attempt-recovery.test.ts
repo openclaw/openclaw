@@ -1437,7 +1437,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       try {
         const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
         const { requests } = await countRequests(scenario);
-        expect({ requests, elapsedMs }).toEqual({ requests: 7, elapsedMs: 31_500 });
+        expect({ requests, elapsedMs }).toEqual({ requests: 8, elapsedMs: 45_500 });
       } finally {
         now.mockRestore();
         monotonic.mockRestore();

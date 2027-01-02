@@ -763,7 +763,7 @@ describe("streamOpenAICodexResponses transport", () => {
     },
   ])("keeps only the requested pause from a stream that ends with $type", async (event) => {
     const response = sseResponse(event);
-    response.headers.set("retry-after", "8");
+    response.headers.set("retry-after-ms", "8500");
     response.headers.set("x-private", "PRIVATE-HEADER");
     vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(response));
     const result = await streamOpenAICodexResponses(model, context, {
@@ -772,7 +772,7 @@ describe("streamOpenAICodexResponses transport", () => {
     }).result();
     expect(result).toMatchObject({
       stopReason: "error",
-      errorMessage: expect.stringMatching(/Request timed out\.; Retry-After: 8 seconds$/),
+      errorMessage: expect.stringMatching(/Request timed out\.; Retry-After: 8\.5 seconds$/),
     });
     expect(JSON.stringify(result)).not.toContain("PRIVATE-HEADER");
   });

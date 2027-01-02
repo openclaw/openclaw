@@ -4,13 +4,13 @@ import {
   withResponsesRequestAcceptance,
 } from "../transports/openai-responses-request-lifecycle.js";
 import { createResponseModelTracker } from "../transports/openai-transport-shared.js";
-import { parseRetryAfterSeconds } from "../transports/transport-utils.js";
 import type { StreamOptions } from "../types.js";
 
 export class CodexApiError extends Error {
   readonly code?: string;
   readonly status?: number;
   readonly payload?: Record<string, unknown>;
+  readonly headers?: Headers;
 
   constructor(
     message: string,
@@ -18,6 +18,7 @@ export class CodexApiError extends Error {
       code?: string;
       status?: number;
       payload?: Record<string, unknown>;
+      headers?: Headers;
       cause?: unknown;
     },
   ) {
@@ -26,13 +27,9 @@ export class CodexApiError extends Error {
     this.code = options?.code;
     this.status = options?.status;
     this.payload = options?.payload;
+    this.headers = options?.headers;
     this.cause = options?.cause;
   }
-}
-
-export function formatRetryAfterSuffix(headers: Headers | undefined): string {
-  const seconds = headers && parseRetryAfterSeconds(headers);
-  return Number.isFinite(seconds) ? `; Retry-After: ${Math.ceil(seconds ?? 0)} seconds` : "";
 }
 
 function extractCodexEventError(event: Record<string, unknown>): {
@@ -69,11 +66,10 @@ export async function* mapCodexEvents(
 
     if (type === "error") {
       const { code, message } = extractCodexEventError(event);
-      const detail = message || code || JSON.stringify(event);
-      const retryAfter = formatRetryAfterSuffix(initialResponseHeaders);
-      throw new CodexApiError(`Codex error: ${detail}${retryAfter}`, {
+      throw new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
         code,
         payload: event,
+        headers: initialResponseHeaders,
       });
     }
 

@@ -598,7 +598,7 @@ describe("embedded run session prompt state", () => {
     },
   );
 
-  it("repeats a silent request after its own note, but not after another instruction", async () => {
+  it("repeats a silent request in place, whatever instruction the transcript already holds", async () => {
     const message = { ...makeUserMessage(), idempotencyKey: "run-1:user" };
     const recorder = createRecorder({ message, hasPersisted: vi.fn(() => true) });
     await using state = await createState({ userTurnTranscriptRecorder: recorder });
@@ -612,8 +612,7 @@ describe("embedded run session prompt state", () => {
 
     state.activateInternalPrompt("Revise the draft");
     state.continueFromCurrentTranscript({ unsettledTail: false });
-    expect(state.activePrompt).toMatchObject(note);
-    expect(state.activePrompt.replayCurrentTranscript).toBeUndefined();
+    expect(state.activePrompt).toMatchObject({ internal: false, replayCurrentTranscript: true });
   });
 
   it.each([
