@@ -838,48 +838,64 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await patch).toMatchObject({ label: "Ordered" });
     expect(await getSessionEntryAsync(b.scope)).toMatchObject({ label: "Ordered" });
   });
-  it("saves a checked plugin title with a saturated store reader and honors abort", async () => {
-    const [target, other] = pair();
-    const { scope } = target;
-    const source = await captureSource(other);
-    const held = Promise.withResolvers<never>();
-    const { pool } = sessionStoreLane;
-    const filling = pool.run(() => held.promise, { inputBytes: DEFAULT_WORKER_PENDING_BYTES });
-    const cleanup = Promise.allSettled([filling]);
-    try {
-      await expect(pool.run(() => held.promise, { inputBytes: 1 })).rejects.toMatchObject({
-        code: "overloaded",
-      });
-      const saved = await applySessionEntryPatch({
-        ...scope,
-        patch: { label: "Still saved" },
-        authority: { kind: "source", source },
-        skipMaintenance: true,
-      });
-      expect(saved).toMatchObject({ label: "Still saved" });
-      const abort = new AbortController();
-      const reason = new Error("patch canceled");
-      const read = pool.runDatabaseRead.bind(pool);
-      using attempt = vi.spyOn(pool, "runDatabaseRead").mockImplementationOnce(async (...args) => {
-        try {
-          return await read(...args);
-        } finally {
-          abort.abort(reason);
+  it.each(["workers", "bytes"])(
+    "saves a checked plugin title with a saturated store reader (%s)",
+    async (limit) => {
+      const [target, other] = pair();
+      const source = await captureSource(other);
+      const { pool } = sessionStoreLane;
+      const count = limit === "workers" ? pool.getSnapshot().maxWorkers : 1;
+      const inputBytes = limit === "bytes" ? DEFAULT_WORKER_PENDING_BYTES : 1;
+      const held = Promise.withResolvers<never>();
+      const readers = Array.from({ length: count }, () =>
+        pool.run(() => held.promise, { inputBytes }),
+      );
+      const cleanup = Promise.allSettled(readers);
+      try {
+        if (limit === "bytes") {
+          await expect(pool.run(() => held.promise, { inputBytes: 1 })).rejects.toMatchObject({
+            code: "overloaded",
+          });
+        } else {
+          await poll(() => pool.getSnapshot().activeTasks).toBe(count);
         }
-      });
-      await expect(
-        applySessionEntryOperation(
-          scope,
-          { kind: "public-fields", patch: { label: "Canceled" } },
-          { workerGuard: { source }, signal: abort.signal, skipMaintenance: true },
-        ),
-      ).rejects.toBe(reason);
-      expect(attempt).toHaveBeenCalledOnce();
-    } finally {
-      held.reject(new Error("release capacity"));
-      await cleanup;
-    }
-    expect(await getSessionEntryAsync(scope)).toMatchObject({ label: "Still saved" });
+        const patch = applySessionEntryPatch({
+          ...target.scope,
+          patch: { label: "Still saved" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        });
+        expect(await inTime(patch)).toMatchObject({ label: "Still saved" });
+      } finally {
+        held.reject(new Error("release readers"));
+        await cleanup;
+      }
+      expect(await getSessionEntryAsync(target.scope)).toMatchObject({ label: "Still saved" });
+    },
+  );
+  it("honors abort during an advisory binding read", async () => {
+    const [target, other] = pair();
+    const source = await captureSource(other);
+    const { pool } = sessionStoreLane;
+    const abort = new AbortController();
+    const reason = new Error("patch canceled");
+    const read = pool.runDatabaseRead.bind(pool);
+    using attempt = vi.spyOn(pool, "runDatabaseRead").mockImplementationOnce(async (...args) => {
+      try {
+        return await read(...args);
+      } finally {
+        abort.abort(reason);
+      }
+    });
+    await expect(
+      applySessionEntryOperation(
+        target.scope,
+        { kind: "public-fields", patch: { label: "Canceled" } },
+        { workerGuard: { source }, signal: abort.signal, skipMaintenance: true },
+      ),
+    ).rejects.toBe(reason);
+    expect(attempt).toHaveBeenCalledOnce();
+    expect((await getSessionEntryAsync(target.scope))?.label).toBeUndefined();
   });
   it("refuses an entry patch if the source changed after preparation", async () => {
     const [target, source] = pair();
