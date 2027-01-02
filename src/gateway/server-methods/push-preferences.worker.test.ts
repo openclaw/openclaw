@@ -20,7 +20,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("loads preferences off-thread without waiting for identity work", async () => {
+it("recovers the preferences identity without waiting for repeated identity work", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-push-preferences-"));
   const profileId = ensureProfileForEmail("push-owner@example.test").id;
   const endpoint = new URL("/preferences", "https://push.example.test").href;
@@ -52,7 +52,6 @@ it("loads preferences off-thread without waiting for identity work", async () =>
     isWebchatConnect: () => false,
     context: createDirectChatContext({
       getRuntimeConfig: () => ({}),
-      gatewayDeviceId: gatewayId,
       broadcastToConnIds: vi.fn(),
     }),
   };
@@ -101,6 +100,16 @@ it("loads preferences off-thread without waiting for identity work", async () =>
       ["operator.read"],
     ),
   };
+  const unavailable = vi
+    .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
+    .mockRejectedValueOnce(new Error("Device identity unavailable"));
+  await pushHandlers["push.web.preferences.get"](readOptions);
+  unavailable.mockRestore();
+  expect(respond.mock.calls.at(-1)).toMatchObject([
+    true,
+    { gatewayId: undefined, user: { detailLevel: "detailed" } },
+    undefined,
+  ]);
   await pushHandlers["push.web.preferences.get"](readOptions);
   expect(respond.mock.calls.at(-1)).toMatchObject([
     true,
@@ -126,12 +135,5 @@ it("loads preferences off-thread without waiting for identity work", async () =>
     await reading;
     lookup.mockRestore();
   }
-  readOptions.context.gatewayDeviceId = undefined;
-  await pushHandlers["push.web.preferences.get"](readOptions);
-  expect(respond.mock.calls.at(-1)).toMatchObject([
-    true,
-    { gatewayId: undefined, user: { detailLevel: "detailed" } },
-    undefined,
-  ]);
   expect(native).not.toHaveBeenCalled();
 });

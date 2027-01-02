@@ -97,11 +97,10 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   vi.stubGlobal("Notification", { permission: "granted" });
   const pending = notification("pending");
   const answered = notification("answered");
-  const missing = notification("missing");
   const inaccessible = notification("inaccessible");
   const finished = { tag: "openclaw-agent-finished-run", close: vi.fn() };
   const unmarked = { tag: "openclaw-question-unmarked", close: vi.fn() };
-  const notifications = [pending, answered, missing, inaccessible, finished, unmarked];
+  const notifications = [pending, answered, inaccessible, finished, unmarked];
   installNotifications(notifications);
   const { client, request } = gatewayClient();
   request.mockImplementation(async (method, params?: unknown) => {
@@ -111,15 +110,12 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
     if (!params || typeof params !== "object" || !("id" in params)) {
       throw new Error("Unexpected request");
     }
-    if (params.id === "missing") {
+    if (params.id === "inaccessible") {
       throw new GatewayRequestError({
         code: "INVALID_REQUEST",
-        message: "Question not found",
+        message: "question 'inaccessible' was not found",
         details: { reason: "QUESTION_NOT_FOUND" },
       });
-    }
-    if (params.id === "inaccessible") {
-      throw new Error("Access denied");
     }
     return { question: { status: params.id === "pending" ? "pending" : "answered" } };
   });
@@ -129,7 +125,6 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
   const stop = connectWebPushQuestionNotifications(gateway);
   try {
     await vi.waitFor(() => expect(answered.close).toHaveBeenCalledOnce());
-    expect(missing.close).toHaveBeenCalledOnce();
     expect(pending.close).not.toHaveBeenCalled();
     expect(inaccessible.close).not.toHaveBeenCalled();
     expect(finished.close).not.toHaveBeenCalled();

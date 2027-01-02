@@ -3,7 +3,6 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { requestQuestionGateway } from "./question-prompt-client.ts";
-import { isQuestionNotFoundError } from "./question-prompt.ts";
 import { readWebPushAccess, type WebPushAccess } from "./web-push-access.ts";
 
 async function reconcileQuestionAlerts(params: {
@@ -55,7 +54,7 @@ async function reconcileQuestionAlerts(params: {
         params.resolvedId !== undefined ||
         (await requestQuestionGateway(params.client, "question.get", { id }).then(
           (result) => result.question.status !== "pending",
-          isQuestionNotFoundError,
+          () => false,
         ));
       if (resolved && params.isCurrent()) {
         notification.close();

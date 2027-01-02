@@ -184,7 +184,6 @@ type GatewayKernelContext = {
     params: Parameters<PluginRuntimeCore["hooks"]["dispatchHookAgentTurn"]>[0],
   ) => ReturnType<PluginRuntimeCore["hooks"]["dispatchHookAgentTurn"]>;
   configRevisionProjector: GatewayConfigRevisionProjector;
-  gatewayDeviceId?: string;
   cron: GatewayCronServiceContract;
   cronStorePath: string;
   getRuntimeConfig: () => OpenClawConfig;

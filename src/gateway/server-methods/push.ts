@@ -9,6 +9,7 @@ import {
   validateWebPushUnsubscribeParams,
   validateWebPushVapidPublicKeyParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import {
   clearApnsRegistrationIfCurrent,
   loadApnsRegistration,
@@ -129,9 +130,9 @@ function withAuthorizedWebPushSubscription<T>(
   prepare: (
     authorized: AuthorizedWebPushSubscription,
   ) => { start: () => T } | undefined | Promise<{ start: () => T } | undefined>,
+  requester = createWebPushRequestGuard(options),
 ) {
   const { client, respond } = options;
-  const requester = createWebPushRequestGuard(options);
   const deviceId = normalizeOptionalString(client?.connect.device?.id);
   const profileReference = client?.authenticatedUserProfile?.profileId;
   const assertRequesterCurrent = requester.assertCurrent;
@@ -347,7 +348,9 @@ export const pushHandlers = {
     validateWebPushPreferencesGetParams,
     async (options) => {
       const { params, respond } = options;
-      await withAuthorizedWebPushSubscription(params.endpoint, options, async (authorized) => {
+      const requester = createWebPushRequestGuard(options);
+      const gatewayIdentity = await loadOrCreateProcessDeviceIdentityAsync().catch(() => undefined);
+      const prepare = async (authorized: AuthorizedWebPushSubscription) => {
         const { subscription } = authorized;
         const currentProfileId = authorized.assertCurrent();
         const storedUser = currentProfileId
@@ -364,7 +367,7 @@ export const pushHandlers = {
           true,
           {
             durableIdentity: Boolean(currentProfileId),
-            gatewayId: options.context.gatewayDeviceId,
+            gatewayId: gatewayIdentity?.deviceId,
             user,
             device: subscription.devicePreferences,
             effective: resolveEffectiveWebPushPreferences({
@@ -375,7 +378,8 @@ export const pushHandlers = {
           undefined,
         );
         return undefined;
-      });
+      };
+      await withAuthorizedWebPushSubscription(params.endpoint, options, prepare, requester);
     },
   ),
 
