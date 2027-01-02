@@ -353,7 +353,10 @@ public final class OpenClawChatViewModel {
     }
 
     /// Explicit local admission, not received transcript rows or outbox restoration.
-    var localSendRevision: UInt64 = 0
+    var localSendRevision: UInt64 = 0 {
+        didSet { if self.openedMessage != nil { self.openedMessage = nil } }
+    }
+
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
     @ObservationIgnored private var rosterReadsInFlight = 0

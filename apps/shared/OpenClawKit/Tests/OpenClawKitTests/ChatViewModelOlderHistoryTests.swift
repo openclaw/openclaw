@@ -142,6 +142,22 @@ struct ChatViewModelOlderHistoryTests {
         #expect(reader.openedMessageID == nil)
     }
 
+    @Test @MainActor func `sending a message drops the opened one`() async throws {
+        let (_, reader) = self.fixture(newest: [historyPage([], olderCursor: nil)], older: [:])
+        defer { reader.detachTransport() }
+        try #require(await reader.refreshHistoryAfterRun().applied)
+        reader.applyTransportHealth(true)
+        reader.openedMessage = ("main", "m1")
+        #expect(reader.openedMessageID == "m1")
+
+        reader.input = "Thanks"
+        let send = reader.send()
+        await send?.value
+
+        #expect(reader.localSendRevision == 1)
+        #expect(reader.openedMessageID == nil)
+    }
+
     enum PageChange: CaseIterable {
         case removeB, removeC, insertAnotherB, evictB
     }
