@@ -32,10 +32,7 @@ export type ProfileSource = readonly [
         fallback: "cacheRetention" | "defaultThinkingLevel";
       }
     | {
-        consumer:
-          | "anthropic-api-key-config"
-          | "anthropic-modern-catalog"
-          | "mantle-claude-transport";
+        consumer: "anthropic-claude-bootstrap" | "mantle-claude-transport";
       }
     | {
         provider: string;
@@ -90,8 +87,18 @@ type OpenAIProfileRoute = Readonly<{
   classId: `openclaw:${string}`;
 }>;
 
+type AnthropicOpusProfileRoutes =
+  typeof import("../extensions/anthropic/model-profile-routes.ts").ANTHROPIC_OPUS_PROFILE_ROUTES;
+
 export type ProfileRegistration =
   | ProfileSource
+  | readonly [
+      exportStem: "ANTHROPIC_OPUS_56" | "ANTHROPIC_OPUS_5",
+      source: AnthropicOpusProfileRoutes[keyof AnthropicOpusProfileRoutes] & {
+        wireModelIds?: never;
+      },
+      binding?: never,
+    ]
   | readonly [
       exportStem: string,
       source: OpenAIProfileRoute & { wireModelIds?: never },

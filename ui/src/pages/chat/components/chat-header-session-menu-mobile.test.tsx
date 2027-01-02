@@ -2,6 +2,15 @@
 
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ApplicationContext } from "../../../app/context.ts";
+import {
+  createContext,
+  createGatewayHarness,
+  createSessionsHarness,
+} from "../../../test-helpers/app-sidebar.ts";
+import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { openSubmenu } from "../../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -13,7 +22,11 @@ import { chatPaneHeaderSessionMenu, mountChatPaneHeader } from "./chat-pane-head
 
 afterEach(() => document.body.replaceChildren());
 
-async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
+async function menuFixture(
+  mobile: boolean | undefined,
+  group = "Alpha",
+  context?: ApplicationContext,
+) {
   const menu = document.createElement("openclaw-chat-header-session-menu");
   const onAction = vi.fn();
   const [currentPage, setCurrentPage] = createSignal<HeaderSessionMenuPage>();
@@ -32,7 +45,11 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   menu.archiveAllowed = true;
   menu.groups = ["Zebra", group];
   menu.session = { ...menu.session, sessionId: "session-123", label: "Session", category: "Zebra" };
-  document.body.append(menu);
+  const container = context ? createApplicationContextProvider(context) : document.body;
+  container.append(menu);
+  if (context) {
+    document.body.append(container);
+  }
   await menu.updateComplete;
   expect(menu.openMenu()).toBe(true);
   flush();
@@ -108,6 +125,50 @@ it.each([
   await menu.updateComplete;
   expect(retiredPage.textContent).toContain(group);
   expect(retiredPage.textContent).not.toContain("Alpine");
+});
+
+it("loads the chats to hand over to when the list opens on a phone", async () => {
+  const gateway = createGatewayHarness(createTestGatewayClient(vi.fn()));
+  gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch"]) });
+  const { publish, sessions } = createSessionsHarness("main", []);
+  const subscribeList = vi
+    .spyOn(sessions, "subscribeList")
+    .mockImplementation((scope, listener) =>
+      sessions.subscribe(() => listener(sessions.listSnapshot(scope))),
+    );
+  const context = createContext(gateway.gateway, sessions);
+  const { menu } = await menuFixture(true, "Alpha", context);
+  menu.session = {
+    ...menu.session,
+    row: {
+      key: "agent:main:dashboard:source",
+      kind: "direct",
+      sessionId: "session-123",
+    },
+  };
+  await menu.updateComplete;
+  flush();
+  expect(subscribeList).not.toHaveBeenCalled();
+  menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("No matching chats"));
+  expect(subscribeList).toHaveBeenCalledOnce();
+  publish({
+    result: {
+      ...sessions.state.result!,
+      sessions: [
+        {
+          key: "agent:main:dashboard:supervisor",
+          kind: "direct",
+          sessionId: "supervisor",
+          label: "Release supervisor",
+        },
+      ],
+    },
+  });
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("Release supervisor"));
+  expect(menu.querySelector('[value="mobile-copy"]')).toBeNull();
 });
 
 it.each([false, undefined])(

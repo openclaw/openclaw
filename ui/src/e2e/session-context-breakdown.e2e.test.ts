@@ -69,6 +69,56 @@ const report: SessionSystemPromptReport = {
 };
 
 suite.define(() => {
+  it("opens a report-only context inspector from the composer without implying zero occupancy", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "sessions.usage"],
+        sessionKey,
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "context-instance",
+            kind: "direct",
+            label: "Context breakdown",
+            model: "demo-model",
+            modelProvider: "example",
+          },
+        ],
+        agentModel: "example/demo-model",
+        historyMessages: [{ role: "assistant", content: "A context report is available." }],
+        methodResponses: {
+          "sessions.usage": {
+            sessions: [{ key: sessionKey, sessionId: "context-instance", contextWeight: report }],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      const trigger = page.locator(".context-ring").filter({ visible: true });
+      await trigger.click();
+      expect(await trigger.locator(".context-ring__track").getAttribute("stroke-dasharray")).toBe(
+        "2 2",
+      );
+      expect(await trigger.locator(".context-ring__fill").count()).toBe(0);
+      const summary = page.locator(".context-usage__popover").filter({ visible: true });
+      await summary
+        .getByRole("status")
+        .getByText("Context-window usage is unavailable for this run.")
+        .waitFor();
+      expect(await summary.getByRole("button", { name: "Compact", exact: true }).count()).toBe(0);
+      expect(await gateway.getRequests("sessions.usage")).toHaveLength(0);
+      const artifacts = createControlUiE2eArtifactDir("composer-report-only-context");
+      await summary.screenshot({ path: path.join(artifacts, "composer.png") });
+
+      await summary.getByRole("button", { name: "View context", exact: true }).click();
+      const inspector = page.locator("openclaw-chat-context-panel .chat-context-panel");
+      await inspector.getByText("Messages & other", { exact: true }).waitFor();
+      expect(await inspector.getByRole("meter").count()).toBe(0);
+      expect(await gateway.getRequests("sessions.usage")).toHaveLength(1);
+      await inspector.screenshot({ path: path.join(artifacts, "inspector.png") });
+    });
+  });
+
   it("compacts from the composer popover and shows the result without closing it", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
       const session = {
@@ -196,6 +246,7 @@ suite.define(() => {
             role: "assistant",
             content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
             usage: { input: 3, output: 4, cacheRead: 260_000, cacheWrite: 2_000 },
+            cost: { input: 0.02, output: 0.01, cacheRead: 0.02, cacheWrite: 0.001 },
           },
           {
             role: "toolResult",
@@ -207,6 +258,7 @@ suite.define(() => {
             role: "assistant",
             content: "Ready when you are.",
             usage: { input: 1, output: 5, cacheRead: 270_000, cacheWrite: 0 },
+            cost: { input: 0.025, output: 0.02, cacheRead: 0.02, cacheWrite: 0 },
           },
         ],
         methodResponses: { "sessions.usage": { sessions: [usageRow(99.14)] } },
@@ -222,6 +274,11 @@ suite.define(() => {
       });
       const latest = summary.locator('[data-chat-usage-row="run"]');
       expect(await latest.textContent()).toMatch(/Latest run\s*99\.62%\s*\$0\.116/);
+      const costBreakdown = latest.locator('[role="cell"][title]');
+      const costTitle = await costBreakdown.getAttribute("title");
+      for (const amount of ["$0.045", "$0.03", "$0.04", "$0.001"]) {
+        expect(costTitle).toContain(amount);
+      }
       expect(await latest.locator('[role="rowheader"]').getAttribute("title")).toBe(
         "In (excluding reported cache) 4 · Out 9",
       );
@@ -241,6 +298,7 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", { ...next, sessionKey });
       await expect.poll(() => total.textContent()).toMatch(/≥\s*\$99\.31/);
       expect(await latest.textContent()).toContain("$0.17");
+      expect(await costBreakdown.count()).toBe(0);
     });
   });
 
@@ -349,6 +407,17 @@ suite.define(() => {
         return column.at(-1)!.getBoundingClientRect().width - Math.max(...column.map(textWidth));
       });
       expect(cacheColumnSlack).toBeLessThan(1);
+      await page.getByRole("button", { name: "View context", exact: true }).click();
+      const latest = page.locator(".chat-context-page__latest");
+      await expect
+        .poll(() => latest.textContent())
+        .toMatch(/Latest run\s*In \(excluding reported cache\)\s+10\s*·\s*Out\s+10\.4k$/);
+      await latest.screenshot({
+        path: path.join(
+          createControlUiE2eArtifactDir("context-input-measured-cache"),
+          "latest.png",
+        ),
+      });
     });
   });
 
@@ -421,6 +490,17 @@ suite.define(() => {
       expect(await summary.locator('[data-chat-usage-row="run"]').textContent()).toMatch(
         /Latest run\s*—\s*\$0\.01/,
       );
+      await page.getByRole("button", { name: "View context", exact: true }).click();
+      const latest = page.locator(".chat-context-page__latest");
+      await expect
+        .poll(() => latest.textContent())
+        .toMatch(/Latest run\s*In \(excluding reported cache\)\s+1k\s*·\s*Out\s+10$/);
+      await latest.screenshot({
+        path: path.join(
+          createControlUiE2eArtifactDir("context-input-unmeasured-cache"),
+          "latest.png",
+        ),
+      });
     });
   });
 

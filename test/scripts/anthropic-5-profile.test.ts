@@ -177,23 +177,34 @@ function attempt(
 }
 
 async function request(candidate: Candidate, level: ThinkLevel) {
+  return (await captureRequest(candidate, level)).payload;
+}
+
+async function captureRequest(
+  candidate: Candidate,
+  level: ThinkLevel,
+  cacheRetention: "none" | "short" = "none",
+) {
   if (!isProviderThinkLevel(level) || level === "adaptive") {
     throw new Error(`Expected a transport thinking level, received ${level}`);
   }
-  const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 0 }] };
+  const context: Context = {
+    ...(cacheRetention === "short" ? { systemPrompt: "Stable fixture prefix." } : {}),
+    messages: [{ role: "user", content: "hello", timestamp: 0 }],
+  };
   const options = {
     apiKey: "synthetic-api-key",
-    cacheRetention: "none" as const,
+    cacheRetention,
     reasoning: level,
   };
   const before = structuredClone({ candidate, context, options });
-  let payload: Record<string, unknown> | undefined;
+  let bytes: string | undefined;
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const sent = new Request(input, init);
     expect(sent.method).toBe("POST");
     expect(sent.url).toBe(`${candidate.baseUrl}/v1/messages`);
     expect(sent.headers.get("x-api-key")).toBe(options.apiKey);
-    payload = (await sent.json()) as Record<string, unknown>;
+    bytes = await sent.text();
     const events = [
       {
         type: "message_start",
@@ -226,13 +237,17 @@ async function request(candidate: Candidate, level: ThinkLevel) {
   const result = await runtime.streamSimple(candidate, context, options).result();
   expect(result.stopReason, result.errorMessage).toBe("stop");
   expect(fetchMock).toHaveBeenCalledOnce();
+  if (bytes === undefined) {
+    throw new Error("Missing Anthropic Messages request");
+  }
+  const payload = JSON.parse(bytes) as Record<string, unknown>;
   expect(payload).toMatchObject({
     model: candidate.id,
     max_tokens: candidate.maxTokens,
     stream: true,
   });
   expect({ candidate, context, options }).toEqual(before);
-  return payload;
+  return { bytes, payload };
 }
 
 function expectAdaptive(payload: unknown, effort: string) {
@@ -274,6 +289,38 @@ it.each([
   "carries the 5.6 selection through %s/%s to the wire",
   async (id, canonical, selectedProfileId) => {
     await expectRelease(id, canonical, opusSonnet56, "medium", selectedProfileId);
+  },
+);
+
+it.each([
+  ["claude-opus-5", opus5Id, opusSonnet.profileId, "high"],
+  ["claude-opus-5-6", opus56Id, opusSonnet56.profileId, "medium"],
+] as const)(
+  "keeps the named and automatic %s Messages requests byte-identical",
+  async (id, profile, parent, effort) => {
+    const candidate = model(id);
+    const baseline = prepare(candidate, "openclaw", { defaults: parent });
+    const original = await captureRequest(candidate, attempt(candidate, baseline).level, "short");
+    expectAdaptive(original.payload, effort);
+    expect(original.payload.system).toContainEqual({
+      type: "text",
+      text: "Stable fixture prefix.",
+      cache_control: { type: "ephemeral" },
+    });
+
+    for (const [selection, source] of [
+      [undefined, "class"],
+      [{ agent: profile, defaults: "openclaw/base" }, "agent-explicit"],
+      [{ defaults: profile }, "defaults-explicit"],
+    ] as const) {
+      const prepared = prepare(candidate, "openclaw", selection);
+      const resolved = prepared.modelProfile.resolved;
+      expect(resolved.profileId).toBe(profile);
+      expect(resolved.selection.source).toBe(source);
+      expect(resolved.common).toEqual(baseline.modelProfile.resolved.common);
+      const actual = await captureRequest(candidate, attempt(candidate, prepared).level, "short");
+      expect(actual.bytes).toBe(original.bytes);
+    }
   },
 );
 
