@@ -293,13 +293,17 @@ describe("runMessageAction plugin dispatch", () => {
       diagnostics: [],
       mutationAllowed: true,
     });
-    const { cards } = await resolveClawHubRecommendations({
+    const { cards, notice, text } = await resolveClawHubRecommendations({
       config: {},
       agentId: "main",
       delivery: "cards",
       request: { plugin: retired.packageName },
     });
 
+    expect(notice).toBe("@tencent-connect/openclaw-qqbot is already installed.");
+    expect(text).toBe(
+      "@tencent-connect/openclaw-qqbot is already installed.\n@tencent-connect/openclaw-qqbot: Installed.",
+    );
     expect(
       readClawHubRecommendations({ [CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY]: cards }),
     ).toMatchObject([
