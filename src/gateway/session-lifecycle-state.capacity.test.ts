@@ -4,50 +4,11 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
-import {
-  SESSION_READ_CAPACITY_WAIT_MS,
-  sessionStoreLane,
-} from "../config/sessions/session-transcript-worker-resources.js";
+import { SESSION_READ_CAPACITY_WAIT_MS } from "../config/sessions/session-transcript-worker-resources.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-
-function fillSessionStoreQueue() {
-  const release = createDeferredCore();
-  const pool = sessionStoreLane.pool;
-  const holders = Promise.allSettled(
-    Array.from({ length: 128 }, () =>
-      pool.run(
-        async () => {
-          await release.promise;
-          throw new Error("Synthetic capacity holder released");
-        },
-        { inputBytes: 1, timeoutMs: 120_000 },
-      ),
-    ),
-  );
-  const refusals: WorkerTaskError[] = [];
-  const realRun = pool.run.bind(pool);
-  const observer = vi.spyOn(pool, "run").mockImplementation((input, options) =>
-    realRun(input, options).catch((error: unknown) => {
-      if (error instanceof WorkerTaskError && error.code === "overloaded") {
-        refusals.push(error);
-      }
-      throw error;
-    }),
-  );
-  return {
-    pool,
-    refusals,
-    release: () => release.resolve(),
-    async [Symbol.asyncDispose]() {
-      release.resolve();
-      await holders;
-      observer.mockRestore();
-    },
-  };
-}
+import { fillSessionStoreQueue } from "./session-read-capacity.test-support.js";
 
 function seedSubagentRun(name: string) {
   const target = {

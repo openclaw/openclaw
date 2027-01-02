@@ -40,7 +40,10 @@ import {
   publishConsumedSessionPendingInputSources,
   publishSessionPendingInputWorkerReceipt,
 } from "./session-pending-input-live-owner.js";
-import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
+import type {
+  SessionPendingInputOwner,
+  SessionPendingInputTransactionOwner,
+} from "./session-pending-input-owner.types.js";
 import {
   isFinalInputCompletion,
   parseSessionPendingInputMessage,
@@ -66,7 +69,7 @@ export type {
 } from "./session-pending-input.types.js";
 
 const workerCustody = new AsyncContext<{
-  owner: SessionPendingInputOwner;
+  owner: SessionPendingInputTransactionOwner;
   assertCurrent(): void;
   consumed: Set<string>;
 }>(Symbol.for("openclaw.sessionPendingInputWorkerCustody"));
@@ -128,14 +131,17 @@ export function readSessionPendingInputWorkerReceipt(
 
 const owners = resolveGlobalSingleton(Symbol.for("openclaw.sessionPendingInputOwners"), () => ({
   live: new Map<string, SessionPendingInputOwner>(),
-  current: new AsyncContext<SessionPendingInputOwner>(
+  current: new AsyncContext<SessionPendingInputTransactionOwner>(
     Symbol.for("openclaw.sessionPendingInputOwners.current"),
   ),
   relocation: new AsyncContext<{
-    owner: SessionPendingInputOwner;
+    owner: SessionPendingInputTransactionOwner;
     sourceInputId: string;
   }>(Symbol.for("openclaw.sessionPendingInputOwners.relocation")),
-  transactionRelocations: new WeakMap<EngineConnection, Map<SessionPendingInputOwner, string>>(),
+  transactionRelocations: new WeakMap<
+    EngineConnection,
+    Map<SessionPendingInputTransactionOwner, string>
+  >(),
 }));
 
 registerAgentEventLifecycleRotationHandler("session-pending-inputs", () => {
@@ -184,7 +190,7 @@ export function assertRegisteredSessionPendingInputOwner(owner: SessionPendingIn
   }
 }
 
-function assertPendingInputOwnerActive(owner: SessionPendingInputOwner): void {
+function assertPendingInputOwnerActive(owner: SessionPendingInputTransactionOwner): void {
   if (
     owners.live.get(owner.inputId) !== owner ||
     owner.settling ||
@@ -197,7 +203,7 @@ function assertPendingInputOwnerActive(owner: SessionPendingInputOwner): void {
 }
 
 function assertPendingInputOwnerCurrent(
-  owner: SessionPendingInputOwner,
+  owner: SessionPendingInputTransactionOwner,
   facts?: SessionPendingInputAuthorityFacts,
   assertSourceCurrent?: () => void,
 ): void {
@@ -226,7 +232,9 @@ function assertPendingInputOwnerCurrent(
   }
 }
 
-export function assertSessionPendingInputLifetimeCurrent(owner: SessionPendingInputOwner): void {
+export function assertSessionPendingInputLifetimeCurrent(
+  owner: SessionPendingInputTransactionOwner,
+): void {
   if (owner.sources) {
     for (const source of owner.sources) {
       assertSessionPendingInputLifetimeCurrent(source);
@@ -697,6 +705,17 @@ export function resolveSessionPendingInputAppend(
           }
         }
       : undefined;
+  const deferredChatRecovery = owner.deferredChatRecovery;
+  const chatRecovery =
+    deferredChatRecovery?.admittedSource && deferredChatRecovery.sourceRunId
+      ? {
+          runId: deferredChatRecovery.sourceRunId,
+          originSourceJson: JSON.stringify(deferredChatRecovery.admittedSource),
+          independentSessionOnly: false,
+          deferredChatRecovery,
+          sourcePolicy: deferredChatRecovery.sourcePolicy,
+        }
+      : undefined;
   if (owner.sources) {
     const acceptedByKey = new Map<string, SessionPendingInputRow>(
       executeSqliteQuerySync(
@@ -744,6 +763,7 @@ export function resolveSessionPendingInputAppend(
       alreadyPromoted,
       ...(!alreadyPromoted
         ? {
+            requesterRecovery: chatRecovery,
             mentionInvitations: owner.sources.flatMap((source) =>
               source.mentionInvitation ? [source.mentionInvitation] : [],
             ),
@@ -764,7 +784,8 @@ export function resolveSessionPendingInputAppend(
   const sourceTool =
     input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
   const requesterRecovery =
-    row?.origin_source_json &&
+    (row && chatRecovery) ||
+    (row?.origin_source_json &&
     idempotencyKey === `${row.run_id}:user` &&
     (sourceTool === "subagent_settle"
       ? row.run_id.startsWith("announce:requester-settle:")
@@ -775,7 +796,7 @@ export function resolveSessionPendingInputAppend(
           independentSessionOnly: sourceTool === "sessions_send",
           sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
         }
-      : undefined;
+      : undefined);
   return {
     inputId: transcriptInputId,
     message: input,

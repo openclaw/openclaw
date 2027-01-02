@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
@@ -13,6 +14,7 @@ import {
   updateConfigFormValue,
   updateConfigRawValue,
 } from "./config-draft-model.ts";
+import { configIncludesPatch } from "./config-draft-replay.ts";
 import { createConfigExternalSaveStatus } from "./config-external-save-status.ts";
 import { createConfigFieldDiscard } from "./config-field-discard.ts";
 import {
@@ -133,16 +135,26 @@ export function createConfigWriteCoordinator({
     autoSaveDraftConnection !== null &&
     autoSaveDraftConnection.client === state.client &&
     autoSaveDraftConnection.epoch === currentConfigConnectionEpoch(state);
+  const refreshSnapshot = () =>
+    run(() => loadConfig(state, { background: true, draftWrites: writes }), "config");
   const reconciliation = createConfigWriteReconciliation({
     state,
     getFlight: () => inFlight,
     invalidateConfigLoad: () => invalidateConfigLoad(),
     refreshConnectionState,
-    refreshSnapshot: () =>
-      run(() => loadConfig(state, { background: true, draftWrites: writes }), "config"),
+    refreshSnapshot,
     isDisposed,
+    canSave: () => canCallConfigMethod("config.set"),
     pauseAutoSaveDraftConnection,
     clearAutoSaveDraftConnection,
+    resendDraft: () => {
+      if (writesSuspended) {
+        pauseAutoSaveDraftConnection();
+        return;
+      }
+      captureAutoSaveDraftConnection(true);
+      scheduleAutoSave();
+    },
     publish,
     reconcileAppliedRefresh: appliedRefresh.reconcile,
   });
@@ -450,6 +462,8 @@ export function createConfigWriteCoordinator({
     }
     return completion.promise;
   };
+  const connectionEnded = () =>
+    ["offline", "stopped", "reload-required"].includes(gateway.snapshot.phase);
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
     const connectionChanged = state.connected !== (snapshot.phase === "connected");
@@ -465,6 +479,10 @@ export function createConfigWriteCoordinator({
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
     state.applySessionKey = snapshot.sessionKey;
+    if (connectionEnded()) {
+      connectionWake.resolve();
+      connectionWake = createDeferredCore();
+    }
     if (clientChanged || connectionChanged || accessLost) {
       const unacknowledged = unacknowledgedDraftWrite();
       fieldDiscard.invalidate();
@@ -548,6 +566,37 @@ export function createConfigWriteCoordinator({
   const patches = createConfigPatchCoordinator({
     state,
     reconcileDraft: reconcileAutoSaveDraftConnection,
+    confirmLost: async (client, patch) => {
+      let current = false;
+      for (let failures = 0; !current;) {
+        await (state.connected ||
+          connectionEnded() ||
+          state.client !== client ||
+          connectionWake.promise);
+        if (isDisposed() || connectionEnded() || state.client !== client) {
+          return false;
+        }
+        if (state.connected) {
+          const read = failures === 0 && currentConfigRead(state);
+          current =
+            (read ? (await read.settled).ok : await refreshSnapshot()) &&
+            state.configSnapshot?.valid !== false;
+          if (!current) {
+            await sleepWithAbort(Math.min(++failures * 500, 5_000));
+          }
+        }
+      }
+      const config = resolveEditableSnapshotConfig(state.configSnapshot);
+      if (state.client !== client || !configIncludesPatch(config, patch)) {
+        return false;
+      }
+      if (!state.configFormDirty && state.configAutoSaveStatus === "idle") {
+        state.configAutoSaveStatus = "saved";
+        state.configSaveReceipts += 1;
+        publish();
+      }
+      return true;
+    },
     dispatch: (task) =>
       afterPendingWritesSettled(task, () => false, {
         flushScheduledDraft: true,

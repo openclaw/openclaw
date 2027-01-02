@@ -45,6 +45,32 @@ describe("persistent sidebar roots", () => {
     expect(promoted).toMatchObject({ ...lineage, sessionId: "child", sidebarRoot: true });
     expect(promoted.$sidebarParentKey).toBeUndefined();
   });
+  test("handing over marks the placement without touching lineage, and any other move ends it", async () => {
+    const { patch } = child({ category: "Projects" });
+    const supervisor = "agent:main:dashboard:supervisor";
+    expectPatchError(await patch({ reportsToParent: true }), "Choose the chat");
+    for (const end of [{ sidebarRoot: true }, { sidebarParentKey: "agent:main:dashboard:other" }]) {
+      const handed = expectPatchOk(
+        await patch({ sidebarParentKey: supervisor, reportsToParent: true }),
+      );
+      expect(handed).toMatchObject({
+        ...lineage,
+        $sidebarParentKey: supervisor,
+        $reportsToParent: supervisor,
+      });
+      expect(handed).not.toHaveProperty("category");
+      expect(expectPatchOk(await patch(end))).not.toHaveProperty("$reportsToParent");
+    }
+  });
+  test("grouping without a session ID keeps the saved placement under the creation parent", async () => {
+    const category = "Projects";
+    const nested = child({ $sidebarParentKey: parent });
+    const grouped = expectPatchOk(await nested.patch({ category, expectedSessionId: undefined }));
+    expect(grouped).toMatchObject({ ...lineage, category, $sidebarParentKey: parent });
+    expect(grouped.sidebarRoot).toBeUndefined();
+    const moved = child({ $sidebarParentKey: "agent:main:dashboard:second" });
+    expectPatchError(await moved.patch({ category }), "Chat placement changed");
+  });
   test("promotes and pins atomically without changing lineage or execution authority", async () => {
     const { patch } = child();
     const promoted = expectPatchOk(await patch({ sidebarRoot: true, pinned: true }));

@@ -139,6 +139,7 @@ export async function runCliRecovery<TAttempt>(params: {
           });
       const historyInput = await prepareCliSessionHistoryInput({
         messages: history.reseedMessages,
+        preferRecentImageTurns: context.backendResolved.id === "google-gemini-cli",
         prompt: context.freshForkRetry?.prompt ?? runParams.prompt,
         workspaceDir: context.workspaceDir,
         config: runParams.config,

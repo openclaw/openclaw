@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -216,6 +217,41 @@ describe("resolveTransientCronRetryDecision", () => {
     expect(job.state.lastFailureAlertAtMs).toBe(endedAt);
   });
 
+  it.each([
+    { error: operatorRefusalText("role-denies", "run this automation"), kept: false },
+    { error: operatorRefusalText("sign-in-ended", "run this automation"), kept: false },
+    { error: "report failed", kept: true },
+  ])("a quiet condition check ends only a wait for access: $error", async ({ error, kept }) => {
+    const job = createJob(
+      { deps: { nowMs: () => startedAt } },
+      {
+        name: "Conditional report",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        trigger: { script: "return { fire: true };" },
+        payload: { kind: "agentTurn", message: "Collect the report" },
+        delivery: { mode: "none" },
+      },
+    );
+    const check = (fire: boolean, at: number) =>
+      executeAndApply(
+        job,
+        {
+          evaluateCronTrigger: async () => ({ kind: "evaluated", fire }),
+          runIsolatedAgentJob: async () => ({ status: "error", error }),
+        },
+        at,
+      );
+    await check(true, startedAt);
+    expect(job.state).toMatchObject({ lastError: error, lastRunStatus: "error" });
+    await check(false, startedAt + 60_000);
+    expect(job.state.lastError).toBe(kept ? error : undefined);
+    expect(job.state.lastRunStatus).toBe(kept ? "error" : undefined);
+    expect(job.enabled).toBe(true);
+  });
+
   it.each(["at", "every"] as const)(
     "keeps the overload cause and emits a plain warning after possible writes for %s jobs",
     async (scheduleKind) => {
@@ -351,18 +387,22 @@ describe("resolveTransientCronRetryDecision", () => {
     },
   );
 
-  it.each(["at", "every"] as const)(
-    "retries provider-attributed overload for %s jobs",
-    async (scheduleKind) => {
+  it.each([
+    ["at", "HTTP 529", "overloaded"],
+    ["every", "HTTP 529", "overloaded"],
+    ["at", "This operation was aborted", "timeout"],
+  ] as const)(
+    "keeps the retry schedule and stored reason for %s jobs after %s",
+    async (scheduleKind, error, reason) => {
       const job = makeJob(scheduleKind);
       await executeAndApply(job, {
         runIsolatedAgentJob: vi.fn(async () => ({
           status: "error" as const,
-          error: "HTTP 529",
+          error,
           provider: "provider-fixture",
         })),
       });
-      expect(job.state.lastErrorReason).toBe("overloaded");
+      expect(job.state.lastErrorReason).toBe(reason);
       expect(job.enabled).toBe(true);
       expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
     },

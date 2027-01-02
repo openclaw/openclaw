@@ -1,9 +1,12 @@
 import { For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
 import { resetText, runsOutText } from "../../../lib/provider-usage-format.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+
+registerEnglishCatalog(registerChatComposerContextEnglish);
 
 function formatUsageWindowLabel(label: string): string {
   if (label === "5h") {
@@ -56,6 +59,7 @@ function QuotaRow(props: {
       <div
         class="context-usage__limit"
         role="progressbar"
+        tabindex={props.runsOut ? 0 : undefined}
         aria-label={props.label}
         aria-valuemin="0"
         aria-valuemax="100"

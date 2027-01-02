@@ -94,7 +94,6 @@ const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   private releaseOpeningHistory?: () => void;
-  abstract focusComposerInput(): boolean;
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
@@ -368,7 +367,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         sessionKey: this.sessionKey,
         agentId: parseAgentSessionKey(this.sessionKey)?.agentId ?? this.agentId,
         dispatchEvent: (event) => this.element.dispatchEvent(event),
-        transcriptLoadingChanged: this.synchronizeForegroundTranscript,
+        transcriptLoadingChanged: () => {
+          this.synchronizeForegroundTranscript();
+          this.scheduleTranscriptRetry();
+        },
       },
       this.chatMessagesBySession,
     );
@@ -408,8 +410,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         () => this.state === pageState && this.presented && this.isConnected,
       );
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
-    pageState.openSessionCompanion = (question, images) =>
-      this.openSessionCompanion(pageState, question, "", images);
+    pageState.openSessionCompanion = (question, attachments) =>
+      this.openSessionCompanion(pageState, question, "", attachments);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);
@@ -508,6 +510,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         }
         if (state && event.event === "sessions.changed") {
           this.refreshInheritedModel(event.payload);
+          handleQuestionPromptEvent(this.questionPromptState, event);
           const reason = asNonArrayRecord(event.payload).reason;
           if (reason === "sharing") {
             state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;

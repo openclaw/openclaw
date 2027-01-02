@@ -1,0 +1,14 @@
+{
+  "astra": {
+    "nameSuffix": "6-astra",
+    "parentName": "openai"
+  },
+  "gpt6": {
+    "nameSuffix": "6-sol",
+    "parentName": "openai"
+  },
+  "gpt56": {
+    "nameSuffix": "5-6-sol",
+    "parentName": "openai-gpt-5"
+  }
+}

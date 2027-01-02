@@ -26,6 +26,26 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
   ).toBe(false);
 });
 
+it("refreshes an archived list for a side chat archived on its own", () => {
+  const applies = (archived: boolean, excludeSideChats = true) => {
+    const mainChat = row("held", { updatedAt: 20 });
+    const sideChat = row("side", {
+      createdSurface: "side-chat",
+      parentSessionKey: mainChat.key,
+      updatedAt: 30,
+      archived,
+    });
+    return canApplySessionListSnapshot(
+      sessionsResult([mainChat]),
+      { session: sideChat, ancestorSessions: [mainChat] },
+      { archivedFilter: "all", excludeSideChats },
+    );
+  };
+  expect(applies(false)).toBe(true);
+  expect(applies(false, false)).toBe(false);
+  expect(applies(true)).toBe(false);
+});
+
 it("reuses held keys, parent links and ranking for off-window receipts", () => {
   let reads = 0;
   const held = Array.from({ length: 200 }, (_, index) => ({

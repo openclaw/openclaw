@@ -58,7 +58,11 @@ function applyEnvironment(environment: SkillsDiscoveryEnvironment) {
   pinConfigDir();
 }
 
-function resolveInputPlan(input: SkillsSourcePlanInput, cache: PluginCache = createPluginCache()) {
+function resolveInputPlan(
+  input: SkillsSourcePlanInput,
+  cache: PluginCache = createPluginCache(),
+  reportedMissingRoots?: Set<string>,
+) {
   return withPluginCache(cache, () => {
     const options = input.options;
     const watchedSkillRoots = new Set<string>();
@@ -68,11 +72,13 @@ function resolveInputPlan(input: SkillsSourcePlanInput, cache: PluginCache = cre
         ? resolvePluginSkillRootsFromContributions({
             contributions: input.pluginContributions,
             watchedSkillRoots,
+            reportedMissingRoots,
             pluginSkillsDir: options?.pluginSkillsDir,
           })
         : resolvePluginSkillRoots({
             workspaceDir: input.workspaceDir,
             watchedSkillRoots,
+            reportedMissingRoots,
             config: options?.config,
             pluginSkillsDir: options?.pluginSkillsDir,
             acpRuntimeAvailable: input.acpRuntimeAvailable,
@@ -270,12 +276,13 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
     process.env.PATH = request.path;
   }
   const pluginCache = createPluginCache();
+  const reportedMissingRoots = new Set<string>();
   const sourceReads = new Map<string, SkillSourceReadBatch>();
   const syncedTreeDigests = new Map<string, ReturnType<typeof digestSyncedSkillTree>>();
   const plans = new Map<string, ReturnType<typeof resolveInputPlan>>();
   const selectPlan = (sourceInput: SkillsSourcePlanInput) => {
     const key = JSON.stringify(sourceInput);
-    const plan = plans.get(key) ?? resolveInputPlan(sourceInput, pluginCache);
+    const plan = plans.get(key) ?? resolveInputPlan(sourceInput, pluginCache, reportedMissingRoots);
     plans.set(key, plan);
     return plan;
   };

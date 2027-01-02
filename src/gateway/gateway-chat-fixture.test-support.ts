@@ -6,6 +6,7 @@ import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -39,6 +40,7 @@ export function createChatFixture(
       response: ServerResponse,
     ) => Promise<string | undefined>;
     reset?: () => void;
+    workerMessagesAsUser?: string;
     caps?: string[];
     onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
   } = {},
@@ -79,6 +81,7 @@ export function createChatFixture(
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
+      dangerouslyAllowWorkerMessagesAsUser: options.workerMessagesAsUser,
       ...startup,
       onEvent: options.onEvent,
       caps: options.caps,
@@ -143,7 +146,11 @@ export function createChatFixture(
       }
       await disconnectGatewayClient(gateway.client);
       markGatewayRestartDraining();
-      await gateway.server.close({ reason: "prompt-prefix restart proof" });
+      const { server } = gateway;
+      await runWithProcessCleanupBudget(
+        { deadline: performance.now() + 30_000, warn: console.warn },
+        () => server.close({ reason: "prompt-prefix restart proof" }),
+      );
       const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
         import("../cli/gateway-cli/lifecycle.runtime.js"),
         import("../cli/gateway-cli/run-loop-startup.js"),
@@ -174,7 +181,11 @@ export function createChatFixture(
           try {
             await disconnectGatewayClient(gateway.client);
           } finally {
-            await gateway.server.close({ reason: `${name} test complete` });
+            const { server } = gateway;
+            await runWithProcessCleanupBudget(
+              { deadline: performance.now() + 30_000, warn: console.warn },
+              () => server.close({ reason: `${name} test complete` }),
+            );
           }
         }
       } finally {

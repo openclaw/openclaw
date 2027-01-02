@@ -2230,6 +2230,35 @@ describe("capability cli", () => {
     ]);
   });
 
+  it("does not offer a local fallback when audio transcription is disabled", async () => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { audio: { enabled: false } } } });
+    mocks.inspectLocalAudioSelection.mockResolvedValueOnce({
+      candidates: [
+        {
+          id: "whisper",
+          command: "whisper",
+          available: true,
+          ready: true,
+          selected: true,
+          evidence: "on PATH",
+        },
+      ],
+      entries: [],
+    });
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toMatchObject([
+      {
+        id: "local/whisper",
+        available: false,
+        configured: false,
+        localFallbackSelected: false,
+        reason: "Audio transcription is disabled",
+      },
+    ]);
+  });
+
   it("lists audio providers in the order automatic transcription tries them", async () => {
     mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
       new Map([

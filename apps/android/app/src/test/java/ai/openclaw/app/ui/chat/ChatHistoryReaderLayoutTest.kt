@@ -1,10 +1,14 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.chatControllerTestSetup
+import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -28,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -35,6 +40,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -45,15 +51,23 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w360dp-h800dp-420dpi", application = Application::class)
@@ -70,14 +84,220 @@ class ChatHistoryReaderLayoutTest {
       }
     }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
-    composeRule.onNodeWithText("Load older messages").assertDoesNotExist()
+    composeRule.onNodeWithText("Load earlier messages").assertDoesNotExist()
     composeRule.runOnIdle { paging = ChatHistoryPaging(olderComplete = true) }
     composeRule.onNodeWithText("Beginning of conversation").assertIsDisplayed()
     composeRule.runOnIdle { paging = ChatHistoryPaging(hasOlder = true) }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Load earlier messages").assertIsDisplayed()
     composeRule.runOnIdle { paging = ChatHistoryPaging() }
     composeRule.onNodeWithText("Beginning of conversation").assertDoesNotExist()
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun connectedChatSwitchKeepsPhotoLoadingUntilHealthReady() {
+    var photoHealthState by mutableStateOf(ChatController.PhotoHealthState.Pending)
+    var gatewayOffline by mutableStateOf(false)
+    var fetches = 0
+    val out = ByteArrayOutputStream()
+    val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+    bmp.recycle()
+    val png = out.toByteArray()
+    composeRule.setContent {
+      CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
+        ClawDesignTheme {
+          val effectivePhotoHealth =
+            if (gatewayOffline && photoHealthState == ChatController.PhotoHealthState.Pending) {
+              ChatController.PhotoHealthState.Unready
+            } else {
+              photoHealthState
+            }
+          ChatBubble(
+            messageId = "m1",
+            entryId = "e1",
+            role = "user",
+            live = false,
+            content = listOf(ChatMessageContent(type = "image", alt = "Switched photo", mimeType = "image/png", artifactId = "art-1")),
+            onReplyMessage = {},
+            sessionActionsEnabled = false,
+            onRewindMessage = {},
+            onForkMessage = {},
+            speechState = null,
+            onToggleListen = { _, _ -> },
+            inlineMediaPlaybackBlocked = false,
+            inlineWidgetResolverReady = photoHealthState == ChatController.PhotoHealthState.Ready,
+            photoHealthState = effectivePhotoHealth,
+            resolveInlineWidgetResource = { _, _ -> null },
+            loadImageArtifact = {
+              fetches += 1
+              GatewayLoadedImage(png, "image/png")
+            },
+            loadMediaArtifact = { _, _, _ -> null },
+          )
+        }
+      }
+    }
+    composeRule.onNodeWithContentDescription("Loading image…").assertExists()
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertDoesNotExist()
+    assertEquals(0, fetches)
+    composeRule.runOnIdle { gatewayOffline = true }
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
+    composeRule.runOnIdle { gatewayOffline = false }
+    composeRule.onNodeWithContentDescription("Loading image…").assertExists()
+    composeRule.runOnIdle { photoHealthState = ChatController.PhotoHealthState.Unready }
+    composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
+    composeRule.runOnIdle { photoHealthState = ChatController.PhotoHealthState.Ready }
+    composeRule.onNodeWithContentDescription("Switched photo").assertExists()
+    assertEquals(1, fetches)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun photoHealthStateTransitionsDirectlyFromPendingToReadyAndClearsOnFailure() =
+    runTest {
+      val health = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", """{"sessionId":"s1","messages":[{"role":"user","content":"hi","__openclaw":{"id":"m1"}}]}""")
+          respond("health") { health.await() }
+        }
+      val (controller) = gateway
+      val observed = mutableListOf<ChatController.PhotoHealthState>()
+      val collector =
+        backgroundScope.launch(Dispatchers.Unconfined) {
+          controller.photoHealthState.collect { observed += it }
+        }
+      controller.load("agent:main:alpha")
+      runCurrent()
+      assertFalse(controller.historyLoading.value)
+      assertFalse(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Pending, controller.photoHealthState.value)
+      health.complete("{}")
+      runCurrent()
+      assertTrue(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Ready, controller.photoHealthState.value)
+      assertEquals(
+        listOf(
+          ChatController.PhotoHealthState.Unready,
+          ChatController.PhotoHealthState.Pending,
+          ChatController.PhotoHealthState.Ready,
+        ),
+        observed,
+      )
+      collector.cancel()
+
+      val failingHealth = CompletableDeferred<String>()
+      val failingGateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", """{"sessionId":"s2","messages":[{"role":"user","content":"hi","__openclaw":{"id":"m2"}}]}""")
+          respond("health") { failingHealth.await() }
+        }
+      val (failingController) = failingGateway
+      failingController.load("agent:main:beta")
+      runCurrent()
+      assertFalse(failingController.historyLoading.value)
+      assertEquals(ChatController.PhotoHealthState.Pending, failingController.photoHealthState.value)
+      failingHealth.completeExceptionally(IllegalStateException("health failed"))
+      runCurrent()
+      assertFalse(failingController.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Unready, failingController.photoHealthState.value)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun standalonePeriodicHealthPollDoesNotEnterPendingBeforeReady() =
+    runTest {
+      val tickHealth = CompletableDeferred<String>()
+      val gateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("health") { tickHealth.await() }
+        }
+      val (controller) = gateway
+      val observed = mutableListOf<ChatController.PhotoHealthState>()
+      val collector =
+        backgroundScope.launch(Dispatchers.Unconfined) {
+          controller.photoHealthState.collect { observed += it }
+        }
+      controller.handleGatewayEvent("tick", null)
+      runCurrent()
+      assertFalse(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Unready, controller.photoHealthState.value)
+      tickHealth.complete("{}")
+      runCurrent()
+      assertTrue(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Ready, controller.photoHealthState.value)
+      assertEquals(
+        listOf(
+          ChatController.PhotoHealthState.Unready,
+          ChatController.PhotoHealthState.Ready,
+        ),
+        observed,
+      )
+      collector.cancel()
+    }
+
+  @Test
+  fun coldHistoryOpensAtLatestMessageOnFirstLayout() {
+    assertFirstHistoryLayout(hasNewer = false)
+  }
+
+  @Test
+  fun coldHistoryOpensAtLatestMessagePastNewerPageControlOnFirstLayout() {
+    assertFirstHistoryLayout(hasNewer = true)
+  }
+
+  private fun assertFirstHistoryLayout(hasNewer: Boolean) {
+    var messages by mutableStateOf(emptyList<ChatMessage>())
+    var firstVisibleKey: Any? = null
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+        val paging = ChatHistoryPaging(hasNewer = hasNewer && messages.isNotEmpty(), hasOlder = messages.isNotEmpty())
+        val reader = rememberChatReaderScrollController("gateway|agent|session", timeline, historyLoading = messages.isEmpty(), historyPaging = paging)
+        val recordFirstLayout =
+          Modifier.onPlaced {
+            if (firstVisibleKey == null) {
+              val visibleItems = reader.listState.layoutInfo.visibleItemsInfo
+              firstVisibleKey = visibleItems.first().key
+            }
+          }
+        ReaderList(reader, Modifier.fillMaxWidth().height(300.dp)) {
+          if (paging.hasNewer) {
+            item(key = "history-newer") { Text("Load newer messages", Modifier.height(60.dp)) }
+          }
+          messageRows(timeline, recordFirstLayout)
+          item(key = "history-older") { ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = timeline.items.isNotEmpty(), onLoad = {}) }
+        }
+      }
+    }
+    composeRule.runOnIdle { messages = (1..35).map { row(it) } }
+    composeRule.onNodeWithText("Message 35").assertIsDisplayed()
+    assertEquals("message:row-35", firstVisibleKey)
+  }
+
+  @Test
+  fun returningFromASourceLoadsThePageContainingTheForwardedMessage() {
+    var messages by mutableStateOf((11..30).map { row(it) })
+    var point by mutableStateOf<ChatReturnPoint?>(ChatReturnPoint("session", "main", "entry-6", 0))
+    composeRule.setContent {
+      ClawDesignTheme {
+        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+        val reader =
+          rememberChatReaderScrollController(
+            "gateway|main|session",
+            timeline,
+            historyLoading = false,
+            historyPaging = ChatHistoryPaging(hasOlder = messages.size < 30),
+            arriving = point,
+            onArrived = { point = null },
+            onLoadOlderHistory = { messages = (1..30).map { row(it) } },
+          )
+        ReaderList(reader, Modifier.height(300.dp)) { messageRows(timeline) }
+      }
+    }
+    composeRule.onNodeWithText("Message 6").assertIsDisplayed()
   }
 
   @Test
@@ -205,10 +425,10 @@ class ChatHistoryReaderLayoutTest {
     assertEquals(1, loadCalls)
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(messages.size) } }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertIsDisplayed()
-    composeRule.onNodeWithText("Load older messages").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("Loading messages…").assertIsDisplayed()
-    composeRule.onNodeWithText("Could not load messages. Try again.").assertDoesNotExist()
+    composeRule.onNodeWithText("Couldn’t load messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Try again").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Earlier messages").assertIsDisplayed()
+    composeRule.onNodeWithText("Couldn’t load messages").assertDoesNotExist()
     assertEquals(2, loadCalls)
   }
 
@@ -351,7 +571,10 @@ class ChatHistoryReaderLayoutTest {
     }
   }
 
-  private fun LazyListScope.messageRows(timeline: ChatTimeline) {
+  private fun LazyListScope.messageRows(
+    timeline: ChatTimeline,
+    modifier: Modifier = Modifier,
+  ) {
     items(timeline.items, key = ::chatTimelineItemKey) { item ->
       ChatReaderItem(chatTimelineItemKey(item)) {
         val anchor = rememberChatReaderAnchor()
@@ -362,7 +585,7 @@ class ChatHistoryReaderLayoutTest {
             .single()
             .text
             .orEmpty(),
-          modifier = (anchor?.modifier ?: Modifier).height(60.dp),
+          modifier = modifier.then(anchor?.modifier ?: Modifier).height(60.dp),
           onTextLayout = anchor?.onTextLayout,
         )
       }

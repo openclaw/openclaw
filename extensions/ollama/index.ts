@@ -634,6 +634,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
   ({
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     supportsSystemPromptCacheBoundary: true,
+    isCacheTtlEligible: ({ modelApi }) => (modelApi === "ollama" ? true : undefined),
     async resolveRequestOutputTokens(model, options) {
       if (model.api !== "ollama") {
         return undefined;

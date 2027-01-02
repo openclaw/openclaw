@@ -180,3 +180,159 @@ it("creates a new skill from a draft and leaves the inbox when a draft changes n
   expect(await applyWorkshopDraft(ctx, same)).toEqual([]);
   expect(await listWorkshopDrafts({}, "main")).toEqual([]);
 });
+
+it("applies pre-existing legacy drafts with wrapper mentions while enforcing the aggregate markdown budget", async () => {
+  const legacyId = "deploy-legacy-wrapper";
+  const legacyDir = path.join(resolveWorkshopDraftsDir({}, "main"), legacyId);
+  await fs.mkdir(legacyDir, { recursive: true });
+  await fs.writeFile(
+    path.join(legacyDir, "SKILL.md"),
+    skillFile("deploy", "1. Call openclaw_direct__node_exec."),
+  );
+  const [applied] = await applyWorkshopDraft(ctx, legacyId);
+  expect(applied?.action).toBe("write_file");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain(
+    "openclaw_direct__node_exec",
+  );
+
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: `${"r".repeat(20_000)}\n`,
+  });
+  const newDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "s".repeat(19_000)),
+  });
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: `${"r".repeat(30_000)}\n`,
+  });
+  await expect(applyWorkshopDraft(ctx, newDraftId)).rejects.toThrow("markdown files would total");
+
+  await expect(
+    saveWorkshopDraft({}, "main", {
+      name: "deploy",
+      content: skillFile("deploy", "s".repeat(19_000)),
+    }),
+  ).rejects.toThrow("markdown files would total");
+
+  const stableDraftId = "deploy-stable-oversized";
+  const stableDraftDir = path.join(resolveWorkshopDraftsDir({}, "main"), stableDraftId);
+  await fs.mkdir(stableDraftDir, { recursive: true });
+  await fs.writeFile(
+    path.join(stableDraftDir, "SKILL.md"),
+    skillFile("deploy", "s".repeat(19_000)),
+  );
+  const [appliedStable] = await applyWorkshopDraft(ctx, stableDraftId);
+  expect(appliedStable?.action).toBe("write_file");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain("s".repeat(100));
+});
+
+it("keeps a newer edit instead of applying a draft that still names an internal harness wrapper", async () => {
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "references/notes.md",
+    content: "clean notes\n",
+  });
+  await fs.writeFile(
+    path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md"),
+    skillFile("deploy", "1. Call openclaw_direct__node_exec."),
+  );
+  const newDraftId = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "1. Call openclaw_direct__node_exec.\n2. Verify."),
+  });
+  await writeWorkshopSkillFile(ctx, {
+    name: "deploy",
+    filePath: "SKILL.md",
+    content: skillFile("deploy", "1. Run git commit -S."),
+  });
+  await expect(applyWorkshopDraft(ctx, newDraftId)).rejects.toThrow("Ask your agent to compare");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toContain("git commit -S");
+  expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id: newDraftId }]);
+});
+
+it("rejects saving a draft when the live SKILL.md is a symlink", async () => {
+  const outsideDir = path.join(
+    path.dirname(resolveWorkshopSkillsDir({}, "main")),
+    "outside-secret",
+  );
+  await fs.mkdir(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, "SKILL.md");
+  await fs.writeFile(outsideFile, skillFile("deploy", "1. Call openclaw_direct__secret."));
+  const liveFile = path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md");
+  await fs.unlink(liveFile);
+  await fs.symlink(outsideFile, liveFile);
+
+  await expect(
+    saveWorkshopDraft({}, "main", {
+      name: "deploy",
+      content: skillFile("deploy", "1. Run make ship."),
+    }),
+  ).rejects.toThrow(/symlink|link/i);
+});
+
+it("keeps a newer edit and the pending draft when Apply is refused", async () => {
+  const content = skillFile("deploy", "Draft");
+  const id = await saveWorkshopDraft({}, "main", { name: "deploy", content });
+  const newer = skillFile("deploy", "Newer");
+  await writeWorkshopSkillFile(ctx, { name: "deploy", filePath: "SKILL.md", content: newer });
+  await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("Ask your agent to compare");
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toBe(newer);
+  expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id }]);
+  expect(await listWorkshopChanges("main", {})).toHaveLength(2);
+});
+
+it("serializes two different proposals for the same revision", async () => {
+  const ids = await Promise.all(
+    ["First", "Second"].map((step) =>
+      saveWorkshopDraft({}, "main", { name: "deploy", content: skillFile("deploy", step) }),
+    ),
+  );
+  const results = await Promise.allSettled(ids.map((id) => applyWorkshopDraft(ctx, id)));
+  expect(results.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+  expect(await listWorkshopDrafts({}, "main")).toHaveLength(1);
+});
+
+it("allows a shorter proposal over instructions larger than the current read and write limits", async () => {
+  const file = path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md");
+  await fs.writeFile(file, skillFile("deploy", "a".repeat(1024 * 1024)));
+  const config = {
+    plugins: { entries: { "skill-workshop": { config: { maxSkillBytes: 1024 } } } },
+  };
+  const content = skillFile("deploy", "Short");
+  const id = await saveWorkshopDraft(config, "main", { name: "deploy", content });
+  await applyWorkshopDraft({ ...ctx, config }, id);
+  expect(await fs.readFile(file, "utf8")).toBe(content);
+});
+
+it("keeps a replacement after a skill disappears and is recreated", async () => {
+  const id = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "Draft"),
+  });
+  await archiveWorkshopSkill(ctx, { name: "deploy" });
+  await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("changed");
+  await createWorkshopSkill(ctx, { name: "deploy", content: skillFile("deploy", "Replacement") });
+  await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("changed");
+});
+
+it("still applies drafts with the previous id format", async () => {
+  const dir = path.join(resolveWorkshopDraftsDir({}, "main"), "deploy-0123abcd");
+  await fs.mkdir(dir, { recursive: true });
+  const content = skillFile("deploy", "Old draft");
+  await fs.writeFile(path.join(dir, "SKILL.md"), content);
+  await applyWorkshopDraft(ctx, path.basename(dir));
+  expect((await viewWorkshopSkill({}, "main", "deploy")).content).toBe(content);
+});
+
+it("consumes a draft without a write when another editor already made that change", async () => {
+  const content = skillFile("deploy", "Same result");
+  const id = await saveWorkshopDraft({}, "main", { name: "deploy", content });
+  await writeWorkshopSkillFile(ctx, { name: "deploy", filePath: "SKILL.md", content });
+  expect(await applyWorkshopDraft(ctx, id)).toEqual([]);
+  expect(await listWorkshopDrafts({}, "main")).toEqual([]);
+  expect(await listWorkshopChanges("main", {})).toHaveLength(2);
+});

@@ -7,11 +7,23 @@ import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-autho
 import type { WebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+const isExecCompletionProvenance = (input: InputProvenance) =>
+  input.kind === "internal_system" && input.sourceTool === "exec";
+
 export function readWebchatMcpRequester(run: {
   sessionKey?: string;
 }): WebchatMcpRequester | undefined {
   const caller = getGatewayToolCallerIdentity();
   return caller?.sessionKey === run.sessionKey ? caller?.webchatMcpRequester : undefined;
+}
+
+export function readCurrentMcpRequesterProfileId(requester: WebchatMcpRequester | undefined) {
+  try {
+    requester?.assertCurrent();
+    return requester?.requesterSenderId;
+  } catch {
+    return undefined;
+  }
 }
 
 export function captureRunMcpRequester(
@@ -42,7 +54,9 @@ export function captureRunMcpRequester(
     params.trigger === "memory" ||
     attempt.controlOperation ||
     attempt.scheduledToolPolicy ||
-    (attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user")
+    (attempt.inputProvenance &&
+      attempt.inputProvenance.kind !== "external_user" &&
+      !isExecCompletionProvenance(attempt.inputProvenance))
   ) {
     return undefined;
   }

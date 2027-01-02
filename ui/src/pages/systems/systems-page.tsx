@@ -1,6 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createEffect, createMemo, latest, onSettled } from "solid-js";
+import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
+import { openDesktopFocus } from "../../components/desktop/desktop-focus-window.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -15,8 +17,14 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { SystemsMachinePage } from "./systems-machine.tsx";
 import { FleetOverview, FleetSkeleton } from "./systems-overview.tsx";
 import { createSystemsRead } from "./systems-read.ts";
-import { isSshMachine, systemKindLabel, systemName, systemStatus } from "./systems-sidebar.tsx";
-import type { Systems } from "./systems-state.ts";
+import {
+  SystemsInventory,
+  isSshMachine,
+  systemKindLabel,
+  systemName,
+  systemStatus,
+} from "./systems-sidebar.tsx";
+import { SYSTEMS_OVERVIEW_ID, type Systems } from "./systems-state.ts";
 import { SYSTEMS_RANGES } from "./systems-telemetry.ts";
 import "../../styles/systems.css";
 
@@ -86,15 +94,24 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
         }
       }
     };
+    const nativeBack = (event: Event) => {
+      const active = controller();
+      if (props.presented && active.current() && !active.overviewSelected()) {
+        event.preventDefault();
+        active.select(SYSTEMS_OVERVIEW_ID);
+      }
+    };
     if (document.visibilityState !== "hidden") {
       timer = setInterval(tick, REFRESH_MS);
     }
     const stopVisibility = listen(document, "visibilitychange", visibility);
     const stopToggle = listen(window, DESKTOP_PANEL_TOGGLE_EVENT, desktopToggle);
+    const stopNativeBack = listen(window, "openclaw:native-file-back", nativeBack);
     return () => {
       clearInterval(timer);
       stopVisibility();
       stopToggle();
+      stopNativeBack();
     };
   });
   return (
@@ -156,6 +173,15 @@ function SystemsWorkspace(props: {
   const row = () => controller().selected();
   const overview = () => controller().overviewSelected();
   const inventoryKnown = () => controller().state.inventory !== null;
+  const listsDevices = nativeEmbedHost()?.platform === "android";
+  const loadingOverview = () => !listsDevices && overview() && controller().connecting();
+  const toggleScreen = () => {
+    if (listsDevices) {
+      openDesktopFocus(controller().context.basePath, controller().state.selectedId);
+    } else {
+      controller().updatePresentation({ screenOpen: !controller().state.screenOpen });
+    }
+  };
   const readStatus = () => {
     latest(props.inventoryRead.read);
     return null;
@@ -173,14 +199,18 @@ function SystemsWorkspace(props: {
         ? systemName(row()!)
         : t("systems.missingTitle");
   const subtitle = (): JSX.Element => {
-    if (!controller().connected()) {
+    if (!controller().connected() && !loadingOverview()) {
       return t("systems.offlineGateway");
     }
     if (overview()) {
       return (
         <span class="systems-subtitle">
-          <i class="systems-dot" data-status="available" aria-hidden="true" />
-          {t("systems.liveHint")}
+          <i
+            class="systems-dot"
+            data-status={loadingOverview() ? undefined : "available"}
+            aria-hidden="true"
+          />
+          {loadingOverview() ? t("connection.connecting") : t("systems.liveHint")}
         </span>
       );
     }
@@ -215,7 +245,12 @@ function SystemsWorkspace(props: {
         title={title()}
         subtitle={subtitle()}
         actions={
-          <Show when={controller().connected() && (!inventoryKnown() || overview() || row())}>
+          <Show
+            when={
+              loadingOverview() ||
+              (controller().connected() && (!inventoryKnown() || overview() || row()))
+            }
+          >
             <div class="systems-actions">
               <RangeControl controller={controller()} />
               <Show when={!overview() && controller().canViewScreen(row())}>
@@ -223,11 +258,7 @@ function SystemsWorkspace(props: {
                   type="button"
                   class="btn btn--sm systems-focus"
                   aria-pressed={controller().state.screenOpen ? "true" : "false"}
-                  onClick={() =>
-                    controller().updatePresentation({
-                      screenOpen: !controller().state.screenOpen,
-                    })
-                  }
+                  onClick={toggleScreen}
                 >
                   <Icon name="monitor" />
                   {t(controller().state.screenOpen ? "systems.hideScreen" : "systems.viewScreen")}
@@ -270,16 +301,22 @@ function SystemsWorkspace(props: {
             when={inventoryKnown()}
             fallback={
               <Show
-                when={controller().connected()}
+                when={controller().connected() || loadingOverview()}
                 fallback={<p class="systems-state">{t("systems.offlineGateway")}</p>}
               >
-                <FleetSkeleton />
+                <FleetSkeleton controller={controller()} compact={listsDevices || !overview()} />
               </Show>
             }
           >
             <Show
               when={!overview()}
-              fallback={<FleetOverview controller={controller()} now={now()} />}
+              fallback={
+                listsDevices ? (
+                  <SystemsInventory controller={controller()} inPage />
+                ) : (
+                  <FleetOverview controller={controller()} now={now()} />
+                )
+              }
             >
               <Show
                 when={row()}

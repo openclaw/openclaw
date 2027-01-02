@@ -1,4 +1,5 @@
 import { channel as diagnosticsChannel } from "node:diagnostics_channel";
+import path from "node:path";
 import { getHeapStatistics } from "node:v8";
 import { workerData } from "node:worker_threads";
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
@@ -20,6 +21,7 @@ import { readSharedClockMs } from "./session-history-read-spans.js";
 import { encodeSessionTranscriptRequestError } from "./session-history-worker-errors.js";
 import type { SessionTranscriptMaintenanceRead } from "./session-transcript-hydration.types.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
+import type { SessionResetRecallWorkerInput } from "./session-transcript-worker-read.types.js";
 import {
   closeIdleHistoryDatabaseScopes,
   withHistoryDatabase,
@@ -32,6 +34,75 @@ import type {
 } from "./session-transcript-worker.types.js";
 
 type TranscriptReply = SessionTranscriptWorkerReply<keyof SessionTranscriptWorkerValues>;
+type CorpusRequest = Extract<SessionTranscriptWorkerRequest, { kind: "session-corpus-inventory" }>;
+
+export async function readSessionTranscriptCorpusInventory(
+  scope: CorpusRequest["scope"],
+  options: CorpusRequest["options"],
+  artifacts: CorpusRequest["artifacts"],
+  databasePath: string,
+  continuation?: CorpusRequest["continuation"],
+) {
+  const [
+    { listSessionEntriesReadOnly },
+    { listSessionTranscriptArchivesReadOnly, listSessionTranscriptInstances },
+    { readTranscriptStatsBatchReadOnlySync },
+    { projectSessionTranscriptCorpusEntries },
+  ] = await Promise.all([
+    import("./session-accessor.sqlite-entry-list.read.js"),
+    import("./session-history-read.js"),
+    import("./session-accessor.sqlite-transcript-stats-read.js"),
+    import("../../../packages/memory-host-sdk/src/host/session-transcript-corpus.worker.js"),
+  ]);
+  const database = { agentId: scope.normalizedAgentId, env: scope.env, storePath: databasePath };
+  const list = { ...database, hydrateSkillPromptRefs: false, projection: "list" } as const;
+  const sessionEntries = listSessionEntriesReadOnly({ ...list, clone: false }, { continuation });
+  const instanceScope = { ...list, includeParticipants: false, readConsistency: "latest" } as const;
+  const retainedInstances = options.includeRetainedSqlite
+    ? listSessionTranscriptInstances(instanceScope, {}, continuation)
+    : [];
+  const retainedIds = new Set(retainedInstances.map((instance) => instance.sessionId));
+  const activeIds = new Set<string>();
+  for (const { entry } of sessionEntries) {
+    const id = entry.sessionId?.trim();
+    if (id && !retainedIds.has(id)) {
+      activeIds.add(id);
+    }
+  }
+  const activeInstances = activeIds.size
+    ? listSessionTranscriptInstances(
+        instanceScope,
+        { includeAllWindows: true, sessionIds: [...activeIds] },
+        continuation,
+      )
+    : [];
+  return projectSessionTranscriptCorpusEntries(scope, options, artifacts, sessionEntries, {
+    retainedInstances,
+    ownershipInstances: [...retainedInstances, ...activeInstances],
+    archives: listSessionTranscriptArchivesReadOnly({
+      ...database,
+      archiveNames: artifacts.map((artifact) => path.basename(artifact.path)),
+    }),
+    readStats: (sessionId, sessionKey) =>
+      readTranscriptStatsBatchReadOnlySync([
+        { ...database, sessionId, ...(sessionKey ? { sessionKey } : {}) },
+      ])[0],
+  });
+}
+
+export async function readSessionResetRecallCutoffInProcess(
+  scope: SessionResetRecallWorkerInput["scope"],
+): Promise<SessionTranscriptWorkerValues["session-reset-recall"]["cutoff"]> {
+  const [{ readTranscriptExportSnapshotReadOnlySync }, { resolveSessionResetRecallCutoff }] =
+    await Promise.all([
+      import("./session-accessor.sqlite-export-read.js"),
+      import("../../../packages/memory-host-sdk/src/host/session-reset-recall.js"),
+    ]);
+  const snapshot = readTranscriptExportSnapshotReadOnlySync(scope, {
+    projection: "reset-boundary",
+  });
+  return snapshot ? resolveSessionResetRecallCutoff(snapshot.events) : { state: "invalid" };
+}
 
 function isSessionReadProtocolRace(error: unknown): boolean {
   const code = sqliteErrorCode(error);
@@ -150,7 +221,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     > => {
       if (request.kind === "transcript-search") {
         if (!channel) {
-          throw new Error("Transcript search requires its host status channel");
+          throw new Error("Transcript search requires its host channel");
         }
         const { searchSessionTranscriptsReadOnlySync, searchSessionTranscriptsFiltered } =
           await import("./session-transcript-search.worker.js");
@@ -158,24 +229,12 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ...request.database,
           env: cloneEnvWithPlatformSemantics(request.params.env ?? process.env),
         };
-        const { found, ...result } = request.params.filterCandidates
+        const result = request.params.filterCandidates
           ? await searchSessionTranscriptsFiltered(request.params, options, channel, () =>
               control.throwIfCancelled(),
             )
           : searchSessionTranscriptsReadOnlySync(request.params, options);
-        let indexing = false;
-        if (found) {
-          const status = await channel.request("transcript-index-status");
-          try {
-            if (typeof status.input !== "boolean") {
-              throw new Error("Invalid transcript search index status");
-            }
-            indexing = status.input;
-          } finally {
-            status.consumed();
-          }
-        }
-        return { kind: request.kind, result: { ...result, indexing } };
+        return { kind: request.kind, result };
       }
       if (isSessionHistoryReadOperation(request)) {
         const { prepareSessionHistoryReadOperation } =
@@ -319,11 +378,9 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         };
       }
       if (request.kind === "session-corpus-inventory") {
-        const { readSessionTranscriptCorpusInventory } =
-          await import("../../../packages/memory-host-sdk/src/host/session-transcript-corpus.worker.js");
         return {
           kind: request.kind,
-          entries: readSessionTranscriptCorpusInventory(
+          entries: await readSessionTranscriptCorpusInventory(
             { ...request.scope, env: cloneEnvWithPlatformSemantics(request.scope.env) },
             request.options,
             request.artifacts,
@@ -726,9 +783,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
               database: request.database,
             });
           }
-          const { readSessionResetRecallCutoffInProcess } =
-            await import("../../../packages/memory-host-sdk/src/host/session-reset-recall-read.worker.js");
-          return { cutoff: readSessionResetRecallCutoffInProcess(request.scope) };
+          return { cutoff: await readSessionResetRecallCutoffInProcess(request.scope) };
         },
       );
     };

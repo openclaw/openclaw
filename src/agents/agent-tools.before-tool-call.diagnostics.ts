@@ -34,6 +34,7 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
+import { resolveSkillReadEntry } from "../skills/discovery/skill-index.js";
 import type { Skill } from "../skills/loading/skill-contract.js";
 import {
   resolveSkillTelemetrySource,
@@ -51,7 +52,10 @@ import { getBeforeToolCallSourceTool } from "./before-tool-call-metadata.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
-import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
+import {
+  getSkillInstructionFingerprint,
+  getSkillReadIdentity,
+} from "./skill-instruction-result.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
 import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
@@ -356,6 +360,7 @@ export function findSkillReadMatch(
 export function findSkillUsageMatch(params: {
   toolName: string;
   toolParams: unknown;
+  result?: unknown;
   ctx?: HookContext;
 }): SkillUsageMatch | undefined {
   const command = params.ctx?.skillCommand;
@@ -383,25 +388,34 @@ export function findSkillUsageMatch(params: {
     if (typeof name !== "string") {
       return undefined;
     }
-    const normalizedName = name.trim();
     const snapshot = params.ctx?.skillsSnapshot;
-    const skill = (snapshot?.discoverySkills ?? snapshot?.resolvedSkills)?.find(
-      (entry) => entry.name === normalizedName && !entry.disableModelInvocation,
-    );
-    if (!skill) {
+    const skills = snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? [];
+    const selected = getSkillReadIdentity(params.result);
+    const fallback = selected ? undefined : resolveSkillReadEntry(skills, name.trim());
+    const read = selected ?? fallback;
+    if (!read) {
       return undefined;
     }
     const usage = params.ctx?.skillUsagePaths?.find(
-      (entry) => entry.skillName === skill.name && entry.readPath === skill.filePath,
+      (entry) => entry.skillName === read.name && entry.readPath === read.filePath,
     );
-    return usage
-      ? {
-          skillFile: usage.skillFile,
-          skillName: usage.skillName,
-          skillSource: usage.skillSource,
-          activation: "read",
-        }
-      : resolvedSkillUsageMatch({ activation: "read", skill });
+    if (usage) {
+      return {
+        skillFile: usage.skillFile,
+        skillName: usage.skillName,
+        skillSource: usage.skillSource,
+        activation: "read",
+      };
+    }
+    const skill =
+      fallback ??
+      skills.find(
+        (entry) =>
+          entry.name === read.name &&
+          entry.filePath === read.filePath &&
+          !entry.disableModelInvocation,
+      );
+    return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
   }
   return params.toolName === "read" &&
     isPlainObject(params.toolParams) &&

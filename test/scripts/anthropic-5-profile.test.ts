@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import { createApiRegistry, createNodeLlmRuntime, type Context, type Model } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { beforeAll, expect, it, vi } from "vitest";
 import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
@@ -17,6 +17,7 @@ import type {
   ProviderModelProfilePolicy,
 } from "../../src/agents/model-profile.types.js";
 import { BASE_MODEL_PROFILE_YAML } from "../../src/agents/model-profiles/base.generated.js";
+import { resolvePreparedBuiltInProfile } from "../../src/agents/model-profiles/built-in-registry.js";
 import { resolveBuiltInModelProfile } from "../../src/agents/model-profiles/built-in.js";
 import { resolveThinkingDefault } from "../../src/agents/model-thinking-default.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
@@ -37,11 +38,9 @@ type AnthropicPolicy = ProviderModelProfilePolicy & {
 function releaseFixture(name: string) {
   const profileId = `openclaw/anthropic-${name}`;
   const classId = `openclaw:anthropic-${name}`;
-  const authored = parseAgentProfileV2Yaml(
-    fs.readFileSync(
-      new URL(`../../extensions/anthropic/model-profiles/${name}.yml`, import.meta.url),
-      "utf8",
-    ),
+  const resource = expectDefined(
+    resolvePreparedBuiltInProfile.prepared.data.profiles[profileId],
+    profileId,
   );
   const resolveLowerDefault = prepareOpenClawModelProfiles(
     {
@@ -49,7 +48,7 @@ function releaseFixture(name: string) {
       profiles: [
         parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
         {
-          ...authored,
+          ...resource,
           spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "low" } } } } } },
         },
       ],
@@ -57,10 +56,13 @@ function releaseFixture(name: string) {
     },
     { fallbackProfileId: "openclaw/base" },
   );
-  return { profileId, classId, authored, resolveLowerDefault };
+  return { profileId, classId, resource, resolveLowerDefault };
 }
 const opusSonnet = releaseFixture("opus-sonnet-5");
-const { profileId, classId, authored } = opusSonnet;
+const { profileId, classId, resource } = opusSonnet;
+const opus5Id = "openclaw/anthropic-opus-5";
+const opusSonnet56 = releaseFixture("opus-sonnet-5-6");
+const opus56Id = "openclaw/anthropic-opus-5-6";
 const fable = releaseFixture("fable-5");
 const mythos = releaseFixture("mythos-5");
 let policy: AnthropicPolicy;
@@ -108,8 +110,13 @@ function prepare(candidate: Candidate, runtime = "openclaw", selection?: ModelPr
   });
 }
 
-function expectInapplicable(candidate: Candidate, reason: string, runtime = "openclaw") {
-  for (const selection of [{ agent: profileId }, { defaults: profileId }]) {
+function expectInapplicable(
+  candidate: Candidate,
+  reason: string,
+  runtime = "openclaw",
+  selections: ModelProfileSelection[] = [{ agent: profileId }, { defaults: profileId }],
+) {
+  for (const selection of selections) {
     try {
       prepare(candidate, runtime, selection);
     } catch (error) {
@@ -169,23 +176,34 @@ function attempt(
 }
 
 async function request(candidate: Candidate, level: ThinkLevel) {
+  return (await captureRequest(candidate, level)).payload;
+}
+
+async function captureRequest(
+  candidate: Candidate,
+  level: ThinkLevel,
+  cacheRetention: "none" | "short" = "none",
+) {
   if (!isProviderThinkLevel(level) || level === "adaptive") {
     throw new Error(`Expected a transport thinking level, received ${level}`);
   }
-  const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 0 }] };
+  const context: Context = {
+    ...(cacheRetention === "short" ? { systemPrompt: "Stable fixture prefix." } : {}),
+    messages: [{ role: "user", content: "hello", timestamp: 0 }],
+  };
   const options = {
     apiKey: "synthetic-api-key",
-    cacheRetention: "none" as const,
+    cacheRetention,
     reasoning: level,
   };
   const before = structuredClone({ candidate, context, options });
-  let payload: Record<string, unknown> | undefined;
+  let bytes: string | undefined;
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const sent = new Request(input, init);
     expect(sent.method).toBe("POST");
     expect(sent.url).toBe(`${candidate.baseUrl}/v1/messages`);
     expect(sent.headers.get("x-api-key")).toBe(options.apiKey);
-    payload = (await sent.json()) as Record<string, unknown>;
+    bytes = await sent.text();
     const events = [
       {
         type: "message_start",
@@ -218,13 +236,17 @@ async function request(candidate: Candidate, level: ThinkLevel) {
   const result = await runtime.streamSimple(candidate, context, options).result();
   expect(result.stopReason, result.errorMessage).toBe("stop");
   expect(fetchMock).toHaveBeenCalledOnce();
+  if (bytes === undefined) {
+    throw new Error("Missing Anthropic Messages request");
+  }
+  const payload = JSON.parse(bytes) as Record<string, unknown>;
   expect(payload).toMatchObject({
     model: candidate.id,
     max_tokens: candidate.maxTokens,
     stream: true,
   });
   expect({ candidate, context, options }).toEqual(before);
-  return payload;
+  return { bytes, payload };
 }
 
 function expectAdaptive(payload: unknown, effort: string) {
@@ -235,44 +257,111 @@ function expectAdaptive(payload: unknown, effort: string) {
 }
 
 it.each([
-  ["claude-opus-5", undefined],
-  ["claude-sonnet-5", undefined],
-  ["opus-5", undefined],
-  ["sonnet-5", undefined],
-  ["anthropic/CLAUDE.OPUS.5", undefined],
-  ["claude-sonnet-5-20261101", undefined],
-  ["us.anthropic.claude-opus-5-v1:0", undefined],
-  ["global.anthropic.claude-sonnet-5-20261101-v1:0", undefined],
-  ["opus-5", "anthropic/CLAUDE.OPUS.5"],
-  ["claude-sonnet-5", "claude-sonnet-5-20261101"],
-] as const)("carries the authored 5.0 leaf through %s/%s to the wire", async (id, canonical) => {
-  await expectRelease(id, canonical, opusSonnet, "high");
-});
+  ["claude-opus-5", undefined, opus5Id],
+  ["claude-sonnet-5", undefined, profileId],
+  ["opus-5", undefined, opus5Id],
+  ["sonnet-5", undefined, profileId],
+  ["anthropic/CLAUDE.OPUS.5", undefined, opus5Id],
+  ["claude-sonnet-5-20261101", undefined, profileId],
+  ["us.anthropic.claude-opus-5-v1:0", undefined, opus5Id],
+  ["global.anthropic.claude-sonnet-5-20261101-v1:0", undefined, profileId],
+  ["opus-5", "anthropic/CLAUDE.OPUS.5", opus5Id],
+  ["claude-sonnet-5", "claude-sonnet-5-20261101", profileId],
+  ["opus-5", "sonnet-5", profileId],
+  ["sonnet-5", "opus-5", profileId],
+] as const)(
+  "carries the 5.0 selection through %s/%s to the wire",
+  async (id, canonical, selectedProfileId) => {
+    await expectRelease(id, canonical, opusSonnet, "high", selectedProfileId);
+  },
+);
+
+it.each([
+  ["claude-opus-5-6", undefined, opus56Id],
+  ["opus", undefined, opus56Id],
+  ["opus", "anthropic/CLAUDE.OPUS.5.6", opus56Id],
+  ["claude-sonnet-5-6", undefined, opusSonnet56.profileId],
+  ["sonnet", undefined, opusSonnet56.profileId],
+  ["opus", "sonnet", opusSonnet56.profileId],
+  ["sonnet", "opus", opusSonnet56.profileId],
+] as const)(
+  "carries the 5.6 selection through %s/%s to the wire",
+  async (id, canonical, selectedProfileId) => {
+    await expectRelease(id, canonical, opusSonnet56, "medium", selectedProfileId);
+  },
+);
+
+it.each([
+  ["claude-opus-5", opus5Id, opusSonnet.profileId, "high"],
+  ["claude-opus-5-6", opus56Id, opusSonnet56.profileId, "medium"],
+  ["claude-sonnet-5", profileId, profileId, "high"],
+  ["claude-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
+  ["claude-mythos-5", mythos.profileId, mythos.profileId, "high"],
+] as const)(
+  "keeps the named and automatic %s Messages requests byte-identical",
+  async (id, profile, parent, effort) => {
+    const candidate = model(id);
+    const baseline = prepare(candidate, "openclaw", { defaults: parent });
+    const original = await captureRequest(candidate, attempt(candidate, baseline).level, "short");
+    expectAdaptive(original.payload, effort);
+    expect(original.payload.system).toContainEqual({
+      type: "text",
+      text: "Stable fixture prefix.",
+      cache_control: { type: "ephemeral" },
+    });
+
+    for (const [selection, source] of [
+      [undefined, "class"],
+      [{ agent: profile, defaults: "openclaw/base" }, "agent-explicit"],
+      [{ defaults: profile }, "defaults-explicit"],
+    ] as const) {
+      const prepared = prepare(candidate, "openclaw", selection);
+      const resolved = prepared.modelProfile.resolved;
+      expect(resolved.profileId).toBe(profile);
+      expect(resolved.selection.source).toBe(source);
+      expect(resolved.common).toEqual(baseline.modelProfile.resolved.common);
+      expect(resolved.common?.behavior?.chat?.defaults).toEqual({ reasoning: { level: effort } });
+      expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+        profileId: parent,
+        inherited: parent !== profile,
+      });
+      const actual = await captureRequest(candidate, attempt(candidate, prepared).level, "short");
+      expect(actual.bytes).toBe(original.bytes);
+    }
+  },
+);
 
 async function expectRelease(
   id: string,
   canonical: string | undefined,
-  leaf: ReturnType<typeof releaseFixture>,
+  parentProfile: ReturnType<typeof releaseFixture>,
   expected: "medium" | "high",
+  selectedProfileId = parentProfile.profileId,
 ) {
   const candidate = model(id, canonical);
   const prepared = prepare(candidate);
   expect(prepared.catalogCanonicalModelId).toBe(canonical);
   const resolved = prepared.modelProfile.resolved;
-  expect(resolved.profileId).toBe(leaf.profileId);
+  const inherited = selectedProfileId !== parentProfile.profileId;
+  expect(resolved.profileId).toBe(selectedProfileId);
   expect(resolved.selection.source).toBe("class");
   expect(resolved.ancestry.map((entry) => entry.profileId)).toEqual([
     "openclaw/base",
-    leaf.profileId,
+    parentProfile.profileId,
+    ...(inherited ? [selectedProfileId] : []),
   ]);
   expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual(
-    leaf.authored.spec.common?.behavior?.chat?.defaults?.reasoning,
+    parentProfile.resource.spec.common?.behavior?.chat?.defaults?.reasoning,
   );
   expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
-    profileId: leaf.profileId,
+    profileId: parentProfile.profileId,
     packIdentity: "openclaw/built-in",
-    inherited: false,
+    inherited,
   });
+  const explicit = prepare(candidate, "openclaw", { defaults: parentProfile.profileId });
+  expect(explicit.modelProfile.resolved.profileId).toBe(parentProfile.profileId);
+  expect(explicit.modelProfile.resolved.selection.source).toBe("defaults-explicit");
+  expect(explicit.modelProfile.resolved.common).toEqual(resolved.common);
   const selected = select(candidate, prepared);
   expect(selected).toEqual(expectedProfileThinking(expected, expected, true));
   const legacy = attempt(candidate, undefined);
@@ -283,13 +372,13 @@ async function expectRelease(
 
   const changed = {
     ...prepared,
-    modelProfile: leaf.resolveLowerDefault({
+    modelProfile: parentProfile.resolveLowerDefault({
       ...resolved.context,
       runtime: "embedded",
       task: "chat",
     }),
   };
-  expect(changed.modelProfile.resolved.profileId).toBe(leaf.profileId);
+  expect(changed.modelProfile.resolved.profileId).toBe(parentProfile.profileId);
   expect(select(candidate, changed)).toEqual(expectedProfileThinking("low", "low", true));
   const lower = attempt(candidate, changed);
   expect(lower).toEqual({ level: "low" });
@@ -425,7 +514,7 @@ it.each([
   const candidate = model("sonnet-5", "claude-sonnet-5-20261101");
   const prepared = prepare(candidate, "openclaw", { agent, defaults });
   const { resolved } = prepared.modelProfile;
-  expect(authored.appliesTo?.classes).toEqual([classId]);
+  expect(resource.appliesTo?.classes).toEqual([classId]);
   expect(resolved.context.classes).toContain(classId);
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe(source);
@@ -556,10 +645,6 @@ it("keeps profile intent while the selected model excludes high on the wire", as
 });
 
 it.each([
-  ["claude-opus-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
-  ["claude-sonnet-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
-  ["opus", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
-  ["sonnet", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
   ["claude-opus-5-5", "openclaw/anthropic-opus-5-5", "medium"],
   ["claude-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
   ["claude-haiku-5-5", "openclaw/anthropic-haiku-5-5", "medium"],
@@ -578,7 +663,7 @@ it.each(["claude-cli", "amazon-bedrock", "google-vertex", "openrouter"])(
     const { resolved } = prepare(candidate).modelProfile;
     expect(resolved.profileId).toBe("openclaw/base");
     expect(resolved.diagnostics).toContainEqual({
-      profileId,
+      profileId: opus5Id,
       reason: `${profileId}:mismatch:providerId`,
     });
     expectInapplicable(candidate, "mismatch:providerId");
@@ -599,14 +684,14 @@ it("keeps the 5.0 class scoped to chat", () => {
     providerId: "anthropic",
     canonicalModelId: "claude-opus-5",
     wireModelId: "claude-opus-5",
-    classes: [classId],
+    classes: [classId, "openclaw:anthropic-opus-5"],
     runtime: "embedded",
     task: "decision",
   } as const;
   const decision = resolveBuiltInModelProfile(context);
   expect(decision.profileId).toBe("openclaw/base");
   expect(decision.diagnostics).toContainEqual({
-    profileId,
+    profileId: opus5Id,
     reason: `${profileId}:mismatch:task`,
   });
   expect(() => resolveBuiltInModelProfile(context, { agent: profileId })).toThrow(
@@ -616,11 +701,13 @@ it("keeps the 5.0 class scoped to chat", () => {
 
 it("leaves native Claude outside the embedded leaf", () => {
   const candidate = model("claude-opus-5");
-  const { resolved } = prepare(candidate, "claude-cli").modelProfile;
-  expect(resolved.profileId).toBe("openclaw/base");
-  expect(resolved.diagnostics).toContainEqual({
-    profileId,
-    reason: `${profileId}:mismatch:runtime`,
-  });
-  expectInapplicable(candidate, "mismatch:runtime", "claude-cli");
+  for (const selection of [undefined, { defaults: profileId }]) {
+    const { resolved } = prepare(candidate, "claude-cli", selection).modelProfile;
+    expect(resolved.profileId).toBe("openclaw/base");
+    expect(resolved.diagnostics).toContainEqual({
+      profileId: opus5Id,
+      reason: `${profileId}:mismatch:runtime`,
+    });
+  }
+  expectInapplicable(candidate, "mismatch:runtime", "claude-cli", [{ agent: profileId }]);
 });

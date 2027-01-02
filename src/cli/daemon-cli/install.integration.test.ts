@@ -492,6 +492,14 @@ describe("runDaemonInstall integration", () => {
       ["MISSING_GATEWAY_TOKEN"],
     );
 
+    resetRuntimeCapture();
+    await expect(runDaemonInstall({ json: true, force: true })).rejects.toThrow("__exit__:1");
+    expect(JSON.parse(runtimeLogs.join("\n"))).toMatchObject({
+      ok: false,
+      result: "unsafe-permissions",
+      error: expect.stringContaining(ancestor),
+    });
+
     await fs.chmod(ancestor, 0o700);
     resetRuntimeCapture();
     await expect(runDaemonInstall({ json: false, force: true })).rejects.toThrow("__exit__:1");

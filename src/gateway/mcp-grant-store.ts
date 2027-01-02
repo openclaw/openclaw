@@ -69,6 +69,7 @@ export type McpLoopbackRequestContext = {
   recordedInputProvenance?: InputProvenance;
   sessionKey: string;
   runtimePolicySessionKey?: string;
+  sessionReadScopeKey?: string;
   runtimePolicyAgentId?: string;
   agentId?: string;
   sessionId?: string;
@@ -121,6 +122,7 @@ export type McpLoopbackRequestContext = {
   execOverrides?: ExecPolicyOverrides & { mode?: ExecMode };
   bashElevated?: ExecElevatedDefaults;
   trigger?: string;
+  scheduledRun?: true;
   approvalReviewerDeviceId?: string;
   channelContext?: PluginHookChannelContext;
   senderName?: string;

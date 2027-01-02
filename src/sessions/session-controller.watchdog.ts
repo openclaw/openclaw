@@ -1,4 +1,5 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   createWatchdogAssessment,
   type WatchdogAssessmentBackend,
@@ -12,6 +13,7 @@ import {
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
   SESSION_WATCHDOG_CLEANUP_MS,
   SESSION_WATCHDOG_QUIET_TOOL_MS,
+  SESSION_WATCHDOG_SUSPEND_GAP_MS,
   SESSION_WATCHDOG_WARNING_MS,
   type OwnedExecution,
   type OwnedWait,
@@ -63,6 +65,15 @@ export function createSessionControllerWatchdog(params: {
   onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
+  let awakeMs = 0;
+  let lastAwakeSampleMs = monotonicNow();
+  const readAwakeMs = () => {
+    const sampledAtMs = monotonicNow();
+    const gapMs = Math.max(0, sampledAtMs - lastAwakeSampleMs);
+    awakeMs += gapMs <= SESSION_WATCHDOG_SUSPEND_GAP_MS ? gapMs : 0;
+    lastAwakeSampleMs = sampledAtMs;
+    return awakeMs;
+  };
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
   let closed = false;
   let semanticAt = params.startedAtMs;
@@ -240,12 +251,12 @@ export function createSessionControllerWatchdog(params: {
         ),
       ),
       tools: [...tools].map(
-        ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, deadlineAtMs }) => ({
+        ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, getDeadlineAtMs }) => ({
           toolName,
           toolCallId,
           startedAtMs,
           explicitDeadlineAtMs,
-          deadlineAtMs,
+          deadlineAtMs: getDeadlineAtMs(at),
         }),
       ),
       recovery: recovery && { ...recovery },
@@ -440,6 +451,7 @@ export function createSessionControllerWatchdog(params: {
     }
     timer = setTimeout(() => {
       timer = undefined;
+      readAwakeMs();
       void tick().catch(() => {});
       schedule();
     }, 1_000);
@@ -455,6 +467,7 @@ export function createSessionControllerWatchdog(params: {
     start() {
       if (!started && !closed) {
         started = true;
+        lastAwakeSampleMs = monotonicNow();
         schedule();
       }
     },
@@ -632,7 +645,7 @@ export function createSessionControllerWatchdog(params: {
             return noop;
           }
           const startedAtMs = now();
-          let lastProgressAtMs = startedAtMs;
+          let lastProgressAwakeMs = readAwakeMs();
           const record = {
             toolName: tool.toolName,
             toolCallId: tool.toolCallId,
@@ -641,13 +654,16 @@ export function createSessionControllerWatchdog(params: {
               return tool.awaiting;
             },
             touch() {
-              lastProgressAtMs = now();
+              lastProgressAwakeMs = readAwakeMs();
             },
             get explicitDeadlineAtMs() {
               return tool.deadlineAtMs;
             },
-            get deadlineAtMs() {
-              return (tool.deadlineAtMs ?? lastProgressAtMs) + SESSION_WATCHDOG_QUIET_TOOL_MS;
+            getDeadlineAtMs(at: number) {
+              return (
+                (tool.deadlineAtMs ?? at - Math.max(0, readAwakeMs() - lastProgressAwakeMs)) +
+                SESSION_WATCHDOG_QUIET_TOOL_MS
+              );
             },
           };
           tools.add(record);

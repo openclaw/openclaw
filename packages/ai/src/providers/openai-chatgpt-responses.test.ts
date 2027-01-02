@@ -753,6 +753,31 @@ describe("streamOpenAICodexResponses transport", () => {
   });
 
   it.each([
+    { type: "error", message: "Request timed out." },
+    {
+      type: "response.failed",
+      response: {
+        id: "resp_failed",
+        error: { code: "server_error", message: "Request timed out." },
+      },
+    },
+  ])("keeps only the requested pause from a stream that ends with $type", async (event) => {
+    const response = sseResponse(event);
+    response.headers.set("retry-after-ms", "8500");
+    response.headers.set("x-private", "PRIVATE-HEADER");
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(response));
+    const result = await streamOpenAICodexResponses(model, context, {
+      apiKey,
+      transport: "sse",
+    }).result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorMessage: expect.stringMatching(/Request timed out\.; Retry-After: 8\.5 seconds$/),
+    });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE-HEADER");
+  });
+
+  it.each([
     [
       429,
       JSON.stringify({ error: { message: "Too many requests" } }),

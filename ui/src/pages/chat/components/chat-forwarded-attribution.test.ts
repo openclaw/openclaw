@@ -24,6 +24,7 @@ it.each([
   ["assistant", "agent:research:main", "Research Agent", null, true],
   ["user", "agent:main:main", "main", null, true],
   ["assistant", "agent:main:bench", "agent:main:bench", null, false],
+  ["assistant", "agent:main:cron:daily:trigger", "Automation", null, true],
   ["user", "agent:research:bench", "agent:research:bench", "Research Agent ·", false],
   ["assistant", "agent:main:subagent:audit", "agent:main:subagent:audit", null, false],
   ["user", "agent:research:subagent:audit", "agent:research:subagent:audit", null, false],

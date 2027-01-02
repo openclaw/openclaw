@@ -177,8 +177,7 @@ struct NativeChatSettingsScreen: View {
                     destination: self.endPullShortcutBinding.wrappedValue,
                     isEnabled: self.endPullEnabled,
                     avatar: self.appModel.agentAvatarImage(for: self.appModel.chatAgentId),
-                    userAccent: ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ??
-                        OpenClawBrand.accent)
+                    userAccent: OpenClawBrand.accent)
                     .overlay(alignment: .topTrailing) {
                         SettingsFeaturePreviewCloseButton {
                             ChatEndPullShortcut.dismissPreview()
