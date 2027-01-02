@@ -148,12 +148,13 @@ it.skipIf(process.platform === "win32").each([
   async ({ mode, allowed }) => {
     const { root, dir, prepare } = await sharedCreationFixture(mode);
     const parent = await fs.stat(root);
+    const member = `${parent.uid + 2}:${parent.gid}`;
     const open = fs.open.bind(fs);
     using opening = vi.spyOn(fs, "open");
     opening.mockImplementationOnce(async (...args) => denyOwnershipTransfer(await open(...args)));
     using stat = vi.spyOn(fs, "stat");
     stat.mockResolvedValueOnce(Object.assign(parent, { uid: parent.uid + 1 }));
-    const result = await prepare();
+    const result = await prepare(member);
     if (allowed) {
       expect(result.type).toBe("workspace");
       expect(await fs.stat(dir)).toMatchObject({ gid: parent.gid, mode: parent.mode });
@@ -165,7 +166,7 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([false, true])(
-  "checks the selected account before sharing a group-owned folder (existing %s)",
+  "keeps directory ownership separate from group write access (existing %s)",
   async (existing) => {
     const { root, dir, prepare } = await sharedCreationFixture(0o2775, existing);
     const parent = await fs.stat(root);
@@ -175,7 +176,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
     const open = fs.open.bind(fs);
     using opening = vi.spyOn(fs, "open");
     using stat = vi.spyOn(fs, "stat");
-    const run = (user: string) => {
+    const run = (user?: string) => {
       if (!existing) {
         opening.mockImplementationOnce(async (...args) =>
           denyOwnershipTransfer(await open(...args)),
@@ -184,7 +185,14 @@ it.skipIf(process.platform === "win32").each([false, true])(
       stat.mockResolvedValueOnce(Object.assign(parent, { uid: owner }));
       return prepare(user);
     };
-    for (const user of [`${gateway}:${otherGroup}`, `${owner}:${otherGroup}`, "team"]) {
+    for (const user of [
+      `${gateway}:${parent.gid}`,
+      `${owner}:${parent.gid}`,
+      `${gateway}:${otherGroup}`,
+      `${owner}:${otherGroup}`,
+      "team",
+      undefined,
+    ]) {
       expect(await run(user)).toMatchObject({
         type: "workspace-failed",
         error: { message: expect.stringContaining("prepare the shared folder") },
@@ -193,7 +201,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
         existing ? ["sandbox", "seed"] : ["seed"],
       );
     }
-    expect((await run(`${owner}:${parent.gid}`)).type).toBe("workspace");
+    expect((await run(`${owner + 1}:${parent.gid}`)).type).toBe("workspace");
     expect(await fs.stat(dir)).toMatchObject({ uid: gateway, gid: parent.gid, mode: parent.mode });
   },
 );
