@@ -269,7 +269,9 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     const summary = normalizeBoundedString(input.summary, undefined, 2000, "summary");
     const proofInput = isRecord(input.proof) ? input.proof : undefined;
     const proofId = normalizeBoundedString(input.proofId, undefined, 120, "proof id");
-    if (input.proofId !== undefined && !proofId) {
+    // Callers can populate optional fields with an empty string alongside inline proof.
+    // Only that exact value means omitted; other malformed IDs must stay rejected.
+    if (input.proofId !== undefined && input.proofId !== "" && !proofId) {
       throw new Error("proofId must be a non-empty string.");
     }
     const proof = proofInput ? normalizeProofInput(proofInput, now) : undefined;
