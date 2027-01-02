@@ -4863,6 +4863,48 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each([true, false])(
+    "leaves the queue mode of a Retry to the Gateway (reply running: %s)",
+    async (running) => {
+      const loaded = retryHistory("original", "Previous turn");
+      const host = makeChatHost({
+        chatQueue: [
+          queuedMessage("retry", "Join the reply", {
+            sessionKey: "agent:main",
+            sendRunId: "original",
+            sendAttempts: 1,
+            sendState: "failed",
+          }),
+        ],
+        requestHandlers: {
+          "chat.startup": {
+            ...loaded,
+            ...(running
+              ? {
+                  sessionInfo: {
+                    ...loaded.sessionInfo,
+                    hasActiveRun: true,
+                    activeRunIds: ["active"],
+                    status: "running",
+                  },
+                  inFlightRun: { runId: "active", text: "" },
+                }
+              : {}),
+          },
+          "chat.send": (params: unknown) => sendAck(params, "retry", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      await loadChatHistory(host, startupOptions);
+      expect(host.chatRunId).toBe(running ? "active" : null);
+      await retryQueuedChatMessage(host, "retry", { source: "user" });
+      const sends = requestCalls(host.request, "chat.send");
+      expect(sends).toHaveLength(1);
+      expect(sends[0]?.[1]).toMatchObject({ message: "Join the reply" });
+      expect(sends[0]?.[1]).not.toHaveProperty("queueMode");
+    },
+  );
+
   it.each(["steer", "empty"] as const)(
     "stops a %s Retry when the conversation resets during a settings wait",
     async (kind) => {

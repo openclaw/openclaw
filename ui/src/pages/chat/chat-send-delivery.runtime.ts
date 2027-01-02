@@ -441,7 +441,9 @@ export async function sendPreparedChatQueueItem(
             : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
-          ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
+          ...(prepared.queueMode && !options?.omitQueueMode
+            ? { queueMode: prepared.queueMode }
+            : {}),
           ...(prepared.replacesQueued ? { replacesQueued: prepared.replacesQueued } : {}),
           ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
           ...(recording

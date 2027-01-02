@@ -367,7 +367,9 @@ export async function retryChatDelivery(
         userInitiated,
         canDispatch,
         reviewIsCurrent,
-        ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
+        ...(retriesFailedDelivery && !item.offlineTarget
+          ? { allowActiveRunSend: true, omitQueueMode: !item.queueMode }
+          : {}),
       }
     : undefined;
   const drain = scheduleStoredChatOutboxDrain(
