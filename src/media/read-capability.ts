@@ -35,6 +35,7 @@ type OutboundHostMediaPolicyContext = {
   sessionKey?: string;
   messageProvider?: string;
   requesterOrigin?: RequesterOrigin;
+  requesterIsOwner?: boolean;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -139,6 +140,7 @@ function resolveAgentScopedMediaAccess(
     config: params.cfg,
     agentId: params.agentId,
     requesterOrigin: params.requesterOrigin,
+    requesterIsOwner: params.requesterIsOwner,
     skipOwnRoom: true,
     sessionKey: params.sessionKey,
     messageProvider: params.messageProvider,

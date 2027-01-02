@@ -71,6 +71,7 @@ export function createMockReplyOperation(
     admissionRetired: false,
     retireAdmissionAfterFencing: vi.fn(async () => false),
     retainExecution: () => executionCustody.retain(),
+    tryRetainExecution: () => executionCustody.tryRetain(),
     ownerSettlement: owner.promise,
     registerExecutionCleanup: vi.fn(() => () => {}),
     registerTerminalProducerFence: vi.fn(() => () => {}),

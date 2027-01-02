@@ -152,7 +152,7 @@ export function createControlUiMockResponses(
     method: string,
     params: unknown,
     advanceSequence = true,
-  ): { found: boolean; value?: unknown } {
+  ): { found: boolean; value?: unknown; scriptIndex?: number } {
     if (!Object.hasOwn(input.methodResponses, method)) {
       return { found: false };
     }
@@ -166,17 +166,19 @@ export function createControlUiMockResponses(
       if (advanceSequence) {
         methodResponseSequenceIndexes.set(method, index + 1);
       }
-      return { found: true, value: sequence[Math.min(index, sequence.length - 1)] };
+      const scriptIndex = Math.min(index, sequence.length - 1);
+      return { found: true, value: sequence[scriptIndex], scriptIndex };
     }
     const cases = responseCases(configured);
     if (!cases) {
       return { found: true, value: configured };
     }
-    const matchingCase = cases.find((candidate) => paramsMatch(params, candidate.match));
-    if (!matchingCase) {
-      return { found: false };
+    for (const [scriptIndex, candidate] of cases.entries()) {
+      if (paramsMatch(params, candidate.match)) {
+        return { found: true, value: candidate.response, scriptIndex };
+      }
     }
-    return { found: true, value: matchingCase.response };
+    return { found: false };
   }
 
   function sessionListResponse(
@@ -366,7 +368,11 @@ export function createControlUiMockResponses(
       }
       return mockError;
     },
-    select: configuredResponse,
+    select(...args: Parameters<typeof configuredResponse>) {
+      const { found, value } = configuredResponse(...args);
+      return found ? { found, value } : { found };
+    },
+    selectEntry: configuredResponse,
     startupPending,
     applyAgentModel,
     applySessionPlacement,

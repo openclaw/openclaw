@@ -286,7 +286,7 @@ export abstract class CodexTurnProjection {
         read: () => row,
         saved: () => {
           if (this.transcriptCheckpoint.omittedMirrorIdentities.has(identity)) {
-            release();
+            release(true);
           } else {
             takeCodexAssistantItemIds(message);
           }
