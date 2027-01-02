@@ -209,6 +209,11 @@ it.each([
     "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.",
   ],
   [
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+  ],
+  [
     "request timed out",
     expect.any(String),
     "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
@@ -262,7 +267,7 @@ it.each([
       },
       runId: "failed-run",
       error,
-      ...(content.startsWith("The model didn't answer") ? { notice: content } : {}),
+      ...(error === "request timed out" ? { notice: content } : {}),
     });
   },
 );

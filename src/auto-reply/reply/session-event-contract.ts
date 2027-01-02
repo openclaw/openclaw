@@ -260,6 +260,7 @@ export type SessionEventExecution = {
   producingRunModel?: ModelRef;
   requesterOrigin?: RequesterOrigin;
   turnSender?: SessionEventSourcePolicy["sender"];
+  mcpRequesterProfileId?: string;
   requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   onDeliverySubmitted?: () => Promise<void>;

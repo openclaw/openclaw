@@ -84,6 +84,7 @@ const historicalFixtureInputs = [
 
 export const vitestDeclaredInputs = [
   ["test/scripts/whisper-transcribe.test.ts", "skills/openai-whisper-api/scripts/transcribe.sh"],
+  ["test/scripts/tmux-find-sessions.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
