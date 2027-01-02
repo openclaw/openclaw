@@ -10,7 +10,7 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "session.notifyOnCreate":
     "Queue a system notice in the owning agent's Home session when a session is created (default: true). Notices include available title and creator metadata and are read on the next Home turn or scheduled automation. Set false to disable; drafts, incognito, internal sessions, and scheduled cron runs are excluded.",
   "session.refineTitles":
-    "Check an automatic title once more after six follow-up messages and replace it only if the subject changed (default: false). Applies to Dashboard chats. Manual names are never changed. A check normally makes one extra title-model request; like the first title, it asks the agent's main model if the utility model returns nothing.",
+    "Check an automatic title once more when the chat has seven user messages with text and replace it only if the subject changed (default: false). Applies to Dashboard chats. Manual names are never changed. A check normally makes one extra title-model request; like the first title, it asks the agent's main model if the utility model returns nothing.",
   "session.identityLinks":
     "Maps shared identities to provider-prefixed peer IDs so equivalent users resolve to one DM thread (example: telegram:123456). Use this when the same human appears across multiple channels or accounts.",
   "session.resetTriggers":

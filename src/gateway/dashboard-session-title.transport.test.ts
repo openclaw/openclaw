@@ -748,9 +748,11 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
         const cfg = { ...baseCfg, session: { refineTitles: true } };
         const scope = { agentId: "main", sessionKey: "agent:main:dashboard:limited", storePath };
         const sessionId = "limited";
-        const review = async (allow: string[]) => {
+        const expectedOccurrence = { sessionId, lifecycleRevision: "admitted" };
+        const review = async (allow: string[], lifecycleRevision = "admitted") => {
           await replaceSessionEntry(scope, {
             sessionId,
+            lifecycleRevision,
             updatedAt: 1,
             displayName: "Invoice follow-up",
             $titleReviewPending: true,
@@ -759,6 +761,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             ...scope,
             cfg,
             sessionId,
+            expectedOccurrence,
             operatorAuthority: createTestOperatorAuthority({
               profileId: "limited",
               signal: access.signal,
@@ -785,13 +788,16 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
         expect(requests).toHaveLength(1);
         expect(loadSessionEntry(scope)?.displayName).toBe("Plan a team offsite");
 
+        await expect(review([modelRef], "rewound")).resolves.toBe(false);
+        expect(requests).toHaveLength(1);
+
         onRequest = () => access.abort(new Error("access removed"));
         await Promise.allSettled([review([modelRef])]);
         expect(requests).toHaveLength(2);
-        expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
-        await expect(review([modelRef])).resolves.toBe(false);
-        expect(requests).toHaveLength(2);
-        expect(loadSessionEntry(scope)?.$titleReviewPending).toBe(true);
+        expect(loadSessionEntry(scope)).toMatchObject({
+          displayName: "Invoice follow-up",
+          $titleReviewPending: true,
+        });
       },
     );
   });

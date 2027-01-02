@@ -192,6 +192,7 @@ export function scheduleChatDashboardSessionTitle(
       cfg: params.cfg,
       agentId: params.agentId,
       sessionId,
+      expectedOccurrence,
       sessionKey: params.sessionKey,
       storePath,
       onTitleStateChanged: () =>
@@ -205,7 +206,6 @@ export function scheduleChatDashboardSessionTitle(
       if (needsTitle) {
         await maybeGenerateDashboardSessionTitle({
           ...target,
-          expectedOccurrence,
           currentUserMessage: params.request.rawMessage,
           userMessage: titleSource,
           ...(retryAfter ? { retryAfter } : {}),

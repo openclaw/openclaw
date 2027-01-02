@@ -79,7 +79,7 @@ const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
-const SESSION_TITLE_REVIEW_FOLLOW_UPS = 6;
+const SESSION_TITLE_REVIEW_AT_MESSAGE = 7;
 const SESSION_TITLE_REFINE_PROMPT =
   "Decide whether a chat title still fits. The input has the current title and the user's messages, oldest first. If the title still covers the subject, even broadly, return it unchanged. Otherwise return a new title (3-6 words, max 60 characters) in the language of the messages, in sentence case, without emoji. Return only the title.";
 
@@ -607,6 +607,7 @@ export async function maybeRefineSessionTitle(
     | "cfg"
     | "agentId"
     | "sessionId"
+    | "expectedOccurrence"
     | "sessionKey"
     | "storePath"
     | "onTitleStateChanged"
@@ -620,69 +621,70 @@ export async function maybeRefineSessionTitle(
   const signal = operatorAuthority?.signal;
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
-  const stored = await readSessionEntryReadOnlyInWorker(scope, () => {});
-  if (stored?.sessionId !== sessionId || !stored.$titleReviewPending) {
-    return false;
-  }
-  const recent = await readRecentSessionConversationTextAsync(
-    { ...scope, sessionId },
-    { role: "user", limit: 20 },
-  );
-  const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
-  if (messages.length <= SESSION_TITLE_REVIEW_FOLLOW_UPS) {
-    return false;
-  }
-  let reviewed: SessionEntry | undefined;
-  await patchSessionEntryCore(
-    scope,
-    (current) => {
-      if (
-        signal?.aborted ||
-        !isSameSessionOccurrence(current, stored) ||
-        !current.$titleReviewPending
-      ) {
-        return null;
-      }
-      reviewed = current.displayName && !current.label?.trim() ? current : undefined;
-      return { $titleReviewPending: undefined };
-    },
-    { preserveActivity: true, requireWriteSuccess: true },
-  );
-  const entry = reviewed;
-  if (!entry) {
+  const readPending = async (expected = params.expectedOccurrence) => {
+    const entry = await readSessionEntryReadOnlyInWorker(scope, () => {});
+    return entry?.sessionId === sessionId &&
+      entry.$titleReviewPending &&
+      (!expected || isSameSessionOccurrence(entry, expected))
+      ? entry
+      : undefined;
+  };
+  const admitted = await readPending();
+  if (!admitted) {
     return false;
   }
   return await sessionTitleRequests.run(
     { ...scope, sessionId },
     async () => {
-      const title = await generateDashboardSessionTitle({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        entry,
-        prompt: SESSION_TITLE_REFINE_PROMPT,
-        operatorAuthority,
-        abortSignal: signal,
-        sourceText: [
-          `Current title: ${entry.displayName}`,
-          ...messages.map((text) => `User: ${truncateUtf16Safe(text, 300)}`),
-        ].join("\n"),
-        budget: new SessionTitleBudget(sessionTitleModelDeadline(params.cfg)),
-      });
-      if (!title || title === entry.displayName) {
+      const recent = await readRecentSessionConversationTextAsync(
+        { ...scope, sessionId },
+        { role: "user", limit: 20 },
+      );
+      const messages = recent.flatMap(({ text }) => resolveSessionTitleSource(text) ?? []);
+      const entry =
+        messages.length < SESSION_TITLE_REVIEW_AT_MESSAGE ? undefined : await readPending(admitted);
+      if (!entry) {
         return false;
       }
+      const isAutomatic = (current: SessionEntry) =>
+        current.displayName === entry.displayName && !current.label?.trim();
+      const title =
+        entry.displayName && isAutomatic(entry)
+          ? await generateDashboardSessionTitle({
+              cfg: params.cfg,
+              agentId: params.agentId,
+              entry,
+              prompt: SESSION_TITLE_REFINE_PROMPT,
+              operatorAuthority,
+              abortSignal: signal,
+              sourceText: [
+                `Current title: ${entry.displayName}`,
+                ...messages.map((text) => `User: ${truncateUtf16Safe(text, 300)}`),
+              ].join("\n"),
+              budget: new SessionTitleBudget(sessionTitleModelDeadline(params.cfg)),
+            })
+          : undefined;
       let changed = false;
       await patchSessionEntryCore(
         scope,
         (current) => {
-          changed =
-            !signal?.aborted &&
-            isSameSessionOccurrence(current, entry) &&
-            current.displayName === entry.displayName &&
-            !current.label?.trim();
-          return changed ? { displayName: title } : null;
+          if (!isSameSessionOccurrence(current, entry)) {
+            return null;
+          }
+          changed = Boolean(title) && title !== entry.displayName && isAutomatic(current);
+          return {
+            $titleReviewPending: undefined,
+            ...(title && changed ? { displayName: title } : {}),
+          };
         },
-        { preserveActivity: true, requireWriteSuccess: true },
+        {
+          signal,
+          preserveActivity: true,
+          requireWriteSuccess: true,
+          ...sessionEntryCommitGuardOptions(
+            composeSessionSourceAssertion([() => signal?.throwIfAborted()]),
+          ),
+        },
       );
       return changed;
     },
