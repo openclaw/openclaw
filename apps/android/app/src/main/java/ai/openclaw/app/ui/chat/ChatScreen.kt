@@ -608,7 +608,7 @@ internal fun ChatScreen(
   val modelUnavailableReason =
     selectedChatModelSendBlockingReason(
       gatewayReady = healthOk,
-      selectedModelRef = selectedModelRef,
+      selectedModelRef = selectedModelRef.takeUnless { viewModel.chatNewChatPreviewCarriesModel() },
       catalog = modelCatalog,
     )
   val modelUnavailableMessage = chatModelUnavailableText(modelUnavailableReason)

@@ -841,6 +841,9 @@ class MainViewModel internal constructor(
   val chatThinkingLevelSelection: StateFlow<ChatThinkingLevelSelection> =
     runtimeState(initial = defaultChatThinkingLevelSelection) { it.chat.thinkingLevelSelection }
   val chatSelectedModelRef: StateFlow<String?> = runtimeState(initial = null) { it.chat.selectedModelRef }
+
+  fun chatNewChatPreviewCarriesModel(): Boolean = runtimeRef.value?.chat?.newChatPreviewCarriesModel() == true
+
   val chatDefaultModelRef: StateFlow<String?> = runtimeState(initial = null) { it.chat.defaultModelRef }
   val chatModelCatalog: StateFlow<List<GatewayModelSummary>> = runtimeState(initial = emptyList()) { it.chat.modelCatalog }
   val chatPendingSessionSettingsKeys: StateFlow<Set<String>> =
