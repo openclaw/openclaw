@@ -376,7 +376,7 @@ export function normalizeStoredQueueItem(
   if (
     Array.isArray(submittedPastedTextIds) &&
     submittedPastedTextIds.length > 0 &&
-    submittedPastedTextIds.every((id) => typeof id === "string")
+    submittedPastedTextIds.every((attachmentId) => typeof attachmentId === "string")
   ) {
     item.submittedPastedTextIds = submittedPastedTextIds;
   }
