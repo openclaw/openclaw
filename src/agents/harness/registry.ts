@@ -117,6 +117,12 @@ export function resolveAgentHarnessOwnerPluginId(harness: AgentHarnessImplementa
 export function resolveAgentHarnessQueueInputAdapter(
   harness: AgentHarnessImplementation,
 ): ReplyQueueInputAdapter {
+  return isBundledAgentHarness(harness)
+    ? "human-and-question-permission"
+    : "legacy-question-category";
+}
+
+export function isBundledAgentHarness(harness: AgentHarnessImplementation): boolean {
   const registry = getPluginRegistryForContext();
   const registration = getAgentHarnesses().find((entry) => entry.harness.id === harness.id);
   if (registration?.harness !== harness) {
@@ -131,7 +137,7 @@ export function resolveAgentHarnessQueueInputAdapter(
             plugin.rootDir === registration.rootDir,
         )
       : undefined;
-  return owner?.origin === "bundled" ? "human-and-question-permission" : "legacy-question-category";
+  return owner?.origin === "bundled";
 }
 
 export function resolveCodexAgentHarnessNativeCompaction(

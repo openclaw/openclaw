@@ -3,6 +3,7 @@ import type {
   PluginStateEntry,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type { SnapshotOperations } from "../../snapshot-operation-api.js";
 import { getOptionalVoiceCallStateRuntime, type VoiceCallStateRuntime } from "../runtime-state.js";
 import { CallRecordSchema, TerminalStates, type CallId, type CallRecord } from "../types.js";
 import {
@@ -28,6 +29,8 @@ type CallRecordEventMeta = {
   byteLength: number;
   persistedAt?: number;
   sequence?: number;
+  requesterCallId?: string;
+  settled?: boolean;
 };
 
 type CallRecordEventChunk = {
@@ -149,6 +152,10 @@ function prepareVoiceCallRecordForStorage(call: CallRecord): string {
     {
       transcript: [],
       metadata: {
+        ...(boundedCall.metadata?.requesterConsult === true && {
+          requesterConsult: true,
+          recoveryAccount: boundedCall.metadata.recoveryAccount,
+        }),
         voiceCallPersistence: {
           transcriptTruncated: true,
           originalTranscriptEntries: transcriptEntries,
@@ -180,7 +187,14 @@ function encodeCallRecordEvent(call: CallRecord) {
     );
   }
   return {
-    meta: { chunkCount, byteLength: buffer.byteLength },
+    meta: {
+      chunkCount,
+      byteLength: buffer.byteLength,
+      ...(call.metadata?.requesterConsult === true && {
+        requesterCallId: call.callId,
+        settled: TerminalStates.has(call.state),
+      }),
+    },
     chunk(index: number): CallRecordEventChunk {
       const chunk = buffer.subarray(
         index * RAW_CALL_RECORD_CHUNK_BYTES,
@@ -204,7 +218,17 @@ async function pruneCallRecordEvents(
     return;
   }
   const sorted = rows.toSorted(compareCallRecordOrder);
-  for (const row of sorted.slice(0, rows.length - retainedLimit)) {
+  const latest = new Map<string, CallRecordEventRow>();
+  for (const row of sorted) {
+    if (row.value?.requesterCallId) {
+      latest.set(row.value.requesterCallId, row);
+    }
+  }
+  const removable = sorted.filter((row) => {
+    const id = row.value?.requesterCallId;
+    return !id || row.value?.settled || latest.get(id) !== row;
+  });
+  for (const row of removable.slice(0, rows.length - retainedLimit)) {
     await stores.events.delete(row.key);
     for (let index = 0; index < row.value?.chunkCount; index += 1) {
       await stores.chunks.delete(buildChunkKey(row.key, index));
@@ -241,16 +265,45 @@ function readCallRecordEvent(
   }
   const serialized = Buffer.concat(chunks, meta.byteLength).toString("utf8");
   try {
-    return CallRecordSchema.parse(JSON.parse(serialized));
+    const call = CallRecordSchema.parse(JSON.parse(serialized));
+    if (call.metadata?.requesterConsult === true && call.to.startsWith("tel:")) {
+      call.to = call.to.slice(4);
+    }
+    return call;
   } catch {
     return null;
   }
 }
 
-async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
-  const entries = (await stores.events.entries()).toSorted(
-    (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
+async function readCallRecordEvents(
+  stores: CallRecordStateStores,
+  requireRecovery = false,
+  heldIds?: ReadonlySet<string>,
+): Promise<CallRecord[]> {
+  const rows = (await stores.events.entries()).filter(
+    (entry) =>
+      !heldIds || (entry.value?.requesterCallId && heldIds.has(entry.value.requesterCallId)),
   );
+  const latest = new Map<string, CallRecordEventRow>();
+  if (requireRecovery) {
+    for (const row of rows) {
+      const id = row.value?.requesterCallId;
+      if (id) {
+        const prior = latest.get(id);
+        if (!prior || compareCallRecordOrder(prior, row) < 0) {
+          latest.set(id, row);
+        }
+      }
+    }
+  }
+  const entries = rows
+    .filter(
+      (row) =>
+        !requireRecovery ||
+        !row.value?.requesterCallId ||
+        latest.get(row.value.requesterCallId) === row,
+    )
+    .toSorted((a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key));
   const sqliteCalls: { call: CallRecord; entry: CallRecordEventRow }[] = [];
   let batchEnd = 0;
   let chunkOffset = 0;
@@ -279,9 +332,27 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
       chunkOffset = 0;
     }
     const records = chunkRecords?.slice(chunkOffset, chunkOffset + entry.value.chunkCount) ?? [];
-    const call = readCallRecordEvent(entry.value, records);
+    const historical =
+      requireRecovery && entry.value.requesterCallId && entry.value.settled === true;
+    const call =
+      historical && records.some((record) => !record.ok)
+        ? null
+        : readCallRecordEvent(entry.value, records);
     if (chunkRecords) {
       chunkOffset += entry.value.chunkCount;
+    }
+    if (historical && !call) {
+      continue;
+    }
+    if (
+      requireRecovery &&
+      entry.value.requesterCallId &&
+      (!call ||
+        call.callId !== entry.value.requesterCallId ||
+        call.metadata?.requesterConsult !== true ||
+        TerminalStates.has(call.state) !== entry.value.settled)
+    ) {
+      throw new Error("Unreadable requester recovery snapshot");
     }
     if (call) {
       sqliteCalls.push({ call, entry });
@@ -299,22 +370,99 @@ export async function persistCallRecord(
   storePath: string,
   call: CallRecord,
   stateRuntime?: VoiceCallStateRuntime["state"],
-  options?: { assertCurrent?: () => void },
+  options?: { assertCurrent?: () => void; prepareRequester?: boolean },
 ): Promise<void> {
   try {
     const stores = createCallRecordStateStores(storePath, stateRuntime);
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
-    const encoded = encodeCallRecordEvent(call);
-    for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
-      await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
-    }
-    if (options?.assertCurrent) {
-      await pruneCallRecordEvents(stores, 1);
-      await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
+    const encoded = encodeCallRecordEvent(
+      call.metadata?.requesterConsult === true
+        ? {
+            ...call,
+            to: `tel:${call.to}`,
+            agentId: undefined,
+            sessionKey: undefined,
+            metadata: {
+              ...call.metadata,
+              reportAgentId: call.agentId ?? call.metadata.reportAgentId,
+              reportSessionKey: call.metadata.requesterSessionKey ?? call.metadata.reportSessionKey,
+              requesterSessionKey: undefined,
+              originRequesterSessionKey: undefined,
+            },
+          }
+        : call,
+    );
+    const requesterCallId = encoded.meta.requesterCallId;
+    const prePrune = options?.assertCurrent && !requesterCallId;
+    if (requesterCallId) {
+      const op = stores.events.createOperation?.<SnapshotOperations>(
+        [stores.events, stores.chunks],
+        { moduleName: "snapshot-operation-api.js", exportName: "applySnapshot" },
+        options?.assertCurrent ? { assertCurrent: options.assertCurrent } : undefined,
+      );
+      if (!op) {
+        throw new Error("Requester calls require worker-owned snapshot transactions.");
+      }
+      const chunks = Array.from({ length: encoded.meta.chunkCount }, (_, index) => ({
+        key: buildChunkKey(eventKey, index),
+        value: encoded.chunk(index),
+      }));
+      const metadata = {
+        ...encoded.meta,
+        ...order,
+        requesterCallId,
+        settled: encoded.meta.settled === true,
+      };
+      try {
+        await op.execute(
+          { type: "publish", input: { key: eventKey, metadata, chunks } },
+          { writeStores: [0, 1] },
+        );
+      } catch (error) {
+        if (options?.prepareRequester) {
+          await op.execute(
+            {
+              type: "withdraw",
+              input: { key: eventKey, chunkKeys: chunks.map((chunk) => chunk.key) },
+            },
+            { writeStores: [0, 1] },
+          );
+          throw error;
+        }
+        const saved = await stores.events.lookup(eventKey).catch(() => undefined);
+        if (
+          !saved ||
+          saved.requesterCallId !== requesterCallId ||
+          saved.sequence !== order.sequence ||
+          saved.persistedAt !== order.persistedAt ||
+          saved.settled !== metadata.settled ||
+          saved.chunkCount !== metadata.chunkCount ||
+          saved.byteLength !== metadata.byteLength
+        ) {
+          throw error;
+        }
+      }
     } else {
-      await stores.events.register(eventKey, { ...encoded.meta, ...order });
-      await pruneCallRecordEvents(stores);
+      for (let index = 0; index < encoded.meta.chunkCount; index++) {
+        await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index), options);
+      }
+      if (prePrune) {
+        await pruneCallRecordEvents(stores, 1);
+      }
+      await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
+    }
+    if (!prePrune) {
+      try {
+        await pruneCallRecordEvents(stores);
+      } catch (error) {
+        if (!encoded.meta.requesterCallId) {
+          throw error;
+        }
+        console.warn(
+          "[voice-call] Requester snapshot saved; history cleanup deferred until the next write.",
+        );
+      }
     }
   } catch (err) {
     console.error("[voice-call] Failed to persist call record:", err);
@@ -325,12 +473,18 @@ export async function persistCallRecord(
 export async function loadActiveCallsFromStore(
   storePath: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
+  options?: { requireRecovery: boolean },
 ) {
-  const stores = tryCreateCallRecordStateStores(storePath, stateRuntime);
   let calls: CallRecord[] = [];
   try {
-    calls = stores ? await readCallRecordEvents(stores) : [];
+    calls = await readCallRecordEvents(
+      createCallRecordStateStores(storePath, stateRuntime),
+      options?.requireRecovery,
+    );
   } catch (err) {
+    if (options?.requireRecovery) {
+      throw err;
+    }
     console.error("[voice-call] Failed to read SQLite call records:", err);
   }
   const callMap = new Map<CallId, CallRecord>();
@@ -366,6 +520,18 @@ export async function loadActiveCallsFromStore(
   }
 
   return { activeCalls, interruptedDeliveries, processedEventIds };
+}
+
+export async function readRequesterRecovery(
+  storePath: string,
+  callIds: readonly string[],
+  stateRuntime?: VoiceCallStateRuntime["state"],
+) {
+  return readCallRecordEvents(
+    createCallRecordStateStores(storePath, stateRuntime),
+    true,
+    new Set(callIds),
+  );
 }
 
 export async function findCallInStore(

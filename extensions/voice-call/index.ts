@@ -22,7 +22,10 @@ import {
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
 import { voiceCallConfigSchema } from "./fast-context-api.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
-import { resolveCallSessionCreation } from "./src/call-session-creation.js";
+import {
+  requireRequesterConsult,
+  resolveCallSessionCreation,
+} from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
@@ -164,7 +167,7 @@ export default definePluginEntry({
     const registerGatewayCommand = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => unknown,
-      scope: typeof VOICE_CALL_WRITE_METHOD_SCOPE | typeof VOICE_CALL_READ_METHOD_SCOPE,
+      scope: { scope: "operator.read" | "operator.write" | "operator.admin" },
     ) => {
       api.registerGatewayMethod(
         method,
@@ -334,6 +337,34 @@ export default definePluginEntry({
     );
 
     registerGatewayCommand(
+      "voicecall.confirmEnded",
+      async ({ params, assertMutationCurrent, assertHandlerCurrent }) => {
+        const callId = normalizeOptionalString(params?.callId);
+        if (!callId || params?.carrierChecked !== true) {
+          throw new VoiceCallCommandInputError("callId and carrierChecked: true required");
+        }
+        const providerCallId = normalizeOptionalString(params.providerCallId);
+        if (params.providerCallId !== undefined && !providerCallId) {
+          throw new VoiceCallCommandInputError("Invalid providerCallId");
+        }
+        if (!assertMutationCurrent || !assertHandlerCurrent) {
+          throw new Error("Recovery requires current Gateway and plugin authority.");
+        }
+        const assertCurrent = () => {
+          assertMutationCurrent();
+          assertHandlerCurrent();
+        };
+        assertCurrent();
+        return {
+          settled: await (
+            await ensureRuntime()
+          ).manager.confirmEnded(callId, providerCallId, assertCurrent),
+        };
+      },
+      { scope: "operator.admin" },
+    );
+
+    registerGatewayCommand(
       "voicecall.status",
       ({ params }) =>
         commands.status(
@@ -469,6 +500,14 @@ export default definePluginEntry({
                 sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
               };
             };
+            if (
+              rawParams.consultSession !== undefined &&
+              (rawParams.action !== "initiate_call" || rawParams.consultSession !== "requester")
+            ) {
+              throw new VoiceCallCommandInputError(
+                'consultSession must be "requester" on initiate_call',
+              );
+            }
             const { mode } = rawParams;
             if ("action" in rawParams) {
               if (typeof rawParams.action !== "string") {
@@ -482,7 +521,29 @@ export default definePluginEntry({
                   if (mode !== undefined && mode !== "notify" && mode !== "conversation") {
                     throw new VoiceCallCommandInputError("mode must be notify or conversation");
                   }
-                  return json(await commands.initiate({ ...(await placeCall()), mode }));
+                  const options = await placeCall();
+                  if (rawParams.consultSession === undefined) {
+                    return json(await commands.initiate({ ...options, mode }));
+                  }
+                  const requesterConsult = await requireRequesterConsult({
+                    config: rt.config,
+                    cfg: api.runtime.config.current({ clone: true }),
+                    agentRuntime: api.runtime.agent,
+                    mode,
+                    agentId,
+                    placingCallId,
+                    sessionKey: requesterSessionKey,
+                    sessionId: normalizeOptionalString(toolContext.sessionId),
+                  });
+                  signal?.throwIfAborted();
+                  toolContext.assertInvocationCurrent?.();
+                  return json(
+                    await commands.initiate({
+                      ...options,
+                      mode,
+                      requesterConsult,
+                    }),
+                  );
                 }
                 case "steer_call":
                   if (mode !== undefined && mode !== "say" && mode !== "guidance") {

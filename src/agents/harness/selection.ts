@@ -80,6 +80,7 @@ import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import { runWithScheduledOwnerToolPolicyRestricted } from "./scheduled-owner-tool-policy-scope.js";
 import {
+  assertWorkspaceIsolatedHarness,
   buildAgentHarnessSelectionDecision,
   resolveAgentHarnessSelectionDecision,
   type AgentHarnessSelectionParams,
@@ -285,6 +286,9 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  if (params.bootstrapContextMode === "none") {
+    assertWorkspaceIsolatedHarness(selection);
+  }
   const retained =
     !selection.builtIn && params.skipPreparedUserTurnMessage
       ? readRecordingDestination(params.userTurnTranscriptRecorder)

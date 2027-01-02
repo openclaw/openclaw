@@ -41,21 +41,32 @@ export async function finalizeCall(params: {
     );
   }
 
+  detachCall(ctx, call, params.transcriptRejectReason ?? `Call ended: ${endReason}`);
+  void ctx.onCallUpdated?.(call);
+}
+
+export function detachCall(
+  ctx: Pick<
+    CallManagerContext,
+    | "activeCalls"
+    | "providerCallIdMap"
+    | "transcriptWaiters"
+    | "maxDurationTimers"
+    | "notifyHangupTimers"
+  >,
+  call: CallRecord,
+  reason: string,
+) {
   clearMaxDurationTimer(ctx, call.callId);
   const notifyTimer = ctx.notifyHangupTimers.get(call.callId);
   if (notifyTimer) {
     clearTimeout(notifyTimer);
     ctx.notifyHangupTimers.delete(call.callId);
   }
-  rejectTranscriptWaiter(
-    ctx,
-    call.callId,
-    params.transcriptRejectReason ?? `Call ended: ${endReason}`,
-  );
+  rejectTranscriptWaiter(ctx, call.callId, reason);
 
   ctx.activeCalls.delete(call.callId);
   if (call.providerCallId && ctx.providerCallIdMap.get(call.providerCallId) === call.callId) {
     ctx.providerCallIdMap.delete(call.providerCallId);
   }
-  void ctx.onCallUpdated?.(call);
 }

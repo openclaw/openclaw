@@ -87,6 +87,7 @@ type TwilioProviderConfig = {
 
 export class TwilioProvider implements VoiceCallProvider {
   readonly name = "twilio" as const;
+  readonly recoveryAccount: string;
 
   private readonly authToken: string;
   private readonly record: boolean;
@@ -125,6 +126,7 @@ export class TwilioProvider implements VoiceCallProvider {
     assertVoiceCallProviderSetting(config.accountSid, "Twilio Account SID is required");
     assertVoiceCallProviderSetting(config.authToken, "Twilio Auth Token is required");
 
+    this.recoveryAccount = crypto.createHash("sha256").update(config.accountSid).digest("hex");
     this.authToken = config.authToken;
     this.record = config.record === true;
     const api = createTwilioApi({

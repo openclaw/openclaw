@@ -523,7 +523,9 @@ export function buildCodexRuntimeThreadConfigForRun(
     ) ?? baseConfig;
   const contextConfig = {
     ...runtimeConfig,
-    ...(params.bootstrapContextMode === "lightweight" ? CODEX_NO_PROJECT_DOCS_CONFIG : {}),
+    ...(params.bootstrapContextMode === "lightweight" || params.bootstrapContextMode === "none"
+      ? CODEX_NO_PROJECT_DOCS_CONFIG
+      : {}),
   };
   return applyCodexManagedShellEnvironment(
     contextConfig,

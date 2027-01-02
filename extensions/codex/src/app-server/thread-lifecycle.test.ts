@@ -217,6 +217,24 @@ describe("Codex ring-zero thread config", () => {
     }
   });
 
+  it("excludes native project documents on start and resume without bootstrap files", async () => {
+    const params = createAttemptParams({ provider: "openai" });
+    params.bootstrapContextMode = "none";
+    params.pluginHarnessToolPolicyRestricted = true;
+    params.toolsAllow = ["voice_call"];
+    const options = {
+      appServer: createAppServerOptions() as never,
+      dynamicTools: [],
+      hostSystemAgentActive: false,
+      nativeCodeModeEnabled: false,
+      config: authoredProjectDocConfig(200_000),
+    };
+    const start = await buildThreadStartParams(params, { ...options, cwd: "/repo" });
+    const resume = await buildThreadResumeParams(params, { ...options, threadId: "thread-1" });
+    expect(start.config?.project_doc_max_bytes).toBe(0);
+    expect(resume.config?.project_doc_max_bytes).toBe(0);
+  });
+
   it("preserves project documents for ordinary policy-restricted turns", async () => {
     const params = createAttemptParams({ provider: "openai" });
     params.pluginHarnessToolPolicyRestricted = true;

@@ -1,3 +1,4 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -52,7 +53,7 @@ function createContext(call?: CallRecord) {
     isStopping: () => false,
     trackCallWork: vi.fn(),
     notifyHangupTimers: new Map(),
-    pendingCallAdmissions: new Set<string>(),
+    pendingCallAdmissions: new Map<string, CallRecord | null>(),
     activeCalls: new Map<string, CallRecord>(call ? [[call.callId, call]] : []),
     providerCallIdMap: new Map<string, string>(
       call?.providerCallId ? [[call.providerCallId, call.callId]] : [],
@@ -129,6 +130,83 @@ beforeEach(() => {
   persist.mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+
+it("retains and retries a returned carrier ID after a failed write without redialing", async () => {
+  const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
+  persist.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("write failed"));
+  const result = await place({
+    requesterConsult: {
+      sessionId: "original",
+      sessionKey: "agent:main:project",
+      lifecycleRevision: null,
+      bindCall: vi.fn(),
+      run: vi.fn(),
+    },
+  });
+  expect(result.success).toBe(false);
+  expect(ctx.activeCalls.size).toBe(0);
+  expect(ctx.pendingCallAdmissions.get(result.callId)?.providerCallId).toBe("provider-1");
+  expect(persist).toHaveBeenCalledTimes(3);
+  expect(persist).toHaveBeenLastCalledWith(
+    ctx.storePath,
+    expect.objectContaining({ providerCallId: "provider-1" }),
+    undefined,
+  );
+  expect(initiateProviderCall).toHaveBeenCalledOnce();
+});
+
+it.each(["lost", "blank", "empty"])(
+  "holds a requester dial with a %s carrier ID",
+  async (scenario) => {
+    const { ctx, place, initiateProviderCall } = dial({ maxConcurrentCalls: 1 });
+    if (scenario === "lost") {
+      initiateProviderCall.mockRejectedValueOnce(new Error("connection reset"));
+    } else {
+      initiateProviderCall.mockResolvedValueOnce({
+        providerCallId: scenario === "blank" ? "  " : "",
+      });
+    }
+    const result = await place({
+      requesterConsult: {
+        sessionId: "original",
+        sessionKey: "agent:main:project",
+        lifecycleRevision: null,
+        bindCall: vi.fn(),
+        run: vi.fn(),
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(result.pendingRecovery).toBe(true);
+    expect(result.error).toContain("Do not redial");
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(ctx.pendingCallAdmissions.get(result.callId)?.state).toBe("initiated");
+    expect((await place()).success).toBe(false);
+    expect(initiateProviderCall).toHaveBeenCalledOnce();
+  },
+);
+
+it("binds requester access to one active call in a running manager", async () => {
+  const { ctx, place } = dial({});
+  const bindCall = vi.fn<(check: () => boolean) => void>();
+  const id = expectPlaced(
+    await place({
+      requesterConsult: {
+        sessionId: "original",
+        sessionKey: "agent:main:project",
+        lifecycleRevision: null,
+        bindCall,
+        run: vi.fn(),
+      },
+    }),
+  );
+  const [isCurrent] = expectDefined(bindCall.mock.calls[0], "requester lifetime binding");
+  expect(isCurrent()).toBe(true);
+  ctx.isStopping = () => true;
+  expect(isCurrent()).toBe(false);
+  ctx.isStopping = () => false;
+  ctx.activeCalls.set(id, createCall({ callId: id }));
+  expect(isCurrent()).toBe(false);
+});
 
 it("persists the placing sender's non-owner ceiling before dialing", async () => {
   const { place } = dial({});

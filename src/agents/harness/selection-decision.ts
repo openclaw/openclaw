@@ -4,9 +4,13 @@ import { resolveProviderRefOwnership } from "../../plugins/providers.js";
 import { isCliRuntimeAliasForProvider } from "../model-runtime-aliases.js";
 import { resolveAgentHarnessAvailabilityDecision } from "./availability.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "./builtin-openclaw-metadata.js";
-import { MissingAgentHarnessError } from "./errors.js";
+import { AgentHarnessPreflightError, MissingAgentHarnessError } from "./errors.js";
 import type { AgentHarnessPolicy } from "./policy.js";
-import { listRegisteredAgentHarnesses, resolveAgentHarnessOwnerPluginId } from "./registry.js";
+import {
+  isBundledAgentHarness,
+  listRegisteredAgentHarnesses,
+  resolveAgentHarnessOwnerPluginId,
+} from "./registry.js";
 import { buildAgentHarnessSupportContext, resolveAutoAgentHarnessSelection } from "./support.js";
 import type {
   AgentHarness,
@@ -61,6 +65,21 @@ export type AgentHarnessSelectionDecision = {
   | { builtIn: true; harness?: never; ownerPluginId?: never }
   | { builtIn: false; harness: AgentHarnessImplementation; ownerPluginId: string }
 );
+
+export function assertWorkspaceIsolatedHarness(
+  selection: Pick<AgentHarnessSelectionDecision, "builtIn" | "harness" | "ownerPluginId">,
+) {
+  if (
+    !selection.builtIn &&
+    (selection.harness?.id !== "codex" ||
+      selection.ownerPluginId !== "codex" ||
+      !isBundledAgentHarness(selection.harness))
+  ) {
+    throw new AgentHarnessPreflightError(
+      "This turn requires workspace isolation. Use the embedded runtime or bundled Codex.",
+    );
+  }
+}
 
 export function resolveAgentHarnessDeliveryDefaults(
   params: AgentHarnessSelectionParams,

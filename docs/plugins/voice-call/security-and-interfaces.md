@@ -109,9 +109,10 @@ for `brief` and `steer_call`.
 | `voicecall.speak`           | `callId`, `message`                                                                         | Speaks without waiting; uses the realtime bridge when `realtime.enabled`. |
 | `voicecall.dtmf`            | `callId`, `digits`                                                                          |                                                                           |
 | `voicecall.end`             | `callId`                                                                                    |                                                                           |
+| `voicecall.confirmEnded`    | `callId`, `carrierChecked: true`, `providerCallId` if recorded                              | Release an interrupted requester call after carrier verification.         |
 | `voicecall.status`          | `callId?`                                                                                   | Omit `callId` to list all active calls.                                   |
 
-`voicecall.status` and `voicecall.continue.result` need `operator.read`. The other methods need `operator.write`.
+`voicecall.status` and `voicecall.continue.result` need `operator.read`. `voicecall.confirmEnded` needs `operator.admin`. The other methods need `operator.write`.
 
 `dtmfSequence` is only valid with `mode: "conversation"`. For notify calls, use
 `voicecall.dtmf` after the call connects.

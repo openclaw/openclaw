@@ -4,7 +4,14 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
-import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./manager/context.js";
+import {
+  matchesRecoveryAccount,
+  matchesHeldOutcome,
+  reconcileHeldIdentity,
+  type CallEndResult,
+  type CallManagerContext,
+  type StreamSessionIssuer,
+} from "./manager/context.js";
 import {
   isCallAdmitted,
   processEvent as processManagerEvent,
@@ -26,12 +33,14 @@ import {
   canOpenCallRecordStore,
   findCallInStore,
   getCallHistoryFromStore,
+  readRequesterRecovery,
   loadActiveCallsFromStore,
   persistCallRecord,
 } from "./manager/store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./manager/timer-delays.js";
 import { resolveCallMaxDurationSeconds, startMaxDurationTimer } from "./manager/timers.js";
 import type { VoiceCallProvider } from "./providers/base.js";
+import { mapProviderStatusToEndReason } from "./providers/shared/call-status.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import type { VoiceCallStateRuntime } from "./runtime-state.js";
 import { resolveDefaultVoiceCallStoreDir } from "./store-path.js";
@@ -45,10 +54,7 @@ import {
 } from "./types.js";
 import { resolveUserPath } from "./utils.js";
 
-function markRestoredCallSkipped(
-  call: CallRecord,
-  endReason: "completed" | "timeout" | "hangup-bot",
-): void {
+function markRestoredCallSkipped(call: CallRecord, endReason: EndReason): void {
   call.endedAt = Date.now();
   call.endReason = endReason;
   call.state = endReason;
@@ -72,7 +78,8 @@ export class CallManager {
     { playback: symbol; paused?: ReturnType<typeof createDeferred<void>> }
   >();
   private readonly mutationQueue = new KeyedAsyncQueue();
-  private readonly pendingCallAdmissions = new Set<CallId>();
+  private readonly pendingCallAdmissions = new Map<CallId, CallRecord | null>();
+  private readonly retrySettlement = new Map<CallId, CallRecord>();
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
   private initialization: Promise<void> | null = null;
@@ -255,7 +262,14 @@ export class CallManager {
         return;
       }
     }
-    const persisted = await loadActiveCallsFromStore(this.storePath, this.stateRuntime);
+    const restore = () =>
+      loadActiveCallsFromStore(this.storePath, this.stateRuntime, { requireRecovery: true });
+    const persisted = await restore().catch((error: unknown) => {
+      if (this.closing) {
+        throw error;
+      }
+      return restore();
+    });
     if (this.closing) {
       return;
     }
@@ -330,9 +344,112 @@ export class CallManager {
       console.log(`[voice-call] Restarted max-duration timer for restored call ${callId}`);
     }
 
+    for (const call of persisted.activeCalls.values()) {
+      if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
+        this.pendingCallAdmissions.set(call.callId, call);
+        this.trackCallWork(this.settleInterruptedRequester(provider, call));
+      }
+    }
     if (verified.size > 0) {
       console.log(`[voice-call] Restored ${verified.size} active call(s) from store`);
     }
+  }
+
+  private async settleInterruptedRequester(provider: VoiceCallProvider, call: CallRecord) {
+    const { callId } = call;
+    if (!matchesRecoveryAccount(provider, call)) {
+      console.warn(
+        `[voice-call] Interrupted call ${callId} pending. Restore the original carrier account or verify the leg before using voicecall.confirmEnded.`,
+      );
+      return;
+    }
+    try {
+      const providerCallId = call.providerCallId;
+      if (!providerCallId) {
+        console.warn(
+          `[voice-call] Interrupted call ${callId} pending. Check ${call.provider} before using voicecall.confirmEnded.`,
+        );
+        return;
+      }
+      const readStatus = async () => {
+        const status = await provider.getCallStatus({ providerCallId });
+        if (status.isUnknown || status.status === "not-found") {
+          throw new Error("Check the original carrier account");
+        }
+        return status;
+      };
+      const status = await readStatus();
+      let reason = mapProviderStatusToEndReason(status.status) ?? "completed";
+      if (!status.isTerminal) {
+        await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
+        const confirmed = await readStatus();
+        if (!confirmed.isTerminal) {
+          throw new Error("Carrier has not confirmed termination");
+        }
+        const finalReason = mapProviderStatusToEndReason(confirmed.status);
+        reason = finalReason && finalReason !== "completed" ? finalReason : "hangup-bot";
+      }
+      await this.finishInterrupted(callId, providerCallId, reason);
+    } catch {
+      if (this.pendingCallAdmissions.has(callId)) {
+        this.retrySettlement.set(callId, call);
+      }
+      console.warn(
+        `[voice-call] Interrupted call ${callId} pending. Check the original carrier account; retry on next dial or startup.`,
+      );
+    }
+  }
+
+  confirmEnded(callId: CallId, providerCallId?: string, assertCurrent?: () => void) {
+    return this.runOperation(() =>
+      this.finishInterrupted(callId, providerCallId, "failed", assertCurrent),
+    );
+  }
+
+  private finishInterrupted(
+    callId: CallId,
+    providerCallId: string | undefined,
+    reason: EndReason,
+    assertCurrent?: () => void,
+  ) {
+    return this.mutationQueue.enqueue("state", async () => {
+      assertCurrent?.();
+      const pending = this.pendingCallAdmissions.get(callId);
+      if (!pending || (pending.providerCallId && pending.providerCallId !== providerCallId)) {
+        return false;
+      }
+      const held = { ...pending };
+      const [call] = await readRequesterRecovery(this.storePath, [callId], this.stateRuntime);
+      assertCurrent?.();
+      if (
+        !call ||
+        call.callId !== callId ||
+        !reconcileHeldIdentity(held, call) ||
+        held.providerCallId !== providerCallId
+      ) {
+        return false;
+      }
+      if (TerminalStates.has(call.state)) {
+        if (!matchesHeldOutcome(held, call)) {
+          return false;
+        }
+        assertCurrent?.();
+      } else {
+        call.providerCallId = providerCallId;
+        markRestoredCallSkipped(call, reason);
+        assertCurrent?.();
+        await persistCallRecord(
+          this.storePath,
+          call,
+          this.stateRuntime,
+          assertCurrent ? { assertCurrent } : undefined,
+        );
+      }
+      this.pendingCallAdmissions.delete(callId);
+      this.retrySettlement.delete(callId);
+      this.publishCallUpdate(call);
+      return true;
+    });
   }
 
   private async verifyRestoredCalls(
@@ -358,6 +475,9 @@ export class CallManager {
       for (const [callId, call] of candidates) {
         if (this.closing) {
           break;
+        }
+        if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
+          continue;
         }
         try {
           resolveCallAgentId(call);
@@ -474,10 +594,33 @@ export class CallManager {
     to: string,
     sessionKey?: string,
     options?: OutboundCallOptions,
-  ): Promise<{ callId: CallId; success: boolean; error?: string }> {
-    return this.runOperation(() =>
-      initiateCallWithContext(this.getContext(), to, sessionKey, options),
-    );
+  ): Promise<{
+    callId: CallId;
+    success: boolean;
+    error?: string;
+    pendingRecovery?: true;
+    endReason?: EndReason;
+  }> {
+    return this.runOperation(async () => {
+      if (this.provider && this.retrySettlement.size) {
+        const retry = [...this.retrySettlement.values()];
+        this.retrySettlement.clear();
+        for (const call of retry) {
+          if (this.pendingCallAdmissions.has(call.callId) && !this.closing) {
+            const work = this.settleInterruptedRequester(this.provider, call);
+            if (
+              this.activeCalls.size + this.pendingCallAdmissions.size >=
+              this.config.maxConcurrentCalls
+            ) {
+              await work;
+            } else {
+              this.trackCallWork(work);
+            }
+          }
+        }
+      }
+      return initiateCallWithContext(this.getContext(), to, sessionKey, options);
+    });
   }
 
   async speak(
@@ -513,6 +656,12 @@ export class CallManager {
     return {
       mutationQueue: this.mutationQueue,
       pendingCallAdmissions: this.pendingCallAdmissions,
+      reconcileInterrupted: (call) => {
+        if (this.provider && !this.closing) {
+          this.retrySettlement.delete(call.callId);
+          this.trackCallWork(this.settleInterruptedRequester(this.provider, call));
+        }
+      },
       trackCallWork: this.trackCallWork,
       isStopping: () => this.closing,
       notifyHangupTimers: this.notifyHangupTimers,
@@ -658,6 +807,43 @@ export class CallManager {
     });
   }
 
+  async getPendingRecoveries() {
+    const records = await this.readHeldCalls();
+    return records.map(({ callId, provider, providerCallId }) => ({
+      callId,
+      provider,
+      providerCallId,
+    }));
+  }
+
+  private async readHeldCalls(): Promise<CallRecord[]> {
+    if (!this.pendingCallAdmissions.size) {
+      return [];
+    }
+    return this.runOperation(() =>
+      this.mutationQueue.enqueue("state", async () => {
+        const records = Array.from(this.pendingCallAdmissions.values())
+          .filter((call) => call !== null)
+          .map(copyCallRecord);
+        if (records.some((call) => !call.providerCallId)) {
+          const history = await readRequesterRecovery(
+            this.storePath,
+            records.map((call) => call.callId),
+            this.stateRuntime,
+          );
+          const latest = new Map(history.map((call) => [call.callId, call]));
+          for (const snapshot of records) {
+            const saved = latest.get(snapshot.callId);
+            if (!snapshot.providerCallId && saved?.providerCallId) {
+              reconcileHeldIdentity(snapshot, saved);
+            }
+          }
+        }
+        return records;
+      }),
+    );
+  }
+
   getActiveCalls(): CallRecord[] {
     return Array.from(this.activeCalls.values());
   }
@@ -666,6 +852,13 @@ export class CallManager {
     const active = this.getCall(callId) ?? this.getCallByProviderCallId(callId);
     if (active) {
       return active;
+    }
+    const records = await this.readHeldCalls();
+    const held =
+      records.find((record) => record.callId === callId) ??
+      records.find((record) => record.providerCallId === callId);
+    if (held) {
+      return held;
     }
     return this.runOperation(() => findCallInStore(this.storePath, callId, this.stateRuntime));
   }

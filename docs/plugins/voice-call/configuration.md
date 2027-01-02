@@ -219,6 +219,70 @@ To choose what happens when a machine answers, see
 
 `main` uses `agent:<agentId>:main`, or `global` when core `session.scope` is `"global"`. It ignores a custom `session.mainKey`.
 
+### Consult the chat placing an outbound call
+
+Set `realtime.allowRequesterConsult` to `true` only if your calling agents can
+safely share chat context with recipients. The default is off. For one realtime
+conversation, the agent can pass `consultSession: "requester"` to
+`voice_call` with `action: "initiate_call"` and `mode: "conversation"`.
+
+If `callbacks.enabled` is true, the tool rejects requester consults before
+dialing. Enabling callbacks later does not make a requester call eligible.
+Omit `consultSession` for normal calls with callbacks.
+
+The Gateway checks the selected runtime before dialing. Requester consults
+require the embedded runtime or bundled Codex with a private, agent-managed
+local app-server home. User-scoped homes, proxies and remote servers are
+not eligible. Each consult checks the actual runtime again. A failed
+isolation check stops that consult instead of trying a fallback model.
+
+Only an authorized owner can request this. The tool selects its own current
+chat, not a supplied key. Consults write guest turns into that chat. The
+Gateway rechecks the owner and chat before each consult. A reset, access
+loss, or restart stops further requester consults. These calls cannot resume
+after a restart or rollback. Ordinary calls keep their usual recovery behavior.
+
+On restart, the Gateway checks the provider and a saved fingerprint of the
+Twilio Account SID before it queries or ends an interrupted
+requester call. Rotating the auth token does not change that fingerprint.
+If the account differs or cannot be verified (including Telnyx and records
+without a fingerprint), the Gateway leaves the call pending. It does not
+contact the carrier for recovery or accept late events to settle the call.
+Restore the original account and restart, or verify the call manually.
+
+A hangup request alone does not release the slot. If the original carrier
+cannot confirm termination, the next dial or restart retries recovery.
+The latest unsettled snapshot stays within the 1,000-record history limit.
+
+Run `openclaw voicecall status --json` against the running Gateway. The
+`pendingRecovery` list shows the provider, call ID and any saved carrier ID
+for interrupted calls holding a slot. They are not active calls.
+
+**Only after verifying with the original carrier that the call never started
+or has ended**, an admin can release the slot. Include the exact saved
+`providerCallId` when present. Omit it only if no carrier ID was recorded:
+
+```bash
+openclaw gateway call voicecall.confirmEnded --params '{"callId":"<id>","providerCallId":"<carrier-id>","carrierChecked":true}'
+```
+
+This marks the interrupted attempt as failed. It does not hang up a call.
+If `settled` is false, recheck status. A carrier event may have arrived.
+
+Before rollback, drain requester calls, resolve pending recovery, and verify
+reports in their original chats. Restore the older binary with its saved
+configuration without `allowRequesterConsult`. Ordinary callbacks can stay
+enabled. In v2026.12.26 and v2026.12.27, requester history shows the destination
+as a `tel:` URI rather than a bare phone number. This keeps the carrier ID
+searchable without making that call eligible for a callback. An independent
+ordinary call to the same number can still authorize a callback.
+
+A missing or
+ineligible chat or disabled consult policy prevents dialing with this option.
+Consults skip fast search and stop if the chat is replaced. The recipient
+remains a guest. Omit the option for normal routing. It doesn't change
+callbacks or where reports go after hangup.
+
 ### Shared session for inbound realtime consults
 
 Set `realtime.inboundConsultSessionKey` to the exact key of an existing session

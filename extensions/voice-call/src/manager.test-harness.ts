@@ -37,6 +37,7 @@ import type {
 } from "./types.js";
 
 export class FakeProvider implements VoiceCallProvider {
+  readonly recoveryAccount = "fixture-account";
   readonly name: "plivo" | "twilio" | "telnyx";
   twilioStreamConnectEnabled = true;
   readonly playTtsCalls: PlayTtsInput[] = [];
@@ -293,7 +294,7 @@ export function createEventManagerHarness() {
       notifyHangupTimers: new Map(),
       isStopping: () => false,
       mutationQueue: new KeyedAsyncQueue(),
-      pendingCallAdmissions: new Set(),
+      pendingCallAdmissions: new Map(),
       trackCallWork(work) {
         pendingWork.add(work);
         const remove = () => pendingWork.delete(work);

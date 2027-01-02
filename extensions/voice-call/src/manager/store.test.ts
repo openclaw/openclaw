@@ -337,6 +337,117 @@ async function seedCallSnapshots(
   await closeStore();
 }
 
+it("keeps requester carrier IDs searchable without granting callbacks to older readers", async () => {
+  const to = "+15550001111";
+  for (const requester of [true, false]) {
+    const id = requester ? "requester" : "ordinary";
+    await saveCall(id, {
+      direction: "outbound",
+      to,
+      providerCallId: `leg-${id}`,
+      metadata: requester ? { requesterConsult: true } : {},
+    });
+  }
+  const chunks = await openStore<{ dataBase64: string }>(CHUNKS, CHUNK_LIMIT).entries();
+  const rows = chunks.map(({ value }) =>
+    CallRecordSchema.parse(JSON.parse(Buffer.from(value.dataBase64, "base64").toString("utf8"))),
+  );
+  expect(rows.find((row) => row.providerCallId === "leg-requester")?.to).toBe("tel:+15550001111");
+  expect(
+    rows.filter((row) => row.providerCallId && row.to === to).map((row) => row.callId),
+  ).toEqual(["ordinary"]);
+  await closeStore();
+  expect(await findCall(storePath, "leg-requester")).toMatchObject({
+    callId: "requester",
+    to,
+    metadata: { requesterConsult: true },
+  });
+});
+
+it("retains requester recovery and callback exclusion when metadata is truncated", async () => {
+  await saveCall("large-requester", {
+    direction: "outbound",
+    to: "+15550001111",
+    metadata: {
+      requesterConsult: true,
+      recoveryAccount: "original",
+      note: "x".repeat(3 * 1024 * 1024),
+    },
+  });
+  expect(await findCall(storePath, "large-requester")).toMatchObject({
+    to: "+15550001111",
+    metadata: {
+      requesterConsult: true,
+      recoveryAccount: "original",
+      voiceCallPersistence: { metadataTruncated: true },
+    },
+  });
+});
+
+it.each(["obsolete", "latest", "completed"] as const)(
+  "reads only current requester chunks on restart (%s damage)",
+  async (damaged) => {
+    const first = await saveCall("recover", {
+      metadata: { requesterConsult: true },
+      state: "initiated",
+    });
+    const next =
+      damaged !== "latest"
+        ? {
+            ...first,
+            state: "completed" as const,
+            endReason: "completed" as const,
+            endedAt: Date.now(),
+          }
+        : first;
+    await persistCallRecord(storePath, next);
+    const entries = (await openStore<{ sequence: number }>(EVENTS, 1100).entries()).toSorted(
+      (a, b) => a.value.sequence - b.value.sequence,
+    );
+    const row = expectDefined(entries[damaged === "obsolete" ? 0 : 1], "requester row");
+    await openStore(CHUNKS, CHUNK_LIMIT).delete(row.key + ":chunk:0000");
+    await closeStore();
+    const read = restore(storePath, undefined, { requireRecovery: true });
+    if (damaged !== "latest") {
+      expect((await read).activeCalls.size).toBe(0);
+    } else {
+      await expect(read).rejects.toThrow("Unreadable requester recovery snapshot");
+    }
+  },
+);
+
+it("keeps only the latest unsettled requester snapshot under history pressure", async () => {
+  const held = await saveCall("held", {
+    metadata: { requesterConsult: true },
+    providerCallId: undefined,
+    state: "initiated",
+  });
+  const bytes = Buffer.from(JSON.stringify(makeCall({ callId: "ordinary" })));
+  await seedCallSnapshots(
+    bytes,
+    Array.from({ length: 999 }, (_, index) => ({
+      key: `later:${index}`,
+      createdAt: Date.now() + 60_000 + index,
+      value: { chunkCount: 1, byteLength: bytes.length },
+    })),
+  );
+  await restore(storePath);
+  await saveCall("next");
+  await closeStore();
+  expect((await restore(storePath)).activeCalls.has(held.callId)).toBe(true);
+  await persistCallRecord(storePath, {
+    ...held,
+    state: "completed",
+    endReason: "completed",
+    endedAt: Date.now(),
+  });
+  await closeStore();
+  expect((await restore(storePath)).activeCalls.has(held.callId)).toBe(false);
+  expect(
+    (await history(storePath, 1001)).filter((call) => call.callId === held.callId),
+  ).toHaveLength(1);
+});
+
 it("prunes old snapshot chunks while retaining later in-process call updates", async () => {
   const env = { OPENCLAW_STATE_DIR: storePath };
   const seeded = makeCall({ callId: "call-seeded" });

@@ -37,6 +37,7 @@ export async function findRecentOutboundCallback(
       (call) =>
         call.direction === "outbound" &&
         call.providerCallId &&
+        call.metadata?.requesterConsult !== true &&
         call.to === from &&
         call.startedAt >= cutoff &&
         call.startedAt <= now,

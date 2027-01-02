@@ -1,7 +1,11 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type {
+  OpenAsyncKeyedStoreOptions,
+  PluginStateOperationDefinitions,
+  PluginStateOperation,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
@@ -16,6 +20,7 @@ import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
+import { TelnyxProvider } from "./providers/telnyx.js";
 import { setVoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
 import { CallRecordSchema, type CallRecord, type InitiateCallInput } from "./types.js";
@@ -103,6 +108,12 @@ async function createDelayedStore(
   });
   const gates: ReturnType<typeof createDeferred<void>>[] = [];
   let nextWrite: (() => Promise<void>) | undefined;
+  let failPrune = false;
+  let loseReceipt = false;
+  let failReceiptLookup = false;
+  let failCompensation = false;
+  let readFault: "events" | "chunks" | undefined;
+  let faultsRemaining = 0;
   setVoiceCallStateRuntime({
     state: {
       resolveStateDir: () => storePath,
@@ -110,17 +121,81 @@ async function createDelayedStore(
         const store = createPluginStateKeyedStoreV2ForTests<T>("voice-call", options, {
           assertCurrent() {},
         });
-        return {
-          ...store,
-          async register(...args: Parameters<typeof store.register>) {
-            if (options.namespace === "call-record-events" && nextWrite) {
-              const hold = nextWrite;
-              nextWrite = undefined;
-              await hold();
-            }
-            await store.register(...args);
-          },
+        const original = { ...store };
+        const operationFactory = expectDefined(original.createOperation, "worker transaction");
+        const intercept = async <R>(write: () => Promise<R>) => {
+          if (options.namespace !== "call-record-events") {
+            return write();
+          }
+          if (nextWrite) {
+            const hold = nextWrite;
+            nextWrite = undefined;
+            await hold();
+          }
+          if (failCompensation && !loseReceipt) {
+            failCompensation = false;
+            throw new Error("Synthetic compensation failure");
+          }
+          const result = await write();
+          if (loseReceipt) {
+            loseReceipt = false;
+            throw new Error("Synthetic lost event acknowledgement");
+          }
+          return result;
         };
+        const createOperation = <Operations extends PluginStateOperationDefinitions>(
+          ...args: Parameters<typeof operationFactory<Operations>>
+        ): PluginStateOperation<Operations> => {
+          const op = operationFactory<Operations>(...args);
+          return {
+            execute: (command, params) =>
+              command.type === "withdraw"
+                ? op.execute(command, params)
+                : intercept(() => op.execute(command, params)),
+          };
+        };
+        return Object.assign(store, {
+          createOperation,
+          async entries() {
+            if (
+              readFault === "events" &&
+              options.namespace === "call-record-events" &&
+              faultsRemaining > 0
+            ) {
+              faultsRemaining--;
+              throw new Error("Synthetic recovery read failure");
+            }
+            return original.entries();
+          },
+          async lookupMany(keys: readonly string[]) {
+            if (
+              readFault === "chunks" &&
+              options.namespace === "call-record-event-chunks" &&
+              faultsRemaining > 0
+            ) {
+              faultsRemaining--;
+              throw new Error("Synthetic recovery read failure");
+            }
+            return original.lookupMany(keys);
+          },
+          async lookup(key: string) {
+            if (options.namespace === "call-record-events" && failReceiptLookup && !loseReceipt) {
+              failReceiptLookup = false;
+              throw new Error("Synthetic unreadable receipt");
+            }
+            return original.lookup(key);
+          },
+          async count() {
+            if (failPrune && options.namespace === "call-record-events") {
+              failPrune = false;
+              throw new Error("Synthetic post-commit prune failure");
+            }
+            return original.count();
+          },
+          async register(...args: Parameters<typeof store.register>) {
+            return intercept(() => original.register(...args));
+          },
+        });
       },
       openChannelIngressQueue: () => {
         throw new Error("Unused ingress queue");
@@ -171,6 +246,18 @@ async function createDelayedStore(
           }),
         ),
       ),
+    failRecoveryReads(kind: "events" | "chunks", count: number) {
+      readFault = kind;
+      faultsRemaining = count;
+    },
+    loseNextReceipt(failRead = false, failTerminal = false) {
+      failCompensation = failTerminal;
+      failReceiptLookup = failRead;
+      loseReceipt = true;
+    },
+    failNextPrune() {
+      failPrune = true;
+    },
     holdNextWrite(this: void) {
       const entered = createDeferred<void>();
       const release = createDeferred<void>();
@@ -265,6 +352,671 @@ it.each(["partial", "speech-start"] as const)(
   },
 );
 
+function confirmHangups(provider: FakeProvider) {
+  return vi
+    .spyOn(provider, "getCallStatus")
+    .mockImplementation(async ({ providerCallId }) =>
+      provider.hangupCalls.some((call) => call.providerCallId === providerCallId)
+        ? { status: "completed", isTerminal: true }
+        : provider.getCallStatusResult,
+    );
+}
+
+it("restores an ordinary active call but not a live requester grant", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  const requesterSessionKey = "agent:main:project";
+  await store.persist("ordinary", "prov-ordinary", { metadata: { requesterSessionKey } });
+  await store.persist("pinned", "prov-pinned", {
+    sessionKey: "agent:main:phone",
+    metadata: { requesterSessionKey, requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  const saved = await store.read("pinned");
+  expect(saved?.metadata?.requesterConsult).toBe(true);
+  expect(saved?.metadata?.requesterSessionKey).toBeUndefined();
+  expect(saved?.agentId).toBeUndefined();
+  confirmHangups(store.provider);
+  await store.initialize();
+  expect(store.manager.getCall("ordinary")?.metadata?.requesterSessionKey).toBe(
+    requesterSessionKey,
+  );
+  expect(store.manager.getCall("pinned")).toBeUndefined();
+  await vi.waitFor(() => expect(store.provider.hangupCalls).toHaveLength(1));
+  expect(store.provider.hangupCalls).toEqual([
+    { callId: "pinned", providerCallId: "prov-pinned", reason: "hangup-bot" },
+  ]);
+  await vi.waitFor(async () => expect((await store.read("pinned"))?.state).toBe("hangup-bot"));
+});
+
+it("keeps interrupted requester cleanup retryable without blocking ordinary calls", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("stuck", "prov-stuck", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  await store.persist("ordinary", "prov-ordinary");
+  store.config.maxConcurrentCalls = 2;
+  const pending = createDeferred<void>();
+  const entered = createDeferred<void>();
+  vi.spyOn(store.provider, "hangupCall").mockImplementationOnce(async () => {
+    entered.resolve();
+    await pending.promise;
+    throw new Error("unreachable");
+  });
+  await store.initialize();
+  await entered.promise;
+  try {
+    expect(await store.manager.getCallForStream("ordinary")).toBeDefined();
+    expect(store.manager.getCall("stuck")).toBeUndefined();
+    await expect(store.manager.initiateCall("+15550001000")).resolves.toMatchObject({
+      success: false,
+      error: "Maximum concurrent calls (2) reached",
+    });
+  } finally {
+    pending.resolve();
+  }
+  await store.manager.stop();
+  expect((await store.read("stuck"))?.state).toBe("answered");
+  const restarted = new CallManager(store.config, store.storePath);
+  confirmHangups(store.provider);
+  try {
+    await restarted.initialize(store.provider, "https://fixture.invalid/voice/webhook");
+    await vi.waitFor(async () => expect((await store.read("stuck"))?.state).toBe("hangup-bot"));
+    expect(restarted.getCall("ordinary")).toBeDefined();
+  } finally {
+    await restarted.stop();
+  }
+});
+
+it("releases only the matching leg and never grants callback admission retroactively", async () => {
+  const store = await createDelayedStore({ initialize: false, realtime: true });
+  Object.assign(store.config, {
+    callbacks: { enabled: true, windowMinutes: 60, brief: {} },
+    inboundPolicy: "allowlist",
+  });
+  await store.persist("held", "prov-held", {
+    agentId: "support",
+    metadata: {
+      requesterConsult: true,
+      recoveryAccount: "fixture-account",
+      requesterSessionKey: "agent:support:desk",
+    },
+  });
+  vi.spyOn(store.provider, "hangupCall").mockRejectedValue(new Error("unavailable"));
+  await store.initialize();
+  const ended = {
+    type: "call.ended",
+    callId: "held",
+    reason: "completed",
+    timestamp: Date.now(),
+  } as const;
+  await store.manager.processEvent({ ...ended, id: "other", providerCallId: "other-provider" });
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: false,
+  });
+  await store.manager.processEvent({ ...ended, id: "correct", providerCallId: "prov-held" });
+  expect(store.manager.getCall("held")).toBeUndefined();
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: true,
+  });
+  await store.manager.processEvent({
+    type: "call.initiated",
+    id: "callback",
+    callId: "return",
+    providerCallId: "prov-return",
+    direction: "inbound",
+    from: "+15550000001",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(store.manager.getCallByProviderCallId("prov-return")).toBeUndefined();
+  expect((await store.read("held"))?.providerCallId).toBe("prov-held");
+});
+
+it.each(["publication", "compensation"] as const)(
+  "does not restore an unsent dial after lost receipt and readback (%s)",
+  async (stage) => {
+    const failTerminal = stage === "compensation";
+    const store = await createDelayedStore({ provider: new FakeProvider("twilio") });
+    const dial = vi.spyOn(store.provider, "initiateCall");
+    store.loseNextReceipt(false, failTerminal);
+    await expect(
+      store.manager.initiateCall("+15550000001", undefined, {
+        mode: "conversation",
+        requesterConsult: {
+          sessionKey: "agent:main:project",
+          sessionId: "original",
+          lifecycleRevision: null,
+          bindCall: vi.fn(),
+          run: vi.fn(),
+        },
+      }),
+    ).rejects.toThrow(
+      failTerminal ? "Synthetic compensation failure" : "Synthetic lost event acknowledgement",
+    );
+    expect(dial).not.toHaveBeenCalled();
+    const events = await store.manager.getCallHistory();
+    if (failTerminal) {
+      expect(events).toEqual([]);
+    } else {
+      expect(events.at(-1)).toMatchObject({
+        state: "failed",
+        endReason: "failed",
+        callId: events[0]?.callId,
+      });
+    }
+    await store.manager.stop();
+    const restored = new CallManager(store.config, store.storePath);
+    onTestFinished(() => restored.stop());
+    await restored.initialize(store.provider, "https://fixture.invalid/voice/webhook");
+    expect(await restored.getPendingRecoveries()).toEqual([]);
+    expect((await restored.initiateCall("+15550000002")).success).toBe(true);
+    expect(dial).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["events", "chunks"] as const)(
+  "keeps dial admission closed until recovery can read %s",
+  async (kind) => {
+    const store = await createDelayedStore({
+      initialize: false,
+      provider: new FakeProvider("twilio"),
+    });
+    const dial = vi.spyOn(store.provider, "initiateCall");
+    await store.persist("held", "leg", {
+      provider: "twilio",
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    store.provider.getCallStatusResult = { status: "unknown", isUnknown: true, isTerminal: false };
+    store.failRecoveryReads(kind, 2);
+    const startup = store.initialize();
+    const blocked = store.manager.initiateCall("+15550000002");
+    await Promise.all([
+      expect(startup).rejects.toThrow("Synthetic recovery read failure"),
+      expect(blocked).rejects.toThrow("Synthetic recovery read failure"),
+    ]);
+    await expect(store.manager.initiateCall("+15550000002")).rejects.toThrow(
+      "Synthetic recovery read failure",
+    );
+    store.failRecoveryReads(kind, 1);
+    await store.initialize();
+    expect(await store.manager.getPendingRecoveries()).toMatchObject([
+      { callId: "held", providerCallId: "leg" },
+    ]);
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+    expect(dial).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["lost", "late-id", "write-fault", "restored"])(
+  "only settles an uncertain Telnyx dial in the placing manager: %s",
+  async (scenario) => {
+    const store = await createDelayedStore({
+      initialize: false,
+      provider: new FakeProvider("telnyx"),
+    });
+    const provider = new TelnyxProvider({ apiKey: "fixture", connectionId: "test" });
+    const webhook = "https://fixture.invalid/voice/webhook";
+    const dial = vi.spyOn(provider, "initiateCall").mockRejectedValue(new Error("lost response"));
+    const lookup = vi
+      .spyOn(provider, "getCallStatus")
+      .mockRejectedValue(new Error("unexpected lookup"));
+    await store.manager.initialize(provider, webhook);
+    if (scenario === "write-fault") {
+      dial.mockResolvedValueOnce({ providerCallId: "leg", status: "initiated" });
+      vi.mocked(callStore.persistCallRecord)
+        .mockImplementationOnce(persistCallRecord)
+        .mockRejectedValueOnce(new Error("ID write failed"))
+        .mockRejectedValueOnce(new Error("retry failed"));
+    }
+    const result = await store.manager.initiateCall("+15550000001", undefined, {
+      mode: "conversation",
+      requesterConsult: {
+        sessionId: "original",
+        sessionKey: "agent:main:project",
+        lifecycleRevision: null,
+        bindCall: vi.fn(),
+        run: vi.fn(),
+      },
+    });
+    const { callId } = result;
+    expect(result.pendingRecovery).toBe(true);
+    const event = {
+      callId,
+      providerCallId: "leg",
+      timestamp: Date.now(),
+      direction: "outbound",
+    } as const;
+    const ended = { ...event, type: "call.ended", reason: "completed", id: "end" } as const;
+    if (scenario === "restored") {
+      await store.manager.stop();
+      const restored = new CallManager(store.config, store.storePath);
+      onTestFinished(() => restored.stop());
+      await restored.initialize(provider, webhook);
+      await restored.processEvent(ended);
+      expect(await restored.getPendingRecoveries()).toMatchObject([{ callId }]);
+      expect((await store.read(callId))?.endedAt).toBeUndefined();
+      expect(lookup).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === "late-id") {
+      await store.manager.processEvent({ ...event, type: "call.answered", id: "bind" });
+    }
+    if (scenario === "write-fault") {
+      expect((await store.read(callId))?.providerCallId).toBeUndefined();
+    }
+    if (scenario !== "lost") {
+      expect(await store.manager.getPendingRecoveries()).toMatchObject([
+        { callId, providerCallId: "leg" },
+      ]);
+      expect(await store.manager.getCallFromMemoryOrStore("leg")).toMatchObject({
+        callId,
+        providerCallId: "leg",
+      });
+      await store.manager.processEvent({ ...ended, id: "other", providerCallId: "other" });
+    }
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+    expect(dial).toHaveBeenCalledOnce();
+    await store.manager.processEvent(ended);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.read(callId)).toMatchObject({
+      providerCallId: "leg",
+      endReason: "completed",
+    });
+    expect(lookup).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps committed requester snapshots usable when pruning fails before and after ID binding", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  store.failNextPrune();
+  await store.persist("pending", "unused", {
+    providerCallId: undefined,
+    state: "initiated",
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
+    status: "unknown",
+    isTerminal: false,
+    isUnknown: true,
+  });
+  await store.initialize();
+  store.failNextPrune();
+  await store.manager.processEvent({
+    type: "call.initiated",
+    direction: "outbound",
+    from: "+15550000000",
+    to: "+15550000001",
+    id: "late-id",
+    callId: "pending",
+    providerCallId: "late-leg",
+    timestamp: Date.now(),
+  });
+  expect(await store.manager.getPendingRecoveries()).toEqual([
+    { provider: store.provider.name, callId: "pending", providerCallId: "late-leg" },
+  ]);
+  await expect(
+    store.manager.confirmEnded("pending", "late-leg", () => {
+      throw new Error("expired");
+    }),
+  ).rejects.toThrow("expired");
+  expect((await store.read("pending"))?.endedAt).toBeUndefined();
+  expect(await store.manager.confirmEnded("pending")).toBe(false);
+  expect(await store.manager.confirmEnded("pending", "late-leg")).toBe(true);
+  expect(await store.manager.getPendingRecoveries()).toEqual([]);
+});
+
+it.each(["prune", "receipt"] as const)(
+  "publishes a committed requester outcome once after a %s failure",
+  async (failure) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "leg", {
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
+      status: "unknown",
+      isTerminal: false,
+      isUnknown: true,
+    });
+    const updates = vi.fn();
+    store.manager.onCallUpdated = updates;
+    await store.initialize();
+    if (failure === "prune") {
+      store.failNextPrune();
+    } else {
+      store.loseNextReceipt();
+    }
+    await store.manager.processEvent({
+      type: "call.ended",
+      callId: "held",
+      providerCallId: "leg",
+      id: "carrier-end",
+      reason: "completed",
+      timestamp: Date.now(),
+    });
+    expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+    expect((await store.read("held"))?.endReason).toBe("completed");
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  },
+);
+
+it.each(["confirmation", "webhook"] as const)(
+  "recovers a committed outcome on later %s without replacing it",
+  async (retry) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "leg", {
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
+    const updates = vi.fn();
+    store.manager.onCallUpdated = updates;
+    await store.initialize();
+    store.loseNextReceipt(true);
+    const event = {
+      type: "call.ended" as const,
+      callId: "held",
+      providerCallId: "leg",
+      id: "first",
+      reason: "busy" as const,
+      timestamp: Date.now(),
+    };
+    await expect(store.manager.processEvent(event)).rejects.toThrow(
+      "Synthetic lost event acknowledgement",
+    );
+    expect(await store.manager.getPendingRecoveries()).toHaveLength(1);
+    expect(updates).not.toHaveBeenCalled();
+    if (retry === "confirmation") {
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+      expect(await store.manager.confirmEnded("held", "leg")).toBe(true);
+    } else {
+      await store.manager.processEvent({ ...event, id: "second", reason: "failed" });
+    }
+    expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+    expect(updates).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ state: "busy", endedAt: event.timestamp }),
+    );
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  },
+);
+
+it.each(["webhook", "confirmation", "status", "local", "automatic"] as const)(
+  "reconciles a committed late ID before %s",
+  async (retry) => {
+    const store = await createDelayedStore({
+      initialize: false,
+      provider: new FakeProvider("twilio"),
+    });
+    await store.persist("held", "unused", {
+      provider: "twilio",
+      state: "initiated",
+      providerCallId: undefined,
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    store.provider.getCallStatusResult = { status: "unknown", isTerminal: false, isUnknown: true };
+    await store.initialize();
+    const event = {
+      type: "call.initiated" as const,
+      direction: "outbound" as const,
+      id: "late",
+      callId: "held",
+      providerCallId: "real-leg",
+      timestamp: Date.now(),
+    };
+    store.loseNextReceipt(true);
+    await expect(store.manager.processEvent(event)).rejects.toThrow(
+      "Synthetic lost event acknowledgement",
+    );
+    expect(await store.read("held")).toMatchObject({ providerCallId: "real-leg" });
+    if (retry === "automatic") {
+      const lookup = vi
+        .spyOn(store.provider, "getCallStatus")
+        .mockResolvedValue({ status: "completed", isTerminal: true });
+      expect(await store.manager.getPendingRecoveries()).toMatchObject([
+        { providerCallId: "real-leg" },
+      ]);
+      expect(await store.manager.getCallFromMemoryOrStore("held")).toMatchObject({
+        providerCallId: "real-leg",
+      });
+      expect(await store.manager.getCallFromMemoryOrStore("real-leg")).toMatchObject({
+        callId: "held",
+      });
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+      expect(await store.manager.confirmEnded("held")).toBe(false);
+      expect(lookup).not.toHaveBeenCalled();
+      const settled = createDeferred<void>();
+      store.manager.onCallUpdated = () => settled.resolve();
+      await store.manager.processEvent({ ...event, id: "retry-after-status" });
+      expect(lookup).toHaveBeenCalledExactlyOnceWith({ providerCallId: "real-leg" });
+      await settled.promise;
+      expect(await store.manager.getPendingRecoveries()).toEqual([]);
+      expect(await store.read("held")).toMatchObject({ endReason: "completed" });
+      expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+      return;
+    }
+    if (retry === "status" || retry === "local") {
+      if (retry === "status") {
+        expect(await store.manager.getPendingRecoveries()).toMatchObject([
+          { callId: "held", providerCallId: "real-leg" },
+        ]);
+      }
+      expect(await store.manager.getCallFromMemoryOrStore("held")).toMatchObject({
+        providerCallId: "real-leg",
+      });
+      expect(await store.manager.getCallFromMemoryOrStore("real-leg")).toMatchObject({
+        callId: "held",
+      });
+      expect(await store.manager.confirmEnded("held")).toBe(false);
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+    }
+    if (retry === "webhook") {
+      await store.manager.processEvent({ ...event, id: "retry" });
+      expect(await store.manager.getPendingRecoveries()).toMatchObject([
+        { providerCallId: "real-leg" },
+      ]);
+      expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+      expect(await store.manager.confirmEnded("held")).toBe(false);
+    }
+    expect(await store.manager.confirmEnded("held", "real-leg")).toBe(true);
+    expect(await store.manager.confirmEnded("held", "real-leg")).toBe(false);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
+  },
+);
+
+it("preserves the confirmed carrier result while cleanup is in flight", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  const updates = vi.fn();
+  store.manager.onCallUpdated = updates;
+  await store.persist("race", "carrier-race", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  const gate = createDeferred<void>();
+  const entered = createDeferred<void>();
+  vi.spyOn(store.provider, "hangupCall").mockImplementationOnce(async () => {
+    entered.resolve();
+    await gate.promise;
+  });
+  await store.initialize();
+  await entered.promise;
+  const timestamp = Date.now();
+  try {
+    await store.manager.processEvent({
+      type: "call.ended",
+      id: "terminal",
+      callId: "race",
+      providerCallId: "carrier-race",
+      reason: "completed",
+      timestamp,
+    });
+  } finally {
+    gate.resolve();
+  }
+  await store.manager.stop();
+  expect(updates).toHaveBeenCalledOnce();
+  expect(await store.read("race")).toMatchObject({ state: "completed", endedAt: timestamp });
+});
+it.each([
+  { provider: "twilio", recoveryAccount: "fixture-account" },
+  { provider: "plivo", recoveryAccount: "different-account" },
+  { provider: "plivo", recoveryAccount: undefined },
+])(
+  "keeps a requester leg pending without a matching carrier account: %o",
+  async ({ provider, recoveryAccount }) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "sid", {
+      provider,
+      metadata: { requesterConsult: true, recoveryAccount },
+    });
+    const lookup = vi.spyOn(store.provider, "getCallStatus");
+    await store.initialize();
+    await store.manager.processEvent({
+      type: "call.ended",
+      callId: "held",
+      providerCallId: "sid",
+      id: "foreign",
+      reason: "completed",
+      timestamp: Date.now(),
+    });
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+    expect(await store.manager.confirmEnded("held")).toBe(false);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(store.provider.hangupCalls).toHaveLength(0);
+    expect((await store.read("held"))?.endedAt).toBeUndefined();
+    expect(await store.manager.getPendingRecoveries()).toEqual([
+      { provider, callId: "held", providerCallId: "sid" },
+    ]);
+    expect(await store.manager.confirmEnded("held", "sid")).toBe(true);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
+  },
+);
+it.each([
+  { status: "not-found", isTerminal: true },
+  { status: "error", isTerminal: false, isUnknown: true },
+])("holds an interrupted leg on $status until the original account confirms it", async (status) => {
+  const store = await createDelayedStore({ initialize: false });
+  store.provider.getCallStatusResult = status;
+  await store.persist("held", "missing", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  await store.initialize();
+  await nextEventLoopTurn();
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(store.provider.hangupCalls).toHaveLength(0);
+  expect((await store.read("held"))?.endedAt).toBeUndefined();
+  store.provider.getCallStatusResult = { status: "completed", isTerminal: true };
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  expect((await store.read("held"))?.endReason).toBe("completed");
+});
+
+it.each([
+  { status: "not-found", isTerminal: true },
+  { status: "in-progress", isTerminal: false },
+])("keeps a slot on $status after hangup until verified for the exact leg", async (status) => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("held", "leg", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  vi.spyOn(store.provider, "getCallStatus")
+    .mockResolvedValueOnce(store.provider.getCallStatusResult)
+    .mockResolvedValue(status);
+  await store.initialize();
+  await vi.waitFor(() => expect(store.provider.hangupCalls).toHaveLength(1));
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(await store.manager.confirmEnded("held")).toBe(false);
+  expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+  expect(await store.manager.getPendingRecoveries()).toStrictEqual([
+    { callId: "held", provider: store.provider.name, providerCallId: "leg" },
+  ]);
+  expect((await store.read("held"))?.endedAt).toBeUndefined();
+  expect(await store.manager.confirmEnded("held", "leg")).toBe(true);
+  expect(await store.manager.getPendingRecoveries()).toEqual([]);
+  expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+  expect((await store.read("held"))?.endReason).toBe("failed");
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+});
+
+it.each(["busy", "no-answer", "failed"])(
+  "publishes %s when the carrier confirms a different outcome after hangup",
+  async (status) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "leg", {
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    const updates = vi.fn();
+    store.manager.onCallUpdated = updates;
+    vi.spyOn(store.provider, "getCallStatus")
+      .mockResolvedValueOnce({ status: "ringing", isTerminal: false })
+      .mockResolvedValue({ status, isTerminal: true });
+    await store.initialize();
+    await vi.waitFor(() =>
+      expect(updates).toHaveBeenCalledWith(
+        expect.objectContaining({ callId: "held", endReason: status }),
+      ),
+    );
+    expect((await store.read("held"))?.endReason).toBe(status);
+    expect(await store.manager.getPendingRecoveries()).toEqual([]);
+  },
+);
+
+it("reconciles a transient status failure on the next dial", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("stale-leg", "provider-stale", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  confirmHangups(store.provider).mockRejectedValueOnce(new Error("unavailable"));
+  await store.initialize();
+  await nextEventLoopTurn();
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: true,
+  });
+  expect((await store.read("stale-leg"))?.state).toBe("hangup-bot");
+});
+it("holds an unbound dial past local deadlines until an operator confirms it ended", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  const dial = vi.spyOn(store.provider, "initiateCall");
+  await store.persist("unsubmitted", "unused", {
+    providerCallId: undefined,
+    startedAt: Date.now() - store.config.ringTimeoutMs - store.config.maxDurationSeconds * 1000 - 1,
+    state: "initiated",
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  await store.initialize();
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(await store.manager.getPendingRecoveries()).toStrictEqual([
+    { callId: "unsubmitted", provider: store.provider.name, providerCallId: undefined },
+  ]);
+  expect(await store.manager.confirmEnded("unsubmitted")).toBe(true);
+  expect((await store.read("unsubmitted"))?.endReason).toBe("failed");
+  expect(await store.manager.confirmEnded("unsubmitted")).toBe(false);
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  expect(dial).toHaveBeenCalledTimes(1);
+});
+it("holds an unbound recovered call until carrier correlation and keeps the carrier outcome", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("unknown", "unused", {
+    providerCallId: undefined,
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
+  store.provider.getCallStatusResult = { status: "completed", isTerminal: true };
+  await store.initialize();
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: false,
+  });
+  expect((await store.read("unknown"))?.endedAt).toBeUndefined();
+  await store.manager.processEvent({
+    type: "call.answered",
+    callId: "unknown",
+    providerCallId: "late",
+    id: "late-event",
+    timestamp: Date.now(),
+    direction: "outbound",
+  });
+  await vi.waitFor(async () => expect((await store.read("unknown"))?.endReason).toBe("completed"));
+  expect(store.provider.hangupCalls).toHaveLength(0);
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: true,
+  });
+});
 it("reserves pending capacity without publishing or dialing an uncommitted call", async () => {
   const { manager, provider, holdNextWrite } = await createDelayedStore();
   const dial = vi.spyOn(provider, "initiateCall");

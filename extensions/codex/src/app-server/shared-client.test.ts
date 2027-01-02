@@ -1673,6 +1673,23 @@ describe("shared Codex app-server client", () => {
     expect(second.process.stdin.destroyed).toBe(true);
   });
 
+  it("retires a private guest client on its last release without an idle grace period", async () => {
+    const harness = createClientHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
+    const options = {
+      privateWorkspaceScope: ["no-bootstrap", "guest", "turn"],
+      startOptions: createStartOptions(),
+    };
+    const pending = getLeasedSharedCodexAppServerClient(options);
+    await sendInitializeResult(harness, "openclaw/0.149.0 (macOS; test)");
+    const client = await pending;
+    expect(await getLeasedSharedCodexAppServerClient(options)).toBe(client);
+    expect(releaseLeasedSharedCodexAppServerClient(client)).toBe(true);
+    expect(harness.process.stdin.destroyed).toBe(false);
+    expect(releaseLeasedSharedCodexAppServerClient(client)).toBe(true);
+    expect(harness.process.stdin.destroyed).toBe(true);
+  });
+
   it("replaces a warm bounded client when its Node launcher changes in place", async () => {
     await withTempDir("codex-bounded-launcher-", async (dir) => {
       const launcher = path.join(dir, "launcher.mjs");

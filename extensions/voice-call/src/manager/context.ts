@@ -13,6 +13,42 @@ type TranscriptWaiter = {
   turnToken?: string;
 };
 
+export const heldTelnyxProviders = new WeakMap<CallRecord, VoiceCallProvider>();
+
+export function reconcileHeldIdentity(held: CallRecord, saved: CallRecord): boolean {
+  if (
+    held.callId !== saved.callId ||
+    held.provider !== saved.provider ||
+    held.startedAt !== saved.startedAt ||
+    saved.metadata?.requesterConsult !== true ||
+    saved.metadata.recoveryAccount !== held.metadata?.recoveryAccount ||
+    (held.providerCallId && saved.providerCallId && held.providerCallId !== saved.providerCallId)
+  ) {
+    return false;
+  }
+  held.providerCallId ??= saved.providerCallId;
+  return true;
+}
+
+export function matchesHeldOutcome(held: CallRecord, outcome: CallRecord): boolean {
+  return (
+    held.providerCallId === outcome.providerCallId &&
+    outcome.endedAt !== undefined &&
+    outcome.endReason === outcome.state
+  );
+}
+
+export function matchesRecoveryAccount(
+  provider: VoiceCallProvider | null,
+  call: CallRecord,
+): boolean {
+  return (
+    provider?.name === call.provider &&
+    Boolean(provider.recoveryAccount) &&
+    provider.recoveryAccount === call.metadata?.recoveryAccount
+  );
+}
+
 export type CallManagerContext = {
   activeCalls: Map<CallId, CallRecord>;
   providerCallIdMap: Map<string, CallId>;
@@ -25,7 +61,8 @@ export type CallManagerContext = {
   stateRuntime?: VoiceCallStateRuntime["state"];
   webhookUrl: string | null;
   mutationQueue: KeyedAsyncQueue;
-  pendingCallAdmissions: Set<CallId>;
+  pendingCallAdmissions: Map<CallId, CallRecord | null>;
+  reconcileInterrupted?: (call: CallRecord) => void;
   trackCallWork: (work: Promise<unknown>) => void;
   isStopping: () => boolean;
   activeTurnCalls: Set<CallId>;
@@ -40,6 +77,7 @@ export type CallManagerContext = {
   getRealtimeConversationUnavailableReason?: (
     agentId: string,
     hasOpening: boolean,
+    call: CallRecord,
   ) => Promise<string | undefined>;
   beforeCarrierPlayback?: (callId: CallId) => Promise<void>;
   onCallAnswered?: (call: CallRecord) => void;

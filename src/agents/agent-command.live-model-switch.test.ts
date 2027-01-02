@@ -4058,6 +4058,21 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
+  it("rejects workspace-isolated turns before ACP dispatch", async () => {
+    setupAcpSession();
+
+    await expect(
+      agentCommand({
+        message: "isolated consult",
+        sessionKey: "agent:main:main",
+        bootstrapContextMode: "none",
+      }),
+    ).rejects.toThrow("ACP execution cannot guarantee workspace isolation");
+
+    expect(state.acpRunTurnMock).not.toHaveBeenCalled();
+    expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
+  });
+
   it("keeps ordinary ACP turns blocked when ACP dispatch is disabled", async () => {
     setupAcpSession();
     state.resolveAcpDispatchPolicyErrorMock.mockReturnValue(

@@ -194,6 +194,11 @@
       "help": "Optional fast mode override for the regular agent run behind realtime openclaw_agent_consult calls.",
       "advanced": true
     },
+    "realtime.allowRequesterConsult": {
+      "label": "Allow Outbound Requester Consults",
+      "help": "Allow a voice_call conversation to consult the chat placing it. That chat may contain private information. Off by default.",
+      "advanced": true
+    },
     "realtime.inboundConsultSessionKey": {
       "label": "Inbound Consult Session Key",
       "help": "Use an existing session of the routed agent for inbound realtime consults. Does not apply to callbacks or outbound calls.",
@@ -851,6 +856,9 @@
             "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra"]
           },
           "consultFastMode": {
+            "type": "boolean"
+          },
+          "allowRequesterConsult": {
             "type": "boolean"
           },
           "inboundConsultSessionKey": {

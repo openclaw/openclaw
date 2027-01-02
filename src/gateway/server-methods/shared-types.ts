@@ -559,6 +559,8 @@ export type GatewayRequestHandlerOptions = Omit<
 > & {
   params: Record<string, unknown>;
   assertHandlerCurrent?: () => void;
+  /** Gateway-bound mutation authority, including when a plugin adapter copies these options. */
+  assertMutationCurrent?: () => void;
   sessionMutationAuthorization?: SessionMutationAuthorization;
   copySessionCatalogToGateway?: (source: {
     provider: import("../../plugins/session-catalog.js").SessionCatalogProvider;

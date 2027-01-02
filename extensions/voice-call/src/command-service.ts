@@ -96,13 +96,21 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         brief: parsedBrief.data,
         dtmfSequence: params.dtmfSequence,
         ...(params.requesterSessionKey ? { requesterSessionKey: params.requesterSessionKey } : {}),
+        ...(params.requesterConsult ? { requesterConsult: params.requesterConsult } : {}),
         ...(params.senderIsOwner === false ? { senderIsOwner: false } : {}),
         ...(params.placingCallId ? { placingCallId: params.placingCallId } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
         ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
       });
+      if (result.pendingRecovery) {
+        return { callId: result.callId, pendingRecovery: true, error: result.error };
+      }
       requireSuccess(result, "initiate failed");
-      return { callId: result.callId, initiated: true };
+      return {
+        callId: result.callId,
+        initiated: true,
+        ...(result.endReason ? { endReason: result.endReason } : {}),
+      };
     },
 
     async continueCall(callId?: string, message?: string) {
@@ -214,10 +222,26 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
     async status(callId?: string) {
       const rt = await ensureRuntime();
       if (!callId) {
-        return { found: true, calls: rt.manager.getActiveCalls().map(toVoiceCallStatus) };
+        const pendingRecovery = await rt.manager.getPendingRecoveries();
+        return {
+          found: true,
+          calls: rt.manager.getActiveCalls().map(toVoiceCallStatus),
+          ...(pendingRecovery.length ? { pendingRecovery } : {}),
+        };
       }
       const call = await rt.manager.getCallFromMemoryOrStore(callId);
-      return call ? { found: true, call: toVoiceCallStatus(call) } : { found: false };
+      if (!call) {
+        return { found: false };
+      }
+      const held = (await rt.manager.getPendingRecoveries()).find(
+        (leg) => leg.callId === call.callId,
+      );
+      return {
+        found: true,
+        call: held
+          ? { ...toVoiceCallStatus(call), ...held, pendingRecovery: true }
+          : toVoiceCallStatus(call),
+      };
     },
   };
 }

@@ -16,14 +16,20 @@ import {
   callbacksAdmitted,
   findRecentOutboundCallback,
 } from "./callbacks.js";
-import type { CallManagerContext } from "./context.js";
+import {
+  heldTelnyxProviders,
+  matchesRecoveryAccount,
+  matchesHeldOutcome,
+  reconcileHeldIdentity,
+  type CallManagerContext,
+} from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
 import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
-import { findCallInStore, persistCallRecord } from "./store.js";
+import { findCallInStore, persistCallRecord, readRequesterRecovery } from "./store.js";
 import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/events");
@@ -222,13 +228,79 @@ async function processEventInQueue(
   let providerCallId = event.providerCallId;
   let retained: CallRecord | undefined;
   if (!call) {
-    retained = await findCallInStore(ctx.storePath, event.callId, ctx.stateRuntime);
-    if (!retained && providerCallId && providerCallId !== event.callId) {
-      retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
+    const pending =
+      ctx.pendingCallAdmissions.get(event.callId) ??
+      (providerCallId
+        ? [...ctx.pendingCallAdmissions.values()].find(
+            (leg) => leg?.providerCallId === providerCallId,
+          )
+        : undefined);
+    if (pending) {
+      [retained] = await readRequesterRecovery(ctx.storePath, [pending.callId], ctx.stateRuntime);
+      if (!retained) {
+        return { kind: "ignored", replayable: true };
+      }
+    } else {
+      retained = await findCallInStore(ctx.storePath, event.callId, ctx.stateRuntime);
+      if (!retained && providerCallId && providerCallId !== event.callId) {
+        retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
+      }
     }
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
+        const held = ctx.pendingCallAdmissions.get(retained.callId);
+        if (
+          retained.metadata?.requesterConsult === true &&
+          held &&
+          (!held.providerCallId || held.providerCallId === providerCallId) &&
+          (matchesRecoveryAccount(ctx.provider, retained) ||
+            (retained.provider === "telnyx" &&
+              ctx.provider?.name === "telnyx" &&
+              heldTelnyxProviders.get(held) === ctx.provider &&
+              event.direction !== "inbound")) &&
+          providerCallId &&
+          (providerCallId === retained.providerCallId ||
+            (!retained.providerCallId &&
+              event.callId === retained.callId &&
+              event.direction !== "inbound" &&
+              !ctx.providerCallIdMap.has(providerCallId)))
+        ) {
+          const needsBinding = !held.providerCallId;
+          if (!reconcileHeldIdentity(held, retained)) {
+            return { kind: "ignored" };
+          }
+          if (TerminalStates.has(retained.state)) {
+            if (event.type !== "call.ended" || !matchesHeldOutcome(held, retained)) {
+              return { kind: "ignored" };
+            }
+            ctx.pendingCallAdmissions.delete(retained.callId);
+            void ctx.onCallUpdated?.(retained);
+            return { kind: "processed" };
+          }
+          if (event.type !== "call.ended") {
+            if (!retained.providerCallId) {
+              const bound = { ...retained, providerCallId };
+              await persistCallRecord(ctx.storePath, bound, ctx.stateRuntime);
+              held.providerCallId = providerCallId;
+              ctx.reconcileInterrupted?.(bound);
+            } else if (needsBinding) {
+              ctx.reconcileInterrupted?.(retained);
+            }
+            return { kind: "processed" };
+          }
+          const outcome = {
+            ...retained,
+            providerCallId,
+            state: event.reason,
+            endReason: event.reason,
+            endedAt: event.timestamp,
+          };
+          await persistCallRecord(ctx.storePath, outcome, ctx.stateRuntime);
+          ctx.pendingCallAdmissions.delete(retained.callId);
+          void ctx.onCallUpdated?.(outcome);
+          return { kind: "processed" };
+        }
         return TerminalStates.has(retained.state)
           ? { kind: "ignored" }
           : { kind: "ignored", replayable: true };

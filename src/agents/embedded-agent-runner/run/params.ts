@@ -120,7 +120,7 @@ export type RunEmbeddedAgentParams = Pick<
   allowAuthProfileFallback?: boolean;
   toolResultFormat?: ToolResultFormat;
   toolProgressDetail?: ToolProgressDetailMode;
-  bootstrapContextMode?: "full" | "lightweight";
+  bootstrapContextMode?: "full" | "lightweight" | "none";
   toolsAllow?: ToolGrant;
   toolExecutionAllow?: readonly string[];
   sessionForkRequest?: SessionForkRequest;

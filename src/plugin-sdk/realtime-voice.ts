@@ -114,6 +114,16 @@ export async function resolveSandboxedSessionCreation(
   return runtime.resolveSandboxedSessionCreation(...args);
 }
 
+export async function captureVoiceConsultRequesterV1(
+  target: Parameters<
+    typeof import("../gateway/voice-consult-requester.js").captureVoiceConsultRequesterV1
+  >[0],
+) {
+  const host = await import("../gateway/voice-consult-requester.js");
+  return host.captureVoiceConsultRequesterV1(target);
+}
+export type VoiceConsultRequester = Awaited<ReturnType<typeof captureVoiceConsultRequesterV1>>;
+
 export { sessionWorkTargetFromEntry } from "../config/sessions/session-work-start.js";
 export {
   assertRealtimeVoiceAgentConsultModelSelectionUnlocked,

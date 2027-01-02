@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { requesterConsults } from "../call-session-creation.js";
 import {
   readCallOwnerCeiling,
   readCallToolPolicyCeilingSessionKey,
@@ -11,6 +12,7 @@ import {
   resolveVoiceCallSessionKey,
   type CallMode,
 } from "../config.js";
+import { isRejectedCarrierRequest } from "../providers/shared/guarded-json-api.js";
 import { resolvePreferredTtsVoice } from "../tts-provider-voice.js";
 import {
   type EndReason,
@@ -20,8 +22,8 @@ import {
   type OutboundCallOptions,
 } from "../types.js";
 import { mapVoiceToPolly } from "../voice-mapping.js";
-import type { CallEndResult, CallManagerContext } from "./context.js";
-import { finalizeCall } from "./lifecycle.js";
+import { heldTelnyxProviders, type CallEndResult, type CallManagerContext } from "./context.js";
+import { detachCall, finalizeCall } from "./lifecycle.js";
 import { getCallByProviderCallId } from "./lookup.js";
 import { updateCall } from "./mutations.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
@@ -81,7 +83,13 @@ export async function initiateCall(
   to: string,
   sessionKey?: string,
   opts: OutboundCallOptions = {},
-): Promise<{ callId: CallId; success: boolean; error?: string }> {
+): Promise<{
+  callId: CallId;
+  success: boolean;
+  error?: string;
+  pendingRecovery?: true;
+  endReason?: EndReason;
+}> {
   const initialMessage = opts.message;
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
@@ -159,6 +167,9 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(opts.requesterConsult
+        ? { requesterConsult: true, recoveryAccount: ctx.provider.recoveryAccount }
+        : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
       ...(opts.senderIsOwner === false ||
       (placingCall && readCallOwnerCeiling(placingCall) === false)
@@ -172,21 +183,50 @@ export async function initiateCall(
     },
   };
 
-  ctx.pendingCallAdmissions.add(callId);
+  if (opts.requesterConsult) {
+    opts.requesterConsult.bindCall(() => !ctx.isStopping() && isCurrentCall(ctx, callRecord));
+    requesterConsults.set(callRecord, opts.requesterConsult);
+  }
+  ctx.pendingCallAdmissions.set(callId, null);
   try {
     const hasOpening = Boolean(initialMessage?.trim());
     if (
       mode === "conversation" &&
       ctx.getRealtimeConversationUnavailableReason &&
-      (hasOpening || ctx.config.realtime?.consultPolicy === "always")
+      (hasOpening || opts.requesterConsult || ctx.config.realtime?.consultPolicy === "always")
     ) {
-      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      const error = await ctx.getRealtimeConversationUnavailableReason(
+        agentId,
+        hasOpening,
+        callRecord,
+      );
       if (error) {
         return { callId: "", success: false, error };
       }
     }
     await ctx.mutationQueue.enqueue("state", async () => {
-      await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+      try {
+        await persistCallRecord(
+          ctx.storePath,
+          callRecord,
+          ctx.stateRuntime,
+          opts.requesterConsult ? { prepareRequester: true } : undefined,
+        );
+      } catch (error) {
+        if (opts.requesterConsult) {
+          await persistCallRecord(
+            ctx.storePath,
+            {
+              ...callRecord,
+              state: "failed",
+              endReason: "failed",
+              endedAt: Date.now(),
+            },
+            ctx.stateRuntime,
+          );
+        }
+        throw error;
+      }
       ctx.activeCalls.set(callId, callRecord);
       ctx.pendingCallAdmissions.delete(callId);
     });
@@ -194,6 +234,13 @@ export async function initiateCall(
     ctx.pendingCallAdmissions.delete(callId);
   }
 
+  const dialResult = () => ({
+    callId,
+    success: true,
+    ...(opts.requesterConsult && callRecord.endReason ? { endReason: callRecord.endReason } : {}),
+  });
+  let submitted = false;
+  let acceptedId: string | undefined;
   try {
     if (ctx.isStopping()) {
       throw new Error("Voice Call manager is stopping");
@@ -224,6 +271,7 @@ export async function initiateCall(
           })
         : undefined;
 
+    submitted = true;
     const result = await ctx.provider.initiateCall({
       callId,
       from,
@@ -237,6 +285,13 @@ export async function initiateCall(
         : {}),
     });
 
+    if (
+      opts.requesterConsult &&
+      (typeof result?.providerCallId !== "string" || !result.providerCallId.trim())
+    ) {
+      throw new Error("Carrier did not return a usable call ID");
+    }
+    acceptedId = result.providerCallId;
     await ctx.mutationQueue.enqueue("state", async () => {
       if (!isCurrentCall(ctx, callRecord) || callRecord.providerCallId) {
         return;
@@ -251,16 +306,56 @@ export async function initiateCall(
       `[voice-call] Outbound call initiated: callId=${callId} providerCallId=${callRecord.providerCallId ?? result.providerCallId} mode=${mode} preConnectDtmf=${preConnectTwiml ? "yes" : "no"} initialMessage=${initialMessage ? "yes" : "no"}`,
     );
 
-    return { callId, success: true };
+    return dialResult();
   } catch (err) {
-    await ctx.mutationQueue.enqueue("state", () =>
-      finalizeCall({
-        ctx,
-        call: callRecord,
-        endReason: "failed",
-      }),
-    );
-
+    const outcome = await ctx.mutationQueue.enqueue("state", async () => {
+      if (!isCurrentCall(ctx, callRecord)) {
+        return opts.requesterConsult &&
+          submitted &&
+          callRecord.providerCallId &&
+          callRecord.endReason
+          ? "accepted"
+          : "failed";
+      }
+      if (opts.requesterConsult && submitted && callRecord.providerCallId?.trim()) {
+        return "accepted";
+      }
+      if (opts.requesterConsult && submitted && (acceptedId || !isRejectedCarrierRequest(err))) {
+        detachCall(ctx, callRecord, "Carrier submission uncertain");
+        if (ctx.provider?.name === "telnyx") {
+          heldTelnyxProviders.set(callRecord, ctx.provider);
+        }
+        ctx.pendingCallAdmissions.set(callId, callRecord);
+        if (acceptedId && !callRecord.providerCallId) {
+          callRecord.providerCallId = acceptedId;
+          try {
+            await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+          } catch {
+            console.warn(
+              "[voice-call] Failed to save accepted carrier ID; retaining it for recovery.",
+            );
+          }
+        }
+        if (callRecord.providerCallId) {
+          ctx.reconcileInterrupted?.(callRecord);
+        }
+        return "held";
+      }
+      await finalizeCall({ ctx, call: callRecord, endReason: "failed" });
+      return "failed";
+    });
+    if (outcome === "accepted") {
+      return dialResult();
+    }
+    if (outcome === "held") {
+      return {
+        callId,
+        success: false,
+        pendingRecovery: true,
+        error:
+          "Carrier acceptance is unknown. Do not redial. Check voicecall.status and verify the call with the carrier.",
+      };
+    }
     return {
       callId,
       success: false,

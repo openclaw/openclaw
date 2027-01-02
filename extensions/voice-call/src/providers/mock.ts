@@ -21,6 +21,7 @@ import type { VoiceCallProvider } from "./base.js";
 
 export class MockProvider implements VoiceCallProvider {
   readonly name = "mock" as const;
+  readonly recoveryAccount = "mock";
   private readonly replayCache = createWebhookReplayCache();
 
   verifyWebhook(ctx: WebhookContext): WebhookVerificationResult {

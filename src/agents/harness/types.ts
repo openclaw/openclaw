@@ -66,6 +66,8 @@ export type AgentHarnessRouteSupport = {
   unobservedModelProvider?: string;
   acceptsNativeCommand?: boolean;
   resolveRecordingAccount?: (config?: OpenClawConfig) => "chatgpt" | undefined;
+  /** Synchronous configuration check only; runtime identity is verified on acquisition. */
+  supportsPrivateWorkspace?: (config: OpenClawConfig) => boolean;
   availability: AgentHarnessSupport;
 };
 

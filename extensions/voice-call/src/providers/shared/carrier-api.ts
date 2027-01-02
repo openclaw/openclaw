@@ -22,6 +22,7 @@ export function createCarrierApi(
   ): Promise<T> =>
     guardedJsonApiRequest<T>({
       method: params?.method ?? "POST",
+      trackDispatch: (params?.method ?? "POST") === "POST",
       allowNotFound: params?.allowNotFound,
       timeoutMs: params?.timeoutMs,
       body,

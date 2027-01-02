@@ -36,6 +36,7 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { voiceConsultScope } from "../../gateway/voice-consult-scope.js";
 import {
   getSessionEntryAsync,
   getSessionEntryByIdAsync,
@@ -375,19 +376,42 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
+              const voiceConsult = voiceConsultScope.getStore();
               const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
-              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
-                ? await readToolPolicyCeilingOrigin(
-                    config.current({ clone: true }),
-                    toolPolicyCeilingSessionKey,
-                  )
+              const ceiling = voiceConsult?.sessionKey ?? toolPolicyCeilingSessionKey;
+              const toolPolicyCeilingOrigin = ceiling
+                ? await readToolPolicyCeilingOrigin(config.current({ clone: true }), ceiling)
                 : undefined;
+              if (
+                voiceConsult &&
+                (opts.agentId !== voiceConsult.agentId ||
+                  opts.sessionId !== voiceConsult.sessionId ||
+                  opts.sessionKey !== voiceConsult.sessionKey ||
+                  opts.messageProvider !== "voice" ||
+                  opts.senderIsOwner !== false ||
+                  opts.deliver !== false)
+              ) {
+                throw new Error(
+                  "Voice consultation no longer matches its authorized guest session.",
+                );
+              }
               const execute = () =>
                 command.agentCommandFromGatewayIngress(
                   {
                     ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                     ...read?.command,
                     toolPolicyCeilingOrigin,
+                    ...(voiceConsult
+                      ? {
+                          runtimePolicySessionKey: voiceConsult.policyKey,
+                          bootstrapContextMode: "none" as const,
+                          operatorAuthority: voiceConsult.authority,
+                          modelFallbacksOverride: [],
+                          toolsAllow: [...voiceConsult.tools].filter(
+                            (name) => !opts.toolsAllow || opts.toolsAllow.includes(name),
+                          ),
+                        }
+                      : {}),
                     senderIsOwner: cfg
                       ? admission.readIngressSenderAdmission(cfg, {
                           ...opts,
@@ -409,7 +433,7 @@ export function createRuntimeAgent(
                 );
               const result = memoryImport
                 ? await memoryImportResult.run(memoryImport.onResult, execute)
-                : await execute();
+                : await voiceConsultScope.exit(execute);
               if (cfg && voice) {
                 const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
                 return resolveDiscordVoiceReply(result, cfg, opts.accountId);
