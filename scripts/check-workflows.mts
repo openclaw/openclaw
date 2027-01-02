@@ -283,6 +283,22 @@ function workflowPlan(
   const companions: { repo: string; revision: string; hook: z.infer<typeof hookSettings> }[] = [];
   let reuseScannerCache = true;
   const selects = (hook: z.infer<typeof hookSettings>) => hook.id === tool || hook.alias === tool;
+  // Pre-commit resolves manifests before filtering the stage and SKIP, then installs only
+  // the selected hooks. File matching happens later, after environment installation.
+  const cacheSettings = (hook: z.infer<typeof hookSettings>, language: string) => {
+    const stages = hook.stages?.length ? hook.stages : settings.default_stages;
+    const runsAtCommit = !stages || stages.includes("pre-commit") || stages.includes("commit");
+    const skipped = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
+    return {
+      language,
+      requirement: hookCacheRequirement(language, selects(hook) && runsAtCommit && !skipped),
+      dependencies: hook.additional_dependencies ?? undefined,
+      languageVersion:
+        hook.language_version && hook.language_version !== "default"
+          ? hook.language_version
+          : settings.default_language_version?.[language],
+    };
+  };
   const sources = source.get("repos") as Map<unknown, unknown>[];
   const projected = [];
   for (const [index, entry] of repos.entries()) {
@@ -311,7 +327,8 @@ function workflowPlan(
           companions.push({ repo: entry.repo, revision: entry.rev, hook });
         } else if (
           entry.repo !== "meta" &&
-          !(entry.repo === "local" && checkoutLanguages.has(hook.language ?? ""))
+          (entry.repo !== "local" ||
+            cacheSettings(hook, hook.language ?? "").requirement === "environment")
         ) {
           reuseScannerCache = false;
         }
@@ -337,38 +354,21 @@ function workflowPlan(
     throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
   }
   const { repo, hooks } = pinned[0]!;
-  const requirementFor = (hook: z.infer<typeof hookSettings>, language: string) => {
-    const stages = hook.stages?.length ? hook.stages : settings.default_stages;
-    const runsAtCommit =
-      !stages?.length || stages.includes("pre-commit") || stages.includes("commit");
-    const skipped = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
-    return hookCacheRequirement(language, selects(hook) && runsAtCommit && !skipped);
-  };
   const caches: ConfiguredHook[] = pinned.flatMap((entry) =>
-    entry.hooks.map((hook) => {
-      const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
-      return {
-        tool,
-        repo: entry.repo,
-        revision,
-        language,
-        requirement: requirementFor(hook, language),
-        args: hook.args ?? undefined,
-        dependencies: hook.additional_dependencies ?? undefined,
-        languageVersion:
-          hook.language_version && hook.language_version !== "default"
-            ? hook.language_version
-            : settings.default_language_version?.[language],
-      };
-    }),
+    entry.hooks.map((hook) => ({
+      tool,
+      repo: entry.repo,
+      revision,
+      args: hook.args ?? undefined,
+      settings: cacheSettings(hook, hook.language ?? (tool === "zizmor" ? "python" : "golang")),
+    })),
   );
   const manifestsByContents = new Map<string, z.infer<typeof hookSettings>[]>();
   for (const { hook, ...remote } of companions) {
     caches.push({
       ...remote,
       tool,
-      requirement: "checkout",
-      resolveManifest(text) {
+      settings(text) {
         let definitions = manifestsByContents.get(text);
         if (!definitions) {
           try {
@@ -389,13 +389,7 @@ function workflowPlan(
           return undefined;
         }
         const merged = { ...defaults, ...hook };
-        if (!merged.language) {
-          return undefined;
-        }
-        return {
-          requirement: requirementFor(merged, merged.language),
-          dependencies: merged.additional_dependencies ?? undefined,
-        };
+        return merged.language ? cacheSettings(merged, merged.language) : undefined;
       },
     });
   }
@@ -661,21 +655,12 @@ function runHookRunner(
 ) {
   const { tool, configText } = plan;
   const invoke = (runner: PreCommitRunner) => {
-    const usesDefaultPython = (hook: (typeof plan.caches)[number]) =>
-      tool === "zizmor" &&
-      hook.requirement === "environment" &&
-      hook.language === "python" &&
-      (hook.languageVersion === undefined || hook.languageVersion === "default");
-    const version = plan.caches.some(usesDefaultPython)
-      ? defaultPreCommitPython(runner.command, env)
-      : undefined;
-    const caches = plan.caches.map((hook) => {
-      if (plan.kind === "stock" && tool === "actionlint") {
-        return { ...hook, check: hasPinnedActionlint };
-      }
-      return usesDefaultPython(hook) ? { ...hook, languageVersion: version } : hook;
-    });
-    return withConfiguredHook(configText, caches, ({ home, file }) => {
+    const preCommit = {
+      hooks: plan.caches,
+      defaultPython: () => defaultPreCommitPython(runner.command, env),
+      check: plan.kind === "stock" && tool === "actionlint" ? hasPinnedActionlint : undefined,
+    };
+    return withConfiguredHook(configText, preCommit, ({ home, file }) => {
       env.PRE_COMMIT_HOME = home;
       const args = [...runner.args, "run", "--config", file, tool, "--files"];
       if (plan.kind === "stock") {
@@ -760,7 +745,12 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const warm = packaged ? cachedPrekConfig(configText, plan.cache) : undefined;
   const offline = Boolean(warm && cachedPrekAvailable(env, warm));
   const scan = (runner: typeof local) => {
-    const { home, file } = warm ?? preparePrekConfig(configText, plan.cache);
+    const config = warm ?? preparePrekConfig(configText, plan.cache);
+    if (!config) {
+      console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
+      return runHookRunner(plan, selected, env, installedPreCommit(env));
+    }
+    const { home, file } = config;
     const args = ["run", "--config", file, tool, "--files0-from", "-"];
     const hookEnv = { ...env, PREK_HOME: home };
     if (!runner && !offline && !acquireNpmPrek(hookEnv)) {

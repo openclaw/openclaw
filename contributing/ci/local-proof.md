@@ -411,7 +411,10 @@ The checker covers both lookups by checking each entry in the added directories.
 A moved cache with stale paths falls back to a private store. On Unix the checker runs
 prek with a private file creation mask so the next run can reuse those
 files. If a check fails or prek cannot write its log, locks or config
-tracking file, the checker tries a private workflow cache. It keeps one
+tracking file, the checker tries a private workflow cache. If no cache is
+writable, an installed pre-commit runner or a temporary installation can
+still use a separate writable `PRE_COMMIT_HOME`. A failed verification or
+lint error stops the check. The checker keeps one
 config per distinct hook configuration in the selected store. Running
 `prek cache gc` can then preserve the warmed hook for offline checks.
 Workflow names go to prek over standard input so spaces and characters such
@@ -450,6 +453,10 @@ The checker reads each protected manifest to resolve inherited aliases, stages a
 Each dependency list needs its own checkout, even when the hook is skipped.
 For example, an extra Python hook with `alias: actionlint` uses its own Python
 environment. It does not need to install another actionlint executable.
+The checker uses each hook's effective language version, including versions
+inherited from the manifest or the top-level `default_language_version`. A
+local Python alias restricted to `pre-push` leaves the shared store usable
+for the `pre-commit` stage.
 
 On Windows, the checker asks the installed pre-commit command to write a
 [temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)

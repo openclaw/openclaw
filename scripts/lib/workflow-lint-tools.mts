@@ -1039,10 +1039,14 @@ function protectedVenvLink(checkout: string, file: string) {
   return false;
 }
 
-function hookEnvironment({ tool, languageVersion }: HookCache) {
-  const prefix = tool === "actionlint" ? "golangenv-" : "py_env-";
+function hookEnvironment(
+  { tool, languageVersion }: HookCache,
+  language = tool === "actionlint" ? "golang" : "python",
+) {
+  const prefix = language === "golang" ? "golangenv-" : "py_env-";
+  const selected = language === "python" || languageVersion !== "default";
   const name =
-    languageVersion && (tool === "zizmor" || languageVersion !== "default")
+    languageVersion && selected && !/[\\/]/u.test(languageVersion)
       ? prefix + languageVersion
       : undefined;
   return { prefix, name };
@@ -1523,19 +1527,26 @@ function onCheckoutDrive(path: string) {
   return process.platform !== "win32" || sameWindowsVolume(process.cwd(), path);
 }
 
-export type ConfiguredHook = Omit<HookCache, "languageVersion"> & {
-  language?: string;
-  resolveManifest?: (
-    text: string,
-  ) => Pick<ConfiguredHook, "requirement" | "dependencies"> | undefined;
+type HookSettings = {
+  language: string;
   requirement: "checkout" | "script" | "environment";
   languageVersion?: unknown;
+  dependencies?: readonly string[];
+};
+
+export type ConfiguredHook = Pick<HookCache, "tool" | "repo" | "revision" | "args"> & {
+  settings: HookSettings | ((manifest: string) => HookSettings | undefined);
+};
+
+type PreCommitPlan = {
+  hooks: readonly ConfiguredHook[];
+  defaultPython: () => string | undefined;
   check?: CheckHook;
 };
 
 export function withConfiguredHook<T>(
   contents: string,
-  preCommit: readonly ConfiguredHook[] | undefined,
+  preCommit: PreCommitPlan | undefined,
   run: (location: { home: string; file: string }) => T,
 ) {
   const bytes = Buffer.from(contents);
@@ -1607,14 +1618,17 @@ function* prekHomes() {
 }
 
 function selectPrekConfig(contents: string, hook: GoHook, cachedOnly: boolean) {
+  let rejected = false;
   for (const dir of prekHomes()) {
     const home = tryToolInstall(() => protectedPrekHome(dir, hook, cachedOnly));
     const file = home && tryToolInstall(() => writeHookConfig(home, Buffer.from(contents)));
     if (home && file) {
       return { home, file };
     }
+    // A failed verification must not look like a missing cache when another home is read-only.
+    rejected ||= file === undefined;
   }
-  return undefined;
+  return rejected ? undefined : null;
 }
 
 export function cachedPrekConfig(contents: string, hook: GoHook) {
@@ -1624,7 +1638,7 @@ export function cachedPrekConfig(contents: string, hook: GoHook) {
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */
 export function preparePrekConfig(contents: string, hook: GoHook) {
   const config = selectPrekConfig(contents, hook, false);
-  if (config) {
+  if (config !== undefined) {
     return config;
   }
   throw new Error(
@@ -1698,16 +1712,27 @@ function completedHook(
   }
 }
 
-function hookEnvironments(checkout: string, hook: HookCache) {
-  const { prefix, name: selected } = hookEnvironment(hook);
-  const entries = readdirSync(checkout, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+function environmentNames(checkout: string, selection: ReturnType<typeof hookEnvironment> | "all") {
+  return readdirSync(checkout, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        (selection === "all" ||
+          (selection.name
+            ? entry.name === selection.name
+            : entry.name.startsWith(selection.prefix))),
+    )
     .map((entry) => entry.name);
-  if (selected) {
-    return entries.filter((name) => name === selected);
+}
+
+function hookEnvironments(checkout: string, hook: HookCache) {
+  const selection = hookEnvironment(hook);
+  const entries = environmentNames(checkout, selection);
+  if (selection.name) {
+    return entries;
   }
   const releasedRunner = hook.tool === "actionlint" ? "system" : "python3.14";
-  const preferred = prefix + releasedRunner;
+  const preferred = selection.prefix + releasedRunner;
   return entries.toSorted(
     (a, b) =>
       Number(b === preferred) - Number(a === preferred) ||
@@ -1838,15 +1863,7 @@ function hasHookInstallation(dir: string) {
   );
 }
 
-function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string) {
-  if (
-    !hooks.every(
-      (hook): hook is ConfiguredHook & HookCache =>
-        hook.languageVersion === undefined || typeof hook.languageVersion === "string",
-    )
-  ) {
-    return undefined;
-  }
+function configuredPreCommitHome({ hooks, defaultPython, check }: PreCommitPlan, home?: string) {
   const first = hooks[0];
   if (!first) {
     return undefined;
@@ -1854,12 +1871,12 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
   return withHookIndex({ ...first, home }, "execute", (db, root) => {
     const bases = new Map<string, NonNullable<ReturnType<typeof indexedCheckout>>>();
     const checkedTrees = new Set<string>();
+    let python: string | null | undefined;
     for (const request of hooks) {
-      let hook = request;
-      const key = JSON.stringify([hook.repo, hook.revision]);
+      const key = JSON.stringify([request.repo, request.revision]);
       let base = bases.get(key);
       if (!base) {
-        base = indexedCheckout(db, root, hook.repo, hook.revision, "execute");
+        base = indexedCheckout(db, root, request.repo, request.revision, "execute");
         if (!base || (!home && base === "uncloned")) {
           return undefined;
         }
@@ -1875,18 +1892,34 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
         }
         bases.set(key, base);
       }
-      if (hook.resolveManifest) {
-        if (base === "uncloned") {
-          return undefined;
-        }
-        const resolved = hook.resolveManifest(
-          readFileSync(join(base.checkout, ".pre-commit-hooks.yaml"), "utf8"),
-        );
-        if (!resolved) {
-          return undefined;
-        }
-        hook = { ...hook, ...resolved };
+      const { settings } = request;
+      const effective =
+        typeof settings !== "function"
+          ? settings
+          : base === "uncloned"
+            ? undefined
+            : settings(readFileSync(join(base.checkout, ".pre-commit-hooks.yaml"), "utf8"));
+      if (!effective) {
+        return undefined;
       }
+      const { language, requirement, dependencies } = effective;
+      const configured = effective.languageVersion;
+      if (configured !== undefined && typeof configured !== "string") {
+        return undefined;
+      }
+      let version = configured;
+      // A companion can inherit Python even when the scanner itself is built with Go.
+      if (
+        requirement === "environment" &&
+        language === "python" &&
+        (!version || version === "default")
+      ) {
+        if (python === undefined) {
+          python = defaultPython() ?? null;
+        }
+        version = python ?? undefined;
+      }
+      const hook: HookCache = { ...request, dependencies, languageVersion: version };
       const row = hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
       if (!row || (!home && row === "uncloned")) {
         return undefined;
@@ -1897,15 +1930,15 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
       if (row.recordedPath !== row.checkout) {
         return undefined;
       }
-      if (hook.requirement === "checkout") {
+      if (requirement === "checkout") {
         continue;
       }
       const environment =
-        hook.requirement === "environment"
-          ? hook.resolveManifest
-            ? "all"
-            : hookEnvironment(hook)
-          : undefined;
+        requirement === "script"
+          ? undefined
+          : language === "python" || language === "golang"
+            ? hookEnvironment(hook, language)
+            : "all";
       const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {
         if (!protectedCacheTree(row.checkout, environment)) {
@@ -1913,25 +1946,21 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
         }
         checkedTrees.add(tree);
       }
-      if (environment === "all") {
-        for (const entry of readdirSync(row.checkout, { withFileTypes: true })) {
-          const dir = join(row.checkout, entry.name);
-          if (
-            entry.isDirectory() &&
-            hasHookInstallation(dir) &&
-            !completedHook(dir, root, "execute", hook.dependencies)
-          ) {
-            return undefined;
-          }
+      if (!environment) {
+        continue;
+      }
+      for (const name of environmentNames(row.checkout, environment)) {
+        const dir = join(row.checkout, name);
+        if (!hasHookInstallation(dir)) {
+          continue;
         }
-      } else if (environment) {
-        for (const name of hookEnvironments(row.checkout, hook)) {
-          if (
-            hasHookInstallation(join(row.checkout, name)) &&
-            !readCachedHook(row, root, hook, "execute", hook.check ?? (() => true), [name])?.command
-          ) {
-            return undefined;
-          }
+        // Only the pinned scanner has a known executable. The runner owns companion entry points.
+        const ready =
+          typeof settings === "function"
+            ? completedHook(dir, root, "execute", dependencies)
+            : readCachedHook(row, root, hook, "execute", check ?? (() => true), [name])?.command;
+        if (!ready) {
+          return undefined;
         }
       }
     }

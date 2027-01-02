@@ -1741,6 +1741,9 @@ describe("check-workflows", () => {
         'if [ "$PRE_COMMIT_HOME" = "$WARM_HOME" ]; then echo "warmed $PRE_COMMIT_HOME" > runner; else echo "private $PRE_COMMIT_HOME" > runner; fi',
       ]);
       const selector = path.join(temp, "runner");
+      let localHook: Record<string, unknown> | undefined;
+      let defaultStages: string[] | undefined;
+      let pythonDefault: string | undefined;
       const run = (
         deps = dependencies,
         version = language,
@@ -1763,7 +1766,16 @@ describe("check-workflows", () => {
         });
         writeFileSync(
           configPath,
-          stringify({ ...settings, default_language_version: rootVersion }),
+          stringify({
+            ...settings,
+            repos: localHook
+              ? [...settings.repos, { repo: "local", hooks: [localHook] }]
+              : settings.repos,
+            default_stages: defaultStages,
+            default_language_version: pythonDefault
+              ? { ...rootVersion, python: pythonDefault }
+              : rootVersion,
+          }),
         );
         writeFileSync(selector, "");
         const result = spawnSync(testNodeExecPath, [scriptPath], {
@@ -1792,7 +1804,7 @@ describe("check-workflows", () => {
         };
         const root = path.join(home, "repo-companion");
         const installation = path.join(home, "repo-companion-deps");
-        const environment = path.join(installation, "py_env-default");
+        const environment = path.join(installation, "py_env-python3.14");
         const tools = path.join(environment, "bin");
         for (const location of [root, installation]) {
           mkdirSync(path.join(location, ".git"), { recursive: true, mode: 0o700 });
@@ -1839,6 +1851,21 @@ describe("check-workflows", () => {
             warmed,
           );
           chmodSync(script, 0o700);
+          const stale = path.join(installation, "py_env-python3.13", "bin");
+          mkdirSync(stale, { recursive: true, mode: 0o700 });
+          symlinkSync(path.join(caller, "removed"), path.join(stale, "python"));
+          expect(overrides({ language_version: "python3.14" })).toBe(warmed);
+          expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
+          pythonDefault = "python3.14";
+          expect(overrides({})).toBe(warmed);
+          pythonDefault = undefined;
+          const [inherited] = parse(readFileSync(definition, "utf8")) as Record<string, unknown>[];
+          writeFileSync(definition, stringify([{ ...inherited, language_version: "python3.14" }]));
+          expect(overrides({})).toBe(warmed);
+          expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
+          chmodSync(script, 0o770);
+          expect(overrides({})).toMatch(/^private /u);
+          chmodSync(script, 0o700);
           expect(overrides({ additional_dependencies: [] })).toBe(warmed);
           expect(overrides({ additional_dependencies: ["two", "one"] })).toMatch(/^private /u);
           writeFileSync(
@@ -1859,6 +1886,34 @@ describe("check-workflows", () => {
           index.close();
           settings.repos.pop();
         }
+      }
+      if (!extras) {
+        const local = {
+          id: "local-check",
+          name: "local check",
+          alias: tool,
+          language: "python",
+          entry: "run",
+        };
+        const retained = "warmed " + realpathSync(home);
+        const select = (overrides: Record<string, unknown>) => {
+          localHook = { ...local, ...overrides };
+          return run();
+        };
+        expect(select({ stages: ["pre-push"] })).toBe(retained);
+        expect(select({ id: "skipped-alias" })).toBe(retained);
+        expect(select({ language: "script" })).toBe(retained);
+        expect(select({ language: "unsupported_script" })).toBe(retained);
+        expect(select({ stages: ["commit"] })).toMatch(/^private /u);
+        expect(select({ files: "^never$" })).toMatch(/^private /u);
+        Object.assign(hook, { stages: ["pre-commit"] });
+        for (const stages of [[], ["manual"]]) {
+          defaultStages = stages;
+          expect(select({ stages: [] })).toBe(retained);
+        }
+        defaultStages = undefined;
+        Reflect.deleteProperty(hook, "stages");
+        localHook = undefined;
       }
       if (extras) {
         const ssh = repo.repo.replace("https://github.com/", "git@github.com:");
@@ -2264,30 +2319,35 @@ describe("check-workflows", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32").each([
-    { phase: "old", status: 1, calls: [] },
-    { phase: "venv", status: 12, calls: ["venv"] },
-    { phase: "pip", status: 14, calls: ["venv", "pip"] },
-    { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
-    { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
-    { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
-    { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
-    { phase: "stock-build-error", status: 0, calls: ["venv", "pip", "hook"] },
-    { phase: "stock-cargo-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
-    { phase: "stock-build-signal", status: 1, calls: [] },
-    ...(hasPrekPackage()
-      ? [
-          { phase: "stock-npm-error", status: 0, calls: ["venv", "pip", "hook"] },
-          { phase: "stock-npm-signal", status: 1, calls: [] },
-          { phase: "stock-npm-version", status: 1, calls: [] },
-          { phase: "stock-npm-scan", status: 13, calls: ["scan"] },
-        ]
-      : []),
-    { phase: "stock-broken-launcher", status: 1, calls: [] },
-    { phase: "stock-verify-denied", status: 1, calls: [] },
-    { phase: "stock-symlink", status: 0, calls: ["venv", "pip", "hook"] },
-    { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
-  ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { phase: "old", status: 1, calls: [] },
+      { phase: "venv", status: 12, calls: ["venv"] },
+      { phase: "pip", status: 14, calls: ["venv", "pip"] },
+      { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
+      { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
+      { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
+      { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
+      { phase: "stock-build-error", status: 0, calls: ["venv", "pip", "hook"] },
+      { phase: "stock-cargo-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
+      { phase: "stock-build-signal", status: 1, calls: [] },
+      ...(hasPrekPackage()
+        ? [
+            ...(process.getuid?.() === 0
+              ? []
+              : [{ phase: "stock-npm-readonly", status: 0, calls: ["venv", "pip", "hook"] }]),
+            { phase: "stock-npm-error", status: 0, calls: ["venv", "pip", "hook"] },
+            { phase: "stock-npm-signal", status: 1, calls: [] },
+            { phase: "stock-npm-version", status: 1, calls: [] },
+            { phase: "stock-npm-scan", status: 13, calls: ["scan"] },
+          ]
+        : []),
+      { phase: "stock-broken-launcher", status: 1, calls: [] },
+      { phase: "stock-verify-denied", status: 1, calls: [] },
+      { phase: "stock-symlink", status: 0, calls: ["venv", "pip", "hook"] },
+      { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
+    ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
     const stage = path.join(temp, "temporary files");
     mkdirSync(stage, { mode: 0o700 });
@@ -2312,6 +2372,10 @@ describe("check-workflows", () => {
       writeCommand(temp, "cargo", ["exit 101"]);
     } else if (phase === "stock-build-signal") {
       writeCommand(temp, "cargo", ["kill -TERM $$"]);
+    } else if (phase === "stock-npm-readonly") {
+      mkdirSync(path.join(temp, ".cache"), { mode: 0o500 });
+      mkdirSync(path.join(temp, "pre-commit"), { mode: 0o700 });
+      writeCommand(temp, "pnpm", ["echo unexpected >> calls", "exit 99"]);
     } else if (npm) {
       writeCommand(temp, "pnpm", [
         'if [ "$1 $2 $3" = "dlx @j178/prek@0.6.2 --version" ]; then',
@@ -2376,6 +2440,8 @@ describe("check-workflows", () => {
           TMPDIR: stage,
           SKIP: tool === "zizmor" ? "actionlint" : "zizmor",
           TOOL: tool,
+          PRE_COMMIT_HOME:
+            phase === "stock-npm-readonly" ? path.join(temp, "pre-commit") : undefined,
           PREK_BINARY: "ignored",
           PHASE: phase,
           VERSION: phase === "old" ? "3.9.20" : phase === "python310" ? "3.10.20" : "3.11.0",
@@ -2553,7 +2619,7 @@ describe("check-workflows", () => {
         vi.stubEnv("XDG_CACHE_HOME", path.join(base, "cache"));
         vi.stubEnv("PREK_HOME", requested);
         const pin = { repo: "https://github.com/rhysd/actionlint", revision: "fixture" };
-        const prepare = (contents = "one") => preparePrekConfig(contents, pin);
+        const prepare = (contents = "one") => preparePrekConfig(contents, pin)!;
         const first = prepare();
         const link = path.join(base, "current");
         const physical = path.join(base, "private", "linked");
