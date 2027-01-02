@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { isAlias, isScalar, parseDocument, Scalar, Schema, type SchemaOptions, visit } from "yaml";
 import { z } from "zod";
-import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
+import {
+  chunkFormatFilesForCommand,
+  chunkWindowsFileArguments,
+} from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedPreCommitHome,
@@ -360,11 +363,16 @@ function runHookBatches(
   let highestStatus = 0;
   for (const group of groups) {
     let hasInputs = false;
-    const batches = serialPreCommit
-      ? chunkFormatFilesForCommand(group, prefix, zizmorGroupLimit(env, Infinity), (arg) =>
-          process.platform === "win32" ? arg.length + 3 : Buffer.byteLength(arg) + 9,
-        )
-      : chunkFormatFilesForCommand(group, prefix);
+    const batches = !serialPreCommit
+      ? chunkFormatFilesForCommand(group, prefix)
+      : process.platform === "win32"
+        ? chunkWindowsFileArguments(group, prefix)
+        : chunkFormatFilesForCommand(
+            group,
+            prefix,
+            zizmorGroupLimit(env, Infinity),
+            (arg) => Buffer.byteLength(arg) + 9,
+          );
     let emptyDiagnostic: string | undefined;
     const deferEmpty =
       tool === "zizmor" && batches.length > 1

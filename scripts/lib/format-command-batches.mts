@@ -28,3 +28,12 @@ export function chunkFormatFilesForCommand(
 
   return chunks;
 }
+
+export function chunkWindowsFileArguments(files: string[], prefix: string[]) {
+  return chunkFormatFilesForCommand(
+    files,
+    prefix,
+    32_767,
+    (arg) => arg.length + (/[ \t]/u.test(arg) || !arg ? 3 : 1),
+  );
+}

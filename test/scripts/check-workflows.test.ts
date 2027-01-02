@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
+import { chunkWindowsFileArguments } from "../../scripts/lib/format-command-batches.mts";
 import {
   probeCachedPrek,
   probeCachedZizmor,
@@ -458,6 +459,30 @@ describe("check-workflows", () => {
       }
     },
   );
+
+  it("keeps serial Windows workflow inputs together up to the quoted process limit", () => {
+    const prefix = [
+      "pre-commit",
+      "run",
+      "--config",
+      "C:\\user data\\config.yaml",
+      "zizmor",
+      "--files",
+    ];
+    const files = Array.from(
+      { length: 604 },
+      (_, i) => `.github/workflows/${String(i).padStart(3, "0")}-${"x".repeat(27)}.yml`,
+    );
+    const serial = files.slice(0, 560);
+    expect(chunkWindowsFileArguments(serial, prefix)).toEqual([serial]);
+    const fixed = [...prefix, ...files].join(" ").length + 2;
+    const last = ".github/workflows/🦊 audit.yml";
+    const padding = "a".repeat(32_767 - fixed - last.length - 4);
+    const boundary = [...files, last.replace("audit", padding + "audit")];
+    expect(chunkWindowsFileArguments(boundary, prefix)).toEqual([boundary]);
+    const over = boundary.at(-1)!.replace("audit", "xaudit");
+    expect(chunkWindowsFileArguments([...files, over], prefix)).toEqual([files, [over]]);
+  });
 
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each(["actionlint", "zizmor"])(
     "preserves pre-commit input groups without dropping a stock %s workflow",
