@@ -91,8 +91,8 @@ does the same for an active cloud or device session, including moving back to th
   replay it.
 - Continuing from an offline device requires confirmation because unsynced files
   and in-flight work may be lost.
-- Moving to the Gateway or a paired device requires `operator.write`; cloud
-  profiles require `operator.admin`.
+- **Move session…** to the Gateway or a paired device requires `operator.write`;
+  to a cloud profile, `operator.admin`.
 - A [deployment-required worker profile](/gateway/cloud-workers/placement-and-machine-selection#a-deployment-required-openclaw-destination)
   is selectable only without operating-system or machine-class overrides.
 

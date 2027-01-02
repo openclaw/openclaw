@@ -171,6 +171,7 @@ The newest backup always stays. For backups from the same second, the current up
 ### List and verify remote archives
 
 ```bash
+openclaw backup list --from offsite
 openclaw backup list --from offsite --namespace gateway --json
 openclaw backup verify --from offsite --namespace gateway latest
 ```
@@ -294,6 +295,7 @@ Running `enable` again replaces the schedule and any changes you made with `cron
 If you back up with another tool, record its result so that OpenClaw can show it:
 
 ```bash
+openclaw backup record --status ok --target host-restic --bytes 1048576
 openclaw backup record --status failed --target host-restic --error "Backup destination unavailable"
 ```
 
