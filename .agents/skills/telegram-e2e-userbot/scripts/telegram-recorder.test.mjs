@@ -1164,6 +1164,24 @@ test("cancelling a parent wait releases the recorder without a late send", async
   assert.equal(options.client.listenerCount("close"), 0);
 });
 
+test("rejects parent actions before readiness or a first send without a barrier directory", async (t) => {
+  for (const parent of [{ type: "restartGateway" }, { type: "patchConfig", patch: {} }]) {
+    const { options, invoke, requests } = nativeFixture(t);
+    invoke(() => message(6, ""));
+    await assert.rejects(
+      recordSelectedChat({
+        ...options,
+        barrierDir: undefined,
+        actions: [{ type: "send", text: "never" }, parent],
+      }),
+      /barrier directory/u,
+    );
+    assert.equal(existsSync(options.readyPath), false);
+    assert.equal(requests.length, 0);
+    assert.equal(options.client.listenerCount("update"), 0);
+  }
+});
+
 test("records a missing parent barrier without dispatch", async (t) => {
   const { options, requests, invoke } = nativeFixture(t);
   invoke(() => message(6, ""));
@@ -1177,7 +1195,7 @@ test("records a missing parent barrier without dispatch", async (t) => {
   assert.equal(failure.actionIndex, 1);
   assert.equal(failure.sendOutcome, "not-sent");
 });
-test("forwards only a new matching SUT text followed by a photo and confirms both origins", async (t) => {
+test("forwards only the published pair despite delayed SUT messages and confirms both origins", async (t) => {
   const { options, invoke, add, photo, requests } = nativeFixture(t);
   const image = { content: { _: "messagePhoto" } };
   invoke((request, n) => {
@@ -1209,6 +1227,10 @@ test("forwards only a new matching SUT text followed by a photo and confirms bot
       add(message(9, "here"));
       add(message(10, "", { ...image, is_outgoing: true }));
       add(message(11, "", image));
+      add(message(12, "here"));
+      add(message(13, "", image));
+      add(message(14, "", image));
+      return { chatId, textId: 12, photoId: 14 };
     },
   });
   assert.equal(result.actionError, undefined);
@@ -1218,7 +1240,7 @@ test("forwards only a new matching SUT text followed by a photo and confirms bot
     chat_id: chatId,
     from_chat_id: chatId,
     topic_id: null,
-    message_ids: [9, 11],
+    message_ids: [12, 14],
     options: {
       _: "messageSendOptions",
       disable_notification: true,
@@ -1228,13 +1250,22 @@ test("forwards only a new matching SUT text followed by a photo and confirms bot
     send_copy: false,
     remove_caption: false,
   });
-  assert.deepEqual(result.actions[1].sourceMessageIds, [9, 11]);
+  assert.deepEqual(result.actions[1].sourceMessageIds, [12, 14]);
   assert.deepEqual(result.actions[1].messageIds, [baseId + 2, baseId + 3]);
   assert.equal(requests[2].reply_to.message_id, baseId + 3);
 });
 
 test("distinguishes missing forward sources from an uncertain receipt and keeps earlier ids", async (t) => {
-  for (const phase of ["publish", "missing", "partial", "copy"]) {
+  for (const phase of [
+    "publish",
+    "missing",
+    "absent",
+    "wrong-chat",
+    "duplicate",
+    "unknown",
+    "partial",
+    "copy",
+  ]) {
     const { options, invoke, add, photo, requests } = nativeFixture(t);
     invoke((request, n) => {
       if (n === 1) {
@@ -1261,6 +1292,14 @@ test("distinguishes missing forward sources from an uncertain receipt and keeps 
         if (phase !== "missing") {
           add(message(11, "", { content: { _: "messagePhoto" } }));
         }
+        if (phase === "absent") {
+          return undefined;
+        }
+        return {
+          chatId: phase === "wrong-chat" ? chatId + 1 : chatId,
+          textId: 9,
+          photoId: phase === "duplicate" ? 9 : phase === "unknown" ? 13 : 11,
+        };
       },
     });
     const sent = ["partial", "copy"].includes(phase);

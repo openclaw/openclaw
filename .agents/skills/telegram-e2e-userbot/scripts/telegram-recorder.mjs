@@ -124,7 +124,10 @@ function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) 
   const barriers = [];
   const scheduled = [];
   for (const [index, action] of parsed.entries()) {
-    if (barrierDir && (action.type === "restartGateway" || action.type === "patchConfig")) {
+    if (action.type === "restartGateway" || action.type === "patchConfig") {
+      if (!barrierDir) {
+        throw new Error("Parent actions require a barrier directory");
+      }
       barriers.push(join(barrierDir, String(index)));
     }
     if (!["click", "send", "forwardBurst"].includes(action.type)) {
@@ -651,31 +654,40 @@ class TelegramRecorder {
   }
 
   async #forwardSources(action, file, postForwardSources, known, deadline, signal) {
-    const ids = [];
-    await duringWindow(
+    // The publisher must identify both messages in the selected user's TDLib chat.
+    // Arrival order alone can pair a new text with a delayed photo from a prior action.
+    const receipt = await duringWindow(
       (stop) => postForwardSources({ text: action.text, photo: file, signal: stop }),
       deadline - this.#clock(),
       signal,
     );
-    await this.observeUntil(Math.min(deadline, this.#clock() + 30_000), signal, (event) => {
-      if (
-        event.kind !== "message" ||
-        !event.isSut ||
-        event.isOutgoing ||
-        known.has(event.messageId) ||
-        !Number.isSafeInteger(event.messageId) ||
-        event.messageId <= 0
-      ) {
-        return false;
-      }
-      if (!ids.length && event.contentType === "messageText" && event.text === action.text) {
-        ids.push(event.messageId);
-      } else if (ids.length && event.contentType === "messagePhoto" && event.messageId > ids[0]) {
-        ids.push(event.messageId);
-      }
-      return ids.length === 2;
-    });
-    if (ids.length !== 2) {
+    const { chatId, textId, photoId } = receipt ?? {};
+    const ids = [textId, photoId];
+    if (
+      chatId !== this.#chatId ||
+      !ids.every((id) => Number.isSafeInteger(id) && id > 0 && !known.has(id)) ||
+      textId >= photoId
+    ) {
+      throw new Error("Expected a new text and photo receipt in the selected DM");
+    }
+    let textSeen = false;
+    let photoSeen = false;
+    const pair = await this.observeUntil(
+      Math.min(deadline, this.#clock() + 30_000),
+      signal,
+      (event) => {
+        if (event.kind !== "message" || !event.isSut || event.isOutgoing) {
+          return false;
+        }
+        if (event.messageId === textId) {
+          textSeen = event.contentType === "messageText" && event.text === action.text;
+        } else if (event.messageId === photoId) {
+          photoSeen = event.contentType === "messagePhoto";
+        }
+        return textSeen && photoSeen;
+      },
+    );
+    if (!pair) {
       throw new Error(
         "Timed out waiting for the bot's forward source text and photo in the selected DM",
       );

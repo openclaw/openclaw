@@ -110,7 +110,7 @@ export async function runTelegramUserCommand(
       expires - performance.now(),
       stop,
     );
-    const request = telegramRequest(client, stop, command === "status" ? expires : Infinity);
+    const request = telegramRequest(client, stop, command === "record" ? Infinity : expires);
     if (command === "status") {
       return await telegramStatus(request, user, version, {
         requireChat: values["require-chat"],

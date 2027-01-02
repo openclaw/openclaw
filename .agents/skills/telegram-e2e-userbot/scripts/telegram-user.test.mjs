@@ -165,6 +165,25 @@ test("startup timeout closes the client and detaches its authorization stream", 
   assert.equal(client.returned, 1);
 });
 
+test("resolve-chat uses the remaining startup budget for chat lookup", async (t) => {
+  const { client, run, calls } = fixture(t);
+  const invoke = client.invoke;
+  client.invoke = async (request) => {
+    const response = await invoke(request);
+    if (request._ === "getChat") {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return response;
+  };
+  await assert.rejects(
+    run("resolve-chat", "--chat", "@fixture", "--timeout-ms", "50"),
+    /timed out/u,
+  );
+  assert.equal(calls.at(-1)._, "getChat");
+  assert.equal(client.closed, 1);
+  assert.equal(client.returned, 1);
+});
+
 test("resolve-chat keeps string chat ids and TDLib wire discriminators for the doctor", async (t) => {
   const { calls, run } = fixture(t);
   assert.deepEqual(await run("resolve-chat", "--chat", "@fixture", "--json"), {
