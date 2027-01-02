@@ -77,6 +77,7 @@ import { cacheChatAvatarSource } from "./session-message-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import {
   updateSidebarSessionActivePanel,
+  restoreSidebarSessionLayout,
   updateSidebarSessionLayout,
 } from "./sidebar-layout-persistence.ts";
 import {
@@ -186,7 +187,9 @@ export function createPageState(
     chatNewMessagesBelow: false,
     chatFollowLocked: false,
     chatReadingHistory: false,
-    sidebarLayout: normalizeSidebarLayout(settings.sidebarSessionLayouts?.[sidebarSessionKey]),
+    sidebarLayout: restoreSidebarSessionLayout(
+      normalizeSidebarLayout(settings.sidebarSessionLayouts?.[sidebarSessionKey]),
+    ),
     sidebarContent: null,
     imageLightbox: null,
   } satisfies Partial<ChatPageHost>;

@@ -1,6 +1,6 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeSidebarLayout } from "./sidebar-layout-normalize.ts";
-import type { SidebarLayout } from "./sidebar-layout.ts";
+import { closeSlot, type SidebarLayout } from "./sidebar-layout.ts";
 
 export type SidebarSessionLayouts = Record<string, SidebarLayout>;
 export type SidebarSessionActivePanels = Record<string, string>;
@@ -19,6 +19,17 @@ export function normalizeSidebarSessionLayouts(value: unknown): SidebarSessionLa
     layouts[key] = normalizeSidebarLayout(rawLayout);
   }
   return layouts;
+}
+
+function showsLinkReader(layout: SidebarLayout | undefined): boolean {
+  return layout?.columns[0]?.panels.some((panel) => panel.slot === "link-reader") === true;
+}
+
+export function restoreSidebarSessionLayout(
+  saved: SidebarLayout,
+  live?: SidebarLayout,
+): SidebarLayout {
+  return showsLinkReader(saved) && !showsLinkReader(live) ? closeSlot(saved, "link-reader") : saved;
 }
 
 export function updateSidebarSessionLayout(

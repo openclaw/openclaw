@@ -47,6 +47,7 @@ import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
+import { restoreSidebarSessionLayout } from "./sidebar-layout-persistence.ts";
 import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
   fitSidebarLayout,
@@ -476,7 +477,12 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
             savedPresentation === presentation)
         ) {
           this.retainDashboardPresentation();
-          this.commitSidebarLayout(this.restorePaneSidebarLayout(savedLayout), { persist: false });
+          this.commitSidebarLayout(
+            this.restorePaneSidebarLayout(
+              restoreSidebarSessionLayout(savedLayout, this.state?.sidebarLayout),
+            ),
+            { persist: false },
+          );
         } else {
           this.showDashboard(presentation === "expanded");
         }

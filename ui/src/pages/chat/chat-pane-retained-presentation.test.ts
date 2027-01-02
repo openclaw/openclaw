@@ -643,6 +643,29 @@ describe("chat pane retained presentation lifecycle", () => {
     },
   );
 
+  it("restores a saved link reader only into a pane that still shows it", () => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const { pane, state } = createTestChatPane({
+      client: createGatewayBrowserClientFixture(),
+      sessions: createSessionCapabilityFixture(),
+    });
+    const reader = openSlot({ columns: [] }, "link-reader");
+    patchSettings({ sidebarSessionLayouts: { [state.sessionKey]: reader } });
+    pane.connectedClient = null;
+
+    pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
+    expect(isSidebarSlotVisible(state.sidebarLayout, "link-reader")).toBe(false);
+    expect(state.sidebarLayout.open).toBe(false);
+
+    state.sidebarLayout = reader;
+    pane.applyGatewaySnapshot({
+      ...pane.context.gateway.snapshot,
+      client: createGatewayBrowserClientFixture(),
+      phase: "reconnecting",
+    });
+    expect(isSidebarSlotVisible(state.sidebarLayout, "link-reader")).toBe(true);
+  });
+
   it("shows fallback recovery only in full chat, not in the Home dock", async () => {
     const key = "agent:main:main";
     const fixture = createMountedPanes([{ key, agentId: "main", kind: "direct", updatedAt: 1 }]);
