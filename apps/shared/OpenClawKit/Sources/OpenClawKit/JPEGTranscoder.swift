@@ -35,6 +35,22 @@ struct JPEGTranscoder: Sendable {
         quality: Double,
         maxBytes: Int? = nil) throws -> (data: Data, widthPx: Int, heightPx: Int)
     {
+        let result = try self.transcodeToJPEGWithImage(
+            imageData: imageData,
+            maxWidthPx: maxWidthPx,
+            maxLongEdgePx: maxLongEdgePx,
+            quality: quality,
+            maxBytes: maxBytes)
+        return (result.data, result.widthPx, result.heightPx)
+    }
+
+    static func transcodeToJPEGWithImage(
+        imageData: Data,
+        maxWidthPx: Int? = nil,
+        maxLongEdgePx: Int? = nil,
+        quality: Double,
+        maxBytes: Int? = nil) throws -> (data: Data, image: CGImage, widthPx: Int, heightPx: Int)
+    {
         guard let src = CGImageSourceCreateWithData(imageData as CFData, nil) else {
             throw JPEGTranscodeError.decodeFailed
         }
@@ -72,7 +88,11 @@ struct JPEGTranscoder: Sendable {
         }()
 
         return try self
-            .encodeToBudget(maxPixelSize: targetMaxPixelSize, quality: quality, maxBytes: maxBytes) { maxPixelSize in
+            .encodeToBudgetWithImage(
+                maxPixelSize: targetMaxPixelSize,
+                quality: quality,
+                maxBytes: maxBytes)
+            { maxPixelSize in
                 let thumbOpts: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
@@ -92,6 +112,20 @@ struct JPEGTranscoder: Sendable {
         quality: Double,
         maxBytes: Int?,
         thumbnail: (Int) throws -> CGImage) throws -> (data: Data, widthPx: Int, heightPx: Int)
+    {
+        let result = try self.encodeToBudgetWithImage(
+            maxPixelSize: maxPixelSize,
+            quality: quality,
+            maxBytes: maxBytes,
+            thumbnail: thumbnail)
+        return (result.data, result.widthPx, result.heightPx)
+    }
+
+    static func encodeToBudgetWithImage(
+        maxPixelSize: Int,
+        quality: Double,
+        maxBytes: Int?,
+        thumbnail: (Int) throws -> CGImage) throws -> (data: Data, image: CGImage, widthPx: Int, heightPx: Int)
     {
         var targetMaxPixelSize = maxPixelSize
         let byteLimit = if let maxBytes, maxBytes > 0 {
@@ -119,7 +153,7 @@ struct JPEGTranscoder: Sendable {
 
                 actualBytes = out.length
                 if actualBytes <= byteLimit {
-                    return (out as Data, image.width, image.height)
+                    return (out as Data, image, image.width, image.height)
                 }
                 if q <= minQuality { break }
                 q = max(minQuality, q * 0.75)

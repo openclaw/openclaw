@@ -1842,11 +1842,33 @@ extension OpenClawChatComposer {
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            for pick in picks {
-                guard self.viewModel === viewModel, viewModel.isCurrentSession(owner.session) else { break }
-                guard !viewModel.isAttachmentPreparationRemoved(pick.preparation) else { continue }
-                await pick.load(owner: owner)
-            }
+            await viewModel.runOrderedConcurrentBatch(
+                count: picks.count,
+                preparations: picks.map(\.preparation),
+                shouldContinue: { self.viewModel === viewModel && viewModel.isCurrentSession(owner.session) },
+                step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<OpenClawPhotosPick.PreparedImage> in
+                    let pick = picks[index]
+                    if viewModel.isAttachmentPreparationRemoved(pick.preparation) { return .skip }
+                    if pick.isVideo { return .deferSequential }
+                    let item = pick.item
+                    let type = pick.type
+                    let baseName = pick.baseName
+                    return .run {
+                        await OpenClawPhotosPick.prepareImage(item: item, type: type, baseName: baseName)
+                    }
+                },
+                commit: { index, outcome in
+                    let pick = picks[index]
+                    guard !viewModel.isAttachmentPreparationRemoved(pick.preparation) else { return }
+                    switch outcome {
+                    case .skipped:
+                        return
+                    case .deferred:
+                        await pick.load(owner: owner)
+                    case let .value(prepared):
+                        await pick.commitPreparedImage(prepared, owner: owner)
+                    }
+                })
             self.pickerItems = []
         }
     }

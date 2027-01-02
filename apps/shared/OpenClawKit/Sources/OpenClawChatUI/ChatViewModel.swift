@@ -167,6 +167,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var isCreatingSession = false
     var attachmentStagingCount = 0
+    @ObservationIgnored var attachmentPreparationCancelHandlers: [UUID: @MainActor () -> Void] = [:]
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
     private var abortingSessions: Set<String> = []

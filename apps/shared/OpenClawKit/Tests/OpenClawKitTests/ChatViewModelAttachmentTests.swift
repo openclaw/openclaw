@@ -973,4 +973,211 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(audio.runId, "voice-run")
         XCTAssertEqual(audio.preview?.title, "Voice transcript")
     }
+
+    @MainActor
+    func testBatchURLAttachmentsPreserveOrderAndCumulativeBudget() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpeg = try makeChatAttachmentJPEG(width: 1200, height: 900)
+        let processed = try ChatImageProcessor.processForUpload(data: jpeg)
+        let urls = try (0..<6).map { index -> URL in
+            let url = dir.appendingPathComponent("batch-\(index).jpg")
+            try jpeg.write(to: url)
+            return url
+        }
+
+        var transport = AttachmentProcessingTransport()
+        transport.limits = GatewayAttachmentLimits(
+            maxBytes: processed.count * 4 + processed.count / 2,
+            maxImageBytes: processed.count * 2)
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { viewModel.detachTransport() }
+
+        await viewModel.loadAttachments(urls: urls)
+
+        XCTAssertEqual(
+            viewModel.attachments.map(\.fileName),
+            ["batch-0.jpg", "batch-1.jpg", "batch-2.jpg", "batch-3.jpg"])
+        XCTAssertTrue(viewModel.attachments.allSatisfy { $0.preview != nil && $0.data == processed })
+        XCTAssertTrue(viewModel.errorText?.contains("batch-4.jpg") == true)
+    }
+
+    @MainActor
+    func testBatchURLAttachmentsPreserveOrderUnderTightSourceByteBudgetAndSkipRemovedLead() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpeg = try makeChatAttachmentJPEG(width: 800, height: 600)
+        let img0 = dir.appendingPathComponent("removed-0.jpg")
+        let doc1 = dir.appendingPathComponent("note-1.txt")
+        let img2 = dir.appendingPathComponent("keep-2.jpg")
+        let img3 = dir.appendingPathComponent("keep-3.jpg")
+        try jpeg.write(to: img0)
+        try Data("hello".utf8).write(to: doc1)
+        try jpeg.write(to: img2)
+        try jpeg.write(to: img3)
+
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
+        defer { viewModel.detachTransport() }
+        let preps: [UUID?] = [UUID(), nil, nil, nil]
+        await viewModel.loadAttachments(
+            urls: [img0, doc1, img2, img3],
+            preparations: preps,
+            sourceByteBudgetLimit: jpeg.count)
+        XCTAssertEqual(viewModel.attachments.map(\.fileName), ["note-1.txt", "keep-2.jpg", "keep-3.jpg"])
+
+        let budget = OpenClawChatViewModel.AttachmentSourceByteBudget(limit: 100)
+        let firstAcquired = await budget.acquire(70)
+        XCTAssertTrue(firstAcquired)
+        let secondTask = Task { await budget.acquire(60) }
+        try await Task.sleep(for: .milliseconds(20))
+        await budget.release(70)
+        let secondAcquired = await secondTask.value
+        XCTAssertTrue(secondAcquired)
+        await budget.release(60)
+    }
+
+    @MainActor
+    func testOrderedConcurrentBatchReleasesRemovedWorkerAndBoundsWindow() async throws {
+        final class UncancellableGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var released = false
+            private(set) var workerExited = false
+
+            func wait() async {
+                await withCheckedContinuation { continuation in
+                    let shouldResume = self.lock.withLock { () -> Bool in
+                        if self.released { return true }
+                        self.continuation = continuation
+                        return false
+                    }
+                    if shouldResume { continuation.resume() }
+                }
+            }
+
+            func markExited() {
+                self.lock.withLock { self.workerExited = true }
+            }
+
+            func release() {
+                let continuation = self.lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    self.released = true
+                    defer { self.continuation = nil }
+                    return self.continuation
+                }
+                continuation?.resume()
+            }
+        }
+
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
+        defer { viewModel.detachTransport() }
+
+        var retiredLaunches = 0
+        await viewModel.runOrderedConcurrentBatch(
+            count: 3,
+            maxWindow: 2,
+            shouldContinue: { false },
+            step: { _ -> OpenClawChatViewModel.OrderedAttachmentStep<Int> in
+                retiredLaunches += 1
+                return .run { 0 }
+            },
+            commit: { _, _ in })
+        XCTAssertEqual(retiredLaunches, 0)
+
+        let removedPrepID = UUID()
+        let stalledGate = UncancellableGate()
+        let (stalledStartedStream, stalledStartedGate) = AsyncStream<Void>.makeStream()
+        var removedBatchCommitted: [String] = []
+        let removedTask = Task { @MainActor in
+            await viewModel.runOrderedConcurrentBatch(
+                count: 2,
+                maxWindow: 2,
+                preparations: [nil, removedPrepID],
+                shouldContinue: { true },
+                step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<Int> in
+                    if index == 0 { return .deferSequential }
+                    return .run {
+                        stalledStartedGate.yield()
+                        stalledStartedGate.finish()
+                        await stalledGate.wait()
+                        stalledGate.markExited()
+                        return 1
+                    }
+                },
+                commit: { index, outcome in
+                    switch outcome {
+                    case .deferred:
+                        for await _ in stalledStartedStream {
+                            break
+                        }
+                        viewModel.removeAttachment(removedPrepID)
+                        removedBatchCommitted.append("defer-\(index)")
+                    case .skipped:
+                        removedBatchCommitted.append("skip-\(index)")
+                    case let .value(val):
+                        removedBatchCommitted.append("val-\(val)")
+                    }
+                })
+        }
+        await removedTask.value
+        XCTAssertFalse(stalledGate.workerExited)
+        stalledGate.release()
+        XCTAssertEqual(removedBatchCommitted, ["defer-0", "skip-1"])
+
+        var launched: [Int] = []
+        var committed: [String] = []
+        let (releaseStream, releaseGate) = AsyncStream<Void>.makeStream()
+        let (headStartedStream, headStartedGate) = AsyncStream<Void>.makeStream()
+        let (secondDoneStream, secondDoneGate) = AsyncStream<Void>.makeStream()
+        let task = Task { @MainActor in
+            await viewModel.runOrderedConcurrentBatch(
+                count: 6,
+                maxWindow: 3,
+                shouldContinue: { true },
+                step: { index -> OpenClawChatViewModel.OrderedAttachmentStep<Int> in
+                    if index == 2 { return .deferSequential }
+                    if index == 3 { return .skip }
+                    launched.append(index)
+                    return .run {
+                        if index == 0 {
+                            headStartedGate.yield()
+                            headStartedGate.finish()
+                            for await _ in releaseStream {
+                                break
+                            }
+                        }
+                        if index == 1 {
+                            secondDoneGate.yield()
+                            secondDoneGate.finish()
+                        }
+                        return index
+                    }
+                },
+                commit: { index, outcome in
+                    switch outcome {
+                    case .skipped: committed.append("skip-\(index)")
+                    case .deferred: committed.append("defer-\(index)")
+                    case let .value(val): committed.append("val-\(val)")
+                    }
+                })
+        }
+        for await _ in headStartedStream {
+            break
+        }
+        for await _ in secondDoneStream {
+            break
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(launched, [0, 1])
+        XCTAssertEqual(committed, [])
+        releaseGate.yield()
+        releaseGate.finish()
+        await task.value
+        XCTAssertEqual(launched, [0, 1, 4, 5])
+        XCTAssertEqual(committed, ["val-0", "val-1", "defer-2", "skip-3", "val-4", "val-5"])
+    }
 }

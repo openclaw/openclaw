@@ -1,4 +1,6 @@
 #if os(iOS)
+import CoreGraphics
+import OpenClawKit
 import Photos
 import SwiftUI
 import UIKit
@@ -125,33 +127,121 @@ struct OpenClawRecentPhotoPick {
             }
             return
         }
+        owner.viewModel.beginAttachmentStaging()
+        defer { owner.viewModel.endAttachmentStaging() }
+        let prepared = await Self.prepareImage(asset: self.asset, baseName: self.baseName)
+        await self.commitPreparedImage(prepared, owner: owner)
+    }
+
+    enum PreparedImage: Sendable {
+        case image(OpenClawChatViewModel.PreparedImageOutcome)
+        case loadFailed
+    }
+
+    var isVideo: Bool {
+        self.asset.mediaType == .video
+    }
+
+    private final class PhotoRequestBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requestID: PHImageRequestID = PHInvalidImageRequestID
+        private var continuation: CheckedContinuation<(Data?, String?), Never>?
+        private var cancelled = false
+
+        func start(
+            continuation: CheckedContinuation<(Data?, String?), Never>,
+            launch: () -> PHImageRequestID)
+        {
+            let alreadyCancelled = self.lock.withLock { () -> Bool in
+                if self.cancelled || Task.isCancelled { return true }
+                self.continuation = continuation
+                return false
+            }
+            if alreadyCancelled {
+                continuation.resume(returning: (nil, nil))
+                return
+            }
+            let id = launch()
+            let cancelNow = self.lock.withLock { () -> Bool in
+                self.requestID = id
+                return self.cancelled
+            }
+            if cancelNow {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+        }
+
+        func finish(data: Data?, typeIdentifier: String?) {
+            let continuation = self.lock.withLock { () -> CheckedContinuation<(Data?, String?), Never>? in
+                defer { self.continuation = nil }
+                return self.continuation
+            }
+            continuation?.resume(returning: (data, typeIdentifier))
+        }
+
+        func cancel() {
+            let (id, continuation) = self.lock.withLock {
+                () -> (PHImageRequestID, CheckedContinuation<(Data?, String?), Never>?) in
+                self.cancelled = true
+                defer { self.continuation = nil }
+                return (self.requestID, self.continuation)
+            }
+            if id != PHInvalidImageRequestID {
+                PHImageManager.default().cancelImageRequest(id)
+            }
+            continuation?.resume(returning: (nil, nil))
+        }
+    }
+
+    nonisolated static func prepareImage(asset: PHAsset, baseName: String) async -> PreparedImage {
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
         options.version = .current
-        let (data, typeIdentifier) = await withCheckedContinuation { continuation in
-            typealias Handler = @Sendable (Data?, String?, CGImagePropertyOrientation, [AnyHashable: Any]?) -> Void
-            let done: Handler = { data, typeIdentifier, _, _ in
-                continuation.resume(returning: (data, typeIdentifier))
+        let box = PhotoRequestBox()
+        let (data, typeIdentifier) = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                typealias Handler = @Sendable (Data?, String?, CGImagePropertyOrientation, [AnyHashable: Any]?) -> Void
+                let done: Handler = { data, typeIdentifier, _, _ in
+                    box.finish(data: data, typeIdentifier: typeIdentifier)
+                }
+                box.start(continuation: continuation) {
+                    PHImageManager.default().requestImageDataAndOrientation(
+                        for: asset,
+                        options: options,
+                        resultHandler: done)
+                }
             }
-            PHImageManager.default().requestImageDataAndOrientation(
-                for: self.asset,
-                options: options,
-                resultHandler: done)
+        } onCancel: {
+            box.cancel()
         }
-        guard owner.viewModel.isCurrentSession(owner.session) else { return }
-        guard let data else {
-            self.reportLoadFailure(owner)
-            return
-        }
+        guard let data else { return .loadFailed }
         let type = typeIdentifier.flatMap(UTType.init) ?? .jpeg
         let metadata = OpenClawChatPickerAttachmentMetadata.resolve(contentType: type)
-        await owner.viewModel.addImageAttachment(
+        let fileName = "\(baseName).\(metadata.fileExtension)"
+        let uti = UTType(mimeType: metadata.mimeType) ?? .data
+        return .image(OpenClawChatViewModel.prepareImagePayload(
             data: data,
-            fileName: "\(self.baseName).\(metadata.fileExtension)",
-            mimeType: metadata.mimeType,
-            for: owner.session,
-            preparation: self.preparation)
+            fileName: fileName,
+            contentType: uti))
+    }
+
+    func commitPreparedImage(
+        _ prepared: PreparedImage,
+        owner: OpenClawChatAttachmentCaptureOwner) async
+    {
+        switch prepared {
+        case let .image(outcome):
+            let limits = await owner.viewModel.transport.attachmentLimits() ?? .legacyClientFallback
+            guard !owner.viewModel.isAttachmentPreparationRemoved(self.preparation) else { return }
+            owner.viewModel.commitPreparedImage(
+                outcome,
+                limits: limits,
+                expectedSession: owner.session,
+                preparation: self.preparation)
+        case .loadFailed:
+            self.reportLoadFailure(owner)
+        }
     }
 
     private func reportLoadFailure(_ owner: OpenClawChatAttachmentCaptureOwner) {
@@ -178,11 +268,30 @@ extension OpenClawChatViewModel {
             return pick
         }
         self.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in
-            for pick in picks {
-                guard self.isCurrentSession(owner.session) else { break }
-                guard !self.isAttachmentPreparationRemoved(pick.preparation) else { continue }
-                await pick.load(owner: owner)
-            }
+            await self.runOrderedConcurrentBatch(
+                count: picks.count,
+                preparations: picks.map(\.preparation),
+                shouldContinue: { self.isCurrentSession(owner.session) },
+                step: { index -> OrderedAttachmentStep<OpenClawRecentPhotoPick.PreparedImage> in
+                    let pick = picks[index]
+                    if self.isAttachmentPreparationRemoved(pick.preparation) { return .skip }
+                    if pick.isVideo { return .deferSequential }
+                    let asset = pick.asset
+                    let baseName = pick.baseName
+                    return .run { await OpenClawRecentPhotoPick.prepareImage(asset: asset, baseName: baseName) }
+                },
+                commit: { index, outcome in
+                    let pick = picks[index]
+                    guard !self.isAttachmentPreparationRemoved(pick.preparation) else { return }
+                    switch outcome {
+                    case .skipped:
+                        return
+                    case .deferred:
+                        await pick.load(owner: owner)
+                    case let .value(prepared):
+                        await pick.commitPreparedImage(prepared, owner: owner)
+                    }
+                })
         }
     }
 }
