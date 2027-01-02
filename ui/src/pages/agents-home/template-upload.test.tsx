@@ -6,6 +6,8 @@ import type { AgentsListResult } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { ShellLayoutOwner } from "../../app/shell-layout-owner.ts";
 import { ShellLayoutProvider } from "../../app/shell-layout-traits-solid.tsx";
+import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
+import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { TemplateUpload } from "./template-upload.tsx";
 import type { TemplateAddReviewPlan } from "./templates-catalog-client.ts";
@@ -32,7 +34,7 @@ vi.mock("../../lib/reactive/context.ts", async (importOriginal) => ({
 }));
 vi.mock("../../lib/reactive/gateway-page.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/reactive/gateway-page.ts")>()),
-  useGatewayPage: () => ({
+  useGatewayPage: vi.fn(() => ({
     snapshot: {
       client: {},
       phase: "connected",
@@ -43,7 +45,7 @@ vi.mock("../../lib/reactive/gateway-page.ts", async (importOriginal) => ({
     },
     capture: () => ({ client: {} }),
     isCurrent: () => gateway.current,
-  }),
+  })),
 }));
 vi.mock("../../lib/blob-data-url.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/blob-data-url.ts")>()),
@@ -269,6 +271,37 @@ describe("TemplateUpload", () => {
       expect(gateway.apply).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps an interrupted import visible on reconnect without offering a second import", async () => {
+    const applying = Promise.withResolvers<never>();
+    gateway.plan.mockResolvedValue(plan);
+    gateway.apply.mockReturnValue(applying.promise);
+    const view = await submitReviewedUpload();
+    await waitFor(() => expect(gateway.apply).toHaveBeenCalledOnce());
+    const invalidate = vi.mocked(useGatewayPage).mock.calls[0]![0].invalidateRequests!;
+    const change = {
+      snapshot: createApplicationGatewaySnapshot(),
+      initial: false,
+      sourceChanged: false,
+      clientChanged: false,
+      connectionChanged: true,
+      identityChanged: false,
+      presentationChanged: false,
+      becameConnected: false,
+      becameAvailable: false,
+    };
+    invalidate(change);
+    applying.reject(new Error("Connection lost"));
+    await applying.promise.catch(() => {});
+    invalidate({ ...change, becameConnected: true, becameAvailable: true });
+    flush();
+    expect(view.getByRole("alert").textContent).toContain("Check Agents before importing again");
+    expect(view.queryByRole("button", { name: "Change file" })).toBeNull();
+    expect(gateway.apply).toHaveBeenCalledOnce();
+    invalidate({ ...change, presentationChanged: true, identityChanged: true });
+    flush();
+    expect(view.queryByRole("alert")).toBeNull();
+  });
 
   it("does not offer Change file or another apply after an uncertain installation failure", async () => {
     gateway.plan.mockResolvedValue(plan);

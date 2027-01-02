@@ -47,7 +47,9 @@ export function TemplateUpload() {
   const applying = () => (busy() && Boolean(review())) || opening() || confirming();
   let source: TemplateUploadSource | undefined;
   let generation = 0;
+  let submitted = false;
   function reset() {
+    submitted = false;
     generation += 1;
     confirmation?.abort();
     confirmation = undefined;
@@ -63,8 +65,17 @@ export function TemplateUpload() {
   }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
-    onIdentityChange: reset,
-    invalidateRequests: reset,
+    invalidateRequests: ({ presentationChanged }) => {
+      if (presentationChanged || !submitted) {
+        reset();
+        return;
+      }
+      generation += 1;
+      source = undefined;
+      setReview(null);
+      setBusy(false);
+      setMessage(t("templatesCatalog.importUnconfirmed"));
+    },
     ensureInitialData: () => {},
   });
   const canUpload = () =>
@@ -172,7 +183,6 @@ export function TemplateUpload() {
       return;
     }
     setMessage("");
-    let submitted = false;
     try {
       const consents = templatePackageConsents(plan);
       if (consents.length || plan.riskAcknowledgementRequired) {
@@ -222,6 +232,7 @@ export function TemplateUpload() {
       submitted = true;
       const result = await applyTemplateUpload(scope.client, upload, plan);
       if (gateway.isCurrent(scope) && current === generation) {
+        submitted = false;
         source = undefined;
         if (result.status === "complete" && result.sessionKey) {
           const chat = { agentId: result.agentId, sessionKey: result.sessionKey };
@@ -242,6 +253,7 @@ export function TemplateUpload() {
         source = undefined;
         setReview(null);
         setCanChooseAgain(!submitted);
+        submitted = false;
         setMessage(formatUiError(error));
       }
     } finally {
