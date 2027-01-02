@@ -26,6 +26,7 @@ import ai.openclaw.app.chat.ChatPeople
 import ai.openclaw.app.chat.ChatPeopleTarget
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
+import ai.openclaw.app.chat.ChatPullRequestFeed
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
@@ -753,6 +754,18 @@ class MainViewModel internal constructor(
       .stateIn(viewModelScope, SharingStarted.Eagerly, activeGatewayStableId.value?.let(prefs::loadGatewayProfileId))
 
   internal val chatPeople: StateFlow<ChatPeople> = runtimeState(initial = ChatPeople()) { it.chatPeople.state }
+
+  internal val chatPullRequests: StateFlow<ChatPullRequestFeed> = runtimeState(initial = ChatPullRequestFeed()) { it.chatPullRequests.state }
+  internal val hiddenChatPullRequests: StateFlow<List<String>> = prefs.hiddenChatPullRequests
+
+  internal fun showChatPullRequests(owner: ChatComposerOwner?) {
+    runtimeRef.value?.chatPullRequests?.show(owner)
+  }
+
+  internal fun setChatPullRequestHidden(
+    id: String,
+    hidden: Boolean,
+  ) = prefs.setChatPullRequestHidden(id, hidden)
 
   internal fun showChatPeople(
     target: ChatPeopleTarget?,

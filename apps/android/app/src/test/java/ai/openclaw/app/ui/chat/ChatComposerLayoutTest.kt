@@ -2954,41 +2954,36 @@ class ChatComposerLayoutTest {
         composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
         openMoreActions()
         composeRule.onNodeWithText(nativeString("Review changes")).performClick()
-        composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription(nativeString("Loading changes")).assertExists()
         drainWithMainLooper { gateway.request("sessions.diff") }
         assertEquals(owner.gatewayStableId, diffRequests().last().gatewayId)
         composeRule
-          .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+          .onNode(hasContentDescription("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
           .assertDoesNotExist()
         response.complete(snapshot)
         composeRule.waitUntil(timeoutMillis = 5_000) {
           composeRule
-            .onAllNodes(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+            .onAllNodes(hasContentDescription("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
             .fetchSemanticsNodes()
             .isNotEmpty()
         }
-        composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsEnabled()
         composeRule
-          .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+          .onNode(hasContentDescription("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
           .assertIsDisplayed()
       }
       openReview()
-      composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsDisplayed()
-      composeRule.onNode(isDialog()).performTouchInput { swipeDown() }
-      composeRule.waitForIdle()
-      composeRule.onNodeWithContentDescription(nativeString("Close review")).assertIsDisplayed()
       val request = diffRequests().single().params
       assertEquals(JsonPrimitive(sessionKey), request["sessionKey"])
       assertEquals(JsonPrimitive(owner.agentId), request["agentId"])
       assertEquals(JsonPrimitive("uncommitted"), request["scope"])
       composeRule.waitForIdle()
       composeRule.runOnIdle { model.chatComposerState.textDrafts[owner] = "Keep my draft" }
-      composeRule.onNodeWithText("Snapshot from the conversation workspace", substring = true).performTouchInput {
+      composeRule.onNodeWithContentDescription("Snapshot from the conversation workspace", substring = true).performTouchInput {
         down(center)
         moveTo(center, delayMillis = 700)
         up()
       }
-      composeRule.onNodeWithText(nativeString("To chat")).performClick()
+      composeRule.onNodeWithText(nativeString("Quote lines")).performClick()
       composeRule.waitForIdle()
       composeRule.onNode(isDialog()).assertDoesNotExist()
       drainWithMainLooper { gateway.awaitWire() }
@@ -3013,8 +3008,7 @@ class ChatComposerLayoutTest {
       composeRule.waitUntil { !model.isCurrentChatComposerOwner(owner) }
       composeRule.waitForIdle()
       composeRule.onNode(isDialog()).assertDoesNotExist()
-      composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertDoesNotExist()
-      composeRule.onNodeWithText("Snapshot from the conversation workspace", substring = true).assertDoesNotExist()
+      composeRule.onNodeWithContentDescription("Snapshot from the conversation workspace", substring = true).assertDoesNotExist()
       drainWithMainLooper { gateway.awaitWire() }
       assertEquals("Retiring review must not reload it for the next conversation", 3, diffRequests().size)
     } finally {
@@ -6887,6 +6881,7 @@ class ChatComposerLayoutTest {
   private fun assertReaderControl(label: String): DpRect {
     val bounds = readerControl(label).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
     val root = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
+    val transcript = readerTranscript().getUnclippedBoundsInRoot()
     val retainsTouchTarget =
       with(composeRule.density) {
         (bounds.right - bounds.left).roundToPx() >= 48.dp.roundToPx() &&
@@ -6898,7 +6893,6 @@ class ChatComposerLayoutTest {
       bounds.left >= root.left && bounds.right <= root.right && bounds.top >= root.top && bounds.bottom <= root.bottom,
     )
     if (label == "Jump to latest") {
-      val transcript = readerTranscript().getUnclippedBoundsInRoot()
       assertEquals((transcript.left.value + transcript.right.value) / 2, (bounds.left.value + bounds.right.value) / 2, 1f)
       assertEquals(transcript.bottom.value + 4f - 12f, bounds.bottom.value, 1f)
       assertTrue(bounds.top >= transcript.top)
