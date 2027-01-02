@@ -4,6 +4,7 @@ import path from "node:path";
 import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
@@ -28,8 +29,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { readDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { preserveDeferredPluginSessionSource } from "../infra/deferred-plugin-session-sources.js";
+import { readDotEnvFile } from "../infra/dotenv-global.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { canonicalizeContainmentRootSync } from "../infra/path-containment.js";
 import { safeStatSync } from "../infra/path-guards.js";
 import { loadLegacySessionStore } from "../infra/state-migrations.legacy-session-store.js";
 import { listConfiguredChannelIdsForReadOnlyScope } from "../plugins/channel-plugin-ids.js";
@@ -442,6 +445,31 @@ export function stateIntegrityIssueToRepairEffect(
   return issue satisfies never;
 }
 
+function stateFolderWarning(stateDir: string): string | undefined {
+  const filePath = path.join(stateDir, ".env");
+  const value = readDotEnvFile({
+    filePath,
+    entryFilter: (key) => key === "OPENCLAW_STATE_DIR",
+  })?.entries[0]?.value.trim();
+  if (!value) {
+    return undefined;
+  }
+  const other = resolveStateDir({ ...process.env, OPENCLAW_STATE_DIR: value });
+  if (canonicalizeContainmentRootSync(stateDir) === canonicalizeContainmentRootSync(other)) {
+    return undefined;
+  }
+  const both = [stateDir, other].every((dir) =>
+    ["openclaw.json", "state/openclaw.sqlite"].some((file) =>
+      safeStatSync(path.join(dir, file))?.isFile(),
+    ),
+  );
+  return sanitizeTerminalText(
+    `- Doctor is using ${stateDir}. ${filePath} sets OPENCLAW_STATE_DIR to ${other}.` +
+      (both ? " Both folders contain OpenClaw data." : "") +
+      " To choose a folder, set OPENCLAW_PROFILE to this profile and OPENCLAW_STATE_DIR to the folder's full path in your shell or service settings. If OPENCLAW_CONFIG_PATH is set there, point it to that folder's openclaw.json to use its settings too.",
+  );
+}
+
 export async function noteStateIntegrity(
   cfg: OpenClawConfig,
   prompter: Pick<DoctorPrompter, "confirmRuntimeRepair">,
@@ -453,6 +481,10 @@ export async function noteStateIntegrity(
   const env = process.env;
   const homedir = () => resolveRequiredHomeDir(env, os.homedir);
   const stateDir = resolveStateDir(env, homedir);
+  const conflict = stateFolderWarning(stateDir);
+  if (conflict) {
+    warnings.push(conflict);
+  }
   const oauthDir = resolveOAuthDir(env, stateDir);
   const dirCandidates = resolveSessionRuntimeDirectories(cfg, env, homedir);
   const displayStateDir = shortenHomePath(stateDir);
