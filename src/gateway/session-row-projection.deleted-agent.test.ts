@@ -82,7 +82,7 @@ it.each(["valid", "retired", "unrelated"])(
   },
 );
 
-it("ignores missing registered database paths when matching deleted agent stores", async () => {
+it("skips missing registered database paths on ENOENT while propagating lookup errors", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { createRetainedAgentDatabaseMatcherFromSnapshot } =
       await import("../state/agent-deletion-discovery.js");
@@ -115,5 +115,18 @@ it("ignores missing registered database paths when matching deleted agent stores
       agentId: "retired",
       cleanupCompleted: true,
     });
+
+    const nativeRealpath = fs.realpathSync.native;
+    const spy = vi.spyOn(fs.realpathSync, "native").mockImplementation((target, options) => {
+      if (String(target) === removedPath) {
+        throw Object.assign(new Error("EIO: input/output error, realpath"), { code: "EIO" });
+      }
+      return nativeRealpath(target, options);
+    });
+    try {
+      expect(() => matcher(removedPath, "other")).toThrow(/EIO/);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -189,8 +189,11 @@ export function createAgentDatabaseDeletionClassifier(params: {
 function isExistingPathInsideStateDir(stateDir: string, targetPath: string): boolean {
   try {
     return isPathInside(fs.realpathSync.native(stateDir), fs.realpathSync.native(targetPath));
-  } catch {
-    return false;
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
   }
 }
 
