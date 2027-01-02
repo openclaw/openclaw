@@ -249,7 +249,7 @@ type AccountExecution =
 async function startModel(execution?: AccountExecution) {
   let held: { entered: () => void; release: Promise<void> } | undefined;
   const requests: string[] = [];
-  const replies: string[] = [];
+  const repliesAfterCommand: string[] = [];
   let pendingAccountCall = false;
   let pendingCommand = execution === "after-command";
   const server = createServer((request, response) => {
@@ -266,7 +266,9 @@ async function startModel(execution?: AccountExecution) {
       };
       const last = body.input?.at(-1);
       const text = (value: string) => {
-        replies.push(value);
+        if (body.tools?.length && rawBody.includes("Exec completed (")) {
+          repliesAfterCommand.push(value);
+        }
         writeOpenAiResponsesText(response, {
           text: value,
           messageId: `msg_${randomUUID()}`,
@@ -346,7 +348,7 @@ async function startModel(execution?: AccountExecution) {
   return {
     baseUrl,
     requests,
-    replies,
+    repliesAfterCommand,
     holdNextTurn() {
       const entered = createDeferred();
       const release = createDeferred();
@@ -914,8 +916,8 @@ it(
     expect(started).toContain("Command still running");
     expect(accounts.toolCallAccounts).toEqual([]);
     await fs.writeFile(path.join(workspaceDir, "release"), "");
-    await expect.poll(() => model.replies.length, { timeout: 30_000 }).toBeGreaterThan(1);
-    expect(model.replies.at(-1)).toContain("signed in as alice-account");
+    await expect.poll(() => model.repliesAfterCommand.length, { timeout: 30_000 }).toBe(1);
+    expect(model.repliesAfterCommand[0]).toContain("signed in as alice-account");
     expect(accounts.toolCallAccounts).toEqual(["alice-account"]);
   },
 );
