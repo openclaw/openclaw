@@ -186,7 +186,7 @@ describe("shared memory gateway (200k)", () => {
     fx.notes = "write";
     await send(key, "Asked during the notes", ABOVE_TRIGGER);
     expect(held).toHaveLength(1);
-    expect(stored(key)?.memoryFlush?.failureCount).toBeUndefined();
+    expect(stored(key)?.memoryFlush?.kind).not.toBe("failed");
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" }));
   }, 180_000);
 
