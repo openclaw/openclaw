@@ -137,6 +137,17 @@ test("release removes its receipt but preserves unknown sibling files", async (c
   assertHeldLeaseCalls(f.methods, "release");
 });
 
+test("published upgrade broker release retries after confirmed fixture cleanup removed credential state", async (context) => {
+  const f = await fixture(context);
+  const original = JSON.parse(fs.readFileSync(f.receipt, "utf8"));
+  fs.writeFileSync(f.receipt, JSON.stringify({ ...original, publishedUpgrade: true }));
+  const result = await f.run(f.directory, "release");
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).leaseReleased, true);
+  assertHeldLeaseCalls(f.methods, "release");
+  assert.equal(fs.existsSync(f.receipt), false);
+});
+
 test("general cleanup cannot release a retained published upgrade lease", async (context) => {
   const f = await fixture(context);
   const restored = restoreCredential(f.root, f.directory);

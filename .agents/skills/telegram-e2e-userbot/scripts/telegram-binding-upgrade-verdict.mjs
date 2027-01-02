@@ -51,7 +51,7 @@ export function requireNormalGatewayStop(stopped, runtime, phase) {
   }
 }
 
-function readPublicUpgradeEvidence(proof, stage) {
+function readPublicUpgradeEvidence(proof, stage, allowNoop = false) {
   const read = (name) => {
     try {
       return JSON.parse(readFileSync(join(proof, name), "utf8"));
@@ -71,7 +71,7 @@ function readPublicUpgradeEvidence(proof, stage) {
       : undefined;
   const update = read("updater-readback.json");
   const cleanup = read("cleanup.json");
-  const fixtureConfirmed = bindingCleanupConfirmed(read("fixture.json"), cleanup);
+  const fixtureConfirmed = bindingCleanupConfirmed(read("fixture.json"), cleanup, { allowNoop });
   const reason = read("failure.json")?.message;
   const failureCodes = new Set([
     "CANDIDATE_ARCHIVE_INSPECTION_FAILED",
@@ -234,7 +234,7 @@ export function publicUpgradeFailure(proof, stage) {
     ok: false,
     scenario: "telegram-published-upgrade-bindings",
     code: "PUBLISHED_UPGRADE_PROOF_FAILED",
-    ...readPublicUpgradeEvidence(proof, stage),
+    ...readPublicUpgradeEvidence(proof, stage, true),
   };
 }
 

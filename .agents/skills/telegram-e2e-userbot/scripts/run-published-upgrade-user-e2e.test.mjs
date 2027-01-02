@@ -140,6 +140,12 @@ test("upgrade release requires the right fixture receipt and a separate broker c
   );
   assert.equal(bindingCleanupConfirmed({ ...owned, chatId: null }, refused), false);
   const root = temporary.make("telegram-upgrade-contract-");
+  writeReceipt(root, "fixture.json", { owned: true, chatId: null });
+  writeReceipt(root, "cleanup.json", { ...refused, leaseReleased: true });
+  const failed = publicUpgradeFailure(root, "preflight").cleanup;
+  assert.equal(failed.fixtureConfirmed, true);
+  assert.equal(failed.confirmed, true);
+  assert.equal(failed.ownedGroupDeleted, false);
   writeReceipt(root, "fixture.json", shared);
   writeReceipt(root, "cleanup.json", { ...deleted, leaseReleased: true });
   assert.equal(publicUpgradeFailure(root, "live-scenario").cleanup.confirmed, false);
