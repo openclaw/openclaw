@@ -427,6 +427,15 @@ describe("read-only maintainer queue", () => {
       "https://github.com/openclaw/openclaw/pull/102#issuecomment-10200",
     );
     assert.equal(last.rows[1].since, "2026-12-12T00:00:00.000Z");
+    const proof = h.rows.get(102);
+    blockCi(proof, "2026-12-15T00:00:00Z");
+    const old = { actor: sweeper, label: { name: "status: ⏳ waiting on author" } };
+    proof.timeline.unshift({ ...old, event: "labeled", created_at: "2026-12-10T00:00:00Z" });
+    proof.timeline.push({ ...old, event: "unlabeled", created_at: "2026-12-31T00:00:00Z" });
+    assert.partialDeepStrictEqual((await scan(h, now, first.next))[0].rows[1], {
+      task: "authorize CI",
+      since: "2026-12-12T00:00:00.000Z",
+    });
     assert.deepEqual(h.writes, []);
   });
 

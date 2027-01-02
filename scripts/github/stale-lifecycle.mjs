@@ -1270,7 +1270,10 @@ export function verifiedMaintainerWait(snapshot, now) {
     ) {
       return { state: "unknown" };
     }
-    since = Math.max(since, cleared);
+    if (authorAt) {
+      const resumed = handoff.since > authorAt ? Math.min(handoff.since, cleared) : cleared;
+      since = Math.max(since, resumed);
+    }
     for (const request of snapshot.changeRequests) {
       if (request.resumed) {
         since = Math.max(since, request.until);
