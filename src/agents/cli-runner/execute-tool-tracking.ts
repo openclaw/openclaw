@@ -5,7 +5,6 @@ import {
   type McpLoopbackToolCallStart,
   waitForMcpLoopbackToolCallCaptureIdle,
 } from "../../gateway/mcp-http.loopback-runtime.js";
-import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import type { CliBackendTurnInterrupt } from "../../plugins/cli-backend.types.js";
 import {
   normalizeAcceptedSessionSpawnResult,
@@ -115,7 +114,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   );
   const messagingToolSentTexts = new Set<string>();
   const messagingToolSentMediaUrls = new Set<string>();
-  const sourceSentMediaUrls = new Set<string>();
+  const currentSourceMediaSends: MessagingToolSend[] = [];
   const messagingToolSentTargets = new Map<string, MessagingToolSend>();
   const messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
   const toolMediaUrls = new Set<string>();
@@ -279,12 +278,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
       }
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
-      if (deliveredCurrentSourceReply) {
-        appendUniqueCliMessagingEvidence(
-          sourceSentMediaUrls,
-          (content.mediaUrls ?? []).map(normalizeMediaReferenceForComparison),
-        );
-      }
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
       didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply && !progress;
@@ -303,11 +296,19 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
     }
     if (confirmedTarget) {
-      recordCliMessagingTarget(messagingToolSentTargets, {
+      const send = {
         ...confirmedTarget,
         ...content,
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-      });
+      };
+      recordCliMessagingTarget(messagingToolSentTargets, send);
+      if (deliveredCurrentSourceReply && send.mediaUrls?.length) {
+        if (currentSourceMediaSends.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
+          currentSourceMediaSends.shift();
+        }
+        currentSourceMediaSends.push(send);
+        context.params.onCurrentSourceMediaSends?.([...currentSourceMediaSends]);
+      }
     }
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {
@@ -698,8 +699,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       turnInputs.push(recorder);
       yieldTurnEnd.beginInput();
     },
-    isCommentaryMediaSentToSource: (url: string) =>
-      sourceSentMediaUrls.has(normalizeMediaReferenceForComparison(url)),
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,

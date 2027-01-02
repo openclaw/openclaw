@@ -489,20 +489,27 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
-      const holdCommentaryMedia = interim && !candidate;
+      const silentResult =
+        prepareAgentRunTerminalReply({ rawText: result.text.trim() || candidate }).terminalReply
+          .disposition === "silent";
+      const stoppedWithoutReply =
+        stoppedTurn && !extractCliMediaDirectives(carriedText).text.trim();
+      const holdCommentaryMedia = (interim && !candidate) || silentResult || stoppedWithoutReply;
       const pendingMedia: CliMediaDirectives = holdCommentaryMedia
         ? { mediaUrls: [], audioAsVoice: false }
         : {
-            mediaUrls: commentaryMedia.mediaUrls.filter(
-              (url) => !(interim && params.isCommentaryMediaSentToSource?.(url)),
-            ),
+            mediaUrls: [...commentaryMedia.mediaUrls],
             audioAsVoice: commentaryMedia.audioAsVoice,
           };
       if (!holdCommentaryMedia) {
         commentaryMedia.mediaUrls.length = 0;
         commentaryMedia.audioAsVoice = false;
       }
-      let nextText = prependCliMediaDirectives(pendingMedia, carriedText);
+      let nextText = silentResult
+        ? extractCliMediaDirectives(carriedText).text
+        : stoppedWithoutReply
+          ? ""
+          : prependCliMediaDirectives(pendingMedia, carriedText);
       const streamedKey =
         !streamedText && candidate === lastAnswerText
           ? output?.streamedTextParts?.at(-1)
@@ -532,7 +539,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         nextText,
-        nextText !== carriedText && repeatsPreviousAnswer ? nextText : streamedKey,
+        nextText !== carriedText && repeatsPreviousAnswer
+          ? nextText
+          : repeatsPreviousAnswer && candidate && candidate === lastAnswerText
+            ? previousAnswer
+            : streamedKey,
       );
       if (completedText) {
         lastAnswerText = result.text.trim() || completedText;

@@ -113,12 +113,11 @@ export function extractCliMediaDirectives(text: string): CliMediaDirectives & { 
 
 function serializeCliMediaDirective(url: string): string {
   const trailing = url.at(-1) ?? "";
-  const needsQuote =
-    /\s/u.test(url) || [",", '"', "'", "\\", ")", "]", "}", "`"].includes(trailing);
+  const needsQuote = /[\s"'`]/u.test(url) || [",", "\\", ")", "]", "}", "`"].includes(trailing);
   if (!needsQuote) {
     return `MEDIA:${url}`;
   }
-  const quote = url.includes('"') && !url.endsWith('"') ? "'" : '"';
+  const quote = ['"', "'", "`"].find((candidate) => !url.includes(candidate)) ?? "'";
   return `MEDIA:${quote}${url}${quote}`;
 }
 

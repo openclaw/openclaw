@@ -735,32 +735,28 @@ it("keeps a new file when the answer text repeats, without echoing the caption",
   ]);
 });
 
-it.each([false, true])(
-  "does not resend a commentary file already sent to the source chat (%s)",
-  (sent) => {
-    const completed: string[] = [];
-    const parser = createClaudeParser({
-      onCommentaryText: () => undefined,
-      isCommentaryMediaSentToSource: (url) => sent && url === "/tmp/orders.png",
-      onCompletedReply: (text) => completed.push(text),
-    });
-    finishFrames(
-      parser,
-      init("session-sent-commentary-file"),
-      ...message("Reading back.\nMEDIA:/tmp/orders.png"),
-      toolStart("toolu_1", 1),
-      messageStop,
-      result("", { openclaw_interim_result: true }),
-      ...message("Started."),
-      messageStop,
-      result("Started.", { openclaw_interim_result: true }),
-      ...message("All finished."),
-      messageStop,
-      result("All finished."),
-    );
-    expect(completed).toEqual([sent ? "Started." : "MEDIA:/tmp/orders.png\nStarted."]);
-  },
-);
+it("keeps a commentary file in the completed reply for delivery reconciliation", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-sent-commentary-file"),
+    ...message("Reading back.\nMEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    result("", { openclaw_interim_result: true }),
+    ...message("Started."),
+    messageStop,
+    result("Started.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual(["MEDIA:/tmp/orders.png\nStarted."]);
+});
 
 it.each([
   ["", "MEDIA:/tmp/orders.png", "visible"],
@@ -803,6 +799,88 @@ it("preserves a quoted media reference through carryover serialization", () => {
   );
   const text = parser.getOutput()?.text ?? "";
   expect(text).toContain(`MEDIA:"${url}"`);
+  expect(splitMediaFromOutput(text).mediaUrls).toEqual([url]);
+});
+
+it("keeps recovered media out of a silent interim result and carries it to the next answer", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-silent-interim-media"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    result("NO_REPLY", { openclaw_interim_result: true }),
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual(["NO_REPLY", "MEDIA:/tmp/orders.png\nDone."]);
+});
+
+it("preserves an explicit hook stop when recovered media has no completed reply", () => {
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-hook-stopped-media"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    result("", {
+      subtype: "success",
+      is_error: false,
+      session_id: "hook-stopped-media",
+      stop_reason: "tool_use",
+      terminal_reason: "hook_stopped",
+    }),
+  );
+  expectOutput(parser, "hook-stopped-media", { text: "", ...stoppedFailure });
+});
+
+it("collapses a repeated answer after a file-bearing interim result", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-repeat-after-file"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("Done."),
+    messageStop,
+    result("Done."),
+  );
+  expect(completed).toEqual(["MEDIA:/tmp/orders.png\nDone."]);
+  expect(parser.getOutput()?.textParts).toEqual(["MEDIA:/tmp/orders.png\nDone."]);
+});
+
+it("round-trips a single-quoted media reference with embedded punctuation", () => {
+  const url = '/tmp/report.png":draft';
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-quoted-punctuation-media"),
+    ...message(`MEDIA:'${url}'`),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done."),
+  );
+  const text = parser.getOutput()?.text ?? "";
   expect(splitMediaFromOutput(text).mediaUrls).toEqual([url]);
 });
 

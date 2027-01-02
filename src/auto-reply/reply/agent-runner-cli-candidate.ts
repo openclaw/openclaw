@@ -19,6 +19,7 @@ import {
   isFallbackAttempt,
   resolveDelegationCapability,
 } from "../../agents/delegation-capability.js";
+import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
@@ -326,6 +327,7 @@ export async function runCliFallbackCandidate(
         // Keep both projections local to the admitted scheduled turn.
         const scheduledReadOnly =
           params.preparedRunAdmission?.executionGrant?.scheduledOwnerReadOnly;
+        let cliCurrentSourceMediaSends: MessagingToolSend[] = [];
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
@@ -359,7 +361,12 @@ export async function runCliFallbackCandidate(
           onCompletedReply: async (text, assistantMessageIndex) => {
             params.runAbortSignal?.throwIfAborted();
             assertSettlementCurrent();
-            const reply = prepareCliReplyPayload(text, cliCurrentMessageId, assistantMessageIndex);
+            const reply = prepareCliReplyPayload(
+              text,
+              cliCurrentMessageId,
+              assistantMessageIndex,
+              cliCurrentSourceMediaSends,
+            );
             await params.presentation.blockReplyHandler?.(reply, { completed: true });
           },
           onReasoningText: createCliReasoningStreamBridge(turn.opts?.onReasoningStream),
@@ -578,6 +585,9 @@ export async function runCliFallbackCandidate(
               !turn.blockStreamingEnabled &&
               turn.opts?.commentaryPayloadsEnabled !== true &&
               !isInternalMessageChannel(hookMessageProvider),
+            onCurrentSourceMediaSends: (sends) => {
+              cliCurrentSourceMediaSends = sends;
+            },
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },
         });
