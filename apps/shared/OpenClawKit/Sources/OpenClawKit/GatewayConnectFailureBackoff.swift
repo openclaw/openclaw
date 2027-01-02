@@ -5,6 +5,7 @@ struct GatewayConnectFailureBackoff {
     private var milliseconds: Double = 500
     private var retryNotBefore: ContinuousClock.Instant?
     var recoveringFromKeepalive = false
+    private var wasAnswered = false
     private var normalChallengeDeadline: ContinuousClock.Instant?
     private var silentChallengeRetryAt: ContinuousClock.Instant?
     var restartAnnounced = false
@@ -40,6 +41,7 @@ struct GatewayConnectFailureBackoff {
     }
 
     mutating func receivedChallenge(now: ContinuousClock.Instant = .now) {
+        self.wasAnswered = true
         if let normalChallengeDeadline, now <= normalChallengeDeadline { self.silentChallengeRetryAt = nil }
     }
 
@@ -62,6 +64,9 @@ struct GatewayConnectFailureBackoff {
         let silentChallengeRetryAt = self.silentChallengeRetryAt
         self.silentChallengeRetryAt = nil
         self.normalChallengeDeadline = nil
+        let isUnreachable = !self.recoveringFromKeepalive && !self.wasAnswered &&
+            Self.isTransportLoss(error as NSError)
+        self.wasAnswered = false
         guard !Self.isCancellation(error) else { return }
         if let rejection = error as? GatewayConnectAuthError,
            rejection.isProtocolMismatch(supportedProtocols: supportedProtocols)
@@ -79,7 +84,6 @@ struct GatewayConnectFailureBackoff {
             self.retryNotBefore = now.advanced(by: pause * Double.random(in: 1...1.2))
             return
         }
-        let isUnreachable = !self.recoveringFromKeepalive && Self.isTransportLoss(error as NSError)
         let delayMs = min(self.milliseconds, pendingDeviceTokenRetry ? 250 : isUnreachable ? 5000 : 30000)
         let normalRetry = now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
         if let silentChallengeRetryAt, !pendingDeviceTokenRetry, Self.isTransportLoss(error as NSError) {
