@@ -986,7 +986,6 @@ export function streamWithOpenAICompatibleReasoningPatch(
     restore: () => void,
     source: "edit" | "copy",
   ) => void,
-  reconcileSession?: (payload: Record<string, unknown>, restore: () => void) => void,
 ): ReturnType<StreamFn> {
   return streamWithPayloadPolicy(
     underlying,
@@ -995,10 +994,7 @@ export function streamWithOpenAICompatibleReasoningPatch(
     options,
     patchPayload,
     (payload, restore) => reconcile(payload, restore, "edit"),
-    {
-      reconcileCopy: (payload, restore) => reconcile(payload, restore, "copy"),
-      reconcileSession,
-    },
+    { reconcileCopy: (payload, restore) => reconcile(payload, restore, "copy") },
   );
 }
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */

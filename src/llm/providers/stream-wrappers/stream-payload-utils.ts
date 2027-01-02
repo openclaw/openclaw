@@ -143,8 +143,6 @@ export function streamWithPayloadPolicy(
             incoming?.get(edited) === replacement
           ) {
             copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
-          } else if (fromSession && effective && reconcileEdit) {
-            reconcileEdit(effective, () => patchPayload(effective));
           } else if (copied) {
             patchPayload(replacement);
           } else if (prepareSession && effective) {

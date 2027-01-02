@@ -171,20 +171,6 @@ function wrapMiMoStream({
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =
       hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
-    const reconcileEffort = (payload: Record<string, unknown>, restore: () => void) => {
-      if (
-        !enabled ||
-        (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
-      ) {
-        restore();
-      } else if (configuredSwitch) {
-        applySwitch(payload, true);
-      }
-    };
-    const reconcileReplay = (payload: Record<string, unknown>, restore: () => void) => {
-      normalizeReplay(payload);
-      reconcileEffort(payload, restore);
-    };
     return streamWithOpenAICompatibleReasoningPatch(
       streamFn,
       model,
@@ -208,9 +194,19 @@ function wrapMiMoStream({
           applySwitch(payload, replayEnabled);
         }
       },
-      (payload, restore, source) =>
-        (source === "copy" ? reconcileReplay : reconcileEffort)(payload, restore),
-      reconcileReplay,
+      (payload, restore, source) => {
+        if (source === "copy") {
+          normalizeReplay(payload);
+        }
+        if (
+          !enabled ||
+          (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
+        ) {
+          restore();
+        } else if (configuredSwitch) {
+          applySwitch(payload, true);
+        }
+      },
     );
   };
 }

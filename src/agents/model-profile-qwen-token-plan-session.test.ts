@@ -271,12 +271,13 @@ it("keeps checkpoint summaries on the existing copied-payload policy", async () 
 });
 
 it("reconciles a detached before_provider_request replacement after ordered edits", async () => {
-  const model = makeProviderModelFixture<"openai-completions">({
+  const baseModel = makeProviderModelFixture<"openai-completions">({
     id: "custom-chat",
     provider: "custom",
     api: "openai-completions",
     baseUrl: "https://example.invalid/v1",
   });
+  const model = { ...baseModel, compat: { ...baseModel.compat, strictMessageKeys: true } };
   const requests = captureRequests();
   const { session } = await createTestSession({
     model,
@@ -300,21 +301,9 @@ it("reconciles a detached before_provider_request replacement after ordered edit
       });
     },
   });
-  const base = session.agent.streamFn;
-  let reconciled = false;
-  const enforceProviderShape: StreamFn = (requestModel, context, options) =>
-    streamWithPayloadPatch(
-      base,
-      requestModel,
-      context,
-      options,
-      (body) => Reflect.deleteProperty(body, "tool_choice"),
-      (body, restore) => {
-        expect(body.reasoning_effort).toBeNull();
-        reconciled = true;
-        restore();
-      },
-    );
+  const enforceProviderShape = createOpenAICompletionsStrictMessageKeysWrapper(
+    session.agent.streamFn,
+  );
   const wrapped: StreamFn = (wireModel, context, options) =>
     enforceProviderShape(wireModel, context, {
       ...options,
@@ -323,7 +312,14 @@ it("reconciles a detached before_provider_request replacement after ordered edit
         (input, selected, _model, fromSession?: true) => {
           expect(input).not.toBe(selected);
           expect(fromSession).toBe(true);
-          return { ...asOptionalObjectRecord(selected), tool_choice: "required" };
+          const chosen = asOptionalObjectRecord(selected);
+          assert(chosen && Array.isArray(chosen.messages));
+          const first = asOptionalObjectRecord(chosen.messages[0]);
+          assert(first);
+          return {
+            ...chosen,
+            messages: [{ ...first, name: "fixture-name" }, ...chosen.messages.slice(1)],
+          };
         },
       ),
     });
@@ -335,10 +331,9 @@ it("reconciles a detached before_provider_request replacement after ordered edit
   const request = requests.shift();
   assert(request);
   const body: unknown = await request.json();
-  expect(reconciled).toBe(true);
-  expect(body).toMatchObject({ reasoning_effort: null });
+  expect(body).toMatchObject({ reasoning_effort: null, tool_choice: "required" });
   expect(body).not.toHaveProperty("temperature");
-  expect(body).not.toHaveProperty("tool_choice");
+  expect(body).not.toHaveProperty("messages.0.name");
 });
 
 it.each([false, true])(
@@ -388,6 +383,93 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  ["qwen-token-plan", "high", true],
+  ["bailian-token-plan", "off", false],
+] as const)(
+  "filters unsupported nested effort on a copied %s template",
+  async (providerId, level, enabled) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: providerId,
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: { thinkingFormat: "qwen-chat-template", supportsReasoningEffort: false },
+    });
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      thinkingLevel: level,
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const body = asOptionalObjectRecord(payload);
+          assert(body);
+          return {
+            ...body,
+            chat_template_kwargs: { enable_thinking: enabled, reasoning_effort: "high" },
+          };
+        });
+      },
+    });
+    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+      provider: providerId,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toHaveProperty("chat_template_kwargs.enable_thinking", enabled);
+    expect(body).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+  },
+);
+
+it("keeps configured GLM replay settings when a session hook rebuilds thinking", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "glm-5.4",
+    provider: "zai",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const requests = captureRequests();
+  const { session } = await createTestSession({
+    model,
+    thinkingLevel: "high",
+    extension: (api) => {
+      api.on("before_provider_request", ({ payload }) => {
+        const body = asOptionalObjectRecord(payload);
+        assert(body);
+        return { ...body, thinking: { type: "enabled" } };
+      });
+    },
+  });
+  const wrapped = zai.wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: "high",
+    extraParams: { preserveThinking: true },
+    streamFn: session.agent.streamFn,
+  });
+  assert(wrapped);
+  session.agent.streamFn = wrapped;
+  await session.prompt("hello");
+  expect(requests).toHaveLength(1);
+  const request = requests.shift();
+  assert(request);
+  expect(await request.json()).toMatchObject({
+    thinking: { type: "enabled", clear_thinking: false },
+  });
+});
+
 async function createToolCallHistory(model: Model) {
   const manager = SessionManager.inMemory();
   await manager.appendMessageAsync({ role: "user", content: "Earlier question", timestamp: 1 });
@@ -428,9 +510,9 @@ function readReplayedAssistant(body: unknown) {
   return assistant;
 }
 
-it.each([false, true])(
-  "backfills MiMo replay after a session hook changes assistant history (copy=%s)",
-  async (copy) => {
+it.each(["omit replay", "disable thinking"] as const)(
+  "keeps baseline MiMo copy policy when a session hook tries to %s",
+  async (edit) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id: "mimo-v2.5",
       provider: "xiaomi",
@@ -450,9 +532,13 @@ it.each([false, true])(
         api.on("before_provider_request", ({ payload }) => {
           const body = asOptionalObjectRecord(payload);
           assert(body);
-          const chosen = copy ? structuredClone(body) : body;
-          delete readReplayedAssistant(chosen).reasoning_content;
-          return copy ? chosen : undefined;
+          const chosen = structuredClone(body);
+          if (edit === "omit replay") {
+            delete readReplayedAssistant(chosen).reasoning_content;
+          } else {
+            chosen.thinking = { type: "disabled" };
+          }
+          return chosen;
         });
       },
     });
@@ -470,8 +556,11 @@ it.each([false, true])(
     const request = requests.shift();
     assert(request);
     const body: unknown = await request.json();
-    expect(body).toHaveProperty("reasoning_effort", "high");
-    expect(readReplayedAssistant(body)).toHaveProperty("reasoning_content", "");
+    expect(body).toMatchObject({ reasoning_effort: "high", thinking: { type: "enabled" } });
+    expect(readReplayedAssistant(body)).toHaveProperty(
+      "reasoning_content",
+      edit === "omit replay" ? "" : "earlier reasoning",
+    );
   },
 );
 
