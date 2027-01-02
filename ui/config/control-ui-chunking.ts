@@ -580,7 +580,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/components/solid/copy-button.tsx");
                 modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
-                modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/pages/chat/components/chat-composer-content.tsx");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
               }

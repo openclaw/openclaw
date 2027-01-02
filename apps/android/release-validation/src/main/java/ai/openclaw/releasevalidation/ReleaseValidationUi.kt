@@ -24,6 +24,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import java.io.File
+import java.util.regex.Pattern
 
 /** Native UI operations shared by the two release-only instrumentation APKs. */
 internal class ReleaseValidationUi(
@@ -112,6 +113,8 @@ internal class ReleaseValidationUi(
 
   private val watch = context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
   private var lastReplyMarker: String? = null
+  private val phoneSendControl = Pattern.compile("Send message|Send")
+  private val phoneStopControl = Pattern.compile("Stop response|Stopping…|Stop")
 
   fun reveal(
     selector: BySelector,
@@ -203,10 +206,10 @@ internal class ReleaseValidationUi(
     val field = requireObject(By.pkg(candidatePackage).clazz("android.widget.EditText"), "Chat composer was not available")
     field.click()
     field.text = prompt(marker)
-    assertTrue("Native phone Send was rejected", nativeClick(By.pkg(candidatePackage).desc("Send").enabled(true), "Native phone Send was not enabled"))
+    assertTrue("Native phone Send was rejected", nativeClick(By.pkg(candidatePackage).desc(phoneSendControl).enabled(true), "Native phone Send was not enabled"))
     if (imeBounds() != null) device.pressBack()
     reply(marker)
-    assertTrue("Phone reply must settle its native run control", device.wait(Until.gone(By.pkg(candidatePackage).desc("Stop")), 30_000))
+    assertTrue("Phone reply must settle its native run control", device.wait(Until.gone(By.pkg(candidatePackage).desc(phoneStopControl)), 30_000))
   }
 
   fun verifyPhoneDraft(
