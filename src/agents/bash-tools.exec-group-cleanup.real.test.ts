@@ -557,7 +557,9 @@ it.skipIf(process.platform === "win32")(
       expect(runningIn(scopeKey)).toHaveLength(MAX_SERVICES_PER_SESSION + 1);
       await expect(
         exec.execute("over-cap", { command: sleeper, background: true }),
-      ).rejects.toThrow(/16 of 16 allowed services.*process list.*process kill/s);
+      ).rejects.toThrow(/16 of 16 allowed services.*without background: true.*process kill/s);
+      const finite = await exec.execute("finite", { command: "sleep 1; echo ok", yieldMs: 10 });
+      expect(finite.details).toMatchObject({ status: "running" });
     });
   },
   60_000,

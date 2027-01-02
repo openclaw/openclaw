@@ -46,7 +46,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 
 ### Services and leftover processes
 
-- Use `background: true` only for an independent service. The limits are 16 services per session and 64 per Gateway. At the limit, new services fail to start; stop one with `process kill`.
+- Use `background: true` only for an independent service. The limits are 16 services per session and 64 per Gateway. At the limit, new services fail to start; stop one with `process kill`. Commands without `background: true` do not count, even after they move to the background.
 - **Stop** and `/stop` cancel ordinary commands but leave services running.
 - Resetting, starting a new, deleting, or archiving a session stops everything it started.
 - Deleting an automation that runs in its own session stops the commands and services its runs started. Turning it off leaves them running.

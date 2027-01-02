@@ -38,7 +38,7 @@ function serviceCapacityError(scopeKey: string | undefined): string | undefined 
   if (inSession < MAX_SERVICES_PER_SESSION && total < MAX_SERVICES_PER_GATEWAY) {
     return undefined;
   }
-  return `This session runs ${inSession} of ${MAX_SERVICES_PER_SESSION} allowed services (Gateway: ${total} of ${MAX_SERVICES_PER_GATEWAY}). Use process list to see them and process kill <sessionId> to stop ones you no longer need.`;
+  return `This session runs ${inSession} of ${MAX_SERVICES_PER_SESSION} allowed services (Gateway: ${total} of ${MAX_SERVICES_PER_GATEWAY}). If this command finishes on its own, run it without background: true; it then needs no service slot. Otherwise use process list to see your services and process kill <sessionId> to stop ones you no longer need.`;
 }
 
 export function reserveServiceSlot(
