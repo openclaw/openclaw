@@ -2,7 +2,10 @@ import { channel } from "node:diagnostics_channel";
 import { getEnvironmentData } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { runEngineStoreReadSnapshot } from "../../plugin-sdk/database-engine-worker-runtime.js";
+import {
+  openEngineStore,
+  runEngineStoreReadSnapshot,
+} from "../../plugin-sdk/database-engine-worker-runtime.js";
 import { runSqliteReadSnapshotSync as runWorkerReadSnapshot } from "../../plugin-sdk/sqlite-worker-runtime.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
@@ -123,6 +126,30 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
       });
     },
   );
+
+  it("commits a plugin admission write on a cold reopen of a sealed store", () => {
+    fixture(({ db }) => {
+      revokeSqliteDatabaseAdmissions(db.anchor);
+      const plugin = openEngineStore({
+        anchor: db.anchor,
+        schema,
+        input: { connection: connection!, schemaPrefix: "r2" },
+        openSqlite: () => {},
+        prepareAnchor: () => {},
+        inspectSqlite: () => ({ hasExistingData: false, hasEngineAnchor: true }),
+        admitPostgres(database, fresh) {
+          expect(fresh).toBe(false);
+          expect(database.isTransaction).toBe(true);
+          database.prepare("INSERT INTO items(id, value) VALUES (?, ?)").run(1, 5);
+        },
+      });
+      try {
+        expect(db.prepare("SELECT value FROM items WHERE id = 1").get()).toEqual({ value: 6 });
+      } finally {
+        plugin.close();
+      }
+    });
+  });
 
   it("verifies an unsealed catalog in a quoted namespace", () => {
     withEngineStoreAdmission(() => {

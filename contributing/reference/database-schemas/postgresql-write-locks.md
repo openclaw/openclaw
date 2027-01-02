@@ -28,7 +28,8 @@ not a recommendation that every such operation must stay exclusive.
   for maintenance. Locks last until transaction end. Savepoints reuse the outer
   locks; they cannot expand a keyed reservation. Fresh read-only snapshots take
   no writer lock. A cold open checks a current, sealed store in a read-only
-  snapshot. Bootstrap, migration and seal repair still take the exclusive lock.
+  snapshot. Bootstrap, migration, seal repair and writable plugin admission
+  callbacks still take the exclusive lock.
 - **S** is the session key. **T** is `turn-id:<sessionId>`. **L** is
   `label:<label>` when the initial entry supplies a label. Folded aliases share
   the same lowercased lock key. **Turn** includes

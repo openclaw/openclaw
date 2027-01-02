@@ -66,22 +66,31 @@ function refusePostgresAnchor(db: DatabaseSync, schema: StoreSchema): void {
   }
 }
 
-export function openEngineStore(ref: {
-  anchor: DatabaseSync;
-  schema: StoreSchema;
-  input?: DatabaseEngineInput;
-  openSqlite: () => void;
-  prepareAnchor: () => void;
-  inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
-  existingOnly?: boolean;
-  reusePostgresConnection?: boolean;
-  existingVersion?: boolean;
-  onFreshAnchor?: (anchor: DatabaseSync) => void;
-  admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
-  beforeMigrate?: AdmittedStore["beforeMigrate"];
-  assertMigrationCurrent?: () => void;
-  closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
-}): EngineConnection {
+export function openPluginEngineStore(
+  ref: Parameters<typeof openEngineStore>[0],
+): EngineConnection {
+  return openEngineStore(ref, "writable");
+}
+
+export function openEngineStore(
+  ref: {
+    anchor: DatabaseSync;
+    schema: StoreSchema;
+    input?: DatabaseEngineInput;
+    openSqlite: () => void;
+    prepareAnchor: () => void;
+    inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
+    existingOnly?: boolean;
+    reusePostgresConnection?: boolean;
+    existingVersion?: boolean;
+    onFreshAnchor?: (anchor: DatabaseSync) => void;
+    admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
+    beforeMigrate?: AdmittedStore["beforeMigrate"];
+    assertMigrationCurrent?: () => void;
+    closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
+  },
+  existingCallback: "validation" | "writable" = "validation",
+): EngineConnection {
   const { anchor } = ref;
   let schema = ref.schema;
   observeConnection(anchor);
@@ -216,7 +225,8 @@ export function openEngineStore(ref: {
     if (!readOnly && needsAdmission) {
       admitPostgresCapabilities(db);
     }
-    if (readOnly || needsAdmission) {
+    const requiresWriter = ref.admitPostgres && existingCallback === "writable";
+    if (readOnly || (needsAdmission && !requiresWriter)) {
       admittedVersion = db.runTransaction(
         () => {
           if (!readOnly) {
@@ -240,7 +250,7 @@ export function openEngineStore(ref: {
         undefined,
         true,
       );
-    } else {
+    } else if (!needsAdmission) {
       admittedVersion = admit(false).version;
       ref.admitPostgres?.(db, false);
     }
