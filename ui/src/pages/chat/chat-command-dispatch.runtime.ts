@@ -26,7 +26,6 @@ import {
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
   confirmConversationResetForCurrentSession,
-  formatChatSlashCommand,
   requireChatSessionAction,
   type ChatCommandAdmission,
   type ChatCommandDispatchResult,
@@ -421,7 +420,8 @@ export async function executeQueuedChatCommand(
     const result = await sendAsChatMessage(resetTarget);
     if (
       result === "continue" &&
-      isChatResetCommand(formatChatSlashCommand(commandName, item.localCommandArgs)) === true
+      isChatResetCommand(item.localCommandArgs ? `/reset ${item.localCommandArgs}` : "/reset") ===
+        true
     ) {
       releaseLaterPositions();
     }

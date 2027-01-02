@@ -26,7 +26,7 @@ import {
 } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { formatChatSlashCommand, readChatCommandTargetAccess } from "./chat-commands.ts";
+import { readChatCommandTargetAccess } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
@@ -221,7 +221,9 @@ export async function sendPreparedChatQueueItem(
         prepared = {
           ...prepared,
           refreshSessions: true,
-          text: formatChatSlashCommand(approvedCommand, prepared.localCommandArgs),
+          text: prepared.localCommandArgs
+            ? `/${approvedCommand} ${prepared.localCommandArgs}`
+            : `/${approvedCommand}`,
         };
       }
       const submitted = trimHumanMentions(prepared.text, prepared.mentions);

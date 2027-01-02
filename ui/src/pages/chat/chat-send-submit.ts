@@ -580,9 +580,7 @@ async function submitChat(
           }
           if (fromComposer && key === "reset" && resetMode !== false && !keepsDraftInput) {
             const pastedText = (draftPolicy?.foldedAttachments ?? attachmentsToSend).filter(
-              (attachment) =>
-                isPastedTextAttachment(attachment) &&
-                !draft.attachments.some((remaining) => remaining.id === attachment.id),
+              (attachment) => !draft.attachments.includes(attachment),
             );
             if (pastedText.length) {
               queued.resetDraftAttachments = pastedText;
