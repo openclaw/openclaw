@@ -32,8 +32,16 @@ export type TelegramInteractiveHandlerContext = {
     messageText?: string;
   };
   respond: {
-    reply: (params: { text: string; buttons?: TelegramInteractiveButtons }) => Promise<void>;
-    editMessage: (params: { text: string; buttons?: TelegramInteractiveButtons }) => Promise<void>;
+    reply: (params: {
+      text: string;
+      buttons?: TelegramInteractiveButtons;
+      textMode?: "markdown" | "html";
+    }) => Promise<void>;
+    editMessage: (params: {
+      text: string;
+      buttons?: TelegramInteractiveButtons;
+      textMode?: "markdown" | "html";
+    }) => Promise<void>;
     editButtons: (params: { buttons: TelegramInteractiveButtons }) => Promise<void>;
     clearButtons: () => Promise<void>;
     deleteMessage: () => Promise<void>;

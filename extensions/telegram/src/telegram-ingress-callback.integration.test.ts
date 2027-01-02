@@ -104,16 +104,16 @@ it.each(
           empty: false,
           inPlace: operation === "editMessage",
         })),
-        {
+        ["", " \n".repeat(3000)].map((text) => ({
           operation,
           rejectSend: undefined,
           rejectCode: 503,
-          name: "blank text",
-          text: " \n".repeat(3000),
+          name: text ? "blank text" : "empty HTML",
+          text,
           expectedChunks: [],
           empty: true,
           inPlace: false,
-        },
+        })),
       ),
   ),
 )(
@@ -134,7 +134,7 @@ it.each(
       namespace: "oversized",
       handler: async (context) => {
         const { respond } = context as TelegramInteractiveHandlerContext;
-        await respond[operation]({ text, buttons });
+        await respond[operation]({ text, buttons, ...(text === "" ? { textMode: "html" } : {}) });
         handlerFinished.resolve();
         return { handled: true };
       },
