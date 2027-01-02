@@ -28,7 +28,7 @@ import { GitHubPublicationReadUnavailableError } from "./github-publication-json
 import { createRequesterPolicyFixture } from "./github-publication-requester.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
-import type { GatewayRequestContext } from "./server-methods/types.js";
+import type { GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 
 const mocks = githubPublicationTestMocks();
 const HEAD = "a".repeat(40);
@@ -216,20 +216,18 @@ async function fixture(
           operatorWrite: false,
           identity: "test-reader",
           assertCurrent: () => {},
-          ...(inspectOptions.ownPublication
+          publication: inspectOptions.ownPublication
             ? {
-                publication: {
-                  url: pr.html_url,
-                  publisher: {
-                    agent_id: "main",
-                    identity_source: "system-configured",
-                    identity_profile_id: "ghp_11111111111111111111111111111111",
-                    identity_account_id: pr.user.id,
-                    identity_login: pr.user.login,
-                  },
+                url: pr.html_url,
+                publisher: {
+                  agent_id: "main",
+                  identity_source: "system-configured",
+                  identity_profile_id: "ghp_11111111111111111111111111111111",
+                  identity_account_id: pr.user.id,
+                  identity_login: pr.user.login,
                 },
               }
-            : {}),
+            : undefined,
         },
         assertCurrent: () => {},
         ...(inspectOptions.requireAuthorship !== undefined
@@ -1072,7 +1070,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
         ? userFailure
         : undefined,
     );
-    const sendAction = async (respond: ReturnType<typeof vi.fn>) =>
+    const sendAction = async (respond: RespondFn) =>
       handleGatewayRequest({
         req: {
           type: "req",
@@ -1097,7 +1095,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       await withGatewayToolCallerIdentity(
         { agentId: "main", sessionKey: SESSION_KEY, operatorAuthority: operator?.authority },
         async () => {
-          const rateLimitedRespond = vi.fn();
+          const rateLimitedRespond = vi.fn<RespondFn>();
           await sendAction(rateLimitedRespond);
           expect(rateLimitedRespond).toHaveBeenCalledOnce();
           const [limitedOk, , limitedError] = rateLimitedRespond.mock.calls[0]!;
@@ -1107,11 +1105,11 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
             retryable: true,
             message: expect.stringContaining("The PR could not be verified as yours right now"),
           });
-          expect(limitedError.message).toContain("Retry");
-          expect(limitedError.message).not.toContain("with current repository access");
+          expect(limitedError?.message).toContain("Retry");
+          expect(limitedError?.message).not.toContain("with current repository access");
 
           userFailure = httpFailure("gh: Not Found (HTTP 404)");
-          const notFoundRespond = vi.fn();
+          const notFoundRespond = vi.fn<RespondFn>();
           await sendAction(notFoundRespond);
           expect(notFoundRespond).toHaveBeenCalledOnce();
           const [notFoundOk, , notFoundError] = notFoundRespond.mock.calls[0]!;
