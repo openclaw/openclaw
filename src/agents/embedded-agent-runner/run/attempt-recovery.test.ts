@@ -1398,6 +1398,14 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(vi.mocked(sleepWithAbort).mock.calls[0]?.[0]).toBeGreaterThanOrEqual(8_000);
     });
 
+    it("does not wait for a silent model when the provider reports a rate limit", async () => {
+      const { onAgentEvent } = await recoverAfterTransportDrop({
+        ...requestTimedOut,
+        errorMessage: "Request timed out. Rate limit exceeded.",
+      });
+      expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain('"silent"');
+    });
+
     it("keeps the ordinary retries after a request timeout when only the retry window is set", async () => {
       const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
       expect((await countRequests(scenario)).requests).toBe(9);

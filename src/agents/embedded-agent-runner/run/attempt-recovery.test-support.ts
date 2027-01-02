@@ -329,11 +329,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    providerRetryMaxWindowMs: scenario.providerRetryMaxWindowMs,
     providerRetryMaxRetries:
       scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
     providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
+  rawAttempt.providerRetryMaxWindowMs = scenario.providerRetryMaxWindowMs;
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
   rawAttempt.lastAssistantMessageStartIndex = 2;

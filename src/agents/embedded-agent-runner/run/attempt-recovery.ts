@@ -769,7 +769,9 @@ export async function recoverEmbeddedRunAttempt(input: {
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       idleTimedOut:
         idleTimedOut ||
-        (attempt.providerRetryMaxWindowMs === undefined && didModelStaySilent(attempt)),
+        (recoveryReason === "timeout" &&
+          attempt.providerRetryMaxWindowMs === undefined &&
+          didModelStaySilent(attempt)),
       providerAnswered,
       failoverEligible:
         !(modelWentSilent && commandStillRunning) &&
