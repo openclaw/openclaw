@@ -594,10 +594,11 @@ function installedPreCommit(env: NodeJS.ProcessEnv): PreCommitRunner | undefined
 function preCommitInterpreter(runner: string, locate: (name: string) => string | null) {
   const [shebang = "", command, end, body] = readExecutableHeader(runner).split("\n", 4);
   if (shebang === "#!/bin/sh" && end === "' '''" && body !== undefined) {
-    const pip = /^'''exec' (?:"(\/[^"$`\\\r]+)"|(\/[\w/.+@%:=-]+)) "\$0" "\$@"$/u.exec(
-      command ?? "",
-    );
-    return pip?.[1] ?? pip?.[2];
+    const literalPath =
+      /^'''exec' (?:"(\/[^"$`\\\r]+)"|(\/[^\s"'$`\\|&;<>()[\]*?{}]+)) "\$0" "\$@"$/u.exec(
+        command ?? "",
+      );
+    return literalPath?.[1] ?? literalPath?.[2];
   }
   const env = /^#![ \t]*\/usr\/bin\/env[ \t]+(python[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
   return env ? locate(env) : /^#![ \t]*(\/\S*\/python[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];

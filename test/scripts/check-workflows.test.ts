@@ -2040,9 +2040,10 @@ describe("check-workflows", () => {
         writeCommand(caller, language, ["shift", saved]);
         const spaced = path.join(temp, "pip environment");
         const long = path.join(temp, "a".repeat(128), "b".repeat(128));
+        const literal = path.join(long, "archive,équipe");
         const launcher = (interpreter: string) =>
           writeCommand(caller, "pre-commit", [`'''exec' ${interpreter} "$0" "$@"`, "' '''"]);
-        for (const folder of [spaced, long]) {
+        for (const folder of [spaced, long, literal]) {
           mkdirSync(folder, { recursive: true });
           writeCommand(folder, language, ["shift", saved]);
           symlinkSync(language, path.join(folder, "python"));
@@ -2050,6 +2051,10 @@ describe("check-workflows", () => {
           launcher(folder === spaced ? `"${executable}"` : executable);
           expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
         }
+        const pattern = path.join(long, "glob?");
+        symlinkSync(literal, pattern);
+        launcher(path.join(pattern, "python"));
+        expect(run(dependencies, "default")).toMatch(/^private /u);
         launcher(`"${spaced}/python" "$HOME"`);
         writeCommand(spaced, language, ["shift 2", saved]);
         expect(run(dependencies, "default")).toMatch(/^private /u);
