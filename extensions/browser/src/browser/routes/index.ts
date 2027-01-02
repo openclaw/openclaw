@@ -44,6 +44,8 @@ function clampScreencastOption(value: unknown, min: number, max: number, fallbac
     : fallback;
 }
 
+const BROWSER_PANEL_SCREENCAST_MAX_FPS = 30;
+
 export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: BrowserRouteContext) {
   const app = withBrowserProfileCapabilities(registrar, ctx);
   registerBrowserBasicRoutes(app, ctx);
@@ -126,6 +128,9 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
             maxWidth: clampScreencastOption(body.maxWidth, 320, 2000, 1280),
             maxHeight: clampScreencastOption(body.maxHeight, 320, 2000, 1280),
             quality: clampScreencastOption(body.quality, 30, 90, 70),
+            ...(toBoolean(req.query?.operatorInput) === false && {
+              maxFps: BROWSER_PANEL_SCREENCAST_MAX_FPS,
+            }),
             profileSignal,
             lifecycleSignal: req.screencastAuthority
               ? AbortSignal.any([lifecycle.controller.signal, req.screencastAuthority.signal])

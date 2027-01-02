@@ -406,7 +406,11 @@ export async function requestBrowserScreencast(
   options?: GatewayClientRequestOptions,
 ): Promise<string> {
   const result = asRecord(
-    await browserRequest(client, { method: "POST", path: "/screencast", body: params }, options),
+    await browserRequest(
+      client,
+      { method: "POST", path: "/screencast", query: { operatorInput: false }, body: params },
+      options,
+    ),
   );
   const token = stringOrEmpty(result?.token);
   const wsPath = stringOrEmpty(result?.wsPath);

@@ -21,11 +21,18 @@ type ScreencastFrame = {
     timestamp?: number;
   };
 };
+type ViewerPacing = {
+  minIntervalMs: number;
+  lastSentAtMs: number;
+  deferred?: { wire: Buffer; epoch: number; url: string };
+  timer?: ReturnType<typeof setTimeout>;
+};
 type ViewerRequester = {
   signal?: AbortSignal;
   isCurrent?: () => boolean;
   release?: () => void;
   trackWork?: <T>(work: Promise<T>) => Promise<T>;
+  pacing?: ViewerPacing;
 };
 type ViewerIngress = Pick<ViewerRequester, "signal" | "isCurrent" | "trackWork">;
 
@@ -62,6 +69,7 @@ class BrowserScreencastSession {
     }
     ws.once("close", () => {
       requester.signal?.removeEventListener("abort", onRequesterGone);
+      this.clearViewerPacing(requester);
       requester.release?.();
       this.viewers.delete(ws);
       this.readyViewers.delete(ws);
@@ -394,9 +402,11 @@ class BrowserScreencastSession {
           }),
       );
     };
+    const now = performance.now();
+    const epoch = this.navigationEpoch;
     let accepted = false;
     for (const ws of this.readyViewers) {
-      accepted = this.send(ws, wire, ack) || accepted;
+      accepted = this.deliverToViewer(ws, wire, epoch, url, now, ack) || accepted;
     }
     if (accepted) {
       if (!acked) {
@@ -410,6 +420,87 @@ class BrowserScreencastSession {
     }, CONGESTED_ACK_DELAY_MS);
     timer.unref();
     this.acknowledgements.add(timer);
+  }
+
+  private deliverToViewer(
+    ws: WebSocket,
+    wire: Buffer,
+    epoch: number,
+    url: string,
+    now: number,
+    ack: () => void,
+  ): boolean {
+    const requester = this.viewers.get(ws);
+    const pacing = requester?.pacing;
+    if (!pacing) {
+      return this.send(ws, wire, ack);
+    }
+    const elapsed = now - pacing.lastSentAtMs;
+    if (elapsed >= pacing.minIntervalMs) {
+      this.clearViewerPacing(requester);
+      if (this.send(ws, wire, ack)) {
+        pacing.lastSentAtMs = now;
+        return true;
+      }
+      return false;
+    }
+    if (
+      !this.isViewerCurrent(ws) ||
+      ws.readyState !== 1 ||
+      ws.bufferedAmount >= MAX_BUFFERED_BYTES
+    ) {
+      return false;
+    }
+    pacing.deferred = { wire, epoch, url };
+    if (!pacing.timer) {
+      const delayMs = Math.max(1, Math.ceil(pacing.minIntervalMs - elapsed));
+      const timer = setTimeout(() => {
+        if (pacing.timer === timer) {
+          pacing.timer = undefined;
+        }
+        this.flushDeferredFrame(ws, requester);
+      }, delayMs);
+      timer.unref();
+      pacing.timer = timer;
+    }
+    ack();
+    return true;
+  }
+
+  private flushDeferredFrame(ws: WebSocket, requester: ViewerRequester): void {
+    const pacing = requester.pacing;
+    const deferred = pacing?.deferred;
+    if (!pacing || !deferred) {
+      return;
+    }
+    pacing.deferred = undefined;
+    if (
+      !this.readyViewers.has(ws) ||
+      !this.isCurrent() ||
+      this.navigationEpoch !== deferred.epoch ||
+      this.checkedUrl !== deferred.url ||
+      this.page?.url() !== deferred.url
+    ) {
+      return;
+    }
+    if (this.send(ws, deferred.wire)) {
+      pacing.lastSentAtMs = performance.now();
+    }
+  }
+
+  private clearViewerPacing(requester: ViewerRequester, resetLastSent = false): void {
+    const pacing = requester.pacing;
+    if (!pacing) {
+      return;
+    }
+    if (pacing.timer) {
+      clearTimeout(pacing.timer);
+      pacing.timer = undefined;
+    }
+    pacing.deferred = undefined;
+    if (resetLastSent) {
+      pacing.lastSentAtMs = -Infinity;
+    }
   }
 
   close(code?: number, reason?: string): Promise<void> {
@@ -426,6 +517,9 @@ class BrowserScreencastSession {
     this.page?.off("load", this.onLoad);
     const viewers = [...this.viewers.keys()];
     const requesters = [...this.viewers.values()];
+    for (const requester of requesters) {
+      this.clearViewerPacing(requester, true);
+    }
     this.viewers.clear();
     this.readyViewers.clear();
     this.stopPromise = this.retireCapture().finally(() => {
@@ -452,6 +546,9 @@ class BrowserScreencastSession {
       clearTimeout(timer);
     }
     this.acknowledgements.clear();
+    for (const requester of this.viewers.values()) {
+      this.clearViewerPacing(requester, true);
+    }
     if (capture) {
       const { cdp, onFrame } = capture;
       cdp.off("close", this.onCdpClosed);
@@ -488,7 +585,11 @@ export function attachBrowserScreencastViewer(
     return;
   }
   const key = `${params.profileName}:${params.targetId}`;
-  const requester = {
+  const pacing: ViewerPacing | undefined =
+    typeof params.maxFps === "number" && Number.isFinite(params.maxFps) && params.maxFps > 0
+      ? { minIntervalMs: 1000 / params.maxFps, lastSentAtMs: -Infinity }
+      : undefined;
+  const requester: ViewerRequester = {
     signal: ingress?.signal
       ? params.requesterSignal
         ? AbortSignal.any([params.requesterSignal, ingress.signal])
@@ -497,6 +598,7 @@ export function attachBrowserScreencastViewer(
     isCurrent: () => params.isRequesterCurrent?.() !== false && ingress?.isCurrent?.() !== false,
     release: params.releaseRequester,
     trackWork: ingress?.trackWork,
+    ...(pacing ? { pacing } : {}),
   };
   let session = sessions.get(key);
   let previousDrain: Promise<void> | undefined;

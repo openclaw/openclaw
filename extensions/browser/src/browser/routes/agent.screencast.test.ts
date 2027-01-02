@@ -77,8 +77,11 @@ function setup(
     runtime,
     ensureTabAvailable,
     ctx,
-    request: (body: Record<string, unknown> = {}, requester?: BrowserRequest["requester"]) =>
-      runRoute(route, { body, requester }),
+    request: (
+      body: Record<string, unknown> = {},
+      requester?: BrowserRequest["requester"],
+      query?: Record<string, unknown>,
+    ) => runRoute(route, { body, query, requester }),
   };
 }
 
@@ -146,7 +149,12 @@ describe("browser screencast mint route", () => {
   it("mints an expiring token scoped to the resolved target with bounded capture options", async () => {
     const { request } = setup({ emptyListing: true });
     const startedAt = Date.now();
-    const response = await request({ targetId: "t1", maxWidth: 17, maxHeight: 9000, quality: 99 });
+    const response = await request({
+      targetId: "t1",
+      maxWidth: 17,
+      maxHeight: 9000,
+      quality: 99,
+    });
     const body = response.body as { token: string; wsPath: string; expiresAtMs: number };
 
     expectResponseContaining(response, {
@@ -164,6 +172,12 @@ describe("browser screencast mint route", () => {
       maxHeight: 2000,
       quality: 90,
     });
+    const uncapped = await request({ targetId: "t1" });
+    expect(
+      consumeBrowserScreencastToken((uncapped.body as { token: string }).token)?.maxFps,
+    ).toBeUndefined();
+    const panel = await request({ targetId: "t1" }, undefined, { operatorInput: false });
+    expect(consumeBrowserScreencastToken((panel.body as { token: string }).token)?.maxFps).toBe(30);
   });
 
   it("keeps default bounds and checks current navigation policy after config changes", async () => {

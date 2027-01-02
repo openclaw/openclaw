@@ -79,8 +79,8 @@ class FakePage extends EventEmitter {
     this.emit("framenavigated", this);
   }
 
-  paint(sessionId = 1): void {
-    this.capture?.paint(sessionId);
+  paint(sessionId = 1, data?: Buffer): void {
+    this.capture?.paint(sessionId, data);
   }
 }
 
@@ -367,5 +367,86 @@ describe("browser screencast sessions", () => {
       { type: "ready", targetId: "target-1", url: "https://example.test/", title: "Example" },
       { type: "meta", url: nextUrl, title: "Next", navigated: true },
     ]);
+  });
+
+  it("paces bursts per viewer with immediate leading delivery and trailing latest-frame flush", async () => {
+    const f1 = Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]);
+    const f2 = Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]);
+    const f3 = Buffer.from([0xff, 0xd8, 0x03, 0xff, 0xd9]);
+    const paced = await attach(screencastParams({ checkNavigationAllowed: check, maxFps: 20 }));
+    const unpaced = await attach(screencastParams({ checkNavigationAllowed: check }));
+
+    page.paint(1, f1);
+    expect(paced.frames().map((w) => parseScreencastFrame(w).jpeg)).toEqual([f1]);
+    expect(unpaced.frames()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(16);
+    page.paint(2, f2);
+    await vi.advanceTimersByTimeAsync(16);
+    page.paint(3, f3);
+    expect(paced.frames()).toHaveLength(1);
+    expect(unpaced.frames().map((w) => parseScreencastFrame(w).jpeg)).toEqual([f1, f2, f3]);
+
+    await vi.advanceTimersByTimeAsync(18);
+    expect(paced.frames().map((w) => parseScreencastFrame(w).jpeg)).toEqual([f1, f3]);
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(paced.frames()).toHaveLength(2);
+  });
+
+  it("drops a deferred paced frame when navigation or revocation occurs before flush", async () => {
+    const f1 = Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]);
+    const f2 = Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]);
+    const requester = requesterState();
+    const viewer = await attach(
+      screencastParams({
+        checkNavigationAllowed: check,
+        maxFps: 10,
+        requesterSignal: requester.signal,
+        isRequesterCurrent: () => !requester.invalidated,
+      }),
+    );
+    page.paint(1, f1);
+    await vi.advanceTimersByTimeAsync(10);
+    page.paint(2, f2);
+    expect(viewer.frames()).toHaveLength(1);
+
+    page.navigate(nextUrl);
+    await flush();
+    await vi.advanceTimersByTimeAsync(5);
+    page.paint(3, f1);
+    expect(viewer.frames().map((w) => parseScreencastFrame(w).header.url)).toEqual([
+      "https://example.test/",
+      nextUrl,
+    ]);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(viewer.frames()).toHaveLength(2);
+
+    page.paint(4, f1);
+    expect(viewer.frames()).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(10);
+    page.paint(5, f2);
+    requester.invalidated = true;
+    await vi.advanceTimersByTimeAsync(120);
+    expect(viewer.frames()).toHaveLength(3);
+    expect(viewer.close).toHaveBeenCalledWith(4006, "authority_revoked");
+  });
+
+  it("uses a monotonic clock so backward wall-clock steps never stall paced frames", async () => {
+    const f1 = Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]);
+    const f2 = Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]);
+    const viewer = await attach(screencastParams({ checkNavigationAllowed: check, maxFps: 20 }));
+    page.paint(1, f1);
+    expect(viewer.frames()).toHaveLength(1);
+
+    const steppedBack = Date.now() - 60_000;
+    const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(steppedBack);
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      page.paint(2, f2);
+      expect(viewer.frames().map((w) => parseScreencastFrame(w).jpeg)).toEqual([f1, f2]);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
   });
 });
