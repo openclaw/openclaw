@@ -109,7 +109,7 @@ class ChatRewindRecoveries {
       }
     });
     const stopEvents = gateway.subscribeEvents((event) => {
-      if (event.event === "sessions.changed") {
+      if (event.event === "socket.drain" || event.event === "sessions.changed") {
         this.retireChangedSession(gateway, event.payload);
       }
     });
@@ -129,10 +129,6 @@ class ChatRewindRecoveries {
   private retireChangedSession(gateway: ApplicationContext["gateway"], payload: unknown): void {
     const reason = asNullableRecord(payload)?.reason;
     const changed = readSessionChangedEvent(payload);
-    if (!changed && reason === "update") {
-      this.keepEntries([]);
-      return;
-    }
     if (!changed || (reason !== "reset" && reason !== "new" && reason !== "delete")) {
       return;
     }

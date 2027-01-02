@@ -718,13 +718,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);
     const limits = resolveChatAttachmentLimits(state.hello?.policy);
+    const addedBytes = chatAttachmentBatchBytes(attachments);
     const stagedBytes =
       chatAttachmentBatchBytes(state.chatAttachments) +
       this.chatState.attachmentReads.pendingBytes(limits);
     if (
       limits &&
+      addedBytes > 0 &&
       stagedBytes > 0 &&
-      stagedBytes + chatAttachmentBatchBytes(attachments) > limits.maxBatchBytes
+      stagedBytes + addedBytes > limits.maxBatchBytes
     ) {
       showToast({
         message: t("chat.rewindDraftTooLarge"),

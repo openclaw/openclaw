@@ -369,17 +369,57 @@ suite.define(() => {
     },
   );
 
-  it("drops the offer when the Gateway can’t say which conversation changed", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const chat = await openChatWithHeldRewind(page);
-      await chat.composer.fill("N");
-      await chat.finish();
-      await chat.offer.waitFor();
-      await chat.gateway.emitGatewayEvent("sessions.changed", { reason: "update", ts: Date.now() });
-      await expect.poll(() => chat.offer.count()).toBe(0);
-      expect(await chat.composer.inputValue()).toBe("N");
-    });
-  });
+  it.each(["visible", "pending", "hidden"] as const)(
+    "drops only a cleared conversation’s offer when its row can’t be prepared: %s",
+    async (when) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        await chat.composer.fill("N");
+        if (when !== "pending") {
+          await chat.finish();
+          await chat.offer.waitFor();
+        }
+        const unnamedUpdate = () =>
+          chat.gateway.emitGatewayEvent("sessions.changed", { reason: "update", ts: Date.now() });
+        await chat.gateway.emitGatewayEvent("socket.drain", {
+          sessionKey: otherSession,
+          agentId: "main",
+          reason: "reset",
+          ts: Date.now(),
+        });
+        await unnamedUpdate();
+        await page.waitForTimeout(300);
+        if (when === "visible") {
+          expect(await chat.offer.count()).toBe(1);
+        }
+        if (when === "hidden") {
+          await navigateToControlUiSession(page, otherSession);
+          await expect.poll(() => chat.offer.count()).toBe(0);
+          await navigateToControlUiSession(page, rewoundSession);
+          await chat.offer.waitFor();
+          await navigateToControlUiSession(page, otherSession);
+          await expect.poll(() => chat.offer.count()).toBe(0);
+        }
+        await chat.gateway.emitGatewayEvent("socket.drain", {
+          sessionKey: rewoundSession,
+          agentId: "main",
+          reason: "reset",
+          ts: Date.now(),
+        });
+        await unnamedUpdate();
+        if (when === "pending") {
+          await chat.finish(false);
+        }
+        if (when === "hidden") {
+          await navigateToControlUiSession(page, rewoundSession);
+        }
+        await expect.poll(() => chat.composer.inputValue()).toBe("N");
+        await expect.poll(() => chat.offer.count()).toBe(0);
+        await page.waitForTimeout(300);
+        expect(await chat.offer.count()).toBe(0);
+      });
+    },
+  );
 
   it("holds the offer back while a goal is being edited", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
@@ -506,6 +546,23 @@ suite.define(() => {
       await chat.offer.click();
       await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
       await expect.poll(() => chat.images.count()).toBe(2);
+    });
+  });
+
+  it("adds text to a draft whose restored files are already over the send limit", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page, { maxPayload: 256 * 1024 + 100 });
+      await chat.finish();
+      await expect.poll(() => chat.composer.inputValue()).toBe(earlierText);
+      await expect.poll(() => chat.images.count()).toBe(2);
+      await chat.gateway.deferNext("sessions.rewind");
+      await chat.rewind(chat.firstMessage);
+      await chat.composer.fill("N");
+      await chat.gateway.resolveDeferred("sessions.rewind", { editorText: firstText });
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${firstText}`);
+      expect(await chat.images.count()).toBe(2);
+      await expect.poll(() => chat.offer.count()).toBe(0);
     });
   });
 
