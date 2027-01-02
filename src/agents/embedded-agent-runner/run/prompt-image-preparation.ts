@@ -7,7 +7,13 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 
 type PromptExecutionAttempt = Pick<
   RunEmbeddedAgentParams,
-  "config" | "imageOrder" | "images" | "media" | "userTurnTranscriptRecorder" | "workspaceDir"
+  | "config"
+  | "imageOrder"
+  | "images"
+  | "inputProvenance"
+  | "media"
+  | "userTurnTranscriptRecorder"
+  | "workspaceDir"
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
@@ -41,7 +47,10 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   const { attempt } = input;
   const result = await detectAndLoadPromptImages(
     {
-      prompt: input.prompt,
+      prompt:
+        attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user"
+          ? ""
+          : input.prompt,
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
