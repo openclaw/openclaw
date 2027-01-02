@@ -585,7 +585,7 @@ async function submitChat(
                 !draft.attachments.some((remaining) => remaining.id === attachment.id),
             );
             if (pastedText.length) {
-              queued.attachments = pastedText;
+              queued.resetDraftAttachments = pastedText;
             }
           }
           queued.supersededFailureRunId = supersededFailureRunId;

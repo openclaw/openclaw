@@ -81,7 +81,6 @@ import { attachmentBatchRejection } from "./components/chat-attachment-admission
 import { formatConnectError } from "./connect-error.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
-import { isPastedTextAttachment } from "./pasted-text-card.ts";
 import {
   adoptStartedChatRun,
   hasDirectSessionRun,
@@ -115,7 +114,6 @@ export async function sendPreparedChatQueueItem(
   const approvedCommand = options?.target ? queued.localCommandName : undefined;
   if (
     storageMode === "durable" &&
-    !(approvedCommand === "reset" && queued.attachments?.every(isPastedTextAttachment)) &&
     (queued.attachments?.length || queued.attachmentPayload || queued.attachmentStorageError)
   ) {
     const prepared = await prepareQueuedChatPayload(
@@ -228,12 +226,8 @@ export async function sendPreparedChatQueueItem(
       }
       const submitted = trimHumanMentions(prepared.text, prepared.mentions);
       const message = prepared.intent ? prepared.text : submitted.text;
-      const preparedAttachments =
-        (queued.attachmentPayload ? queued.attachments : prepared.attachments) ?? [];
       const attachments =
-        approvedCommand === "reset"
-          ? preparedAttachments.filter((attachment) => !isPastedTextAttachment(attachment))
-          : preparedAttachments;
+        (queued.attachmentPayload ? queued.attachments : prepared.attachments) ?? [];
       if (!message && attachments.length === 0) {
         return chatOutboxOwner(host).remove(host, id)
           ? "sent"

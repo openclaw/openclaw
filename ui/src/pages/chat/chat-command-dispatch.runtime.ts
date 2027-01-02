@@ -46,7 +46,6 @@ import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-sco
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { prepareQueuedChatPayload } from "./chat-send-queue-runtime.ts";
 import {
   isChatResetCommand,
   chatSendHoldReason,
@@ -393,16 +392,10 @@ export async function executeQueuedChatCommand(
       return setCommandState("waiting-idle") ? "blocked" : "stop";
     }
     if (confirmation === "cancelled") {
-      const cancelled = item.attachmentPayload
-        ? await prepareQueuedChatPayload(host, item, outbox.sessionKey, routingSessionKey, route)
-        : item;
-      if (!ownerIsCurrent() || !isChatCommandTargetCurrent(host, resetTarget)) {
+      if (!isChatCommandTargetCurrent(host, resetTarget)) {
         return "stop";
       }
-      if (typeof cancelled === "string") {
-        return cancelled === "storage-failed" ? "stop" : "blocked";
-      }
-      const pastedText = cancelled.attachments?.filter(isPastedTextAttachment) ?? [];
+      const pastedText = item.resetDraftAttachments?.filter(isPastedTextAttachment) ?? [];
       const composer = composerOwner ? composerOwner.resolveOwner() : host;
       if (pastedText.length && !composer) {
         return "blocked";

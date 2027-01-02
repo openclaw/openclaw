@@ -296,6 +296,11 @@ export function normalizeStoredQueueItem(
   if (attachments.length) {
     item.attachments = attachments;
   }
+  if (Array.isArray(entry.resetDraftAttachments)) {
+    item.resetDraftAttachments = entry.resetDraftAttachments
+      .map(normalizeChatAttachment)
+      .filter((attachment): attachment is ChatAttachment => attachment !== null);
+  }
   if (typeof entry.refreshSessions === "boolean") {
     item.refreshSessions = entry.refreshSessions;
   }

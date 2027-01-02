@@ -276,6 +276,10 @@ it("keeps a pending reset paste out of a later submission", async () => {
     },
   });
   await handleSendChat(host);
+  const stored = listStoredChatOutboxes(host)[0]?.queue[0];
+  expect(stored).toMatchObject({ text: text.trimEnd(), localCommandName: "reset" });
+  expect(stored?.attachments ?? []).toEqual([]);
+  expect(stored?.attachmentPayload).toBeUndefined();
   host.chatMessage = "Next draft";
   await handleSendChat(host);
   host.chatRunId = null;
