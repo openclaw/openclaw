@@ -2,16 +2,21 @@ apiVersion: agentprofiles.io/v2
 kind: AgentProfile
 metadata:
   namespace: openclaw
-  name: deepseek-flash
+  name: anthropic-claude-5
 extends: openclaw/base
 appliesTo:
-  providers: [deepseek]
+  providers: [anthropic]
   runtimes: [embedded]
   tasks: [chat]
+  classes: ["openclaw:anthropic-claude-bootstrap"]
 spec:
   common:
     behavior:
       chat:
         defaults:
+          cache:
+            retention: short
+          generation:
+            maxOutputTokens: 128000
           reasoning:
             level: high

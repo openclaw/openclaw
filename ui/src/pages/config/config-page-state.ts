@@ -401,6 +401,7 @@ export function createConfigPage(
     const configObject = readConfigObject();
     const runtimeConfig = context.runtimeConfig;
     const configState = runtimeConfig.state;
+    const gateway = context.gateway.snapshot;
     const includeSections = configSectionKeysForPage(renderPageId);
     const selection =
       presentation.selections[renderPageId] ??
@@ -437,9 +438,11 @@ export function createConfigPage(
       issues: configState.configIssues,
       loading: configState.configLoading,
       configLoaded: configState.configSnapshot !== null,
-      configReadAccess: !context.gateway.snapshot.hello
-        ? ("pending" as const)
-        : hasOperatorAdminAccess(context.gateway.snapshot.hello.auth)
+      configReadAccess: !gateway.hello
+        ? gateway.phase === "connecting" && !gateway.offlineStable
+          ? ("connecting" as const)
+          : ("pending" as const)
+        : hasOperatorAdminAccess(gateway.hello.auth)
           ? ("available" as const)
           : ("denied" as const),
       appearanceDataRequested,
