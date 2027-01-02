@@ -6,6 +6,7 @@ import {
   type CatalogBrowseResult,
   type CatalogSearchKeywordsResult,
 } from "../../../packages/gateway-protocol/src/schema/catalog.js";
+import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { resolveCoreOperatorGatewayMethodScope } from "../methods/core-method-policy.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
 import type { RespondFn } from "./types.js";
@@ -119,10 +120,7 @@ beforeEach(() => {
     },
   }));
 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 it.each([
   ["plugin", false],

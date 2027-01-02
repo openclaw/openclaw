@@ -110,7 +110,6 @@ const suite = createControlUiE2eSuite({
         urls.push(url);
       }
       const config = JSON.parse(await readFile(instance.configPath, "utf8"));
-      // The instance helper defaults to token auth; this fixture uses real proxy identities.
       delete config.gateway.auth.token;
       config.gateway.controlUi.allowedOrigins = urls.map((url) => new URL(url).origin);
       await instance.state.writeConfig(config);
@@ -259,7 +258,6 @@ async function waitForSettlement(page: Page) {
 async function wheel(page: Page, delta: number) {
   await page.locator(".chat-pane-cache__pane--active .chat-thread").hover();
   await page.mouse.wheel(0, delta);
-  // Wheel dispatch can finish before native scrolling begins.
   await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeGreaterThan(8);
   await waitForChatScrollIdle(page);
 }
@@ -282,7 +280,7 @@ suite.define(() => {
             for (const [index, page] of pages.entries()) {
               await page.addInitScript(() =>
                 localStorage.setItem(
-                  "openclaw:control-ui:community-invite:v2",
+                  "openclaw:control-ui:community-invite:v3",
                   JSON.stringify({ dismissedAtMs: 1770000000000 }),
                 ),
               );
@@ -326,14 +324,13 @@ suite.define(() => {
                   name: people[index]!.name,
                   identity: { type: "profile", id: profileIds[index] },
                 },
-                authMethod: "trusted-proxy",
+                authMethod: "device-token",
                 connId: expect.any(String),
               });
             }
             expect(identities[0]!.connId).not.toBe(identities[1]!.connId);
             expect(profileIds[0]).not.toBe(profileIds[1]);
             const finishVisibility = await Promise.all(pages.map(startAssistantVisibilityProbe));
-            // Short actual turns qualify both reciprocal sender alignments before scroll assertions.
             for (const [index, prompt] of [
               "Reader's own first message",
               "Writer's own first message",
@@ -396,8 +393,6 @@ suite.define(() => {
                 remotePrompt,
                 awaitTyping
                   ? async () => {
-                      // Observe real remote typing before submission instead of racing
-                      // the presence packet against its queued-custody replacement.
                       await expect
                         .poll(() =>
                           a.received.some((frame) => {
@@ -414,7 +409,6 @@ suite.define(() => {
                           }),
                         )
                         .toBe(true);
-                      // The transcript tail renders only while the reader is there.
                       if (!reading) {
                         await expect
                           .poll(() =>
@@ -441,13 +435,10 @@ suite.define(() => {
                       mode + ": " + stage + " anchor",
                     )
                     .toBeLessThanOrEqual(1);
-                  // Persistence can regroup rows above the reader. The visible
-                  // anchor and follow lock must survive that offset correction.
                   expect
                     .soft(latest.policy?.locked, mode + ": " + stage + " follow lock")
                     .toBe(true);
                 } else {
-                  // A geometry pause can precede the history publication triggered by persistence.
                   await expect
                     .poll(() => chatThreadDistanceFromBottom(reader), {
                       message: mode + ": " + stage + " follows",
@@ -484,7 +475,6 @@ suite.define(() => {
                   .toBeLessThanOrEqual(1);
               }
             }
-            // A deliberate local submission from real wheel scrollback must resume follow.
             await wheel(reader, -420);
             expect(await chatThreadDistanceFromBottom(reader)).toBeGreaterThan(8);
             const local = provider.plan();
@@ -499,6 +489,12 @@ suite.define(() => {
                 message: "local submit follows its assistant stream",
               })
               .toBeLessThanOrEqual(8);
+            await wheel(reader, -96);
+            await reader.mouse.wheel(0, (await chatThreadDistanceFromBottom(reader)) - 4);
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBe(4);
+            await local.append(paragraphs("resumed near the end", 14));
+            await waitForDelta(a, "resumed near the end paragraph 14.");
+            await expect.poll(() => chatThreadDistanceFromBottom(reader)).toBe(0);
             await local.finish();
             for (const page of pages) {
               await waitForSettlement(page);

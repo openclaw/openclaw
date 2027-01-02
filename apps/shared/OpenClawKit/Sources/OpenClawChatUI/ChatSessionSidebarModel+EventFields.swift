@@ -29,10 +29,12 @@ extension ChatSessionSidebarModel {
         merge("participantCount", \.participantCount)
         merge("visibility", \.visibility)
         merge("sharingRole", \.sharingRole)
+        merge("invitedAccess", \.invitedAccess)
         merge("hiddenFromInvolvingMe", \.hiddenFromInvolvingMe)
         merge("incognito", \.incognito)
         merge("archivedBy", \.archivedBy)
         merge("archiveReason", \.archiveReason)
+        merge("archivedWithParent", \.archivedWithParent)
         merge("projectId", \.projectId)
         merge("workspaceDir", \.workspaceDir)
         merge("spawnedWorkspaceDir", \.spawnedWorkspaceDir)
@@ -53,6 +55,7 @@ extension ChatSessionSidebarModel {
         merge("placementMove", \.placementMove)
         merge("classification", \.classification)
         merge("boardFace", \.boardFace)
+        merge("hasBoard", \.hasBoard)
         merge("agentId", \.agentId)
         merge("accountId", \.accountId)
         merge("peerKind", \.peerKind)
@@ -78,6 +81,8 @@ extension ChatSessionSidebarModel {
         merge("createdAt", \.createdAt)
         merge("createdActor", \.createdActor)
         merge("createdVia", \.createdVia)
+        merge("createdSurface", \.createdSurface)
+        merge("sidebarRoot", \.sidebarRoot)
         merge("updatedAt", \.updatedAt)
         merge("lastReadAt", \.lastReadAt)
         merge("markedUnreadAt", \.markedUnreadAt)
@@ -91,6 +96,9 @@ extension ChatSessionSidebarModel {
         merge("lastRunError", \.lastRunError)
         merge("hasActiveRun", \.hasActiveRun)
         merge("activeRunIds", \.activeRunIds)
+        merge("lastRunId", \.lastRunId)
+        merge("backgroundProcessCount", \.backgroundProcessCount)
+        merge("yieldWaitReasons", \.yieldWaitReasons)
         merge("hasActiveSubagentRun", \.hasActiveSubagentRun)
         merge("subagentRunState", \.subagentRunState)
         merge("swarmGroupId", \.swarmGroupId)
@@ -98,10 +106,12 @@ extension ChatSessionSidebarModel {
         merge("swarmPhaseRank", \.swarmPhaseRank)
         merge("swarmLog", \.swarmLog)
         merge("worktree", \.worktree)
+        merge("worktreeState", \.worktreeState)
         merge("startedAt", \.startedAt)
         merge("endedAt", \.endedAt)
         merge("runtimeMs", \.runtimeMs)
         merge("agentRuntime", \.agentRuntime)
+        merge("goal", \.goal)
         merge("systemSent", \.systemSent)
         merge("abortedLastRun", \.abortedLastRun)
         merge("thinkingLevel", \.thinkingLevel)
@@ -117,6 +127,8 @@ extension ChatSessionSidebarModel {
         merge("totalTokensFresh", \.totalTokensFresh)
         merge("modelProvider", \.modelProvider)
         merge("model", \.model)
+        merge("activeModelProvider", \.activeModelProvider)
+        merge("activeModel", \.activeModel)
         merge("contextTokens", \.contextTokens)
         // Capabilities belong to the selected model/runtime, not merely the key.
         if merged.model != previous.model || merged.modelProvider != previous.modelProvider ||
@@ -125,10 +137,12 @@ extension ChatSessionSidebarModel {
             merged.thinkingLevels = nil
             merged.thinkingOptions = nil
             merged.thinkingDefault = nil
+            merged.effectiveThinkingLevel = nil
         }
         merge("thinkingLevels", \.thinkingLevels)
         merge("thinkingOptions", \.thinkingOptions)
         merge("thinkingDefault", \.thinkingDefault)
+        merge("effectiveThinkingLevel", \.effectiveThinkingLevel)
         return merged
     }
 }

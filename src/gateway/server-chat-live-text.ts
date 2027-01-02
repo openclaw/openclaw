@@ -2,6 +2,7 @@ import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/rec
 import { Value } from "typebox/value";
 import {
   ChatStatusEventSchema,
+  projectChatErrorDetail,
   type ChatEvent,
   type ChatStatusEvent,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
@@ -9,6 +10,11 @@ import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-protocol.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -33,6 +39,12 @@ export function projectChatStatusEvent(
   event: Pick<AgentEventPayload, "seq" | "data">,
   identity: { runId: string; sessionKey: string; agentId?: string; spawnedBy?: string | null },
 ): ChatStatusEvent | undefined {
+  if (
+    event.data.phase === "retrying" &&
+    (event.data.reason === "offline" || event.data.reason === "silent")
+  ) {
+    return undefined;
+  }
   const payload = {
     runId: identity.runId,
     sessionKey: identity.sessionKey,
@@ -64,9 +76,13 @@ export function projectChatStatusEvent(
   return Value.Check(ChatStatusEventSchema, payload) ? payload : undefined;
 }
 
-function projectChatWireDelta(value: unknown): ChatEvent {
+function chatDeliveryDelta(value: unknown) {
   // SAFETY: the private delivery key binds this callback to the typed chat producer.
-  const { message: _message, ...payload } = value as Extract<ChatEvent, { state: "delta" }>;
+  return value as Extract<ChatEvent, { state: "delta" }>;
+}
+
+function projectChatWireDelta(value: unknown): ChatEvent {
+  const { message: _message, ...payload } = chatDeliveryDelta(value);
   return payload;
 }
 
@@ -135,23 +151,17 @@ export function projectChatTerminalMessage(params: {
   idempotencyKey?: string;
 }) {
   const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
-  return appendChatCanvasBlocksToMessage(
-    {
-      role: "assistant",
-      content: text ? [{ type: "text", text }] : [],
-      timestamp,
-      ...(displayText === undefined
-        ? {}
-        : {
-            [ASSISTANT_DISPLAY_CONTENT_FIELD]: appendChatCanvasBlocks(
-              displayText ? [{ type: "text", text: displayText }] : [],
-              canvasBlocks,
-            ),
-          }),
-      ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
-    },
-    canvasBlocks,
-  );
+  const content = (value: string) =>
+    appendChatCanvasBlocks(value ? [{ type: "text" as const, text: value }] : [], canvasBlocks);
+  return {
+    role: "assistant" as const,
+    content: content(text),
+    timestamp,
+    ...(displayText === undefined
+      ? {}
+      : { [ASSISTANT_DISPLAY_CONTENT_FIELD]: content(displayText) }),
+    ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+  };
 }
 
 export function assistantWireProjection(
@@ -188,8 +198,62 @@ export function prepareAgentWirePayload(
   clientRunId: string,
   state: ChatRunState,
   isCurrent: () => boolean,
+  includeProviderDetails = true,
 ): AgentEventPayload {
   let payload = event.runId === clientRunId ? event : { ...event, runId: clientRunId };
+  const phase = event.data.phase;
+  if (
+    event.stream === "lifecycle" &&
+    (phase === "error" || phase === "end" || phase === "finishing")
+  ) {
+    const observation = readRecord(event.data.errorObservation);
+    const notice = resolvePublicLifecycleErrorNotice(event.data);
+    if (notice) {
+      const facts = projectChatErrorDetail(observation) ?? {};
+      if (notice.source !== "provider" || !includeProviderDetails) {
+        delete facts.providerErrorMessagePreview;
+      }
+      const {
+        error: _diagnostic,
+        providerAuthoredErrorNotice: _noticeSource,
+        ...data
+      } = payload.data;
+      return {
+        ...payload,
+        data: {
+          ...data,
+          ...(phase === "finishing"
+            ? {}
+            : {
+                error: includeProviderDetails
+                  ? notice.text
+                  : stripProviderErrorDetails(notice.text),
+              }),
+          ...(!includeProviderDetails && typeof data.errorNotice === "string"
+            ? { errorNotice: stripProviderErrorDetails(data.errorNotice) }
+            : {}),
+          errorObservation: facts,
+        },
+      };
+    }
+    if (!includeProviderDetails) {
+      const data = { ...payload.data };
+      const safeNotice =
+        typeof data.errorNotice === "string"
+          ? stripProviderErrorDetails(data.errorNotice)
+          : undefined;
+      for (const field of ["error", "errorNotice"] as const) {
+        if (typeof data[field] === "string") {
+          data[field] = safeNotice ?? renderProviderErrorWithoutDetails(data[field], observation);
+        }
+      }
+      if (observation) {
+        const { providerErrorMessagePreview: _, ...facts } = observation;
+        data.errorObservation = facts;
+      }
+      return { ...payload, data };
+    }
+  }
   if (
     event.stream === "tool" &&
     event.data.phase === "result" &&
@@ -198,13 +262,23 @@ export function prepareAgentWirePayload(
     const result = readRecord(event.data.result);
     const details = readRecord(result?.details);
     if (details) {
-      // The dispatcher keeps raw target results for internal consumers, not display clients.
       const { tool: _tool, result: _result, ...liveDetails } = details;
       payload = {
         ...payload,
         data: { ...event.data, result: { ...result, details: liveDetails } },
       };
     }
+  }
+  if (event.stream === "tool" && event.data.phase === "start" && event.data.followsAssistantText) {
+    const { followsAssistantText: _, ...data } = event.data;
+    const buffer = state.resolveBuffer(clientRunId);
+    payload = {
+      ...payload,
+      data:
+        !buffer.suppress && buffer.text
+          ? { ...data, textLengthBeforeTool: buffer.text.length }
+          : data,
+    };
   }
   if (event.stream === "tool" && event.data.phase === "result") {
     const result = readRecord(payload.data.result);
@@ -252,8 +326,6 @@ export function prepareAgentWirePayload(
     event.data.hideFromChannelProgress === true &&
     readAutomationDisplayState(event.runId) !== "ordinary"
   ) {
-    // Hiding an activity headline alone still leaves its raw tool card. Keep the
-    // execution event intact, but omit routine checks from chat and its replay.
     payload = { ...payload, data: { ...payload.data, display: false } };
   }
   return payload;
@@ -280,11 +352,16 @@ export function mergeAgentTextPayload(previous: unknown, next: unknown): AgentEv
 }
 
 export function mergeChatTextPayload(previous: unknown, next: unknown): ChatEvent {
-  type Delta = Extract<ChatEvent, { state: "delta" }>;
-  // SAFETY: only append deltas use this callback; replacements and terminal events flush it.
-  const payload = next as Delta;
-  // SAFETY: both values share the same chat-delta delivery key and buffering generation.
-  return { ...payload, deltaText: `${(previous as Delta).deltaText}${payload.deltaText}` };
+  const payload = chatDeliveryDelta(next);
+  if (payload.replace) {
+    return payload;
+  }
+  const prior = chatDeliveryDelta(previous);
+  return {
+    ...payload,
+    ...(prior.replace ? { replace: true } : {}),
+    deltaText: `${prior.deltaText}${payload.deltaText}`,
+  };
 }
 
 export function cancelPendingLiveTextFlush(
@@ -292,6 +369,7 @@ export function cancelPendingLiveTextFlush(
   stream: LiveTextStream,
 ): void {
   const pending = run?.pendingTextFlushes?.[stream];
+  delete run?.openingSlot?.[stream];
   if (!run || !pending) {
     return;
   }
@@ -302,17 +380,32 @@ export function cancelPendingLiveTextFlush(
   }
 }
 
+const LIVE_TEXT_PACING_MS = 75;
+const BURST_PACING_MS = 40;
+const BURST_CHARS = 192;
+
 export function scheduleLiveTextFlush(
   run: ChatRunRecord,
   stream: LiveTextStream,
-  delayMs: number,
+  lastSentAt: number,
+  growth: { deltaChars: number; textChars: number } | undefined,
   flush: () => void,
 ): void {
   const pendingFlushes = (run.pendingTextFlushes ??= {});
   const existing = pendingFlushes[stream];
-  if (existing) {
+  const pendingChars = (existing?.pendingChars ?? 0) + (growth?.deltaChars ?? 0);
+  const dense = growth !== undefined && pendingChars >= BURST_CHARS;
+  const openingBurst = dense && growth.textChars - pendingChars < BURST_CHARS;
+  const anchor = existing?.lastSentAt ?? lastSentAt;
+  const ordinaryAnchor = dense ? Math.max(anchor, run.openingSlot?.[stream] ?? anchor) : anchor;
+  const dueAt = openingBurst ? anchor + BURST_PACING_MS : ordinaryAnchor + LIVE_TEXT_PACING_MS;
+  if (existing && existing.dueAt === dueAt && existing.openingBurst === openingBurst) {
+    existing.pendingChars = pendingChars;
     existing.flush = flush;
     return;
+  }
+  if (existing) {
+    clearTimeout(existing.timer);
   }
   const timer = setSafeTimeout(() => {
     const pending = run.pendingTextFlushes?.[stream];
@@ -321,6 +414,9 @@ export function scheduleLiveTextFlush(
     }
     cancelPendingLiveTextFlush(run, stream);
     pending.flush();
-  }, delayMs).unref();
-  pendingFlushes[stream] = { timer, flush };
+    if (pending.openingBurst) {
+      (run.openingSlot ??= {})[stream] = pending.lastSentAt + LIVE_TEXT_PACING_MS;
+    }
+  }, dueAt - Date.now()).unref();
+  pendingFlushes[stream] = { timer, pendingChars, lastSentAt: anchor, dueAt, openingBurst, flush };
 }

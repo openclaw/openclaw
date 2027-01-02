@@ -12,6 +12,19 @@ const reply = (record: object = pending) => gateway.mockResolvedValueOnce({ ques
 const methods = () => gateway.mock.calls.map(([call]) => call.method);
 beforeEach(() => gateway.mockReset());
 
+it("does not fall back to a remote Gateway for native channel input", async () => {
+  await expect(
+    resolveQuestionOverGateway({
+      cfg: {},
+      version: 2,
+      questionId: id,
+      optionIndex: 0,
+      caller: { channelId: "slack", accountId: "default", senderId: "owner" },
+    }),
+  ).rejects.toThrow("requires the hosted Gateway");
+  expect(gateway).not.toHaveBeenCalled();
+});
+
 it("does not resolve when access is lost between the read and the write", async () => {
   reply();
   const authorize = vi.fn(() => {

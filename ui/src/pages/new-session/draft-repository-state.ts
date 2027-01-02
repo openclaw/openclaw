@@ -54,7 +54,6 @@ function initialRepositoryState(snapshot: DraftRepositorySnapshot): DraftReposit
     return { kind: "pending-clone", cloneUrl: snapshot.remoteProject.cloneUrl };
   }
   if (snapshot.selectedProject && !snapshot.selectedProject.repoRoot) {
-    // Path-redacted registered projects use creation-time validation by project ID.
     return snapshot.selectedProject.source === "workspace"
       ? { kind: "idle" }
       : { kind: "pending-project", projectId: snapshot.selectedProject.id };
@@ -69,7 +68,6 @@ function initialRepositoryState(snapshot: DraftRepositorySnapshot): DraftReposit
     : { kind: "checking", repoRoot };
 }
 
-/** Owns synchronous checkout intent and pending discovery across draft handoffs. */
 export class DraftRepositoryStateOwner {
   private worktreeValue = false;
   private readonly details: { baseRef?: string; worktreeName: string } = { worktreeName: "" };
@@ -111,7 +109,6 @@ export class DraftRepositoryStateOwner {
   }
 
   get checkoutPending(): boolean {
-    // Project eligibility owns the checkout choice; branch suggestions load independently.
     const options = this.checkoutOptions;
     return this.read().selectedProject && !this.read().remotePlacement
       ? this.currentCheckoutUnavailable === "checking" ||
@@ -140,8 +137,11 @@ export class DraftRepositoryStateOwner {
 
   get currentCheckoutUnavailable(): "checking" | "unavailable" | "worktree" | undefined {
     const snapshot = this.read();
-    if (!snapshot.selectedProject || snapshot.remotePlacement) {
+    if (snapshot.remotePlacement) {
       return undefined;
+    }
+    if (!snapshot.selectedProject) {
+      return this.requiresWorktree ? "worktree" : undefined;
     }
     const options = this.checkoutOptions;
     if (!this.matchesProjectCheckout() || !options || options === "loading") {
@@ -171,13 +171,18 @@ export class DraftRepositoryStateOwner {
 
   get currentCheckoutUnavailableReason(): string | undefined {
     const reason = this.currentCheckoutUnavailable;
+    if (reason === "unavailable") {
+      return t(
+        this.checkoutOptions === "error"
+          ? "newSession.checkoutCheckUnavailable"
+          : "newSession.checkoutProjectUnavailable",
+      );
+    }
     return reason === "checking"
       ? t("newSession.checkingPlace")
       : reason === "worktree"
         ? t("newSession.checkoutRequiresWorktree")
-        : reason === "unavailable"
-          ? t("newSession.checkoutCheckUnavailable")
-          : undefined;
+        : undefined;
   }
 
   synchronizeProjectCheckout() {
@@ -186,8 +191,16 @@ export class DraftRepositoryStateOwner {
     }
   }
 
+  private get requiresWorktree(): boolean {
+    return (
+      this.repositoryValue.kind === "git" &&
+      this.repositoryValue.requiresWorktree === true &&
+      this.matchesCurrentRepo()
+    );
+  }
+
   get worktree(): boolean {
-    return this.worktreeValue;
+    return this.worktreeValue || this.requiresWorktree;
   }
 
   get preferenceWorktree(): boolean {
@@ -199,7 +212,6 @@ export class DraftRepositoryStateOwner {
   }
 
   get baseRef(): string {
-    // An omitted ref lets the Gateway fetch its default; discovery is only a suggestion.
     return this.details.baseRef ?? "";
   }
 
@@ -227,7 +239,6 @@ export class DraftRepositoryStateOwner {
   adoptPreference(preference: NewSessionPreference | null) {
     if (!this.worktreeSelectedByUser) {
       this.worktreeValue = false;
-      // Remote worktree flags describe placement isolation, not a local checkout choice.
       this.preferredWorktreeRestore =
         preference?.worktree === true && (!preference.where || preference.where.kind === "local");
     }
@@ -246,7 +257,6 @@ export class DraftRepositoryStateOwner {
       this.details.worktreeName = worktreeName;
     }
     if (!this.matchesCurrentRepo()) {
-      // Retire the old folder's RPC before it can consume the new preference.
       this.invalidate();
     } else if (this.repositoryValue.kind !== "checking") {
       this.adoptResolvedRepository(this.repositoryValue);
@@ -298,7 +308,7 @@ export class DraftRepositoryStateOwner {
 
   select(value: boolean): boolean {
     if (
-      this.worktreeValue === value ||
+      this.worktree === value ||
       this.read().remotePlacement ||
       (value ? !this.available() : Boolean(this.currentCheckoutUnavailable))
     ) {
@@ -360,7 +370,6 @@ export class DraftRepositoryStateOwner {
           ) {
             return;
           }
-          // A custom name belongs to one accepted draft; keep the checkout defaults.
           this.selectionRevision += 1;
           this.details.worktreeName = "";
           this.selectedDetails.add("worktreeName");
@@ -545,7 +554,6 @@ export class DraftRepositoryStateOwner {
   }
 
   private adoptResolvedRepository(state: ResolvedRepository) {
-    // Worktree preferences can arrive while discovery is pending.
     this.repositoryValue = state;
     if (state.kind === "direct" && (!this.read().selectedProject || this.read().remotePlacement)) {
       const rejectedWorktree = this.worktreeValue || this.preferredWorktreeRestore;
@@ -554,7 +562,6 @@ export class DraftRepositoryStateOwner {
         this.callbacks.persistPreference({ worktree: false });
       }
     } else if (this.preferredWorktreeRestore && !this.worktreeSelectedByUser) {
-      // Failed discovery cannot revoke isolation intent; the submit gate checks availability.
       this.worktreeValue = true;
     }
     this.preferredWorktreeRestore = false;

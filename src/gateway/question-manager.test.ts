@@ -17,6 +17,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import {
   QuestionManager,
   QuestionManagerError,
@@ -103,7 +104,50 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+function createSessionAccess(release: () => void) {
+  return {
+    agentId: "main",
+    sessionKey: "agent:main:own",
+    canSelect: () => true,
+    assertSourceCurrent: () => {},
+    assertCurrent: () => {},
+    release,
+  };
+}
+
+function requestWithSessionAndWait() {
+  const onResolved = vi.fn();
+  const releaseHumanInputWait = vi.fn();
+  const releaseSessionAccess = vi.fn();
+  const record = manager.request({
+    questions,
+    timeoutMs: 10_000,
+    onResolved,
+    sessionAccess: createSessionAccess(releaseSessionAccess),
+    registerHumanInputWait: () => releaseHumanInputWait,
+  });
+  return { record, onResolved, releaseHumanInputWait, releaseSessionAccess };
+}
+
 describe("QuestionManager", () => {
+  it("refuses an already revoked producer before registering or publishing a question", () => {
+    const controller = new AbortController();
+    controller.abort();
+    const onResolved = vi.fn();
+    const release = vi.fn();
+    expect(() =>
+      manager.request({
+        id: "revoked-producer",
+        questions,
+        timeoutMs: 10_000,
+        requesterLifetime: { signal: controller.signal, release },
+        onResolved,
+      }),
+    ).toThrow(QuestionManagerError);
+    expect(manager.observe("revoked-producer")).toBeNull();
+    expectNoCalls(onResolved, release);
+  });
+
   it("hides a committing question on reset and settles it without touching a reused id", async () => {
     const commit = createDeferredCore();
     const onResolved = vi.fn();
@@ -132,20 +176,15 @@ describe("QuestionManager", () => {
     "retains private read facts through completion and releases them on %s",
     async (retirement) => {
       const release = vi.fn();
-      const sessionAccess = {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => true,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release,
-      };
+      const releaseProducer = vi.fn();
+      const sessionAccess = createSessionAccess(release);
       let requesterActive = true;
       const onResolved = vi.fn();
       const record = manager.request({
         questions,
         timeoutMs: 10_000,
         sessionAccess,
+        requesterLifetime: { release: releaseProducer },
         onResolved,
         isRequesterActive: () => requesterActive,
       });
@@ -157,7 +196,7 @@ describe("QuestionManager", () => {
       expect(observation.ordinary).toBe(true);
       expect(observation.sessionAccess).toBe(sessionAccess);
       expect(onResolved.mock.calls[0]?.[1].sessionAccess).toBe(sessionAccess);
-      expect(release).not.toHaveBeenCalled();
+      expectNoCalls(release, releaseProducer);
       if (retirement === "cleanup") {
         await manager.drain();
         await clock.advanceBy(15_000);
@@ -169,6 +208,7 @@ describe("QuestionManager", () => {
         manager.close();
       }
       expect(release).toHaveBeenCalledOnce();
+      expect(releaseProducer).toHaveBeenCalledOnce();
       expect(observation.isCurrent()).toBe(false);
       expect(observation.record).toMatchObject({ status: "answered", answers });
       if (retirement !== "close") {
@@ -177,6 +217,26 @@ describe("QuestionManager", () => {
       }
     },
   );
+
+  it("checks the exact pending record without settling it or refreshing the requester", () => {
+    const isRequesterActive = vi.fn(() => true);
+    const expired = manager.request({ questions, timeoutMs: 10, isRequesterActive });
+    expect(manager.isPending(expired)).toBe(true);
+    clock.setTime(expired.expiresAtMs);
+    expect(manager.isPending(expired)).toBe(false);
+    expect(manager.observe(expired.id)?.record).toBe(expired);
+    expect(isRequesterActive).toHaveBeenCalledTimes(1);
+
+    const cancelled = manager.request({ questions, timeoutMs: 100 });
+    manager.cancel(cancelled.id);
+    expect(manager.isPending(cancelled)).toBe(false);
+
+    const retired = manager.request({ id: "reused", questions, timeoutMs: 100 });
+    manager.reset();
+    const successor = manager.request({ id: retired.id, questions, timeoutMs: 100 });
+    expect(manager.isPending(retired)).toBe(false);
+    expect(manager.isPending(successor)).toBe(true);
+  });
 
   it("keeps secret classification immutable and observes without settling expiry", () => {
     const secret = { ...questions[0]!, isSecret: true };
@@ -249,6 +309,7 @@ describe("QuestionManager", () => {
       id: record.id,
       status: "answered",
       answers,
+      resolvedBy: "plain-text",
     });
     expect(() =>
       manager.resolve(record.id, answers, "other", { resolutionId: "other-resolution" }),
@@ -256,7 +317,6 @@ describe("QuestionManager", () => {
     await manager.drain();
     await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS);
     expect(manager.get(record.id)).toBeNull();
-    // Already-delivered proof survives terminal-record cleanup, without a later lookup.
     await expect(tracked).resolves.toEqual({ status: "answered", answers, resolutionId });
   });
 
@@ -310,23 +370,8 @@ describe("QuestionManager", () => {
   });
 
   it("retires local questions without cancelling truth or refreshing human-input recovery", async () => {
-    const onResolved = vi.fn();
-    const releaseHumanInputWait = vi.fn();
-    const releaseSessionAccess = vi.fn();
-    const record = manager.request({
-      questions,
-      timeoutMs: 10_000,
-      onResolved,
-      sessionAccess: {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => true,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release: releaseSessionAccess,
-      },
-      registerHumanInputWait: () => releaseHumanInputWait,
-    });
+    const { record, onResolved, releaseHumanInputWait, releaseSessionAccess } =
+      requestWithSessionAndWait();
     const waiting = manager.waitAnswer(record.id, 5_000);
 
     manager.reset();
@@ -343,23 +388,8 @@ describe("QuestionManager", () => {
   });
 
   it("permanently closes admission without reset reopening the retired owner", () => {
-    const releaseHumanInputWait = vi.fn();
-    const releaseSessionAccess = vi.fn();
-    const onResolved = vi.fn();
-    const record = manager.request({
-      questions,
-      timeoutMs: 10_000,
-      onResolved,
-      sessionAccess: {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => true,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release: releaseSessionAccess,
-      },
-      registerHumanInputWait: () => releaseHumanInputWait,
-    });
+    const { record, onResolved, releaseHumanInputWait, releaseSessionAccess } =
+      requestWithSessionAndWait();
     manager.close();
     manager.reset();
     manager.close();
@@ -422,14 +452,7 @@ describe("QuestionManager", () => {
         id: "reentrant-reset",
         questions,
         timeoutMs: 10_000,
-        sessionAccess: {
-          agentId: "main",
-          sessionKey: "agent:main:own",
-          canSelect: () => true,
-          assertSourceCurrent: () => {},
-          assertCurrent: () => {},
-          release: replacementRelease,
-        },
+        sessionAccess: createSessionAccess(replacementRelease),
         registerHumanInputWait: () => replacementWaitRelease,
       });
     });
@@ -447,8 +470,7 @@ describe("QuestionManager", () => {
     expect(observation.isCurrent()).toBe(false);
     expect(manager.get(original.id)).toMatchObject({ id: original.id, status: "pending" });
     expect(manager.get(original.id)).not.toBe(original);
-    expect(replacementRelease).not.toHaveBeenCalled();
-    expect(replacementWaitRelease).not.toHaveBeenCalled();
+    expectNoCalls(replacementRelease, replacementWaitRelease);
     expect(clock.armedAtMs).not.toBeNull();
     manager.close();
     expect(replacementRelease).toHaveBeenCalledOnce();
@@ -526,8 +548,7 @@ describe("QuestionManager", () => {
       await expect(closingObserver).resolves.toEqual({ status: "pending" });
       await observer.drain();
       expect(manager.get(record.id)?.status).toBe("pending");
-      expect(onResolved).not.toHaveBeenCalled();
-      expect(releaseHumanInputWait).not.toHaveBeenCalled();
+      expectNoCalls(onResolved, releaseHumanInputWait);
 
       manager.resolve(record.id, answers);
       await expect(otherObserver).resolves.toEqual({ status: "answered", answers });
@@ -539,7 +560,6 @@ describe("QuestionManager", () => {
         answers,
       });
     } finally {
-      // Owner retirement is post-observer cleanup, not the cancellation mechanism being tested.
       manager.close();
       await Promise.all([closingObserver, otherObserver]);
       await observer.drain();
@@ -618,7 +638,7 @@ describe("QuestionManager", () => {
     active = false;
     manager.cancelClosedAuthorities({ instanceId: "other-instance", runId: "other-run" });
     expect(resolved).toHaveBeenCalledWith(
-      { id: record.id, status: "cancelled" },
+      { id: record.id, status: "cancelled", resolvedBy: "requester-inactive" },
       expect.objectContaining({ record: manager.get(record.id) }),
     );
   });
@@ -707,19 +727,23 @@ describe("answer canonicalization", () => {
   );
 });
 
+function beginPublication(origin: string) {
+  resetGatewayWorkAdmission();
+  const failure = vi.fn();
+  manager = new QuestionManager(scheduler, failure);
+  const parent = tryBeginGatewayRootWorkAdmission(origin);
+  expect(parent).not.toBeNull();
+  const releaseWait = vi.fn(() => parent!.release());
+  return { parent: parent!, failure, releaseWait };
+}
+
 it.each(["fulfilled", "rejected"] as const)(
   "joins %s terminal publication on the original root while admission and the owner close",
   async (outcome) => {
-    resetGatewayWorkAdmission();
-    const failure = vi.fn();
-    manager = new QuestionManager(scheduler, failure);
-    const parent = tryBeginGatewayRootWorkAdmission("question-publication");
-    expect(parent).not.toBeNull();
+    const { parent, failure, releaseWait } = beginPublication("question-publication");
     const gate = createDeferredCore();
     const entered = vi.fn();
-    const releaseWait = vi.fn(() => parent!.release());
-    let id = "";
-    await parent!.run(async () => {
+    const id = await parent.run(async () => {
       const request = {
         questions,
         timeoutMs: 10_000,
@@ -734,7 +758,7 @@ it.each(["fulfilled", "rejected"] as const)(
           return { published: true };
         },
       };
-      id = manager.request(request satisfies PublicQuestionRequest).id;
+      return manager.request(request satisfies PublicQuestionRequest).id;
     });
     const suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);
@@ -759,7 +783,7 @@ it.each(["fulfilled", "rejected"] as const)(
     } finally {
       gate.resolve();
       await closing;
-      parent!.release();
+      parent.release();
       suspension?.release();
       resetGatewayWorkAdmission();
     }
@@ -769,29 +793,16 @@ it.each(["fulfilled", "rejected"] as const)(
 it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
   "holds terminal grace through %s publication",
   async (outcome) => {
-    resetGatewayWorkAdmission();
-    const failure = vi.fn();
-    manager = new QuestionManager(scheduler, failure);
-    const parent = tryBeginGatewayRootWorkAdmission("question-delayed-publication");
-    expect(parent).not.toBeNull();
+    const { parent, failure, releaseWait } = beginPublication("question-delayed-publication");
     const gate = createDeferredCore();
     const delivered = vi.fn();
     const releaseSession = vi.fn();
-    const releaseWait = vi.fn(() => parent!.release());
-    let id = "";
-    await parent!.run(async () => {
+    const id = await parent.run(async () => {
       const request = {
         questions,
         timeoutMs: 60_000,
         registerHumanInputWait: () => releaseWait,
-        sessionAccess: {
-          agentId: "main",
-          sessionKey: "agent:main:own",
-          canSelect: () => true,
-          assertSourceCurrent: () => {},
-          assertCurrent: () => {},
-          release: releaseSession,
-        },
+        sessionAccess: createSessionAccess(releaseSession),
         onResolved: async (event: QuestionResolvedEvent, observation: QuestionObservation) => {
           await gate.promise;
           if (outcome === "rejected") {
@@ -802,7 +813,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
           }
         },
       };
-      id = manager.request(request satisfies PublicQuestionRequest).id;
+      return manager.request(request satisfies PublicQuestionRequest).id;
     });
     const observation = manager.observe(id)!;
     const waiting = manager.waitAnswer(id);
@@ -813,8 +824,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
       await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS + 1);
       expect(observation.isCurrent()).toBe(true);
       expect(observation.record).toMatchObject({ status: "answered", answers });
-      expect(releaseSession).not.toHaveBeenCalled();
-      expect(delivered).not.toHaveBeenCalled();
+      expectNoCalls(releaseSession, delivered);
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(() => manager.request({ id, questions, timeoutMs: 60_000 })).toThrow("already exists");
       const retired = outcome === "reset" || outcome === "close" || outcome === "reused id";
@@ -853,7 +863,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
       gate.resolve();
       manager.close();
       await manager.drain();
-      parent!.release();
+      parent.release();
       resetGatewayWorkAdmission();
     }
   },
@@ -862,29 +872,16 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
 it.each(["answered", "cancelled", "expired"] as const)(
   "settles local %s waiters when reset retired the original publication root",
   async (status) => {
-    resetGatewayWorkAdmission();
-    const failure = vi.fn();
-    manager = new QuestionManager(scheduler, failure);
-    const parent = tryBeginGatewayRootWorkAdmission("question-reset-publication");
-    expect(parent).not.toBeNull();
-    const releaseWait = vi.fn(() => parent!.release());
+    const { parent, failure, releaseWait } = beginPublication("question-reset-publication");
     const releaseSession = vi.fn();
     const onResolved = vi.fn();
-    let id = "";
-    await parent!.run(async () => {
-      id = manager.request({
+    const id = await parent.run(async () => {
+      return manager.request({
         questions,
         timeoutMs: 1_000,
         registerHumanInputWait: () => releaseWait,
         onResolved,
-        sessionAccess: {
-          agentId: "main",
-          sessionKey: "agent:main:own",
-          canSelect: () => true,
-          assertSourceCurrent: () => {},
-          assertCurrent: () => {},
-          release: releaseSession,
-        },
+        sessionAccess: createSessionAccess(releaseSession),
       }).id;
     });
     const settled = vi.fn();
@@ -918,7 +915,7 @@ it.each(["answered", "cancelled", "expired"] as const)(
       manager.close();
       await manager.drain();
       await waiting;
-      parent!.release();
+      parent.release();
       resetGatewayWorkAdmission();
     }
   },

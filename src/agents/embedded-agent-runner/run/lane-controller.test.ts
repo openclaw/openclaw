@@ -21,6 +21,7 @@ import {
   clearAgentRunContext,
   getAgentRunContext,
   registerAgentRunContext,
+  resolveProjectedAgentRunProgressState,
   sweepStaleRunContexts,
 } from "../../../infra/agent-run-registry.js";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
@@ -55,14 +56,15 @@ import { withSessionPlacementForcedTerminalSettlement } from "../../session-plac
 import { detachActiveEmbeddedRun, attachActiveEmbeddedRun } from "../runs.js";
 import { createEmbeddedRunHandle } from "../runs.test-support.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
+import type { RunEmbeddedAgentParamsWithSessionFile as LaneParams } from "./internal-params.js";
 import { createLaneControllerFixture } from "./lane-controller.test-support.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS as GRACE_MS } from "./lane-runtime.js";
-import type { RunEmbeddedAgentParams } from "./params.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
 // mock-isolation: Deadline and custody tests exercise raw work without durable writer admission.
 vi.mock("./session-bootstrap.js", () => ({
   claimAgentSessionWriter: vi.fn(async () => undefined),
+  claimRunProviderState: vi.fn(() => undefined),
 }));
 
 beforeEach(() => {
@@ -82,8 +84,8 @@ afterEach(() => {
 
 const key = "agent:main:controller-execution";
 const globalLane = "test:controller-global";
-function create(runId: string, overrides: Partial<RunEmbeddedAgentParams> = {}, lane = globalLane) {
-  const params: RunEmbeddedAgentParams & { sessionFile: string } = {
+function create(runId: string, overrides: Partial<LaneParams> = {}, lane = globalLane) {
+  const params: LaneParams = {
     admittedRunContext: overrides.admittedRunContext ?? createTestAdmittedRunContext(runId),
     sessionKey: key,
     sessionId: "incarnation",
@@ -328,7 +330,6 @@ describe("controller-owned execution guard", () => {
       const order: string[] = [];
       const firstHandle = createEmbeddedRunHandle({ runId: "native-sessionless-first" });
       const predecessor = first.controller.enqueueSession(async () => {
-        // Native registration keeps its keyless public identity while borrowing host admission.
         attachActiveEmbeddedRun(
           sessionId,
           firstHandle,
@@ -579,7 +580,6 @@ describe("controller-owned execution guard", () => {
       await tickAt(1_025, first, second);
       expect(first.controller.abortSignal.aborted).toBe(true);
       expect(second.controller.abortSignal.aborted).toBe(false);
-      // A deadline requests cancellation; raw settlement still owns global capacity.
       expect(getCommandLaneSnapshot(globalLane)).toMatchObject({ activeCount: 1, queuedCount: 1 });
       await tickAt(3_600_000, second);
       expect(second.controller.abortSignal.aborted).toBe(false);
@@ -829,6 +829,10 @@ describe("exact attempt deadline transfer", () => {
         abort.abort();
         break;
     }
+    expect(old.isCurrent()).toBe(false);
+    expect(old.isAttemptCurrent()).toBe(
+      invalidation === "revoked" || invalidation === "replaced admission",
+    );
     const deadline = operation.watchdog.snapshot().executionDeadlineAtMs;
     old.onAttemptDeadlineChanged({ kind: "bounded", deadlineAtMs: Date.now() });
     old.onAttemptTimeout(new Error("late timeout"));
@@ -875,7 +879,7 @@ describe("exact attempt deadline transfer", () => {
   });
 });
 
-function queuedContext(runId: string, overrides: Partial<RunEmbeddedAgentParams> = {}) {
+function queuedContext(runId: string, overrides: Partial<LaneParams> = {}) {
   const state = create(runId, {
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
     ...overrides,
@@ -946,6 +950,7 @@ it("releases global waiting context when its source owner cancels", async () => 
     );
     expect(cancelled).toHaveLength(1);
     expect(isAgentRunWaitingForCapacity("owner-cancelled-context")).toBe(false);
+    expect(resolveProjectedAgentRunProgressState({ sessionKeys: [key] })).toBe("capacity-wait");
     await rejected;
     expect(getCommandLaneSnapshot(globalLane).queuedCount).toBe(0);
     vi.setSystemTime(30 * 60000 + 1001);
@@ -960,9 +965,11 @@ it("releases global waiting context when its source owner cancels", async () => 
 it.each(["local", "remote"] as const)(
   "rejects %s execution when its lifecycle rotates during placement admission",
   async (execution) => {
+    const releaseUnstartedProbe = vi.fn();
     const state = queuedContext("placement-replaced", {
         trigger: "user",
         sessionPersistence: "detached",
+        releaseUnstartedProbe,
       }),
       local = vi.fn(result),
       placement = holdPlacement(async (_claim, _params, runLocal, onAdmitted) => {
@@ -989,6 +996,7 @@ it.each(["local", "remote"] as const)(
       await rejected;
       expect(getAgentRunContext("placement-replaced")).toMatchObject(replacement);
       expect(local).not.toHaveBeenCalled();
+      expect(releaseUnstartedProbe).toHaveBeenCalledOnce();
     } finally {
       placement.release();
       await run.catch(() => {});

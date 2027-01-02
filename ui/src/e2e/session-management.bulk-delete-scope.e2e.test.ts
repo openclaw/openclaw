@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
@@ -13,6 +14,10 @@ import {
   waitForConfirmModal,
 } from "./session-management.test-support.ts";
 import { chooseSidebarMenuOption, closeSidebarMenu } from "./sidebar-session-menu.test-support.ts";
+import {
+  expandSidebarSessions,
+  showNextSidebarPage,
+} from "./sidebar-session-pagination.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 
@@ -34,6 +39,7 @@ suite.define(() => {
         );
         const lastResearch = research[pageSize]!;
         const gateway = await installMockGateway(page, {
+          featureCapabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
           sessions: [main, ...targets, ...research],
           sessionKey: main.key,
           sessionArchiveFiltering: true,
@@ -71,6 +77,8 @@ suite.define(() => {
         const researchListQuery = {
           source: "sidebar",
           excludeDock: true,
+          excludeSubagentKeys: true,
+          excludeCronKeys: true,
           agentId: "research",
           archivedFilter: "archived",
           limit: pageSize,
@@ -90,7 +98,7 @@ suite.define(() => {
               break;
             }
             const before = await viewport.evaluate((element) => element.scrollHeight);
-            await showMore.click();
+            await showNextSidebarPage(showMore);
             await expect
               .poll(() => viewport.evaluate((element) => element.scrollHeight))
               .toBeGreaterThan(before);
@@ -136,11 +144,12 @@ suite.define(() => {
         await ui.menuItem(sidebar.locator(".sidebar-agent-menu"), "Research").click();
         await revealSidebarTarget(viewport, rowFor(research[0]!.key));
         const loadMore = sidebar.locator(".sidebar-session-pagination--roster > button");
+        const revealHeld = () =>
+          expandSidebarSessions(sidebar.locator('[data-session-section="ungrouped"]'), pageSize);
+        await revealHeld();
         await loadMore.waitFor({ state: "visible" });
         await expect.poll(settledResearchRevision).toBeGreaterThan(0);
         const revision = await settledResearchRevision();
-        // Both deletes settle before the mutation owner reconciles the current
-        // roster. Wait for its accepted publication before testing pagination.
         const researchQuery = { agentId: "research", includeGlobal: true };
         const previous = (await gateway.getRequests("sessions.list", researchQuery)).length;
         const filteredQuery = { agentId: "research", archived: true };
@@ -149,7 +158,6 @@ suite.define(() => {
         await page.clock.install();
         await pauseVirtualClock(page);
         await gateway.resolveDeferred("sessions.delete");
-        // Advance the managed-list refresh window and nested mock response timers.
         await page.clock.runFor(5_001);
         await page.clock.resume();
         await gateway.waitForRequest("sessions.delete", { match: { key: targets[1]!.key } });
@@ -202,6 +210,7 @@ suite.define(() => {
         await filter("Archived");
         await revealSidebarTarget(viewport, rowFor(research[0]!.key));
         if (!(await pageKeys()).includes(lastResearch.key)) {
+          await revealHeld();
           await loadMore.click();
         }
         await expect.poll(pageKeys).toContain(lastResearch.key);

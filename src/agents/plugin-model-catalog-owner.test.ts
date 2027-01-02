@@ -72,7 +72,6 @@ it.each([
 });
 
 it("keeps CLI backends out of provider ownership outside generated catalogs", () => {
-  // models.json partitioning and doctor keep treating a declared claude-cli block as author-owned.
   expect(
     resolvePluginModelCatalogOwnerPluginId({
       providerId: "claude-cli",

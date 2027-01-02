@@ -143,7 +143,6 @@ export function extractChromeMcpToolError(
   if (name !== "navigate_page") {
     return undefined;
   }
-  // Chrome MCP catches page.goto failures without setting isError.
   return [extractMessageText(result), ...extractTextContent(result)]
     .flatMap((text) => text.split(/\r?\n/))
     .find((line) => line.startsWith("Unable to navigate in the selected page:"));
@@ -187,7 +186,6 @@ export function extractJsonMessage(result: ChromeMcpToolResult): unknown {
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
-      // MCP fence delimiters occupy lines; backticks inside JSON strings are data.
       const match = candidate.match(
         /^[\t ]*```json[\t ]*\r?\n([\s\S]*?)\r?\n[\t ]*```[\t ]*\r?$/im,
       );

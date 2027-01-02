@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.GatewayModelUnavailableReason
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
@@ -551,6 +552,27 @@ class ChatControllerModelSelectionTest {
       )
       runCurrent()
       assertEquals(listOf("ultra"), sentThinkingLevels)
+    }
+
+  @Test
+  fun invitedPersonSendsWithoutTheChatSettings() =
+    runTest {
+      var sent: JsonObject? = null
+      val controller =
+        createScriptedChatController {
+          respond("sessions.list", """{"sessions":[{"key":"main","sharingRole":"member","invitedAccess":"send",${thinkingFields("high", "off", "high")}}]}""")
+          respond("chat.send") { paramsJson ->
+            sent = json.parseToJsonElement(paramsJson.orEmpty()) as JsonObject
+            """{"runId":"run-ok","status":"ok"}"""
+          }
+        }
+      controller.refreshSessions()
+      advanceUntilIdle()
+      controller.handleGatewayEvent("health", null)
+      assertTrue(controller.sendMessageAwaitAcceptance(message = "hello", thinkingLevel = "high", attachments = emptyList()))
+      runCurrent()
+      assertEquals(JsonPrimitive("hello"), sent?.get("message"))
+      assertFalse("thinking" in checkNotNull(sent))
     }
 
   @Test
@@ -2292,7 +2314,7 @@ class ChatControllerModelSelectionTest {
         listOf(
           CancellationException("caller cancelled"),
           GatewayRequestOutcomeUnknown("request timeout"),
-          GatewayRequestRejected(GatewaySession.ErrorShape("UNAVAILABLE", "metadata unavailable")),
+          GatewayRequestRejected(ErrorShape("UNAVAILABLE", "metadata unavailable")),
         )
       for (failure in failures) {
         var nextFailure: Throwable? = null

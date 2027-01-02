@@ -4,7 +4,6 @@ import {
   type SystemAgentVerifiedInferenceBinding,
 } from "./verified-inference.js";
 
-/** The host retains error presentation and conversation cleanup at the write boundary. */
 export async function requireSystemAgentPersistentApplyInference(
   params: Parameters<typeof import("./setup-inference.js").resolvePersistentApplyInference>[0],
   onUnavailable: (failures: readonly unknown[]) => never,
@@ -24,7 +23,6 @@ export async function requireSystemAgentPersistentApplyInference(
   return onUnavailable([]);
 }
 
-/** Read guards share failure classification; the conversation retains cleanup ownership. */
 export async function requireSystemAgentInferenceRoute(
   binding: SystemAgentVerifiedInferenceBinding | undefined,
   stage: ConstructorParameters<typeof SystemAgentInferenceUnavailableError>[0],

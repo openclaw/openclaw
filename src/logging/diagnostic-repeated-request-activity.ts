@@ -1,7 +1,5 @@
 import { resolveCurrentDiagnosticRun } from "./diagnostic-embedded-run-index.js";
 
-// The first retry starts the clock; one long initial request is not a loop.
-// Later retries share that clock until semantic progress or owner teardown.
 type RepeatedRequestOwner = { runId: string; sequence: number };
 
 export type DiagnosticRepeatedRequestActivity = {

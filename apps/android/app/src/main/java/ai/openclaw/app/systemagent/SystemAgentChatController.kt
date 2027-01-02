@@ -53,6 +53,7 @@ data class SystemAgentChatQuestion(
   val header: String,
   val question: String,
   val options: List<SystemAgentChatQuestionOption>,
+  val id: String? = null,
 )
 
 data class SystemAgentChatMessage(
@@ -60,6 +61,8 @@ data class SystemAgentChatMessage(
   val role: Role,
   val text: String,
   val question: SystemAgentChatQuestion? = null,
+  /** Names the setup step that asks for a private answer. */
+  val privateTitle: String? = null,
 ) {
   enum class Role {
     Assistant,
@@ -79,10 +82,15 @@ data class SystemAgentChatState(
   val sending: Boolean = false,
   val expectsSensitiveReply: Boolean = false,
   val errorText: String? = null,
-  val dismissedQuestionIds: Set<String> = emptySet(),
   val retiredQuestionIds: Set<String> = emptySet(),
   val handoff: SystemAgentChatHandoff? = null,
 )
+
+/** The Gateway reads any other text at a private question as the secret itself. */
+private const val STOP_PRIVATE_QUESTION = "cancel"
+
+/** Typing this instruction would fill the secret field, so the private page offers Cancel setup instead. */
+private const val PRIVATE_QUESTION_STOP_HINT = "\nSay `cancel` to stop this setup."
 
 private fun newSystemAgentSessionId(): String = "android-settings-openclaw-${UUID.randomUUID()}"
 
@@ -192,8 +200,12 @@ internal class SystemAgentChatController(
     request(
       message = "Skip for now",
       displayText = nativeString("Skip for now"),
-      dismissedQuestionId = messageId,
     )
+  }
+
+  fun cancelPrivateAnswer() {
+    if (!state.value.expectsSensitiveReply) return
+    request(message = STOP_PRIVATE_QUESTION, displayText = nativeString("Cancel setup"))
   }
 
   fun openHandoff(): SystemAgentChatHandoff? {
@@ -205,7 +217,6 @@ internal class SystemAgentChatController(
   private fun request(
     message: String?,
     displayText: String? = null,
-    dismissedQuestionId: String? = null,
   ) {
     val current = state.value
     if (!current.canSend()) return
@@ -240,7 +251,6 @@ internal class SystemAgentChatController(
           messages = if (localMessage == null) it.messages else it.messages + localMessage,
           input = "",
           sending = true,
-          dismissedQuestionIds = it.dismissedQuestionIds + listOfNotNull(dismissedQuestionId),
           retiredQuestionIds = retired,
         )
       }
@@ -276,8 +286,9 @@ internal class SystemAgentChatController(
                 it.messages +
                   SystemAgentChatMessage(
                     role = SystemAgentChatMessage.Role.Assistant,
-                    text = reply,
+                    text = if (sensitive == true) reply.removeSuffix(PRIVATE_QUESTION_STOP_HINT) else reply,
                     question = parseQuestion(result["question"]),
+                    privateTitle = (result["step"] as? JsonObject)?.takeIf { sensitive == true }?.trimmedString("title"),
                   ),
               sending = false,
               expectsSensitiveReply = sensitive == true,
@@ -359,7 +370,7 @@ internal class SystemAgentChatController(
       }
     if (parsed.map { it.label.lowercase() }.toSet().size != parsed.size) return null
     if (parsed.count { it.recommended } > 1) return null
-    return SystemAgentChatQuestion(header = header, question = question, options = parsed)
+    return SystemAgentChatQuestion(header = header, question = question, options = parsed, id = root.trimmedString("id"))
   }
 }
 
@@ -380,7 +391,6 @@ private fun SystemAgentChatState.answerableMessage(id: String): SystemAgentChatM
   messages.firstOrNull { it.id == id }?.takeIf { message ->
     canSend() &&
       message.question != null &&
-      message.id !in dismissedQuestionIds &&
       message.id !in retiredQuestionIds
   }
 

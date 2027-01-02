@@ -1,14 +1,3 @@
-/**
- * Actual authenticated sandbox browser bridges under synthetic preparation scopes.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-browser-context-retention.ts \
- *   --owner /path/to/frozen/http-listen.ts --measure timing --count 50
- * Repeat five counterbalanced pairs and unchanged A/A controls. Run allocation
- * separately: Inspector records main-isolate inclusive allocation, not retained bytes.
- * Each scope owns a labeled 1 MiB numeric array, allocated outside measured work.
- * This scaled ownership fixture does not establish production bytes per sandbox;
- * no database, workspace scan, Chromium process, or user profile is involved.
- * Require every retired scope to collect while its authenticated bridge still works.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -154,7 +143,6 @@ try {
     sampling = false;
     sampledAllocationBytes = sumSampledHeapBytes(profile.head);
   }
-  // Verify current request authentication after preparation scopes have returned.
   await verify();
   await quietGc();
   const listening = heap();

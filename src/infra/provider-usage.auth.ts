@@ -1,3 +1,5 @@
+import { collectConfiguredModelRefValues } from "@openclaw/model-catalog-core/configured-model-refs";
+import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   dedupeProfileIds,
@@ -9,8 +11,19 @@ import {
   resolveAuthProfileOrder,
   type AuthProfileStore,
 } from "../agents/auth-profiles.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileEligibility,
+} from "../agents/auth-profiles/order.js";
+import {
+  readAuthProfileUsageStats,
+  resolveProfileUnusableUntil,
+} from "../agents/auth-profiles/usage-state.js";
+import { fingerprintAuthProfileCredential } from "../agents/execution-auth-binding.js";
+import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { resolveProviderEntryApiKeyProfileReference } from "../agents/model-auth-provider-config.js";
 import { resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
@@ -50,6 +63,9 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 
 type UsageAuthState = {
   signal?: AbortSignal;
+  requiredAuthProfileId?: string;
+  onResolvedOAuthFingerprint?: (fingerprint: string) => void;
+  profileByKey?: Map<string, string>;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
@@ -66,54 +82,98 @@ async function resolveUsageAuthStore(state: UsageAuthState): Promise<AuthStore> 
   return state.store;
 }
 
-function resolveProviderApiKeyFromConfig(params: {
-  state: UsageAuthState;
-  providerIds: string[];
-  envDirect?: Array<string | undefined>;
-}): string | undefined {
-  params.state.signal?.throwIfAborted();
-  const envDirect = params.envDirect?.map(normalizeSecretInput).find(Boolean);
-  if (envDirect) {
-    return envDirect;
-  }
-
-  for (const providerId of params.providerIds) {
-    const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
-    if (envKey) {
-      return envKey;
-    }
-    const key = resolveUsableCustomProviderApiKey({
-      cfg: params.state.cfg,
-      provider: providerId,
-      env: params.state.env,
-    })?.apiKey;
-    if (key) {
-      return key;
-    }
-  }
-  return undefined;
-}
-
 type ProviderApiKeyCandidatesParams = {
   state: UsageAuthState;
   providerIds: string[];
   envDirect?: Array<string | undefined>;
 };
 
-function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams) {
-  const configKey = resolveProviderApiKeyFromConfig(params);
-  const candidates = configKey ? [configKey] : [];
-  if (!params.state.allowAuthProfileStore) {
-    return { candidates };
+function resolveUsageProfileIds(
+  state: UsageAuthState,
+  store: AuthStore,
+  provider: string,
+): string[] {
+  const profileId = state.requiredAuthProfileId;
+  if (!profileId) {
+    return resolveAuthProfileOrder({ cfg: state.cfg, store, provider });
   }
-  const store = params.state.store;
-  if (!store) {
-    return { candidates };
+  const credential = store.profiles[profileId];
+  return credential &&
+    isStoredCredentialCompatibleWithAuthProvider({ cfg: state.cfg, provider, credential })
+    ? [profileId]
+    : [];
+}
+
+type UsageKeyCandidate = string | { profileId: string; store: AuthStore };
+
+function prepareProviderApiKeyCandidates(
+  params: ProviderApiKeyCandidatesParams,
+): UsageKeyCandidate[] {
+  const { cfg, env, signal, allowAuthProfileStore } = params.state;
+  signal?.throwIfAborted();
+  const store = allowAuthProfileStore ? params.state.store : undefined;
+  const required = params.state.requiredAuthProfileId;
+  if (required) {
+    if (!store) {
+      return [];
+    }
+    const compatible = params.providerIds.some((provider) =>
+      resolveUsageProfileIds(params.state, store, normalizeProviderId(provider)).includes(required),
+    );
+    return compatible ? [{ profileId: required, store }] : [];
   }
-  const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) =>
-    resolveAuthProfileOrder({ cfg: params.state.cfg, store, provider }),
-  );
-  return { candidates, store, profileIds };
+  const selected = new Set<string>();
+  const rotation: string[] = [];
+  let directIndex: number | undefined;
+  let direct = params.envDirect?.map(normalizeSecretInput).find(Boolean);
+  for (const providerId of params.providerIds) {
+    direct ??= resolveEnvApiKey(providerId, env)?.apiKey;
+    const reference =
+      store && resolveProviderEntryApiKeyProfileReference({ cfg, provider: providerId, store });
+    if (reference?.kind !== "profile" && reference?.kind !== "profile-incompatible") {
+      direct ??= resolveUsableCustomProviderApiKey({ cfg, provider: providerId, env })?.apiKey;
+    }
+    // Preserve provider order between explicit choices. Ordinary rotation
+    // only starts once every selected account has been considered.
+    if (direct) {
+      directIndex ??= selected.size;
+    }
+    if (!store) {
+      if (direct) {
+        break;
+      }
+      continue;
+    }
+
+    const provider = normalizeProviderId(providerId);
+    let order = resolveUsageProfileIds(params.state, store, provider);
+    // Usage endpoints still require provider ownership when inference URLs match.
+    if (
+      reference?.kind === "profile" &&
+      resolveAuthProfileEligibility({ cfg, provider, store, profileId: reference.profileId })
+        .eligible
+    ) {
+      const { profileId } = reference;
+      const unavailableUntil = (id: string) =>
+        resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
+      const until = unavailableUntil(profileId);
+      if (until > Date.now()) {
+        // Keep cooling accounts in recovery order within their own provider.
+        const index = order.findIndex((id) => unavailableUntil(id) >= until);
+        order = order.toSpliced(index < 0 ? order.length : index, 0, profileId);
+      } else {
+        selected.add(profileId);
+      }
+    }
+    rotation.push(...order);
+  }
+  const candidates: UsageKeyCandidate[] = store
+    ? dedupeProfileIds([...selected, ...rotation]).map((profileId) => ({ profileId, store }))
+    : [];
+  if (direct) {
+    candidates.splice(directIndex ?? 0, 0, direct);
+  }
+  return candidates;
 }
 
 function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
@@ -124,20 +184,22 @@ function resolveLegacyProviderApiKeyCandidatesFromConfigAndStore(
     method: "resolveApiKeyFromConfigAndStore",
     replacement: "resolveApiKeyCandidatesFromConfigAndStore",
   });
-  // Only the deprecated synchronous plugin callback loads credentials here.
   if (params.state.allowAuthProfileStore && !params.state.store) {
     params.state.store = ensureAuthProfileStore(params.state.agentDir, {
       allowKeychainPrompt: false,
     });
   }
-  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
-  if (!store) {
-    return candidates;
-  }
-  const credentials = profileIds
-    .map((id) => store.profiles[id])
-    .filter((profile) => profile?.type === "api_key" || profile?.type === "token");
-  for (const credential of credentials) {
+  const candidates: string[] = [];
+  for (const candidate of prepareProviderApiKeyCandidates(params)) {
+    if (typeof candidate === "string") {
+      candidates.push(candidate);
+      continue;
+    }
+    const { store, profileId } = candidate;
+    const credential = store.profiles[profileId];
+    if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
+      continue;
+    }
     const value = normalizeSecretInput(
       credential.type === "api_key" ? credential.key : credential.token,
     );
@@ -154,33 +216,47 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
   if (params.state.allowAuthProfileStore) {
     await resolveUsageAuthStore(params.state);
   }
-  const { candidates, store, profileIds } = prepareProviderApiKeyCandidates(params);
-  if (!store) {
-    return candidates;
-  }
-  for (const profileId of dedupeProfileIds(profileIds)) {
+  const candidates: string[] = [];
+  for (const candidate of prepareProviderApiKeyCandidates(params)) {
+    if (typeof candidate === "string") {
+      candidates.push(candidate);
+      continue;
+    }
+    const { store, profileId } = candidate;
     const credential = store.profiles[profileId];
     if (!credential || (credential.type !== "api_key" && credential.type !== "token")) {
       continue;
     }
     let resolved: Awaited<ReturnType<typeof resolveApiKeyForProfile>>;
     try {
-      // Candidate classification must see SecretRef-backed values too; reading
-      // profile fields directly would silently skip the secure storage path.
       resolved = await resolveApiKeyForProfile({
         cfg: params.state.cfg,
         store,
         profileId,
         agentDir: params.state.agentDir,
+        ...(params.state.requiredAuthProfileId ? { allowProfileFallback: false } : {}),
+        ...(params.state.signal ? { signal: params.state.signal } : {}),
       });
       params.state.signal?.throwIfAborted();
     } catch {
       params.state.signal?.throwIfAborted();
-      // Preserve the remaining credential candidates when one SecretRef fails.
+      continue;
+    }
+    if (
+      params.state.requiredAuthProfileId &&
+      (resolved?.profileId !== profileId || resolved.provider !== credential.provider)
+    ) {
       continue;
     }
     const value = normalizeSecretInput(resolved?.apiKey);
     if (value && !isNonSecretApiKeyMarker(value)) {
+      if (
+        resolved?.profileId === profileId &&
+        resolved.provider === credential.provider &&
+        !candidates.includes(value)
+      ) {
+        (params.state.profileByKey ??= new Map()).set(value, profileId);
+      }
       candidates.push(value);
     }
   }
@@ -216,6 +292,17 @@ function isUsageProviderManifestEligible(params: {
   });
 }
 
+function collectConfiguredCliRuntimeIds(cfg: OpenClawConfig): ReadonlySet<string> {
+  const ids = new Set(normalizeProviderIds(collectConfiguredAgentHarnessRuntimes(cfg)));
+  for (const ref of collectConfiguredModelRefValues(cfg)) {
+    const parsed = parseModelCatalogRef(ref);
+    if (parsed) {
+      ids.add(normalizeProviderId(parsed.provider));
+    }
+  }
+  return ids;
+}
+
 async function resolveOAuthToken(params: {
   state: UsageAuthState;
   provider: string;
@@ -226,15 +313,10 @@ async function resolveOAuthToken(params: {
     return null;
   }
   const store = await resolveUsageAuthStore(params.state);
-  const order = resolveAuthProfileOrder({
-    cfg: params.state.cfg,
-    store,
-    provider: params.provider,
-  });
-  const deduped = dedupeProfileIds(order);
+  const profileIds = resolveUsageProfileIds(params.state, store, params.provider);
   const excludedProfileIds = new Set(params.excludeProfileIds ?? []);
 
-  for (const profileId of deduped) {
+  for (const profileId of profileIds) {
     if (excludedProfileIds.has(profileId)) {
       continue;
     }
@@ -244,18 +326,31 @@ async function resolveOAuthToken(params: {
     }
     try {
       const resolved = await resolveApiKeyForProfile({
-        // Reuse the already-resolved config snapshot for token/ref resolution so
-        // usage snapshots don't trigger a second ambient getRuntimeConfig() call.
         cfg: params.state.cfg,
         store,
         profileId,
         agentDir: params.state.agentDir,
+        allowProfileFallback: !params.state.requiredAuthProfileId,
       });
       params.state.signal?.throwIfAborted();
-      if (!resolved) {
+      if (
+        !resolved ||
+        (params.state.requiredAuthProfileId &&
+          (resolved.provider !== cred.provider || resolved.profileId !== profileId))
+      ) {
         continue;
       }
       const credential = resolved.credential ?? cred;
+      if (
+        params.state.requiredAuthProfileId &&
+        params.state.onResolvedOAuthFingerprint &&
+        credential.type === "oauth"
+      ) {
+        const fingerprint = fingerprintAuthProfileCredential({ profileId, credential });
+        if (fingerprint) {
+          params.state.onResolvedOAuthFingerprint(fingerprint);
+        }
+      }
       return {
         provider: params.provider,
         token: resolved.apiKey,
@@ -264,17 +359,12 @@ async function resolveOAuthToken(params: {
           ? { authFlow: credential.authFlow }
           : {}),
         accountId: cred.type === "oauth" ? cred.accountId : undefined,
-        // Plan metadata is captured at external CLI sync time; runtime usage
-        // fetches must not re-read CLI keychains, so the stored profile is the
-        // only prompt-free source for plan labels.
         ...(cred.type === "oauth" && cred.subscriptionType
           ? { subscriptionType: cred.subscriptionType }
           : {}),
         ...(cred.type === "oauth" && cred.rateLimitTier
           ? { rateLimitTier: cred.rateLimitTier }
           : {}),
-        // Token credentials carry an email too; oauth-only gating would drop
-        // identity for static bearer profiles whose tokens expose no claims.
         ...(cred.email ? { email: cred.email } : {}),
       };
     } catch {
@@ -287,6 +377,8 @@ async function resolveOAuthToken(params: {
 
 export async function resolveProviderAuths(params: {
   signal?: AbortSignal;
+  requiredAuthProfileId?: string;
+  onResolvedOAuthFingerprint?: (fingerprint: string) => void;
   providers: UsageProviderId[];
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
@@ -299,6 +391,8 @@ export async function resolveProviderAuths(params: {
 
   const stateBase = {
     signal: params.signal,
+    requiredAuthProfileId: params.requiredAuthProfileId,
+    onResolvedOAuthFingerprint: params.onResolvedOAuthFingerprint,
     cfg: params.config ?? getRuntimeConfig(),
     env: params.env ?? process.env,
     agentDir: params.agentDir,
@@ -309,16 +403,12 @@ export async function resolveProviderAuths(params: {
     getStore: params.getStore,
     store: params.store,
   };
-  // Credential-source gate (#69479): resolving plugin usage auth imports the
-  // provider plugin's runtime, so a provider with no config/env/profile-store
-  // credential source must be skipped before that import — otherwise every
-  // usage read cold-loads plugin runtime just to learn there is nothing to auth.
-  // A caller-prepared store is itself the source; only probe disk without one.
   const hasAuthProfileStoreSource =
     params.store !== undefined ||
     params.getStore !== undefined ||
     (await hasAnyAuthProfileStoreSourceAsync(params.agentDir));
   const auths: ProviderAuth[] = [];
+  let configuredCliRuntimeIds: ReadonlySet<string> | undefined;
 
   for (const provider of params.providers) {
     params.signal?.throwIfAborted();
@@ -326,6 +416,7 @@ export async function resolveProviderAuths(params: {
       const directCredentialState = { ...stateBase, allowAuthProfileStore: false };
       const providerIds = new Set(normalizeProviderIds([provider]));
       const providerIdSet = new Set(providerIds);
+      const configuredCliBackends: string[] = [];
       try {
         const snapshot = loadManifestMetadataSnapshot({
           config: directCredentialState.cfg,
@@ -342,18 +433,21 @@ export async function resolveProviderAuths(params: {
           for (const providerId of pluginProviderIds) {
             providerIds.add(providerId);
           }
+          const cliBackendIds = normalizeProviderIds(plugin.cliBackends ?? []);
+          if (cliBackendIds.length > 0) {
+            const configured = (configuredCliRuntimeIds ??= collectConfiguredCliRuntimeIds(
+              directCredentialState.cfg,
+            ));
+            configuredCliBackends.push(...cliBackendIds.filter((id) => configured.has(id)));
+          }
         }
-      } catch {
-        // Credential-source checks are an optimization gate; preserve usage fallback
-        // behavior if manifest discovery is unavailable in a constrained environment.
-      }
+      } catch {}
       const credentialProviderIds = [...providerIds];
-      let hasDirectCredentialSource = Boolean(
-        resolveProviderApiKeyFromConfig({
+      let hasDirectCredentialSource =
+        prepareProviderApiKeyCandidates({
           state: directCredentialState,
           providerIds: credentialProviderIds,
-        }),
-      );
+        }).length > 0;
       if (!hasDirectCredentialSource) {
         const candidates = resolveProviderAuthEnvVarCandidatesCore({
           config: directCredentialState.cfg,
@@ -406,21 +500,15 @@ export async function resolveProviderAuths(params: {
               allowKeychainPrompt: false,
             })));
         for (const credentialProvider of credentialProviderIds) {
-          const order = resolveAuthProfileOrder({
-            cfg: authProfileSourceState.cfg,
+          const profileIds = resolveUsageProfileIds(
+            authProfileSourceState,
             store,
-            provider: credentialProvider,
-          });
+            credentialProvider,
+          );
           if (
-            dedupeProfileIds(order).some((profileId) => {
+            profileIds.some((profileId) => {
               const cred = store.profiles[profileId];
-              return (
-                cred?.type === "oauth" ||
-                cred?.type === "token" ||
-                // A provider hook may route an API key to a separate billing endpoint
-                // even when generic usage fallback for the provider stays OAuth-only.
-                cred?.type === "api_key"
-              );
+              return cred?.type === "oauth" || cred?.type === "token" || cred?.type === "api_key";
             })
           ) {
             allowAuthProfileStore = true;
@@ -432,8 +520,7 @@ export async function resolveProviderAuths(params: {
         ...authProfileSourceState,
         allowAuthProfileStore,
       };
-      if (allowAuthProfileStore) {
-        // Legacy callbacks are synchronous, so capture the caller-owned store before invocation.
+      if (allowAuthProfileStore || configuredCliBackends.length > 0) {
         if (state.getStore) {
           await resolveUsageAuthStore(state);
         }
@@ -447,8 +534,8 @@ export async function resolveProviderAuths(params: {
             agentDir: state.agentDir,
             env: state.env,
             provider,
-            // Provider-owned hooks may route API keys to a different billing endpoint
-            // even when generic fallback for this usage provider remains OAuth-only.
+            configuredCliBackends,
+            requiredAuthProfileId: state.requiredAuthProfileId,
             resolveApiKeyFromConfigAndStore: (options) =>
               resolveLegacyProviderApiKeyCandidatesFromConfigAndStore({
                 state,
@@ -474,10 +561,12 @@ export async function resolveProviderAuths(params: {
         params.signal?.throwIfAborted();
         if (pluginAuth) {
           if (!("handled" in pluginAuth)) {
-            auths.push({
-              provider,
-              ...projectUsageAuthToken(pluginAuth),
-            });
+            const auth = projectUsageAuthToken(pluginAuth);
+            const profileId = state.profileByKey?.get(auth.token);
+            if (!auth.authProfileId && profileId) {
+              auth.authProfileId = profileId;
+            }
+            auths.push({ provider, ...auth });
           }
           continue;
         }
@@ -491,7 +580,12 @@ export async function resolveProviderAuths(params: {
           })
         )[0];
         if (apiKey) {
-          fallbackAuth = { provider, token: apiKey };
+          const profileId = state.profileByKey?.get(apiKey);
+          fallbackAuth = {
+            provider,
+            token: apiKey,
+            ...(profileId ? { authProfileId: profileId } : {}),
+          };
         }
       }
       params.signal?.throwIfAborted();

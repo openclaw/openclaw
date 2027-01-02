@@ -53,7 +53,6 @@ describe("runtime path ownership", () => {
   )(
     "agrees with the platform guard for matches and exclusions ($platform)",
     ({ platform, roots, values }) => {
-      // Only pure lexical operations run while emulating the other platform.
       vi.stubGlobal("process", { ...process, platform });
       for (const ordered of [roots, roots.toReversed()]) {
         const lookup = createRuntimePathLookup(

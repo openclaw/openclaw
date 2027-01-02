@@ -1,12 +1,14 @@
-import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { BuildChannelInboundEventContextParams } from "openclaw/plugin-sdk/channel-inbound";
+import type { ResolvedChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMattermostReplyToMode } from "./accounts.js";
 import type { MattermostChannel } from "./client.js";
-import { resolveMattermostTrustedChatKind } from "./monitor-auth.js";
+import { resolveMattermostTrustedChatKind, type MattermostCommandTurn } from "./monitor-auth.js";
 import { resolveMattermostThreadSessionContext } from "./monitor-context.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 import { logTypingFailure } from "./runtime-api.js";
 
-type MattermostEventPlanParams = {
+type MattermostEventRouteParams = {
   channelId: string;
   senderId: string;
   postId?: string | null;
@@ -16,28 +18,40 @@ type MattermostEventPlanParams = {
   teamId?: string | null;
   channelName?: string | null;
   channelDisplay?: string | null;
-  dropLabel: string;
 };
 
-export async function buildMattermostEventPlan(
-  monitor: MattermostMonitorContext,
-  params: MattermostEventPlanParams,
+export function createMattermostRoutingConfigReader(
+  cfg: MattermostMonitorContext["cfg"],
+  readConfig = createRuntimeConfigReader(cfg),
 ) {
-  // Gather transport metadata once, normalize its optional labels, then decide
-  // the route/thread identity every event consumer must share.
-  const channelInfo =
-    params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
-  const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
-  if (!channelType) {
-    monitor.logVerboseMessage(
-      `mattermost: drop ${params.dropLabel} (cannot resolve channel type for ${params.channelId})`,
-    );
-    return null;
-  }
-  const kind = resolveMattermostTrustedChatKind({ channelType });
-  const teamId = params.teamId ?? channelInfo?.team_id ?? undefined;
-  const channelName = params.channelName ?? channelInfo?.name ?? "";
-  const channelDisplay = params.channelDisplay ?? channelInfo?.display_name ?? channelName;
+  return () => {
+    const current = readConfig();
+    if (current === cfg) {
+      return cfg;
+    }
+    return {
+      ...cfg,
+      agents: current.agents,
+      bindings: current.bindings,
+      session: {
+        ...cfg.session,
+        dmScope: current.session?.dmScope,
+        groupScope: current.session?.groupScope,
+        identityLinks: current.session?.identityLinks,
+        mainKey: current.session?.mainKey,
+      },
+    };
+  };
+}
+
+export function planMattermostEventRoute(
+  monitor: Pick<MattermostMonitorContext, "core" | "cfg" | "account">,
+  params: MattermostEventRouteParams & { channelType: string },
+) {
+  const kind = resolveMattermostTrustedChatKind({ channelType: params.channelType });
+  const teamId = (params.teamId ?? params.channelInfo?.team_id) || undefined;
+  const channelName = params.channelName ?? params.channelInfo?.name ?? "";
+  const channelDisplay = params.channelDisplay || params.channelInfo?.display_name || channelName;
   const roomLabel = channelName ? `#${channelName}` : channelDisplay || `#${params.channelId}`;
   const route = monitor.core.channel.routing.resolveAgentRoute({
     cfg: monitor.cfg,
@@ -65,6 +79,7 @@ export async function buildMattermostEventPlan(
         : `mattermost:channel:${params.channelId}`;
 
   return {
+    cfg: monitor.cfg,
     channelId: params.channelId,
     senderId: params.senderId,
     kind,
@@ -76,30 +91,87 @@ export async function buildMattermostEventPlan(
     thread,
     to,
     from,
-    finalizeContext: <T extends Record<string, unknown>>(context: T) =>
-      finalizeInboundContext({
-        ...context,
-        From: from,
-        To: to,
-        SessionKey: thread.sessionKey,
-        DmScope: route.dmScope,
-        ParentSessionKey: thread.parentSessionKey,
-        AccountId: route.accountId,
-        ChatType: kind,
-        ConversationRouteContextObserved: true,
-        ConversationRoutePeerId: kind === "direct" ? params.senderId : params.channelId,
-        GroupChannel: channelName ? `#${channelName}` : undefined,
-        GroupSpace: teamId,
-        SenderId: params.senderId,
-        Provider: "mattermost" as const,
-        Surface: "mattermost" as const,
-        ReplyToId: thread.effectiveReplyToId,
-        MessageThreadId: thread.effectiveReplyToId,
-        NativeChannelId: params.channelId,
-        InboundAccessAuthorized: true,
-        OriginatingChannel: "mattermost" as const,
-        OriginatingTo: to,
+    turn: (messageId: string): MattermostCommandTurn => ({
+      agentId: route.agentId,
+      sessionKey: thread.sessionKey,
+      messageId,
+      threadId: thread.effectiveReplyToId,
+    }),
+    buildContext: (
+      turn: Pick<BuildChannelInboundEventContextParams, "message" | "media" | "timestamp"> & {
+        channelIngress: ResolvedChannelMessageIngress;
+        messageId: string;
+        sender: { name: string; isBot?: boolean };
+        commandAuthorized: boolean;
+        label?: string;
+        extra?: Record<string, unknown>;
+      },
+    ) =>
+      monitor.core.channel.inbound.buildContext({
+        channel: "mattermost",
+        accountId: route.accountId,
+        channelIngress: turn.channelIngress,
+        messageId: turn.messageId,
+        timestamp: turn.timestamp ?? Date.now(),
+        from,
+        sender: { id: params.senderId, ...turn.sender },
+        conversation: {
+          kind,
+          id: params.channelId,
+          nativeChannelId: params.channelId,
+          routePeer: { kind, id: kind === "direct" ? params.senderId : params.channelId },
+          label:
+            turn.label ??
+            (kind === "direct"
+              ? `Mattermost DM from ${turn.sender.name}`
+              : `Mattermost message in ${roomLabel} from ${turn.sender.name}`),
+          spaceId: teamId,
+          threadId: thread.effectiveReplyToId,
+        },
+        route: {
+          ...route,
+          routeSessionKey: route.sessionKey,
+          dispatchSessionKey: thread.sessionKey,
+          parentSessionKey: thread.parentSessionKey,
+        },
+        reply: {
+          to,
+          replyToId: thread.effectiveReplyToId,
+          messageThreadId: thread.effectiveReplyToId,
+        },
+        message: turn.message,
+        access: { commands: { authorized: turn.commandAuthorized } },
+        media: turn.media,
+        extra: {
+          GroupSubject: kind !== "direct" ? channelDisplay || roomLabel : undefined,
+          WasMentioned: true,
+          ...turn.extra,
+        },
       }),
+  };
+}
+
+export async function buildMattermostEventPlan(
+  monitor: MattermostMonitorContext,
+  params: MattermostEventRouteParams & { dropLabel: string },
+  cfg = monitor.readConfig?.() ?? monitor.cfg,
+) {
+  const channelInfo =
+    params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
+  const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
+  if (!channelType) {
+    monitor.logVerboseMessage(
+      `mattermost: drop ${params.dropLabel} (cannot resolve channel type for ${params.channelId})`,
+    );
+    return null;
+  }
+  const plan = planMattermostEventRoute(
+    { ...monitor, cfg },
+    { ...params, channelInfo, channelType },
+  );
+  return {
+    ...plan,
+    channelInfo,
     createReplyPlan: () => ({
       textLimit: monitor.core.channel.text.resolveTextChunkLimit(
         monitor.cfg,
@@ -115,7 +187,7 @@ export async function buildMattermostEventPlan(
       replyPipeline: {
         typing: {
           start: () =>
-            monitor.resources.sendTypingIndicator(params.channelId, thread.effectiveReplyToId),
+            monitor.resources.sendTypingIndicator(params.channelId, plan.thread.effectiveReplyToId),
           onStartError: (error: unknown) => {
             logTypingFailure({
               log: monitor.logDebugMessage,

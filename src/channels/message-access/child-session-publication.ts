@@ -6,7 +6,6 @@ import { ChannelRunAuthorizationError } from "./run-authorization-error.js";
 const PUBLICATION = Symbol("openclaw.childSessionPublication");
 const runs = new WeakMap<OperationalRunInstanceRef, ChildSessionPublication>();
 
-/** Host-only, single-run intent for fresh immediate children; never serialized into a session. */
 export class ChildSessionPublication {
   #run?: OperationalRunInstanceRef;
   #assertRunCurrent?: () => void;
@@ -15,10 +14,23 @@ export class ChildSessionPublication {
     readonly requesterSessionKey: string,
     private assertSourceCurrent: () => void,
     private readonly prepareSource?: () => Promise<(() => void) | null>,
+    private readonly publicAudience = true,
   ) {}
 
   prepare(): Promise<void> {
     return (this.#preparation ??= this.prepareSourceAuthorization());
+  }
+
+  forRetry(): ChildSessionPublication {
+    if (this.#run) {
+      throw new Error("An admitted publication cannot renew its source authority");
+    }
+    return new ChildSessionPublication(
+      this.requesterSessionKey,
+      this.assertSourceCurrent,
+      this.prepareSource,
+      this.publicAudience,
+    );
   }
 
   private async prepareSourceAuthorization(): Promise<void> {
@@ -55,7 +67,9 @@ export class ChildSessionPublication {
     this.assertSourceCurrent();
     this.#run = run;
     this.#assertRunCurrent = assertRunCurrent;
-    runs.set(run, this);
+    if (this.publicAudience) {
+      runs.set(run, this);
+    }
   }
 
   assertCurrent(): void {
@@ -98,9 +112,15 @@ export function bindChildSessionPublication(
   requesterSessionKey: string,
   assertCurrent: () => void,
   prepare?: () => Promise<(() => void) | null>,
+  publicAudience = true,
 ): void {
   Object.assign(context, {
-    [PUBLICATION]: new ChildSessionPublication(requesterSessionKey, assertCurrent, prepare),
+    [PUBLICATION]: new ChildSessionPublication(
+      requesterSessionKey,
+      assertCurrent,
+      prepare,
+      publicAudience,
+    ),
   });
 }
 
@@ -115,6 +135,13 @@ export function copyChildSessionPublication(source: object, destination: object)
   const publication: unknown = Reflect.get(source, PUBLICATION);
   if (publication instanceof ChildSessionPublication) {
     Object.assign(destination, { [PUBLICATION]: publication });
+  }
+}
+
+export function retryChildSessionPublication(context: object): void {
+  const publication: unknown = Reflect.get(context, PUBLICATION);
+  if (publication instanceof ChildSessionPublication) {
+    Object.assign(context, { [PUBLICATION]: publication.forRetry() });
   }
 }
 

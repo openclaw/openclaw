@@ -1,4 +1,3 @@
-// Zalo tests cover channel pairing plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({

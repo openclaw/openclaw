@@ -19,7 +19,6 @@ export type ClawHubPluginSecurity = {
   checkedAt?: number;
 };
 
-/** Project exact release facts; listing and artifact URLs cannot prove stored download bytes. */
 export async function readClawHubPluginReleaseFacts(params: {
   value: Record<string, unknown>;
   versionRecord: Record<string, unknown> | undefined;
@@ -119,9 +118,7 @@ export async function readClawHubPluginReleaseFacts(params: {
             parsedSecurity.trust.reasons.join("; ") || "ClawHub blocks downloads of this release.",
         };
       }
-    } catch {
-      // Security metadata is optional; malformed audit data must not hide the package.
-    }
+    } catch {}
   }
 
   return { selectedRelease, readme, security, trust, downloadability };

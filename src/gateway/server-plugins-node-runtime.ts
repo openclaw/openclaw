@@ -1,14 +1,8 @@
-import { NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS } from "../infra/node-commands.js";
-import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
-import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
-import { assertionSucceeds } from "../shared/assertion.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "./node-command-policy.js";
-import { NodeInvokeNotPendingError } from "./node-registry.invoke-stream.js";
-import type { GatewayNodeInvokeStream } from "./server-methods/shared-types.js";
+import { type GatewayNodeDuplexInvoke, openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./server-methods/types.js";
 import { getInProcessGatewayRequestContext } from "./server-plugin-in-process-dispatch.js";
 
@@ -18,14 +12,9 @@ export function hasInProcessGatewayContext(
   return Boolean(getInProcessGatewayRequestContext(resolveGatewayContext));
 }
 
-/** Opens one lifecycle-fenced binary channel through the canonical node invocation owner. */
 export async function openGatewayNodeDuplex(options: {
   params: Parameters<PluginRuntime["nodes"]["openDuplex"]>[0];
-  invokeNode: (
-    params: Parameters<PluginRuntime["nodes"]["invoke"]>[0],
-    stream?: GatewayNodeInvokeStream,
-    signal?: AbortSignal,
-  ) => Promise<unknown>;
+  invokeNode: GatewayNodeDuplexInvoke;
   resolveGatewayContext?: GatewayContextResolver;
   runtimeLifetime?: AbortSignal;
 }): ReturnType<PluginRuntime["nodes"]["openDuplex"]> {
@@ -50,9 +39,6 @@ export async function openGatewayNodeDuplex(options: {
       `Node command "${params.command}" must be registered exactly once by plugin "${scope.pluginId}" and declare duplex: true or "optional".`,
     );
   }
-  const isPluginCurrent = capturePluginLifecycleAuthority(registry, record, {
-    scopedRuntime: true,
-  });
   const callerIdentity = scope.client?.internal?.agentRuntimeIdentity;
   const context = getInProcessGatewayRequestContext(resolveGatewayContext);
   if (!context?.nodeRegistry) {
@@ -61,7 +47,7 @@ export async function openGatewayNodeDuplex(options: {
   return await openOwnedGatewayNodeDuplex({
     params,
     invokeNode,
-    context,
+    sendInvokeInput: (invokeId, frame) => context.nodeRegistry.sendInvokeInput(invokeId, frame),
     signal: AbortSignal.any(
       [runtimeLifetime, getPluginInstance(record)?.lifecycle.signal, params.signal].filter(
         (candidate): candidate is AbortSignal => candidate !== undefined,
@@ -69,124 +55,15 @@ export async function openGatewayNodeDuplex(options: {
     ),
     assertCurrent() {
       if (
-        isPluginCurrent?.() !== true ||
         (resolveGatewayContext && resolveGatewayContext() !== context) ||
         (callerIdentity && context.validateAgentRuntimeApprovalAuthority?.(callerIdentity) !== true)
       ) {
-        throw new Error("Plugin Gateway runtime authority is no longer current.");
+        throw new Error(
+          "Plugin Gateway runtime or delegated run ended. Open a new node duplex channel.",
+        );
       }
     },
   });
-}
-
-/** Shared framing for an already-admitted caller or service; never establishes authority. */
-export async function openOwnedGatewayNodeDuplex(options: {
-  params: Parameters<PluginRuntime["nodes"]["openDuplex"]>[0];
-  invokeNode: Parameters<typeof openGatewayNodeDuplex>[0]["invokeNode"];
-  context: GatewayRequestContext;
-  signal: AbortSignal;
-  assertCurrent: () => void;
-}): ReturnType<PluginRuntime["nodes"]["openDuplex"]> {
-  const { params, invokeNode, context } = options;
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, options.signal]);
-  let invokeId: string | undefined;
-  let framedReady = false;
-  const ready = createDeferredCore();
-  const assertRuntimeCurrent = () => {
-    try {
-      signal.throwIfAborted();
-      options.assertCurrent();
-      params.assertCurrent?.();
-    } catch (error) {
-      controller.abort(error);
-      throw error;
-    }
-  };
-  const isRuntimeCurrent = () => assertionSucceeds(assertRuntimeCurrent);
-  assertRuntimeCurrent();
-  const endpoint = createNodeDuplexEndpoint({
-    requireReady: true,
-    maxMessageBytes: params.maxMessageBytes,
-    maxOutstandingDeliveryBytes: params.maxOutstandingDeliveryBytes,
-    async sendFrame(frame) {
-      assertRuntimeCurrent();
-      if (!invokeId || !framedReady) {
-        throw new Error("Node duplex command is not ready for binary messages.");
-      }
-      try {
-        context.nodeRegistry.sendInvokeInput(invokeId, frame);
-      } catch (error) {
-        if (error instanceof NodeInvokeNotPendingError) {
-          // Settlement can remove input before its typed rejection reaches this channel.
-          await invocation;
-        }
-        throw error;
-      }
-    },
-    onReady() {
-      if (!invokeId) {
-        throw new Error("Node duplex command announced readiness before its dispatch.");
-      }
-      framedReady = true;
-      ready.resolve();
-    },
-    onError: (error) => controller.abort(error),
-  });
-  const onAbort = () => endpoint.close();
-  signal.addEventListener("abort", onAbort, { once: true });
-  const invocation = invokeNode(
-    params,
-    {
-      onProgress: (chunk) => {
-        assertRuntimeCurrent();
-        endpoint.receive(chunk);
-      },
-      onDispatchReady: (id) => {
-        assertRuntimeCurrent();
-        invokeId = id;
-      },
-      isRuntimeCurrent,
-      idleTimeoutMs: NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
-    },
-    signal,
-  );
-  const closed = invocation
-    .then(async (result) => {
-      if (!invokeId || !framedReady) {
-        throw new Error("Node command completed without opening a ready duplex invocation.");
-      }
-      await endpoint.drain();
-      return result;
-    })
-    .catch((error: unknown) => {
-      controller.abort(error);
-      throw error;
-    })
-    .finally(() => {
-      signal.removeEventListener("abort", onAbort);
-      endpoint.close();
-      controller.abort(new Error("Node duplex command has closed."));
-    });
-  void closed.catch(ready.reject);
-  await ready.promise;
-  return {
-    async send(message) {
-      try {
-        await endpoint.send(message);
-      } catch (error) {
-        // Invocation rejection can close framing before the caller resumes setup.
-        assertRuntimeCurrent();
-        throw error;
-      }
-    },
-    onMessage: (listener) => {
-      assertRuntimeCurrent();
-      return endpoint.onMessage(listener);
-    },
-    closed,
-    close: () => controller.abort(new Error("Node duplex channel closed by its caller.")),
-  };
 }
 
 export function projectGatewayRuntimeNodes(

@@ -1,4 +1,3 @@
-// Cron parse tests cover CLI and config parsing for scheduled jobs.
 import { describe, expect, it } from "vitest";
 import { parseAbsoluteTimeMs } from "./parse.js";
 
@@ -20,8 +19,7 @@ describe("parseAbsoluteTimeMs", () => {
 
   describe("invalid formats", () => {
     it("rejects truly malformed date strings", () => {
-      // JavaScript Date.parse is very lenient, so we test only truly invalid formats
-      expect(parseAbsoluteTimeMs("24-01-15")).toBeNull(); // Two-digit year too ambiguous
+      expect(parseAbsoluteTimeMs("24-01-15")).toBeNull();
       expect(parseAbsoluteTimeMs("not-a-date")).toBeNull();
       expect(parseAbsoluteTimeMs("")).toBeNull();
     });

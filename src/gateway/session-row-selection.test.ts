@@ -26,10 +26,12 @@ import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.t
 import { requestContext } from "./server-methods/sessions-read-cache.test-support.js";
 import { createSessionIdentityProjection } from "./session-identity-projection.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
+import { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import { create as createSessionRow, selectionRow } from "./session-row-projection-record.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { holdSubagentExecution } from "./session-row-projection.read-fixture.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { selectMatchingSessionRows } from "./session-row-scope.js";
 import { createSessionRowSelection } from "./session-row-selection.js";
 import {
   filterAndSortSessionEntries,
@@ -37,7 +39,10 @@ import {
   prepareProjectedSessionList,
   prepareSessionRowSelection,
 } from "./session-utils-list.js";
-import { buildSessionListRowMetadataContext } from "./session-utils-projection.js";
+import {
+  buildSessionListRowMetadataContext,
+  projectSessionRowChildLinks,
+} from "./session-utils-projection.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 type ListOptions = Parameters<typeof listProjectedSessions>[0];
@@ -60,6 +65,62 @@ beforeEach(() => {
 
 afterEach(() => {
   resetPluginRuntimeStateForTest();
+});
+
+it("returns broad selections in insertion order without looking up each row again", () => {
+  const first = { agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } };
+  const second = { agentId: "other", storeTarget: { agentId: "other", storePath: "secondary" } };
+  const rows = new Map([
+    ["z", first],
+    ["a", second],
+  ]);
+  const params = {
+    rows,
+    indexes: {
+      byKey: new Map([["key:one", new Set(["z"])]]),
+      byStore: new Map([["secondary", new Set(["a"])]]),
+      byAgent: new Map([["main", new Set(["z"])]]),
+    },
+    scope: undefined,
+  };
+  using get = vi.spyOn(rows, "get");
+  const all = selectMatchingSessionRows(params, {});
+  expect(all).toEqual([first, second]);
+  expect(get).not.toHaveBeenCalled();
+  all.reverse();
+  expect(selectMatchingSessionRows(params, {})).toEqual([first, second]);
+  expect(selectMatchingSessionRows(params, { key: "one" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { storePath: "secondary" })).toEqual([second]);
+  expect(selectMatchingSessionRows(params, { agentId: "main" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { key: "missing" })).toEqual([]);
+});
+
+it("keeps configured session selection consistent with legacy agent ID normalization", () => {
+  const agentId = `_${"a".repeat(62)}-`;
+  const storePath = "/synthetic/configured.sqlite";
+  const agents = new Set(["main", agentId]);
+  const selection = createSessionRowSelection(
+    { acp: { allowedAgents: [`${agentId}b`] } },
+    {
+      path: storePath,
+      paths: new Map([[storePath, 0]]),
+      configuredAgentIds: agents,
+      ownerAgentIds: agents,
+    },
+    false,
+    () => buildSessionListRowMetadataContext({ now: 1 }),
+  );
+  for (const key of [`agent:${agentId}:main`, "agent:MAIN:main"]) {
+    const entry = { sessionId: key, updatedAt: 1 };
+    selection.add({
+      ...createSessionRow(
+        { key, agentId: "main", storeTarget: { agentId: "main", storePath } },
+        entry,
+      ),
+      entry,
+    });
+  }
+  expect([...selection.read().entries(false)].map(([key]) => key)).toEqual(["agent:MAIN:main"]);
 });
 
 it("selects canonical participant involvement without reading display fields", () => {
@@ -127,7 +188,6 @@ it("selects canonical participant involvement without reading display fields", (
   expect(keys("bob", false)).toEqual([]);
   expect(keys("bob", true)).toEqual([key]);
   expect(label).not.toHaveBeenCalled();
-  // Profile merges and entry replacement must retire the old membership.
   context.userProfileIdentityById.set("alias", {
     kind: "resolved",
     profileId: "bob",
@@ -239,6 +299,12 @@ it("maintains list order across metadata changes and archived-row rematerializat
       expect((await list("lastInteractionAt"))[0]?.key).toBe(second);
       expect((await list("activity"))[0]?.key).toBe(second);
       expect((await list())[0]?.key).toBe(first);
+      writeMain(second, { updatedAt: 1, lastInteractionAt: 2, pinnedAt: 3 });
+      expect(rowKeys(await listRows(projection, { limit: 1, pinned: true }))).toEqual([second]);
+      expect((await list())[0]?.key).toBe(second);
+      writeMain(second, { updatedAt: 1, lastInteractionAt: 2 });
+      expect(rowKeys(await listRows(projection, { limit: 1, pinned: true }))).toEqual([]);
+      expect((await list())[0]?.key).toBe(first);
       const retained = createSessionRowSelection(
         cfg,
         projection.state.scope({}),
@@ -283,7 +349,6 @@ it("maintains list order across metadata changes and archived-row rematerializat
         hasMore: true,
         sessions: [{ key: second }],
       });
-      // Archive membership is presence, including a zero timestamp.
       writeMain(third, { updatedAt: 4, lastInteractionAt: 3, archivedAt: 0 });
       expect(await search("agent:main:third", true)).toEqual([third]);
       expect(await search("agent:main:third", false)).toEqual([]);
@@ -315,7 +380,6 @@ it("maintains list order across metadata changes and archived-row rematerializat
       expect((await list())[0]?.key).toBe(first);
       expect((await list("activity"))[0]?.key).toBe(second);
       expect((await list("lastInteractionAt"))[0]?.key).toBe(first);
-      // A retained pin becomes effective only when the child is a sidebar root.
       for (const sidebarRoot of [false, true, false]) {
         writeMain(first, {
           updatedAt: 2,
@@ -387,7 +451,6 @@ it("refreshes agent owner facets when the sidebar roster changes", async () => {
           limit: 200,
           archived: "all",
         });
-      // Read the cold ACP row before a scoped read can populate its owner projection.
       expect((await list(false)).owners?.map(({ id }) => id)).toEqual(["owner"]);
       expect((await list()).owners?.map(({ id }) => id)).toEqual(["owner"]);
       const searchOwned = async (search: string, ownerId: string) =>
@@ -430,6 +493,61 @@ it("selects an exact row before pagination while retaining discovery filters", a
       writeMain(key, { sessionId: "transcript-0", updatedAt: 8, archivedAt: 8 });
       const hidden = await listRows(projection, { agentId: "main", limit: 1 }, key);
       expect(hidden.sessions).toEqual([]);
+    } finally {
+      projection.dispose();
+    }
+  });
+});
+
+it("keeps only searchable kinds in the ordered roster as rows change kinds and archives", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    const visible = "agent:main:dashboard:visible";
+    const archived = "agent:main:dashboard:archived";
+    const worker = "agent:main:subagent:worker";
+    const spawned = "agent:main:spawned";
+    writeMain(visible, { label: "selection test", updatedAt: 1 });
+    writeMain(archived, { label: "selection test", updatedAt: 2, archivedAt: 2 });
+    writeMain(worker, { label: "selection test", updatedAt: 3 });
+    writeMain(spawned, { label: "selection test", updatedAt: 4, spawnedBy: visible });
+    const projection = await createSessionRowProjection({ cfg });
+    try {
+      const opts = { search: "selection test", excludeSubagents: true, limit: 1 };
+      const all = { ...opts, archived: "all" } as const;
+      expect(await listRows(projection, all)).toMatchObject({
+        sessions: [{ key: archived }],
+        totalCount: 2,
+        nextOffset: 1,
+        hasMore: true,
+      });
+      const ordered = () =>
+        prepareProjectedSessionList({ projection, opts: all, now: Date.now() })
+          .prepared.entries("all")
+          .map(([key]) => key);
+      expect(ordered()).toEqual([archived, visible]);
+      writeMain(spawned, {
+        label: "selection test",
+        updatedAt: 4,
+        spawnedBy: visible,
+        category: "fixture",
+      });
+      writeMain(visible, { label: "selection test", updatedAt: 5, archivedAt: 5 });
+      expect(await listRows(projection, opts)).toMatchObject({
+        sessions: [{ key: spawned }],
+        totalCount: 1,
+        nextOffset: null,
+        hasMore: false,
+      });
+      expect(await listRows(projection, { ...all, offset: 1 })).toMatchObject({
+        sessions: [{ key: spawned }],
+        totalCount: 3,
+        nextOffset: 2,
+        hasMore: true,
+      });
+      expect(ordered()).toEqual([visible, spawned, archived]);
+      expect(
+        rowKeys(await listRows(projection, { ...all, excludeSubagents: false, limit: 5 })),
+      ).toEqual([visible, spawned, worker, archived]);
     } finally {
       projection.dispose();
     }
@@ -484,12 +602,13 @@ it("filters active sentinels only after selecting their physical store winner", 
         ["ops", "ops-global"],
         ["main", "unknown-shadow"],
       ].map(async ([agentId, sessionId]) => {
+        const [, sessionKey, , storeScope] = samples.find(([id]) => id === sessionId)!;
         const registration = registerRpcSourceForTest({
-          storeScope: samples.find(([id]) => id === sessionId)![3],
+          storeScope,
           runId: sessionId!,
           agentId,
           sessionId: sessionId!,
-          sessionKey: `agent:${agentId}:run-alias:${sessionId}`,
+          sessionKey,
         });
         const release = await claimRpcSourceForTest(registration.entry!);
         return Object.assign({}, registration, { release });
@@ -508,7 +627,6 @@ it("filters active sentinels only after selecting their physical store winner", 
         now: Date.now(),
         metadataPrepared: true,
       });
-      // An active fallback cannot displace its inactive winner; other agents remain visible.
       expect(filterAndSortSessionEntries(filters).map(([, entry]) => entry.sessionId)).toEqual([
         "ops-global",
         "unknown-shadow",
@@ -518,6 +636,68 @@ it("filters active sentinels only after selecting their physical store winner", 
         registration.release();
         registration.cleanup();
       }
+      projection.dispose();
+    }
+  });
+});
+
+it("selects active lists from running keys without a full-scope build", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    const projection = createSessionRowProjectionFixture({ cfg, store: {} });
+    const rows = Array.from({ length: 50 }, (_, index) => {
+      const key = `agent:main:dashboard:idle-${index}`;
+      const entry = { sessionId: `idle-${index}`, updatedAt: index + 1 };
+      return {
+        ...createSessionRow(
+          { key, agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } },
+          entry,
+        ),
+        entry,
+      };
+    });
+    let fullScans = 0;
+    projection.selectEntries = (query) => {
+      const identities = query?.candidateSessionIdsOrKeys;
+      if (identities) {
+        return rows.filter((row) => identities.has(row.key) || identities.has(row.entry.sessionId));
+      }
+      fullScans++;
+      return rows;
+    };
+    projection.state.scope = () => ({
+      targets: [{ agentId: "main", storePath: "primary" }],
+      paths: new Map([["primary", 0]]),
+      path: "primary",
+      agentId: undefined,
+      configuredAgentIds: new Set(["main"]),
+      ownerAgentIds: new Set(["main"]),
+    });
+    const registration = registerRpcSourceForTest({
+      storeScope: "primary",
+      runId: "idle-7",
+      agentId: "main",
+      sessionId: "idle-7",
+      sessionKey: "agent:main:dashboard:idle-7",
+    });
+    const release = await claimRpcSourceForTest(registration.entry!);
+    const list = (activeOnly: boolean) =>
+      filterAndSortSessionEntries(
+        prepareProjectedSessionList({
+          projection,
+          context: requestContext(cfg),
+          opts: { activeOnly, configuredAgentsOnly: true, limit: 100 },
+          now: Date.now(),
+          metadataPrepared: true,
+        }).filters,
+      ).map(([, entry]) => entry.sessionId);
+    try {
+      expect(list(true)).toEqual(["idle-7"]);
+      expect(fullScans).toBe(0);
+      expect(list(false)).toHaveLength(50);
+    } finally {
+      release();
+      registration.cleanup();
       projection.dispose();
     }
   });
@@ -550,6 +730,7 @@ it("rejects duplicate ordinary keys introduced after store admission before filt
       expect((await listRows(projection, opts)).sessions).toHaveLength(2);
       const duplicate = { agentId: "main", storePath: secondary, sessionKey: key };
       replaceSessionEntrySync(duplicate, { sessionId: "duplicate", updatedAt: Date.now() + 1 });
+      expect(projection.exactSharingTarget(cfg, { agentId: "main", key })).toBeUndefined();
       await expect(listRows(projection, { ...opts, limit: 1, offset: 1 })).rejects.toThrow(
         "duplicate rows resolve to canonical session key",
       );
@@ -655,4 +836,80 @@ it("pages children by their current controller and retains persistent children",
       }
     },
   );
+});
+
+it("keeps promoted off-page chats out of the sidebar disclosure without dropping their original link", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const parent = "agent:main:dashboard:original",
+      child = "agent:main:dashboard:child";
+    writeMain(parent, { updatedAt: 20 });
+    writeMain(child, { parentSessionKey: parent, sidebarRoot: true });
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    try {
+      const opts = { archived: "all" as const, limit: 1 };
+      const page = await listRows(projection, opts);
+      expect(rowKeys(page)).toEqual([parent]);
+      expect(page.sessions[0]?.childSessions).toContain(child);
+      expect(
+        rowKeys(await listRows(projection, { ...opts, spawnedBy: parent, sidebarChildren: true })),
+      ).toEqual([]);
+      expect(page.sessions[0]?.sidebarMoves?.removed).toEqual([child]);
+    } finally {
+      projection.dispose();
+    }
+  });
+});
+
+it("does not walk an unrelated idle branch after a sidebar move", async () => {
+  const root = "agent:main:dashboard:idle",
+    moved = "agent:main:dashboard:moved",
+    dest = "agent:main:dashboard:dest";
+  const projection = createSessionRowProjectionFixture({
+    cfg: { agents: { entries: { main: {} } } },
+    store: {
+      [root]: { sessionId: root, updatedAt: 30 },
+      [root + ":child"]: { sessionId: "idle-child", updatedAt: 1, parentSessionKey: root },
+      [moved]: { sessionId: moved, updatedAt: 2, $sidebarParentKey: dest },
+      [dest]: { sessionId: dest, updatedAt: 3 },
+    },
+  });
+  try {
+    const walk = vi.spyOn(projection, "readLinkedSubagentWork");
+    for (let i = 0; i < 2; i++) {
+      const page = await listRows(projection, { archived: "all", limit: 1 });
+      expect(rowKeys(page)).toEqual([root]);
+    }
+    expect(walk).not.toHaveBeenCalled();
+  } finally {
+    projection.dispose();
+  }
+});
+
+it("reads a moved grandchild once across overlapping original and displayed branches", () => {
+  const a = "agent:main:dashboard:root",
+    b = "agent:main:dashboard:middle",
+    c = "agent:main:dashboard:leaf";
+  const middle = { key: b, entry: { sessionId: b, updatedAt: 1, parentSessionKey: a } };
+  const leaf = {
+    key: c,
+    entry: { sessionId: c, updatedAt: 1, parentSessionKey: b, $sidebarParentKey: a },
+  };
+  const reads: string[] = [];
+  const activity = createSessionRowChildActivity(({ key }) => {
+    reads.push(key);
+    return projectSessionRowChildLinks(key === a ? [middle] : key === b ? [leaf] : []) ?? [];
+  });
+  activity.readLinkedSubagentWork(
+    { key: a },
+    buildSessionListRowMetadataContext({ now: 10 }),
+    10,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    (key) => (key === a ? [leaf] : undefined),
+  );
+  expect(reads.filter((key) => key === c)).toHaveLength(1);
 });

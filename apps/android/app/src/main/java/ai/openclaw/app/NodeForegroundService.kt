@@ -216,7 +216,7 @@ class NodeForegroundService : Service() {
 
     return NotificationCompat
       .Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title)
       .setContentText(visibleText)
       .setContentIntent(launchPending)

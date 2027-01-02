@@ -1,5 +1,3 @@
-// Released memory plugins build and consume `flushPlanResolver` results as complete
-// `MemoryFlushPlan`s; host-completed plans use the separate provider resolver.
 import { expectTypeOf } from "vitest";
 import type {
   MemoryFlushFilePlanDraft,
@@ -22,7 +20,6 @@ const resolver: ReleasedResolver = () => ({
   systemPrompt: "flush",
   relativePath: "memory/2026-10-02.md",
 });
-// A released consumer null-checks the result and reads every field without narrowing.
 const plan = resolver({});
 if (!plan) {
   throw new Error("expected a flush plan");

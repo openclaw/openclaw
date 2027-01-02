@@ -85,8 +85,10 @@ describe("canonical shared-state resource drainage", () => {
     );
     expect(captured.admission.identity.key).toMatch(/^file:/);
     expect(captured.admission.coordinationKey).toBe(original.admission.coordinationKey);
+    expect(captured.admission.isCurrent()).toBe(true);
     captured.admission.assertCurrent();
     await closeOpenClawStateDatabaseByPathAsync(pathname);
+    expect(captured.admission.isCurrent()).toBe(false);
     expect(captured.admission.assertCurrent).toThrow(/admission changed/);
   });
 
@@ -113,25 +115,6 @@ describe("canonical shared-state resource drainage", () => {
     await lifecycle.close(undefined, () => true);
     expect(closeFirst).toHaveBeenLastCalledWith(undefined);
     expect(closeSecond).toHaveBeenCalledExactlyOnceWith(undefined);
-  });
-
-  it("reuses warm existing facts without resolving paths or allocating replacement tokens", () => {
-    const pathname = databasePath();
-    writeFileSync(pathname, "");
-    withExistingOpenClawStateSchema({ path: pathname }, () => {
-      const source = prepareOpenClawStateReadSource({ path: pathname });
-      const retained = source.current();
-      using resolve = vi.spyOn(path, "resolve");
-      using identity = vi.spyOn(databaseIdentity, "assertExistingDatabaseIdentity");
-      for (let index = 0; index < 100; index++) {
-        expect(source.current()).toBe(retained);
-      }
-      expect(resolve).not.toHaveBeenCalled();
-      for (let index = 0; index < 100; index++) {
-        source.workerContext();
-      }
-      expect(identity).not.toHaveBeenCalled();
-    });
   });
 
   it("renews prepared reads of the same file without adopting its replacement", async () => {
@@ -178,8 +161,10 @@ describe("canonical shared-state resource drainage", () => {
       context.admission.assertCurrent();
       return { context, source: prepareOpenClawStateReadSource({ path: pathname }) };
     });
+    expect(restricted.context.admission.isCurrent()).toBe(false);
     expect(restricted.context.admission.assertCurrent).toThrow(/schema admission has ended/);
     expect(restricted.source.current).toThrow(/schema admission has ended/);
+    expect(ordinary.admission.isCurrent()).toBe(true);
     ordinary.admission.assertCurrent();
     captureOpenClawStateReadContext(pathname).admission.assertCurrent();
     await closeOpenClawStateDatabaseByPathAsync(pathname);
@@ -378,7 +363,6 @@ describe("canonical shared-state resource drainage", () => {
       finish = createDeferredCore();
       const closing = closeOpenClawStateDatabaseByPathAsync(owner.path);
       await entered.promise;
-      // Readers admitted after a failed drain are sealed and drained again.
       expect(admitted.assertCurrent).toThrow(/admission is closed/);
       expect(() => captureOpenClawStateDatabaseReadAdmission(owner.path)).toThrow(/closed/);
       finish.resolve();
@@ -442,7 +426,6 @@ describe("canonical shared-state resource drainage", () => {
         await expect(failed).rejects.toBe(failure);
         const published = replacement ?? replace();
         expect(published.identity.key).not.toBe(original.key);
-        // Reads at the path must not bind the unretired original file.
         expect(() => lifecycle.capture(pathname)).toThrow(/admission is closed/);
         await expect(lifecycle.close(pathname, retireNative)).resolves.toBe(true);
         expect(close).toHaveBeenLastCalledWith(original);

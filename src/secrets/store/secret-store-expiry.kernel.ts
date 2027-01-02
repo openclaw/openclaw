@@ -63,7 +63,6 @@ export function purgeExpiredSecretStoreEntriesInDatabase(
           db
             .selectFrom("secret_store_entries")
             .select(["scope_kind", "scope_id", "name", "created_at_ms"])
-            // Materialize only transient metadata; retained secret values stay in the database.
             .where((eb) =>
               eb.or([
                 eb("name", ">=", "github-device-").and("name", "<", "github-device."),
@@ -115,7 +114,6 @@ export function purgeExpiredSecretStoreEntriesInDatabase(
                   .where("scope_kind", "=", row.scope_kind)
                   .where("scope_id", "=", row.scope_id)
                   .where("name", "=", row.name)
-                  // A handoff refreshed while acquiring the writer retains its new lifetime.
                   .where("created_at_ms", "=", row.created_at_ms)
                   .where("deleted_at_ms", "is", null),
               );

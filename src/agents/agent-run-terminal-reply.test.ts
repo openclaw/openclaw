@@ -46,8 +46,10 @@ describe("prepareAgentRunTerminalReply", () => {
     ["NO_REPLY\r\nanswer", "answer"],
     ["NO_REPLY\ranswer", "answer"],
     ["no_reply\r\nanswer", "answer"],
-    ["no_reply\nanswer", "answer"],
     ["NO_REPLY\nNO_REPLY", "NO_REPLY"],
+    ["<think>Done.</think><final>NO_REPLY\nNO_REPLY</final>", "NO_REPLY"],
+    ["`<final>NO_REPLY</final>`", "`<final>NO_REPLY</final>`"],
+    ["no_reply\nanswer", "answer"],
     ["answer\nNo_Reply", "answer"],
     ["no_reply\nNo_Reply", "No_Reply"],
     ["Mention NO_REPLY in an answer.", "Mention NO_REPLY in an answer."],
@@ -68,6 +70,21 @@ describe("prepareAgentRunTerminalReply", () => {
       text: "",
       terminalReply: { disposition: "silent" },
     });
+  });
+
+  it.each([
+    ["Nothing to report, so NO_REPLY.\n</think>\n\nNO_REPLY", undefined],
+    ["<think>quiet</think>\nno_reply", undefined],
+    ["<think>quiet</think>\n<final>no_reply</final>", undefined],
+    ["<think>quiet</think>\nanswer\nNO_REPLY", "<think>quiet</think>\nanswer"],
+    [
+      "Alert: disk full.\n<think>check</think>\nNO_REPLY",
+      "Alert: disk full.\n<think>check</think>",
+    ],
+  ])("classifies the answer after closed reasoning in %j", (rawText, text) => {
+    expect(prepareAgentRunTerminalReply({ rawText }).terminalReply).toEqual(
+      text === undefined ? { disposition: "silent" } : { disposition: "visible", text },
+    );
   });
 
   it("preserves UTF-16 text exactly when retaining terminal evidence", () => {

@@ -25,8 +25,6 @@ const qaRuntimeModuleId = resolveRelativeBundledPluginPublicModuleId({
 
 afterEach(async () => {
   try {
-    // Vitest cancellation rejects its wrapper, not the original body/import.
-    // Join those continuations before resetting their mocks and environment.
     await fixture.cleanup();
   } finally {
     vi.doUnmock("vitest");
@@ -171,7 +169,6 @@ describe("QA gateway fixture error composition", () => {
         const operation = fixture.run(async () => {
           const { runWorkerInferenceGeneration } =
             await import("../e2e/qa-lab/runtime/worker-inference-generation-reload.js");
-          // An import cannot be cancelled. A late completion must not start a proof.
           signal.throwIfAborted();
           return await runWorkerInferenceGeneration({
             artifactBase: path.join(root, "evidence"),
@@ -180,7 +177,6 @@ describe("QA gateway fixture error composition", () => {
         });
         try {
           signal.throwIfAborted();
-          // Import/publication failure also ends readiness; neither guarantees a writer existed.
           await Promise.race([cleanupStarted.promise, operation]);
           signal.throwIfAborted();
           await removal;
@@ -455,6 +451,7 @@ describe("QA gateway fixture error composition", () => {
       const bodies: Array<
         (context: Pick<TestContext, "signal" | "onTestFinished">) => Promise<void>
       > = [];
+      const setups: Array<() => Promise<void>> = [];
       const cleanups: Array<() => Promise<void>> = [];
       const finished: Array<Parameters<TestContext["onTestFinished"]>[0]> = [];
       const registry = Object.assign(new EventEmitter(), {
@@ -470,6 +467,7 @@ describe("QA gateway fixture error composition", () => {
       let receiverCount = 0;
       vi.doMock("vitest", () => ({
         afterAll: (cleanup: () => Promise<void>) => cleanups.push(cleanup),
+        beforeAll: (setup: () => Promise<void>) => setups.push(setup),
         describe: (_name: string, body: () => void) => body(),
         test: (
           _name: string,
@@ -495,8 +493,8 @@ describe("QA gateway fixture error composition", () => {
         mkdir: async () => {},
         mkdtemp: vi
           .fn()
-          .mockResolvedValueOnce("/qa-fixture/scratch")
-          .mockResolvedValueOnce("/qa-fixture/seed"),
+          .mockResolvedValueOnce("/qa-fixture/seed")
+          .mockResolvedValueOnce("/qa-fixture/scratch"),
         readdir: async () => ["diagnostics-otel.tgz"],
         readFile: async () => JSON.stringify({ version: "1.0.0" }),
         rm: async (target: string) => {
@@ -543,6 +541,9 @@ describe("QA gateway fixture error composition", () => {
       let failure: unknown;
       const finishErrors: unknown[] = [];
       try {
+        for (const setup of setups) {
+          await setup();
+        }
         failure = await bodies[0]!({
           signal: context.signal,
           onTestFinished: (hook) => {

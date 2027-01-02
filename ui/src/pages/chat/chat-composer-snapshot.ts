@@ -32,7 +32,6 @@ export function cacheChatComposerSnapshot(host: ChatPageHost, result: ModelCatal
       return;
     }
     const session = selectedChatSessionRow(host);
-    // A catalog default cannot replace the selected session's unresolved model.
     if (
       !session?.sessionId ||
       session.sessionId !== host.currentSessionId ||
@@ -81,6 +80,7 @@ export function cacheChatComposerSnapshot(host: ChatPageHost, result: ModelCatal
           reasoning: entry.reasoning,
           speed: { active, currentOverride, label, supported },
           thinkingLevel: session.thinkingLevel,
+          effectiveThinkingLevel: session.effectiveThinkingLevel,
           thinkingDefault: profile?.thinkingDefault,
           thinkingLevels: profile?.thinkingLevels?.slice(0, 30),
           permissionMode: session.permissionMode,
@@ -102,7 +102,6 @@ export function cacheChatComposerSnapshot(host: ChatPageHost, result: ModelCatal
       composer,
     });
   };
-  // Share transcript hydration; an early catalog must not replace its saved rows.
   const hydration = chatHistoryRequests(host).initialSnapshotHydration;
   if (hydration) {
     void hydration.promise.then(persist);
@@ -127,7 +126,6 @@ export function cacheChatComposerAgentDefault(host: ChatPageHost): void {
   ) {
     return;
   }
-  // Agent reads settle independently of the pane's history-gated metadata projection.
   cacheChatSessionSnapshot(host.chatMessagesBySession, host, host, {
     ...snapshot,
     composer: { ...snapshot.composer, defaultPermissionMode },

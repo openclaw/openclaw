@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { gatewayCredentialScope } from "../../packages/gateway-client/src/gateway-origin-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError, replaceConfigFile } from "../config/config.js";
 import { readConfigFileSnapshot } from "../config/io.js";
 import { logConfigUpdated } from "../config/logging.js";
@@ -18,7 +18,10 @@ import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.
 import { applySkipBootstrapConfig } from "./onboard-config.js";
 import { applyWizardMetadata } from "./onboard-helpers.js";
 import { commitNonInteractiveOnboardConfig } from "./onboard-non-interactive/config-write.js";
-import { runNonInteractiveLocalSetup } from "./onboard-non-interactive/local.js";
+import {
+  commitNonInteractiveLocalSetup,
+  finishNonInteractiveLocalSetup,
+} from "./onboard-non-interactive/local.js";
 import { rejectOnboardingOption } from "./onboard-options.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
@@ -31,14 +34,12 @@ function isMigrationImport(opts: OnboardOptions): boolean {
 async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: RuntimeEnv) {
   const snapshot = await readConfigFileSnapshot();
   if (snapshot.exists && !snapshot.valid) {
-    // Avoid rewriting an invalid config snapshot; doctor owns recovery so setup
-    // does not erase malformed user state.
     rejectOnboardingOption(
       opts,
       runtime,
       `Config invalid. Run \`${formatCliCommand("openclaw doctor --fix")}\` to apply supported repairs, then re-run setup.`,
     );
-    return;
+    return undefined;
   }
 
   const baseConfig: OpenClawConfig =
@@ -46,19 +47,14 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
   const mode = opts.mode ?? "local";
 
   if (isMigrationImport(opts)) {
-    // Import flow owns its own commit path because migrations may intentionally
-    // shrink legacy config after extracting credentials.
-    /** Runs a setup migration import with non-interactive prompt failures. */
     const providerId = opts.importFrom?.trim();
     if (!providerId) {
-      // Migration import cannot safely prompt in non-interactive mode; require the
-      // provider id so the import path is deterministic.
       rejectOnboardingOption(
         opts,
         runtime,
         `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
       );
-      return;
+      return undefined;
     }
     const { detectSetupMigrationSources, runSetupMigrationImport } =
       await import("../wizard/setup.migration-import.js");
@@ -108,7 +104,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       throw new Error("Non-interactive migration import cannot navigate back.");
     }
     await outcome.acknowledgePromotion?.();
-    return;
+    return undefined;
   }
 
   if (mode === "remote") {
@@ -118,8 +114,6 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
     const existingRemote = baseConfig.gateway?.remote;
     const remoteUrlChanged =
       gatewayCredentialScope(existingRemote?.url ?? "") !== gatewayCredentialScope(remoteUrl ?? "");
-    // A remote block belongs to one endpoint. Reusing it for a different URL can
-    // send old credentials or keep routing through the old SSH target.
     const preservedRemote = remoteUrlChanged
       ? {}
       : { ...existingRemote, ...preserveGatewaySshRemotePort(baseConfig, remoteUrl) };
@@ -176,14 +170,18 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
     } else {
       runtime.log(`Remote gateway: ${remoteUrl}`);
       runtime.log(`Auth: ${payload.auth}`);
+      runtime.log("Remote settings saved. Connection not checked.");
+      runtime.log(
+        `Run \`${formatRecoveryCommand("openclaw gateway probe")}\`. Check "Remote (configured)" for a direct connection or "Remote over SSH" for an SSH tunnel.`,
+      );
       runtime.log(
         `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,
       );
     }
-    return;
+    return undefined;
   }
 
-  await runNonInteractiveLocalSetup({
+  return commitNonInteractiveLocalSetup({
     opts,
     runtime,
     baseConfig,
@@ -198,16 +196,14 @@ export async function runNonInteractiveSetup(
 ) {
   await withSetupMigrationTargetLock(resolveStateDir(), async () => {
     if (isMigrationImport(opts)) {
-      // Migration must inspect freshness before opening the shared lease DB.
       await runNonInteractiveSetupExclusive(opts, runtime);
       return;
     }
-    await withOpenClawStateLease(
+    const localSetup = await withOpenClawStateLease(
       {
         scope: "core:onboarding",
         key: "global",
         database: { scope: "shared" },
-        // Bound one run to five minutes while allowing one predecessor to finish.
         leaseMs: 5 * 60_000,
         waitMs: 10 * 60_000,
         leaseLabel: "non-interactive onboarding lease",
@@ -215,5 +211,8 @@ export async function runNonInteractiveSetup(
       },
       () => withPluginLifecycleLease({}, () => runNonInteractiveSetupExclusive(opts, runtime)),
     );
+    if (localSetup) {
+      await finishNonInteractiveLocalSetup(localSetup);
+    }
   });
 }

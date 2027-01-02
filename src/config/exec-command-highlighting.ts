@@ -12,6 +12,5 @@ export function resolveExecCommandHighlighting(params: {
   const agentValue = agentId
     ? resolveAgentConfig(config, agentId)?.tools?.exec?.commandHighlighting
     : undefined;
-  // Agent-scoped config overrides the global exec setting; absent config stays disabled.
   return agentValue ?? globalValue ?? false;
 }

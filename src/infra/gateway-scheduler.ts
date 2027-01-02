@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithSessionControllerCleanup } from "../sessions/session-controller.cleanup-context.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
@@ -22,9 +23,7 @@ export type GatewayScheduledJob = {
 type ScheduleParams = {
   id: string;
   everyMs?: number;
-  /** Best-effort work may run up to 10s early to share a stable maintenance phase. */
   phase?: "maintenance";
-  /** Keep both pending clock deadlines when a stale read would postpone the wake. */
   mode?: "replace" | "earliest";
   run: () => void | Promise<unknown>;
 } & ({ atMs: number } | { delayMs: number });
@@ -33,7 +32,6 @@ export type GatewaySchedulerScope = Pick<
   GatewayScheduler,
   "signal" | "now" | "schedule" | "beginClose" | "stop"
 > & {
-  /** Preserve synchronous retirement when this owner has no running work. */
   close: () => Promise<void> | undefined;
 };
 
@@ -57,11 +55,16 @@ type ScheduledWork = {
 };
 
 const log = createSubsystemLogger("gateway/scheduler");
+
+function reportJobFailure(id: string, error: unknown): void {
+  const detail = error instanceof Error ? formatErrorStackWithMessage(error) : String(error);
+  log.error(`${id} failed: ${detail}`);
+}
+
 const hostClock: GatewaySchedulerClock = {
   now: () => Date.now(),
   monotonicNow: () => performance.now(),
   arm: (run, delayMs) => {
-    // Host callbacks stay synchronous; execution joins belong to the scheduler.
     const timer = setTimeout(() => {
       runWithMainThreadTask("scheduler:wake", () => {
         void run();
@@ -72,12 +75,10 @@ const hostClock: GatewaySchedulerClock = {
   },
 };
 
-/** Next maintenance slot after a run, skipping missed slots without replay. */
 function nextMaintenanceSlot(slotMs: number, clockMs: number, everyMs: number): number {
   return slotMs + (Math.floor(Math.max(0, clockMs - slotMs) / everyMs) + 1) * everyMs;
 }
 
-/** Owns Gateway wakeups; stores and execution owners retain their deadlines and authority. */
 export class GatewayScheduler {
   private readonly clock: GatewaySchedulerClock;
   private readonly jobs = new Map<string, ScheduledWork>();
@@ -117,7 +118,6 @@ export class GatewayScheduler {
     return next;
   }
 
-  /** Closes one owner's timers without retiring siblings or losing in-flight joins. */
   scope(): GatewaySchedulerScope {
     const controller = new AbortController();
     const owner: ScheduleOwner = {
@@ -127,7 +127,6 @@ export class GatewayScheduler {
     const beginClose = () => {
       controller.abort();
       materializeErrorStack(controller.signal.reason);
-      // Capture the composite reason while its weak source is still reachable.
       materializeErrorStack(owner.signal.reason);
       for (const job of owner.jobs) {
         this.cancel(job);
@@ -172,7 +171,6 @@ export class GatewayScheduler {
     const previous = cancelled ? undefined : this.jobs.get(params.id);
     const job: ScheduledWork = {
       id: params.id,
-      // Dynamic suffixes can contain session IDs or paths; maintenance names are code-owned.
       diagnosticName: `scheduler:${
         params.id.startsWith("maintenance:")
           ? params.id.split(":").slice(0, 3).join(":")
@@ -186,7 +184,6 @@ export class GatewayScheduler {
         params.phase !== "maintenance" && (relative || params.everyMs !== undefined)
           ? this.clock.monotonicNow() + Math.max(0, atMs - nowMs)
           : undefined,
-      // Jobs outlive their registrant: keep its request context, not its work or turn custody.
       context: runOutsideAsyncWorkScope(() =>
         runWithSessionControllerCleanup(() => AsyncLocalStorage.snapshot()),
       ),
@@ -234,7 +231,6 @@ export class GatewayScheduler {
     }
   }
 
-  /** Stop wakeups and admission without retiring authority held by accepted work. */
   fence(): void {
     this.fenced = true;
     this.cancelTimer?.();
@@ -258,8 +254,6 @@ export class GatewayScheduler {
 
   private remaining(job: ScheduledWork, nowMs: number, elapsedMs: number): number {
     const wallDelay = job.atMs - nowMs;
-    // Wall time catches sleep on hosts whose monotonic clock pauses; elapsed time
-    // keeps cadences moving through backward wall-clock corrections.
     return job.elapsedAtMs === undefined
       ? wallDelay
       : Math.min(wallDelay, job.elapsedAtMs - elapsedMs);
@@ -274,7 +268,6 @@ export class GatewayScheduler {
     const next = this.nextWakeAtMs;
     if (next !== null) {
       const nowMs = this.now();
-      // Node truncates fractional delays and clamps overflow to 1ms; never arm before due.
       const delayMs = Math.min(2_147_483_647, Math.max(0, Math.ceil(next - nowMs)));
       this.cancelTimer = runInDetachedAsyncContext(() =>
         this.clock.arm(() => this.wake(nowMs + delayMs), delayMs),
@@ -325,8 +318,6 @@ export class GatewayScheduler {
   }
 
   private run(job: ScheduledWork): Promise<void> | void {
-    // Cadence jobs can run every few milliseconds (event-loop sampling runs every 20ms),
-    // so only one-shot runs are worth a debug line.
     log[job.everyMs === undefined ? "debug" : "trace"](`running ${job.id}`);
     const done = createDeferredCore();
     const work = new AsyncWorkScope();
@@ -335,12 +326,8 @@ export class GatewayScheduler {
     const finish = () => {
       job.running = undefined;
       this.pending.delete(done.promise);
-      // Coalesce all missed periods, including time spent in the callback, into this one run.
       if (job.everyMs !== undefined && !job.cancelled && !this.fenced) {
         if (job.phase === "maintenance") {
-          // Advance nominal slots, including across sleep and slow async work, without replay.
-          // An immediate startup pass joins the shared phase on its next iteration.
-          // Clock corrections may delay best-effort maintenance until its next wall slot.
           job.atMs = Math.floor(job.atMs / 10_000) * 10_000;
           job.atMs = nextMaintenanceSlot(job.atMs, this.now(), job.everyMs);
         } else {
@@ -359,19 +346,21 @@ export class GatewayScheduler {
         runWithMainThreadTask(job.diagnosticName, () => work.run(job.run)),
       );
     } catch (error) {
-      log.error(`${job.id} failed: ${String(error)}`);
+      reportJobFailure(job.id, error);
     }
     if (!result && !work.hasPendingWork) {
       finish();
       return;
     }
     void Promise.resolve(result)
-      .catch((error: unknown) => log.error(`${job.id} failed: ${String(error)}`))
+      .catch((error: unknown) => reportJobFailure(job.id, error))
       .then(() =>
-        AsyncWorkScope.runWhenAllIdle(
-          () => [work],
-          () => work.drain(),
-        ),
+        work.hasPendingWork
+          ? AsyncWorkScope.runWhenAllIdle(
+              () => [work],
+              () => work.drain(),
+            )
+          : work.drain(),
       )
       .finally(finish);
     return done.promise;

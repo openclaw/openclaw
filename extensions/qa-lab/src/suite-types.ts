@@ -14,7 +14,7 @@ import type {
   QaTransportFactoryContext,
   QaTransportId,
 } from "./qa-transport-registry.js";
-import type { QaReportCheck } from "./report.js";
+import type { QaReportCheck, QaRestartTrace } from "./report.js";
 import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 import type { QaSeedScenarioWithSource } from "./scenario-catalog.js";
@@ -35,10 +35,9 @@ export type QaSuiteStep = {
 
 export type QaSuiteScenarioResult = QaReportCheck &
   QaSuiteStepOutcome & {
-    // The lifecycle owner carries this through retries and post-run checks.
     evidenceOccurrenceId?: string;
-    // Canonical fixture identity is separate from redacted diagnostic text.
     runtimeParitySessionKeys?: readonly string[];
+    restartTrace?: QaRestartTrace;
     steps: QaReportCheck[];
     modelSwitchEvidence?: Record<string, unknown>;
     runtimeParity?: RuntimeParityResult;
@@ -70,9 +69,7 @@ export type QaSuiteRunParams = {
   channelId?: string;
   evidenceMode?: QaScorecardEvidenceMode;
   evidenceAnchors?: readonly QaEvidenceOccurrence[];
-  // Only the current parent invocation supplies captured retry/child evidence.
   evidenceContinuation?: QaEvidenceSummaryV3Json;
-  // Parents retain child observations even when result publication later throws.
   onEvidence?: (summary: QaEvidenceSummaryV3Json) => void;
   repoRoot?: string;
   sutOpenClawCommand?: QaGatewayChildCommand;
@@ -101,8 +98,6 @@ export type QaSuiteRunParams = {
   runtimePair?: [RuntimeId, RuntimeId];
   captureRuntimeParityCell?: boolean;
   roundTripProbe?: QaSuiteRoundTripProbe;
-  // Unified suite partitions consume child evidence in memory; only the
-  // parent should write the aggregate qa-evidence.json artifact.
   writeEvidenceFile?: boolean;
 };
 

@@ -3,7 +3,6 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 
-/** Retains exiting file content; disclosure state and data remain with the caller. */
 export function FileDisclosure(props: {
   variant: "folder" | "review";
   open: boolean;
@@ -11,7 +10,6 @@ export function FileDisclosure(props: {
   instant: boolean;
   children: JSX.Element;
 }) {
-  // Render initially open content synchronously and retain it through exit.
   const [present, setPresent] = createSignal<boolean>(
     (previous) => props.open || previous || false,
   );
@@ -35,7 +33,6 @@ export function FileDisclosure(props: {
   function move(from: number, to?: number, opacity = 1) {
     animation?.cancel();
     animation = undefined;
-    // Folder content is measured after revealing/cancelling; Review supplies its settled target.
     const destination = to ?? (current.open ? content.getBoundingClientRect().height : 0);
     height = destination;
     if (
@@ -69,18 +66,29 @@ export function FileDisclosure(props: {
       if (!next) {
         return undefined;
       }
-      if (
-        applied &&
-        next.open === applied.open &&
-        next.active === applied.active &&
-        next.instant === applied.instant
-      ) {
+      const skipMotion = !ready || !next.active || next.instant || reducedMotion.read();
+      if (applied && next.open === applied.open && next.active === applied.active) {
+        if (next.instant !== applied.instant) {
+          applied = next;
+          current = next;
+          if (next.instant) {
+            height = 0;
+            if (animation) {
+              return () => finish();
+            }
+          }
+          return undefined;
+        }
+        if (skipMotion && !animation) {
+          height = 0;
+          return undefined;
+        }
         if (folder()) {
           if (!animation || !current.open || content.getBoundingClientRect().height === height) {
             return undefined;
           }
         } else {
-          if (!current.open || !current.active) {
+          if (!current.open || !current.active || (!animation && height === 0)) {
             return undefined;
           }
           const to = content.getBoundingClientRect().height;
@@ -90,6 +98,14 @@ export function FileDisclosure(props: {
           const from = animation ? shell.getBoundingClientRect().height : height;
           return () => move(from, to);
         }
+      }
+      if (skipMotion) {
+        return () => {
+          applied = next;
+          current = next;
+          height = 0;
+          finish();
+        };
       }
       const closed = !current.open && !animation;
       const from = closed || shell.hidden ? 0 : shell.getBoundingClientRect().height;

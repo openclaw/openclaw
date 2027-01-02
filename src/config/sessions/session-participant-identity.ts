@@ -1,12 +1,19 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isSessionParticipantIdentity } from "../../../packages/gateway-protocol/src/compiled/sender-identity.js";
-import type { SessionParticipantIdentity } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
+import {
+  isSessionParticipantIdentity,
+  type SessionParticipantIdentity,
+} from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 
 export type { SessionParticipantIdentity };
 
+const simpleNamespaces = {
+  profile: JSON.stringify({ type: "profile" }),
+  agent: JSON.stringify({ type: "agent" }),
+};
+
 export function participantIdentityNamespace(identity: SessionParticipantIdentity): string {
   if (identity.type === "profile" || identity.type === "agent") {
-    return JSON.stringify({ type: identity.type });
+    return simpleNamespaces[identity.type];
   }
   if (identity.type === "remote") {
     return JSON.stringify({
@@ -32,6 +39,14 @@ export function participantIdentityNamespace(identity: SessionParticipantIdentit
 }
 
 export function readParticipantIdentity(namespace: string, id: string): SessionParticipantIdentity {
+  if (typeof id === "string" && id.length > 0) {
+    if (namespace === simpleNamespaces.profile) {
+      return { type: "profile", id };
+    }
+    if (namespace === simpleNamespaces.agent) {
+      return { type: "agent", id };
+    }
+  }
   const parsed: unknown = JSON.parse(namespace);
   if (isRecord(parsed)) {
     const identity = { ...parsed, id };
@@ -48,7 +63,6 @@ type ParticipantAggregate = {
   last_prompted_at: number | null;
 };
 
-/** Inputs/aliases sum; retried cross-store copies retain the largest recorded aggregate. */
 export function mergeParticipantAggregate(
   current: ParticipantAggregate | undefined,
   incoming: ParticipantAggregate,
@@ -62,7 +76,6 @@ export function mergeParticipantAggregate(
       mode === "sum"
         ? current.contribution_count + incoming.contribution_count
         : Math.max(current.contribution_count, incoming.contribution_count),
-    // A new observation cannot establish the first input of an ambiguous old history.
     first_prompted_at:
       current.first_prompted_at === null || incoming.first_prompted_at === null
         ? null

@@ -57,7 +57,6 @@ function widget(columns: number, rowSpan: number, widths: readonly LineWidth[]):
   );
 }
 
-// Immutable presentation data only; never shared JSX or DOM.
 const layouts: Readonly<
   Record<Exclude<PanelLoadingSkeletonVariant, "desktop">, readonly SkeletonNode[]>
 > = {
@@ -126,7 +125,7 @@ export function PanelLoadingSkeleton(props: {
     if (current === "desktop") {
       return (
         <div class="desktop-loading">
-          <span class="desktop-spinner" aria-hidden="true" />
+          <span class="spinner-art desktop-spinner" aria-hidden="true" />
           <span>{props.label}</span>
         </div>
       );

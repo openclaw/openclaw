@@ -1,11 +1,17 @@
 {
   "id": "comfy",
   "categories": ["media"],
+  "homepage": "https://comfy.org/cloud",
+  "privacyPolicyUrl": "https://comfy.org/privacy-policy/",
+  "termsOfServiceUrl": "https://comfy.org/terms-of-service/",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["comfy"],
+  "providerNames": {
+    "comfy": "ComfyUI"
+  },
   "configContracts": {
     "secretInputs": {
       "paths": [{ "path": "headers.*", "expected": "string" }]

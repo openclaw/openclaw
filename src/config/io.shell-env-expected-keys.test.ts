@@ -1,4 +1,3 @@
-// Verifies shell environment key metadata used by config IO.
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +19,7 @@ vi.mock("../infra/shell-env.js", async (importOriginal) => ({
 
 installGeneratedPluginTempRootCleanup();
 
-describe("config io shell env expected keys", () => {
+describe.each([undefined, "core-only"] as const)("shell env keys (%s)", (pluginValidation) => {
   beforeEach(() => {
     loadShellEnvFallback.mockClear();
   });
@@ -73,6 +72,7 @@ describe("config io shell env expected keys", () => {
       env,
       homedir: () => home,
       observe: false,
+      pluginValidation,
     }).readBestEffortConfig();
 
     expect(loadShellEnvFallback).toHaveBeenCalledOnce();

@@ -1,14 +1,19 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
+import {
+  readMockUserText,
+  summarizeMockInferenceRequest,
+} from "../../../scripts/e2e/lib/mock-inference-facts.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import { closeOpenClawStateDatabaseForTest } from "../../../src/state/openclaw-state-db.ts";
+import { connectUserModelAccount } from "../../../src/state/user-model-accounts.ts";
 import {
   setDisplayName,
   setUserProfileRole,
@@ -26,9 +31,8 @@ import type { CronJob } from "../api/types.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { selectChatModel, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
+import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -44,16 +48,31 @@ let instance: OpenClawTestInstance;
 const proxies: ViteDevServer[] = [];
 const urls: string[] = [];
 const profiles: string[] = [];
+const handoffAccounts: string[] = [];
+const handoffRequests: string[] = [];
+const handoffPrompt = "Report the transfer garden witness.";
 const providerAuthorizations: (string | undefined)[] = [];
+const namingPrompt = "Every morning, check the water level in the fictional garden.";
+const namingTitle = "Morning garden watering";
+const namingModels: unknown[] = [];
 let heldProviderResponse: ServerResponse | undefined;
 const legacyRunKey = "agent:main:legacy-admin-run";
 let legacyOperation: "model" | "cap" | "run" | undefined;
 let legacyCalls = 0;
 let legacyWitness = "";
 const legacyModels: unknown[] = [];
+const chatEditJobId = "legacy-chat-edit";
+const hourlyJobId = "hourly-session-ping";
+const offeredJobId = "offered-before-update";
+const chatEditRequest = "Change the morning garden reminder to check the soil first.";
+const chatEditPrompt = "Check the soil before watering.";
+const chatEditOriginalPrompt = "Check the water level in the garden.";
+const chatEditFinished = "Finished checking the garden reminder.";
+let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
+  trackBrowserContexts: true,
   async startServer() {
     const provider = await reserveTestPortListener({
       offsets: [0],
@@ -65,7 +84,59 @@ const suite = createControlUiE2eSuite({
               response.writeHead(404).end();
               return;
             }
-            const body: { model?: unknown } = JSON.parse((await buffer(request)).toString("utf8"));
+            const body: {
+              model?: unknown;
+              input?: Array<{ type?: string; output?: string }>;
+            } = JSON.parse((await buffer(request)).toString("utf8"));
+            if (summarizeMockInferenceRequest(body).purpose === "activity-recap") {
+              writeOpenAiResponsesText(response, {
+                text: "Legacy automation execution completed.",
+                messageId: "activity-recap-message",
+                responseId: "activity-recap-response",
+              });
+              return;
+            }
+            const userText =
+              body.input?.map(readMockUserText).findLast((text) => text !== undefined) ?? "";
+            if (userText.includes(namingPrompt)) {
+              namingModels.push(body.model);
+              writeOpenAiResponsesText(response, {
+                text: namingTitle,
+                messageId: "garden-message",
+                responseId: "garden-response",
+              });
+              return;
+            }
+            if (userText.includes(chatEditRequest)) {
+              const result = body.input?.findLast((item) => item.type === "function_call_output");
+              if (!result) {
+                writeToolCall(response, "automations", {
+                  action: "update",
+                  jobId: chatEditJobId,
+                  job: { payload: { kind: "agentTurn", message: chatEditPrompt } },
+                });
+              } else {
+                chatEditToolResult = result.output;
+                writeOpenAiResponsesText(response, {
+                  text: chatEditFinished,
+                  messageId: "legacy-chat-edit-message",
+                  responseId: "legacy-chat-edit-response",
+                });
+              }
+              return;
+            }
+            if (userText.includes(handoffPrompt)) {
+              const account = people.findIndex(
+                (_person, i) => request.headers.authorization === "Bearer synthetic-handoff-" + i,
+              );
+              handoffRequests.push(account === -1 ? "unexpected" : people[account]!.name);
+              writeOpenAiResponsesText(response, {
+                text: "Garden checked.",
+                messageId: "handoff-witness",
+                responseId: "handoff-result",
+              });
+              return;
+            }
             providerAuthorizations.push(request.headers.authorization);
             if (legacyOperation) {
               legacyModels.push(body.model);
@@ -138,7 +209,7 @@ const suite = createControlUiE2eSuite({
         env: {
           VITEST: undefined,
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          // Keep the disposable loopback provider local, as in the quiet-automation fixture.
+          OPENCLAW_SKIP_CRON: "0",
           NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
             .filter(Boolean)
             .join(","),
@@ -169,7 +240,7 @@ const suite = createControlUiE2eSuite({
                 member: {
                   scopes: ["operator.read", "operator.write"],
                   agents: "*",
-                  sessions: { others: "view" },
+                  sessions: { others: "view", maxInvitedAccess: "send" },
                 },
                 administrator: {
                   scopes: ["operator.admin"],
@@ -179,15 +250,17 @@ const suite = createControlUiE2eSuite({
               },
             },
           },
-          cron: { enabled: false },
+          cron: { enabled: true },
           plugins: { allow: [] },
           tools: { profile: "full", codeMode: false, toolSearch: false },
           agents: {
             defaults: {
               model: "fixture/echo",
+              utilityModel: "fixture/edited",
               models: {
                 "fixture/echo": { agentRuntime: { id: "openclaw" } },
                 "fixture/edited": { agentRuntime: { id: "openclaw" } },
+                "handoff/echo": { agentRuntime: { id: "openclaw" } },
               },
               skipBootstrap: true,
               skills: [],
@@ -196,6 +269,13 @@ const suite = createControlUiE2eSuite({
           },
           models: {
             providers: {
+              handoff: {
+                api: "openai-responses",
+                apiKey: "synthetic-shared-handoff",
+                baseUrl: `http://127.0.0.1:${provider.claim.port}/v1`,
+                request: { allowPrivateNetwork: true },
+                models: [{ id: "echo", name: "Handoff fixture" }],
+              },
               fixture: {
                 api: "openai-responses",
                 apiKey: "synthetic-owner-test",
@@ -215,6 +295,20 @@ const suite = createControlUiE2eSuite({
         setDisplayName(profile.id, person.name, { env: instance.env });
         setUserProfileRole(profile.id, person.role, { env: instance.env });
         profiles.push(profile.id);
+        handoffAccounts.push(
+          connectUserModelAccount(
+            {
+              ownerProfileId: profile.id,
+              credential: {
+                type: "api_key",
+                provider: "handoff",
+                key: "synthetic-handoff-" + index,
+              },
+              assertCurrent() {},
+            },
+            { env: instance.env },
+          ).authProfileId,
+        );
         const proxy = await createGatewayProxy(instance.state.workspaceDir, {
           "/": gatewayProxyRoute(instance.port, person.email, "192.0.2." + (10 + index)),
         });
@@ -226,8 +320,6 @@ const suite = createControlUiE2eSuite({
         }
         urls.push(url);
       }
-      // Seed historical definitions through the store owner before the isolated
-      // Gateway starts. No runtime authority or management decision is mocked.
       await withEnvAsync(instance.state.envVars, async () => {
         const jobs: CronStoredJob[] = ["legacy-ui-edit", "legacy-agent-edit"].map(
           (id): CronStoredJob => ({
@@ -253,6 +345,54 @@ const suite = createControlUiE2eSuite({
           }),
         );
         try {
+          jobs.push({
+            id: chatEditJobId,
+            name: "Morning garden reminder",
+            agentId: "main",
+            ownerProfileId: profiles[1],
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: chatEditOriginalPrompt },
+            delivery: { mode: "none" },
+            state: {},
+          });
+          jobs.push({
+            id: hourlyJobId,
+            name: "Hourly session ping",
+            agentId: "main",
+            ownerProfileId: profiles[1],
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "Send the hourly test ping." },
+            delivery: { mode: "none" },
+            state: {},
+          });
+          jobs.push({
+            id: offeredJobId,
+            name: "Hand over the garden watch",
+            agentId: "main",
+            ownerProfileId: profiles[0],
+            pendingOwnerProfileId: profiles[2],
+            createdActor: { type: "human", source: "profile", id: profiles[0]! },
+            enabled: true,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+            deleteAfterRun: false,
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: handoffPrompt, toolsAllow: [] },
+            delivery: { mode: "none" },
+            state: {},
+          });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -287,7 +427,144 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
-  it("saves and transfers an owned automation, then denies the former owner", async () => {
+  it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await context.newPage();
+    await admin.goto(new URL("automations", urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    const artifacts =
+      process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
+        ? createControlUiE2eArtifactDir("automation-chat-owner")
+        : undefined;
+
+    const memberContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await memberContext.newPage();
+    const editorKey = "agent:main:member-automation-editor";
+    await member.goto(new URL("automations", urls[1]).toString());
+    await waitForControlUiGatewayReady(member);
+    await rpc(admin, "sessions.create", { key: editorKey, agentId: "main" });
+    await rpc(admin, "session.members.add", {
+      sessionKey: editorKey,
+      identityId: profiles[1],
+      access: "send",
+    });
+    await member.goto(controlUiSessionUrl(urls[1]!, editorKey));
+    await waitForControlUiGatewayReady(member);
+    const pane = member.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+    await pane.getByRole("textbox", { name: "Chat composer", exact: true }).fill(chatEditRequest);
+    await pane.getByRole("button", { name: "Send message", exact: true }).click();
+    await pane.locator(".chat-bubble").getByText(chatEditFinished).waitFor({ timeout: 30_000 });
+    if (artifacts) {
+      await member.screenshot({
+        path: path.join(artifacts, "chat-edit.png"),
+        animations: "disabled",
+      });
+    }
+    expect(
+      await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId }),
+      chatEditToolResult,
+    ).toMatchObject({
+      id: chatEditJobId,
+      enabled: false,
+      ownerProfileId: profiles[1],
+      payload: { message: chatEditPrompt },
+    });
+  }, 90_000);
+
+  it("creates a prompt-only automation with its utility model title", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const page = await context.newPage();
+    await page.goto(new URL("automations?new", urls[0]).toString());
+    await waitForControlUiGatewayReady(page);
+    await page.locator("#cron-payload-text").fill(namingPrompt);
+    expect(await page.locator("#cron-name").count()).toBe(0);
+    await page.locator('[data-test-id="cron-submit"]').click();
+    await page.getByText(namingTitle, { exact: true }).first().waitFor();
+    const { jobs } = await rpc<{ jobs: CronJob[] }>(page, "cron.list", { includeDisabled: true });
+    const created = jobs.filter((job) => job.name === namingTitle);
+    expect(created).toHaveLength(1);
+    await page.goto(new URL(`automations?job=${created[0]!.id}`, urls[0]).toString());
+    await page.locator('[data-test-id="cron-edit"]').click();
+    await page.locator("#cron-name").fill("");
+    expect(await page.locator("#cron-name").getAttribute("placeholder")).toBe(namingTitle);
+    await page.locator('[data-test-id="cron-submit"]').click();
+    await page.locator('[data-test-id="cron-edit"]').waitFor();
+    expect((await rpc<CronJob>(page, "cron.get", { id: created[0]!.id })).name).toBe(namingTitle);
+    const menu = page.locator(".cron-detail-actions .cron-job-menu");
+    await menu.locator(".cron-job-menu__trigger").click();
+    await menu.locator('[data-value="clone"]').click();
+    const name = page.locator("#cron-name");
+    expect(await name.inputValue()).toBe(`${namingTitle} copy`);
+    await name.fill("Second garden");
+    await page.locator('[data-test-id="cron-submit"]').click();
+    await page.getByText("Second garden", { exact: true }).first().waitFor();
+    const copies = await rpc<{ jobs: CronJob[] }>(page, "cron.list", { includeDisabled: true });
+    expect(copies.jobs.filter((job) => job.name === "Second garden")).toHaveLength(1);
+    expect(namingModels).toEqual(["edited"]);
+  });
+
+  it("fires the original due occurrence with the receiving owner’s account", async () => {
+    const c = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const owner = await c.newPage();
+    const recipient = await c.newPage();
+    await owner.goto(new URL("automations", urls[0]).toString());
+    await waitForControlUiGatewayReady(owner);
+    await recipient.goto(new URL("automations", urls[2]).toString());
+    await waitForControlUiGatewayReady(recipient);
+    const due = Date.now() + 35_000;
+    const created = await rpc<CronJob>(owner, "cron.update", {
+      id: offeredJobId,
+      patch: {
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        payload: { kind: "agentTurn", model: "handoff/echo@" + handoffAccounts[0] },
+      },
+    });
+    const before = await rpc<CronJob>(owner, "cron.get", { id: created.id });
+    expect(before).toMatchObject({
+      ownerProfileId: profiles[0],
+      pendingOwnerProfileId: profiles[2],
+      enabled: true,
+    });
+    expect(before.state.nextRunAtMs).toBe(due);
+    await recipient.goto(new URL("automations?job=" + created.id, urls[2]).toString());
+    await waitForControlUiGatewayReady(recipient);
+    const accept = recipient.locator('[data-test-id="cron-accept-transfer"]');
+    await accept.waitFor();
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const dir = createControlUiE2eArtifactDir("cron-transfer-handoff");
+      await recipient
+        .locator(".cron-detail-header")
+        .screenshot({ path: path.join(dir, "awaiting-recipient.png"), animations: "disabled" });
+    }
+    await accept.click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(owner, "cron.get", { id: created.id })).ownerProfileId)
+      .toBe(profiles[2]);
+    const saved = await rpc<CronJob>(owner, "cron.get", { id: created.id });
+    expect(saved).toMatchObject({
+      id: created.id,
+      enabled: true,
+      schedule: created.schedule,
+      payload: { kind: "agentTurn", model: "handoff/echo" },
+    });
+    expect(saved.pendingOwnerProfileId).toBeUndefined();
+    expect(saved.state.nextRunAtMs).toBe(due);
+    await expect
+      .poll(
+        async () => {
+          const j = await rpc<CronJob>(recipient, "cron.get", { id: created.id });
+          return {
+            status: j.state.lastRunStatus,
+            error: j.state.lastError,
+            accounts: [...handoffRequests],
+          };
+        },
+        { timeout: 65_000 },
+      )
+      .toMatchObject({ status: "ok", accounts: ["Bob Recipient"] });
+  }, 100_000);
+
+  it("lets an administrator take over a running automation, then denies the former owner", async () => {
     const pages: Page[] = [];
     for (let index = 0; index < people.length; index++) {
       const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
@@ -302,17 +579,7 @@ suite.define(() => {
       pages.push(page);
     }
     const [admin, alice, bob] = pages as [Page, Page, Page];
-    const job = await rpc<CronJob>(admin, "cron.add", {
-      name: "Hourly session ping",
-      agentId: "main",
-      enabled: false,
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: { kind: "agentTurn", message: "Send the hourly test ping." },
-      delivery: { mode: "none" },
-    });
-    // A successful pre-transfer run proves the provider and credential path are live.
+    const job = await rpc<CronJob>(admin, "cron.get", { id: hourlyJobId });
     expect(
       await rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
     ).toMatchObject({ run: { status: "ok" } });
@@ -320,11 +587,32 @@ suite.define(() => {
     expect(
       await readFile(path.join(instance.state.workspaceDir, "before-transfer.txt"), "utf8"),
     ).toBe("Authorized before transfer.");
-    // Hold a real provider response while an already-paused job is force-running.
-    // Transfer must retire that admitted occurrence before its next tool or model I/O.
+    for (const [index, page] of pages.entries()) {
+      await page.goto(new URL("automations?job=" + job.id, urls[index]).toString());
+      await waitForControlUiGatewayReady(page);
+      await page.locator('[data-test-id="cron-edit"]').click();
+      await page.locator("#cron-payload-text").waitFor();
+    }
+    expect(await alice.locator("#cron-name").isDisabled()).toBe(false);
+    expect(await bob.locator("#cron-name").count()).toBe(0);
+    expect(await bob.locator("#cron-payload-text").isDisabled()).toBe(true);
+    expect(await admin.locator('[data-test-id="cron-take-over"]').count()).toBe(1);
+    expect(await bob.locator('[data-test-id="cron-take-over"]').count()).toBe(0);
+    await alice.locator("#cron-name").fill("Hourly ping edited by Alice");
+    await alice.locator('[data-test-id="cron-submit"]').click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
+      .toBe("Hourly ping edited by Alice");
     const activeRun = rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 });
     await expect.poll(() => heldProviderResponse !== undefined).toBe(true);
-    await rpc(admin, "cron.update", { id: job.id, patch: { ownerProfileId: profiles[1] } });
+    const takeover = await admin.context().newPage();
+    await takeover.goto(new URL("automations?job=" + job.id, urls[0]).toString());
+    await waitForControlUiGatewayReady(takeover);
+    await takeover.locator('[data-test-id="cron-take-over"]').click();
+    await takeover.locator(".confirm-dialog button.primary").click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).ownerProfileId)
+      .toBe(profiles[0]);
     writeToolCall(heldProviderResponse!, "write", {
       path: path.join(instance.state.workspaceDir, "after-transfer.txt"),
       content: "Must not be written after transfer.",
@@ -336,68 +624,32 @@ suite.define(() => {
       readFile(path.join(instance.state.workspaceDir, "after-transfer.txt"), "utf8"),
     ).rejects.toMatchObject({ code: "ENOENT" });
     expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
-    for (const [index, page] of pages.entries()) {
-      await page.goto(new URL("automations?job=" + job.id, urls[index]).toString());
-      await waitForControlUiGatewayReady(page);
-      await page.locator('[data-test-id="cron-edit"]').click();
-      await page.locator("#cron-name").waitFor();
-    }
-    expect(await alice.locator("#cron-name").isDisabled()).toBe(false);
-    expect(await bob.locator("#cron-name").isDisabled()).toBe(true);
-    expect(await admin.locator("#cron-owner-profile-id").isDisabled()).toBe(false);
-    const ownerPicker = alice.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
-    expect(await ownerPicker.textContent()).toContain("Alice Owner");
-    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-      const artifacts = createControlUiE2eArtifactDir("automation-owner-after");
-      const surface = alice.locator(".cron-page");
-      const frame = await takeControlUiScreenshotFrame(
-        alice,
-        surface,
-        [alice.locator("#cron-name"), ownerPicker],
-        { viewport: { width: 1440, height: 1000 }, animations: "disabled" },
-      );
-      await writeFile(path.join(artifacts, "owner-editor.png"), frame.png);
-    }
-    await alice.locator("#cron-name").fill("Hourly ping edited by Alice");
-    await alice.locator('[data-test-id="cron-submit"]').click();
-    await expect
-      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
-      .toBe("Hourly ping edited by Alice");
+    await alice.reload();
+    await waitForControlUiGatewayReady(alice);
     await alice.locator('[data-test-id="cron-edit"]').click();
-    await alice.locator('[data-test-id="cron-advanced"]').click();
-    await selectPickerValue(ownerPicker, profiles[2]!);
-    await alice.locator('[data-test-id="cron-submit"]').click();
-    await expect
-      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).ownerProfileId)
-      .toBe(profiles[2]);
-    const transferred = await rpc<CronJob>(admin, "cron.get", { id: job.id });
-    expect(transferred.enabled).toBe(false);
-    await alice.locator('[data-test-id="cron-edit"]').click();
-    await expect.poll(() => alice.locator("#cron-name").isDisabled()).toBe(true);
+    await expect.poll(() => alice.locator("#cron-payload-text").isDisabled()).toBe(true);
+    expect(await alice.locator("#cron-name").count()).toBe(0);
     await expect(
       rpc(alice, "cron.update", { id: job.id, patch: { name: "Former owner cannot edit" } }),
     ).rejects.toThrow();
-    await bob.reload();
-    await waitForControlUiGatewayReady(bob);
-    await bob.locator('[data-test-id="cron-edit"]').click();
-    await expect.poll(() => bob.locator("#cron-name").isDisabled()).toBe(false);
-    await bob.locator("#cron-name").fill("Hourly ping edited by Bob");
-    await bob.locator('[data-test-id="cron-submit"]').click();
+    await admin.goto(new URL("automations?job=" + job.id, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    await admin.locator('[data-test-id="cron-edit"]').click();
+    await admin.locator("#cron-name").fill("Hourly ping edited by the administrator");
+    await admin.locator('[data-test-id="cron-submit"]').click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
-      .toBe("Hourly ping edited by Bob");
+      .toBe("Hourly ping edited by the administrator");
     await expect(rpc(alice, "cron.run", { id: job.id, mode: "force" })).rejects.toThrow();
     const sharedSession = "agent:main:owner-transfer-provider-proof";
-    await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });
+    await rpc(admin, "sessions.create", { key: sharedSession, agentId: "main" });
     for (const sessionTarget of ["isolated", `session:${sharedSession}`]) {
-      await rpc(bob, "cron.update", { id: job.id, patch: { sessionTarget } });
+      await rpc(admin, "cron.update", { id: job.id, patch: { sessionTarget } });
+      const before = providerAuthorizations.length;
       expect(
-        await rpc(bob, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
-      ).toMatchObject({
-        run: { status: "error", error: expect.stringContaining("fresh execution authority") },
-      });
-      // Check only after the run settles: an enqueue acknowledgment cannot prove no I/O.
-      expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
+        await rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
+      ).toMatchObject({ run: { status: "ok" } });
+      expect(providerAuthorizations.slice(before)).toEqual(["Bearer synthetic-owner-test"]);
     }
 
     const boundWorkspace = path.join(instance.state.workspaceDir, "legacy-bound");
@@ -418,7 +670,6 @@ suite.define(() => {
       expect(await readFile(path.join(boundWorkspace, "executed.txt"), "utf8")).toBe(witness);
       expect(legacyModels).toEqual(["edited", "edited"]);
     };
-    // The same administrator edits a fresh legacy job through the actual page.
     await admin.goto(new URL("automations?job=legacy-ui-edit", urls[0]).toString());
     await waitForControlUiGatewayReady(admin);
     await admin.locator('[data-test-id="cron-edit"]').click();
@@ -466,12 +717,16 @@ suite.define(() => {
         "Agent-edited legacy job executed after " + operation + ".",
       );
     }
-    // Read the private execution envelope only after this disposable Gateway
-    // stops; public cron.get intentionally omits these authority fields.
+    for (const page of pages) {
+      await suite.closeBrowserContext(page.context());
+    }
     await instance.stopGateway();
     await withEnvAsync(instance.state.envVars, async () => {
       try {
         const stored = await loadCronStore(instance.state.statePath("cron", "jobs.json"));
+        expect(stored.jobs.find((entry) => entry.id === job.id)).toMatchObject({
+          ownerProfileId: profiles[0],
+        });
         for (const id of ["legacy-ui-edit", "legacy-agent-edit"]) {
           const saved = stored.jobs.find((entry) => entry.id === id)!;
           expect(saved).toBeDefined();
@@ -480,7 +735,7 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          expect(saved.operatorSource).toBeUndefined();
+          expect(saved).not.toHaveProperty("operatorSource");
         }
       } finally {
         closeOpenClawStateDatabaseForTest();

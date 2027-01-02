@@ -44,8 +44,6 @@ describe("receipt recovery production boundaries", () => {
       },
       publicationArtifacts: old.manifest.publicationArtifacts,
     };
-    // The admit phase owns receipt/payload validation. Start at its persisted
-    // output to exercise the real seal command and downstream npm binding.
     old.admission.verify();
     const responses: Record<string, string> = Object.fromEntries(
       [...new Set(old.admission.calls)].map((route) => [

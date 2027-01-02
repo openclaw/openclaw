@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   replaceSessionEntrySync,
@@ -26,7 +28,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
@@ -71,7 +73,13 @@ function questionPeer(
   };
   const client: GatewayWsClient = {
     socket: socket as unknown as GatewayWsClient["socket"],
-    connect: { role: "operator", scopes } as GatewayWsClient["connect"],
+    connect: {
+      minProtocol: PROTOCOL_VERSION,
+      maxProtocol: PROTOCOL_VERSION,
+      client: { id: "openclaw-control-ui", version: "test", platform: "web", mode: "webchat" },
+      role: "operator",
+      scopes,
+    },
     connId,
     usesSharedGatewayAuth: false,
     authenticatedUserProfile: {
@@ -114,7 +122,7 @@ async function createOwnRunFixture() {
   await upsertSessionEntryCore(sessionScope, entry);
   const browser = questionPeer(profile, "original-browser");
   const sourceController = new AbortController();
-  const source = await captureGatewayOperatorRunAuthority({
+  const captured = await prepareGatewayOperatorRunAuthority({
     client: browser.client,
     context: { getRuntimeConfig: () => cfg },
     sourceAuthority: {
@@ -122,13 +130,14 @@ async function createOwnRunFixture() {
       assertCurrent: () => sourceController.signal.throwIfAborted(),
     },
   });
-  if (!source) {
+  if (!captured) {
     throw new Error("expected the Guest's admitted operator authority");
   }
-  const authority = claimAgentRunDelegatedAuthority(
-    { instanceId: "guest-question-run", runId: requestParams.runId },
-    source.authority.assertCurrent,
-  );
+  const source = captured;
+  const authority = claimAgentRunDelegatedAuthority({
+    instanceId: "guest-question-run",
+    runId: requestParams.runId,
+  });
   const synthetic = createSyntheticPluginRuntimeClient({
     operatorRoleActor: { kind: "operator", profileId: profile.id },
     operatorRunAuthority: source.authority,
@@ -165,11 +174,7 @@ async function createOwnRunFixture() {
     expect(response[0], JSON.stringify(response[2])).toBe(true);
     return (response[1] as { id: string }).id;
   };
-  const beginWait = async (
-    id: string,
-    client: GatewayClient = browser.client,
-    hasCurrentClientAuthority?: () => boolean,
-  ) => {
+  const beginWait = async (id: string, client: GatewayClient = browser.client) => {
     const attached = createDeferred();
     const waitAnswer = manager.waitAnswer.bind(manager);
     const observer = vi.spyOn(manager, "waitAnswer").mockImplementationOnce((...args) => {
@@ -184,7 +189,6 @@ async function createOwnRunFixture() {
         cfg,
         client,
         registered: true,
-        hasCurrentClientAuthority,
       },
     );
     try {
@@ -268,22 +272,10 @@ describe("own-run question admission", () => {
                   foreign.client,
                 ),
               ).toMatchObject([false, undefined, { code: "UNAVAILABLE" }]);
-              await expect(
-                callQuestionRpc(
-                  method,
-                  { id, ...(method === "question.resolve" ? { answers } : {}) },
-                  {
-                    cfg: f.cfg,
-                    client: f.browser.client,
-                    registered: true,
-                    hasCurrentClientAuthority: () => false,
-                  },
-                ),
-              ).rejects.toThrow("Gateway requester authority changed");
             }
             expect(
               read,
-              "foreign or revoked requests must be rejected before liveness is read",
+              "foreign requests must be rejected before liveness is read",
             ).not.toHaveBeenCalled();
             expect(getActiveGatewayRootWorkCount()).toBe(1);
 
@@ -515,37 +507,89 @@ describe("own-run question admission", () => {
     });
   });
 
-  it("keeps producer authority and run-close cancellation while native waiters recheck roles", async () => {
+  it("keeps an admitted question live after a role change and refuses the next producer", async () => {
     await withOwnRunQuestion(async (f) => {
       const id = await f.request();
-      const waiting = await f.beginWait(id);
+      const observation = manager.observe(id)!;
+      const waiting = manager.waitAnswer(id);
       setUserProfileRole(f.profile.id, "suspended");
       invalidateOperatorRolePolicy(f.profile.id);
-      expect(f.source.authority.signal?.aborted).toBe(false);
-      expect(f.source.authority.assertCurrent).not.toThrow();
-      expect(manager.get(id)?.status).toBe("pending");
-      releaseAgentRunDelegatedAuthority(f.authority);
+      expect(f.source.authority.signal?.aborted).not.toBe(true);
+      expect(observation.sessionAccess?.assertSourceCurrent).not.toThrow();
+      expect(observation.record.status).toBe("pending");
+      await expect(
+        f.call("question.request", { ...requestParams, id: "refused-producer" }, f.runtime),
+      ).resolves.toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
+      expect(manager.observe("refused-producer")).toBeNull();
       const system = createSyntheticPluginRuntimeClient({
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.questions"],
       });
-      expect((await f.call("question.get", { id }, system))[1]).toMatchObject({
-        question: { id, status: "cancelled" },
-      });
-      // Retained source limitation: the native waiter still uses the router's
-      // captureGatewayRequestOperatorGuard at settlement, unlike the admitted producer.
-      expect(await waiting.result).toEqual([
-        false,
+      expect(await f.call("question.resolve", { id, answers }, system)).toEqual([
+        true,
+        { status: "answered", answers },
         undefined,
-        {
-          code: "FORBIDDEN",
-          message: "Your operator role changed; reconnect before continuing.",
-        },
       ]);
-      expect((await f.call("question.resolve", { id, answers }))[0]).toBe(false);
-      expect(manager.get(id)).not.toHaveProperty("answers");
+      expect(await waiting).toEqual({ status: "answered", answers });
     });
   });
+
+  it.each(["ordinary", "sessionless", "missing session", "secret"] as const)(
+    "preserves admitted admin producer lifetime and checks the next start (%s)",
+    async (kind) => {
+      await withOwnRunQuestion(async (f) => {
+        f.cfg.gateway!.roles!.definitions.admin = {
+          scopes: ["operator.admin"],
+          agents: "*",
+          sessions: { others: "write" },
+        };
+        setUserProfileRole(f.profile.id, "admin");
+        const client = {
+          ...f.browser.client,
+          connect: { ...f.browser.client.connect, scopes: ["operator.admin"] },
+        };
+        const admitted = await prepareGatewayOperatorRunAuthority({
+          client,
+          context: { getRuntimeConfig: () => f.cfg },
+        });
+        if (!admitted) {
+          throw new Error("Expected admitted admin source");
+        }
+        const producer: GatewayClient = {
+          ...client,
+          internal: {
+            operatorRunAuthority: admitted.authority,
+            ...(kind === "secret"
+              ? { agentRuntimeIdentity: f.runtime.internal!.agentRuntimeIdentity }
+              : {}),
+          },
+        };
+        const params = {
+          ...(kind === "secret" ? secretRequestParams : requestParams),
+          ...(kind === "sessionless"
+            ? { sessionKey: undefined, agentId: undefined, runId: undefined }
+            : kind === "missing session"
+              ? { sessionKey: "agent:main:missing" }
+              : {}),
+        };
+        try {
+          const response = await f.call("question.request", params, producer);
+          expect(response[0], JSON.stringify(response[2])).toBe(true);
+          const id = (response[1] as { id: string }).id;
+          const observation = manager.observe(id)!;
+          setUserProfileRole(f.profile.id, "suspended");
+          invalidateOperatorRolePolicy(f.profile.id);
+          expect(observation.record.status).toBe("pending");
+          expect(admitted.authority.signal?.aborted).not.toBe(true);
+          const next = f.call("question.request", { ...params, id: "refused-producer" }, producer);
+          await expect(next).resolves.toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
+          expect(manager.observe("refused-producer")).toBeNull();
+        } finally {
+          admitted.release();
+        }
+      });
+    },
+  );
 
   it.each(["source revocation", "transient worker failure"] as const)(
     "preserves the question's authority outcome across %s during a read",
@@ -559,16 +603,13 @@ describe("own-run question admission", () => {
           return result;
         });
         const recipient = questionPeer(f.profile, "independent-current-recipient");
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         const failure = new Error("Transient question worker read failure");
-        // The injected failure must exercise the worker instead of a warm entry receipt.
         sessionChanges.invalidate({
           ...sessionScope,
           storePath: resolveOpenClawAgentSqlitePath(sessionScope),
           factsInvalidated: true,
         });
-        // Background membership refresh shares this lane; fault only the question's row read.
         const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
         let injected = false;
         const spy = vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
@@ -589,8 +630,7 @@ describe("own-run question admission", () => {
             return input;
           }, args[1]);
           if (selected) {
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return result;
         });
@@ -607,24 +647,27 @@ describe("own-run question admission", () => {
             expect(observation.record.status).toBe("pending");
             expect(settled).toBe(false);
           } else {
-            await entered.promise;
+            await gate.entered;
             f.revokeSource();
-            expect(f.source.authority.signal?.aborted).toBe(true);
+            expect(f.source.authority.signal?.aborted).not.toBe(true);
             expect(recipient.client.invalidated).not.toBe(true);
             expect(observation.record.status).toBe("pending");
-            release.resolve();
+            gate.release();
             expect(await request).toMatchObject([
-              false,
+              true,
+              { question: { id, status: "pending" } },
               undefined,
-              { details: { reason: "QUESTION_NOT_FOUND" } },
             ]);
-            expect(observation.record.status).toBe("cancelled");
-            expect(await waiting).toEqual({ status: "cancelled" });
-            await manager.drain();
-            expect(getActiveGatewayRootWorkCount()).toBe(0);
+            expect(settled).toBe(false);
+            expect(await f.call("question.resolve", { id, answers })).toEqual([
+              true,
+              { status: "answered", answers },
+              undefined,
+            ]);
+            expect(await waiting).toEqual({ status: "answered", answers });
           }
         } finally {
-          release.resolve();
+          gate.release();
           await result;
           spy.mockRestore();
           manager.close();
@@ -648,7 +691,6 @@ describe("own-run question admission", () => {
           undefined,
           { details: { reason: "QUESTION_NOT_FOUND" } },
         ]);
-        // The first worker-confirmed denial retires the original entry without another get().
         expect(observation.record.status).toBe("cancelled");
         expect(await waiting).toEqual({ status: "cancelled" });
         await manager.drain();
@@ -662,31 +704,6 @@ describe("own-run question admission", () => {
         expect(manager.get(id)?.status).toBe("cancelled");
         await manager.drain();
         expect(f.browser.socket.send).toHaveBeenCalledOnce();
-      });
-    },
-  );
-
-  it.each(["client invalidation", "request authority revocation"] as const)(
-    "fences answer delivery after %s while retaining accepted truth",
-    async (cause) => {
-      await withOwnRunQuestion(async (f) => {
-        const id = await f.request();
-        const observer: GatewayClient = { ...f.browser.client };
-        let current = true;
-        const waiting = await f.beginWait(id, observer, () => current);
-        const rejected = expect(waiting.result).rejects.toThrow(
-          "Gateway requester authority changed",
-        );
-        if (cause === "client invalidation") {
-          observer.invalidated = true;
-        } else {
-          current = false;
-        }
-        expect((await f.call("question.resolve", { id, answers }))[0]).toBe(true);
-        await rejected;
-        expect((await f.call("question.get", { id }))[1]).toMatchObject({
-          question: { id, status: "answered", answers },
-        });
       });
     },
   );

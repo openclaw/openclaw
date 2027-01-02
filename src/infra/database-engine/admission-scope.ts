@@ -1,30 +1,50 @@
-import { threadId } from "node:worker_threads";
+import {
+  getEnvironmentData,
+  isMainThread,
+  setEnvironmentData,
+  threadId,
+} from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-maintenance-context.js";
 
 export type DatabaseProcessRole = "gateway" | "cli-oneshot";
 
+const CLI_WORKER_ORIGIN = "openclaw.database.cliWorkerOrigin";
 const processRole = resolveGlobalSingleton(
   Symbol.for("openclaw.databaseProcessRole"),
   (): { role?: DatabaseProcessRole } => ({}),
 );
 
-/** Entry points install this once; embedded Gateways cannot inherit a CLI exception. */
 export function installDatabaseProcessRole(role: DatabaseProcessRole): void {
   if (processRole.role && processRole.role !== role) {
     throw new Error(`Database process role is already ${processRole.role}; cannot become ${role}`);
   }
   processRole.role ??= role;
+  if (isMainThread && role === "cli-oneshot") {
+    setEnvironmentData(CLI_WORKER_ORIGIN, true);
+  }
 }
 
-/** Undefined until an entry point installs one; embedders keep the shared defaults. */
+export function isOneShotCliWorker(): boolean {
+  return !isMainThread && getEnvironmentData(CLI_WORKER_ORIGIN) === true;
+}
+
 export function getDatabaseProcessRole(): DatabaseProcessRole | undefined {
   return processRole.role;
 }
 
+/** Whether synchronous database work here would hold up the Gateway's other chats. */
+export function isGatewayMainThread(): boolean {
+  return (
+    threadId === 0 &&
+    processRole.role === "gateway" &&
+    !getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance
+  );
+}
+
 let admissionDepth = 0;
 
-/** Temporarily admit synchronous boot and migration SQL on the Gateway main thread. */
 export function withEngineStoreAdmission<T>(operation: () => T): T {
   admissionDepth += 1;
   try {
@@ -40,6 +60,11 @@ export function withEngineStoreAdmission<T>(operation: () => T): T {
 
 export function assertEngineStoreExecutionAllowed(): void {
   if (threadId === 0 && admissionDepth === 0 && processRole.role !== "cli-oneshot") {
+    const maintenance = getOpenClawDatabaseMaintenanceScope();
+    if (maintenance?.ownsSchemaMaintenance) {
+      maintenance.assertAdmissionLifecycle();
+      return;
+    }
     throw new Error(
       "PostgreSQL connections must run in a worker; only synchronous admission, migrations, and CLI one-shots may run on the main thread",
     );

@@ -7,7 +7,6 @@ import {
   type GatewayClientInfo,
 } from "../../packages/gateway-protocol/src/client-info.js";
 
-/** Reported transport facts, separate from authenticated sender identity. */
 export type MessageClientSource = Pick<GatewayClientInfo, "id" | "mode" | "displayName">;
 
 export function messageClientSourcesKey(sources: readonly MessageClientSource[]): string {

@@ -4,6 +4,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as drafts from "./drafts.js";
 import * as library from "./library.js";
 import { setWorkshopRuntime } from "./runtime.js";
 import * as skillsRoot from "./skills-root.js";
@@ -28,8 +29,6 @@ beforeEach(async () => {
   state = await createOpenClawTestState({ layout: "state-only" });
   setRuntimeConfigSnapshot({});
   recordUsed.mockClear();
-  // Only the facades the tool reads; the plugin sets the real runtime in register(api).
-  // Set inside the plugin scope so the stub replaces the loaded instance's runtime slot.
   run(() =>
     setWorkshopRuntime({
       config: { current: () => runtimeConfig },
@@ -49,7 +48,6 @@ const patch = { old_text: "make deploy", new_text: "make ship" };
 const supportFile = { file_path: "references/old.md", content: "stale notes\n" };
 
 function workshop(options: Omit<SkillWorkshopToolOptions, "config" | "agentId"> = {}) {
-  // Tools are built and run inside the plugin scope, as the host does for plugin tools.
   const tool = run(() => createSkillWorkshopTool({ config: {}, agentId: "main", ...options }));
   return async (action: string, params: Record<string, unknown> = {}, signal?: AbortSignal) => {
     const result = await run(() =>
@@ -60,11 +58,18 @@ function workshop(options: Omit<SkillWorkshopToolOptions, "config" | "agentId"> 
 }
 
 describe("skill_workshop", () => {
+  it("describes user-owned skill edits and undo when the tool is discovered", () => {
+    const tool = run(() => createSkillWorkshopTool({ config: {}, agentId: "main" }));
+    expect(tool.description).toContain("ordinary files: edit them directly when asked");
+    expect(tool.description).toContain("never through skill_workshop");
+    expect(tool.description).toContain("Undo right after a 💾 Learned notice");
+    expect(tool.description).toContain("archive it if the notice says it was created");
+  });
+
   it("requires viewing an existing skill before a background run edits or archives it", async () => {
     const tool = workshop({ runId: "review-run", reviewOf: "agent:main:main" });
 
     await expect(tool("patch", patch)).rejects.toThrow("View it first");
-    // Retries rebuild the tool inside the same run; the read must carry over.
     await tool("view");
     const retried = workshop({
       sessionKey: "agent:main:internal-session-effects:skill-workshop-review_1",
@@ -75,7 +80,6 @@ describe("skill_workshop", () => {
     await expect(retried("archive")).rejects.toThrow(/archive needs absorbed_into .* or a reason/);
 
     expect(recordUsed).not.toHaveBeenCalled();
-    // Changes credit the conversation the review learned from, not its internal session.
     expect(await listWorkshopChanges("main", { runId: "review-run" })).toMatchObject([
       {
         action: "patch",
@@ -91,7 +95,6 @@ describe("skill_workshop", () => {
     const tool = workshop({ runId: "review-remove-run", reviewOf: "agent:main:main" });
     const remove = { file_path: supportFile.file_path };
     await expect(tool("remove_file", remove)).rejects.toThrow("View it first");
-    // Reading an old saved version is not reading the live skill it would edit.
     const [entry] = await listWorkshopArchive({}, "main");
     await tool("view", { version: entry?.versions[0]?.id });
     await expect(tool("remove_file", remove)).rejects.toThrow("View it first");
@@ -148,7 +151,6 @@ describe("skill_workshop", () => {
     expect(await review("view")).toContain("1. Run make deploy.");
     expect(await listWorkshopChanges("main", { runId: "propose-run" })).toEqual([]);
 
-    // A foreground /learn drafts turn finds, reads, and clears the draft.
     const foreground = workshop();
     expect(await foreground("list")).toContain(`- ${id} (deploy): target was renamed`);
     expect(await foreground("view", { draft: id })).toContain("1. Run make ship.");
@@ -164,7 +166,6 @@ describe("skill_workshop", () => {
         a.localeCompare(b),
       );
 
-    // The call captures the run's authority, then awaits; the abort lands before any file effect.
     const saving = new AbortController();
     const save = workshop()("draft", { content }, saving.signal);
     saving.abort(new Error("run aborted"));
@@ -187,5 +188,77 @@ describe("skill_workshop", () => {
     expect(result).toContain('Created "staging-deploy"');
     expect(result).toContain("- deploy: Deploy staging");
     expect(result).not.toContain("- staging-deploy:");
+  });
+});
+
+describe("Workshop draft revisions", () => {
+  const { applyWorkshopDraft, listWorkshopDrafts } = scoped(drafts);
+  const ctx = { config: {}, agentId: "main", actor: "user" as const };
+  const content = "---\nname: deploy\ndescription: Deploy staging\n---\n\n1. Run make ship.\n";
+  async function save(runId: string, proposal = content) {
+    await workshop({ runId })("draft", { content: proposal });
+    const [draft] = await listWorkshopDrafts({}, "main");
+    if (!draft) {
+      throw new Error("Expected a draft");
+    }
+    return draft.id;
+  }
+
+  it.each(["patch", "write_file"])("uses the result of %s, not the previous view", async (edit) => {
+    const runId = "own-" + edit;
+    const tool = workshop({ runId });
+    await tool("view");
+    await tool(edit, edit === "patch" ? patch : { file_path: "SKILL.md", content });
+    await applyWorkshopDraft(ctx, await save(runId, content + "Check it.\n"));
+    expect(await tool("view")).toContain("Check it.");
+  });
+
+  it("keeps a later restore even when it matches the agent's first view", async () => {
+    const tool = workshop({ runId: "external-restore" });
+    await tool("view");
+    await tool("patch", patch);
+    const id = await save("external-restore", content + "Check it.\n");
+    await workshop()("restore");
+    await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("save a new draft");
+    expect(await workshop()("view")).toContain("make deploy");
+    expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id }]);
+  });
+
+  it("applies a draft of the earlier edit after the same agent restores the original", async () => {
+    const tool = workshop({ runId: "own-restore" });
+    await tool("patch", patch);
+    await tool("view");
+    await tool("restore");
+    expect(await applyWorkshopDraft(ctx, await save("own-restore"))).toHaveLength(1);
+    expect(await tool("view")).toContain("make ship");
+  });
+
+  it("does not replace an observed revision with another editor's text at save", async () => {
+    await workshop({ runId: "seen" })("view");
+    await workshop()("patch", patch);
+    await expect(applyWorkshopDraft(ctx, await save("seen", content + "Later.\n"))).rejects.toThrow(
+      "discard this draft",
+    );
+  });
+
+  it("keeps a skill recreated by someone else after this run archived it", async () => {
+    const tool = workshop({ runId: "other-recreate" });
+    await tool("view");
+    await tool("archive");
+    const replacement = content + "New instructions.\n";
+    await workshop()("create", { content: replacement });
+    const id = await save("other-recreate");
+    await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("changed");
+    expect(await workshop()("view")).toContain("New instructions.");
+    expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id }]);
+  });
+
+  it("forgets archived text and tracks a new creation by the same agent", async () => {
+    const tool = workshop({ runId: "recreate" });
+    await tool("view");
+    await tool("archive");
+    await tool("create", { content });
+    await workshop()("patch", { old_text: "make ship", new_text: "make deploy" });
+    await expect(applyWorkshopDraft(ctx, await save("recreate"))).rejects.toThrow("changed");
   });
 });

@@ -3,7 +3,6 @@ import { runUpdateFailureTriage } from "../infra/update-triage.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { TriageFailureContext } from "./triage-prompt.js";
 
-/** Startup failures collect diagnostics; only an operator can start a repair agent. */
 export async function triageAfterFailure(
   runtime: RuntimeEnv,
   failure: TriageFailureContext,

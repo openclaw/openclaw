@@ -51,17 +51,12 @@ type DispatchInboundDirectDmParams = {
   timestamp?: number;
   commandAuthorized?: boolean;
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
-  /** Shipped SDK callers may omit provenance; bundled callers must classify it explicitly. */
   channelIngress?: ResolvedChannelMessageIngress | "unsupported";
-  /** Resolve the exact admitted result after this helper owns the final route. */
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  /** Opaque record-scoped runtime injected by a registered native channel. */
   channelRuntime?: { inbound?: { buildContext?: unknown } };
-  /** Set only after the channel's sender/pairing guard admits this event. */
   inboundAccessAuthorized?: boolean;
-  /** Recheck channel-owned live authority after preparation and at effect initiation. */
   assertAuthority?: () => void;
   bodyForAgent?: string;
   commandBody?: string;
@@ -190,7 +185,7 @@ function buildDirectDmTurnPlan(
   };
 }
 
-/** @deprecated Use dispatchInboundDirectDm. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use dispatchInboundDirectDm. Removal is pending until published plugins have migrated. */
 export async function dispatchInboundDirectDmWithRuntime(
   params: Omit<DispatchInboundDirectDmParams, "resolveChannelIngress"> & {
     runtime: PluginRuntime;

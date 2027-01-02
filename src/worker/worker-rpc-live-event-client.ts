@@ -1,5 +1,9 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import type { WorkerLiveEvent } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { Value } from "typebox/value";
+import {
+  WorkerLiveEventSchema,
+  type WorkerLiveEvent,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { type WorkerConnection, WorkerConnectionInterruptedError } from "./worker-connection.js";
 import { fenceForOwnershipError } from "./worker-rpc-client-shared.js";
@@ -14,15 +18,12 @@ type BufferedLiveEvent = {
   runId: string;
   event: WorkerLiveEvent;
   blockedAck?: number;
-  // Claim the old send high-water once so the Gateway clears speculative
-  // preview gaps before an authoritative terminal retry is renumbered.
   resyncFromSeq?: number;
   completion?: Deferred;
 };
 
-// Keep worker requests below the Gateway's 16-frame ingress ceiling while allowing
-// preview delivery to advance independently of any one cumulative ACK.
 const MAX_IN_FLIGHT = 8;
+const MAX_BUFFERED_PREVIEWS = 1_024;
 
 export class WorkerLiveEventClient {
   private readonly buffered: BufferedLiveEvent[] = [];
@@ -33,8 +34,6 @@ export class WorkerLiveEventClient {
   private maxSentSeqValue: number;
   private replayGeneration = 0;
   private lastResync: { ackedSeq: number; expectedSeq: number } | undefined;
-  // A preview may fail before finishing is enqueued; retain its send high-water
-  // so that later terminal delivery still clears the resulting sequence gap.
   private terminalResyncFromSeq: number | undefined;
   private previewDegraded = false;
   private disposed = false;
@@ -56,7 +55,15 @@ export class WorkerLiveEventClient {
     if (this.disposed || this.previewDegraded || this.connection.isTerminal()) {
       return false;
     }
-    if (this.buffered.length >= 1_024) {
+    if (event.kind === "exec_audit") {
+      if (this.buffered.length >= MAX_IN_FLIGHT || !Value.Check(WorkerLiveEventSchema, event)) {
+        return false;
+      }
+    } else if (
+      this.buffered.length >= MAX_BUFFERED_PREVIEWS &&
+      this.buffered.filter((entry) => entry.event.kind !== "exec_audit").length >=
+        MAX_BUFFERED_PREVIEWS
+    ) {
       this.degradePreviews();
       return false;
     }

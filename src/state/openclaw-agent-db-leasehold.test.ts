@@ -72,7 +72,6 @@ function advanceDuringCommit() {
   const before = Atomics.load(completion, 0);
   heartbeat.now += commitMs;
   heartbeat.worker!.postMessage({ fixtureAdvance: commitMs }, []);
-  // Wait for an event, not elapsed time: the real worker must finish its due renewal.
   expect(Atomics.wait(completion, 0, before, 5_000)).not.toBe("timed-out");
   expect(Atomics.load(completion, 0)).toBe(before + 1);
 }

@@ -26,7 +26,6 @@ export function resolveSignalOutboundTarget(target: string): ResolvedSignalOutbo
   }
 
   const recipient = normalized;
-  // Username targets already own their direct-chat identity; phone coercion would digit-strip them.
   const sender = recipient.startsWith("username:")
     ? null
     : resolveSignalSender(
