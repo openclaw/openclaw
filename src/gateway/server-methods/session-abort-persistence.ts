@@ -1,5 +1,6 @@
 import type { ActiveEmbeddedRunOwner } from "../../agents/embedded-agent-runner/runs.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../config/sessions/session-delivery-generation-errors.js";
+import { sessionSourcePredicateKeys } from "../../config/sessions/session-source-authority.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -66,7 +67,10 @@ export function createSessionAbortPersistence(params: {
           params.assertCurrent?.();
           assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
         },
-        { sessionSourceKeys: () => (params.assertCurrent ? undefined : []) },
+        {
+          sessionSourceKeys: (databaseKey: string) =>
+            sessionSourcePredicateKeys(databaseKey, params.assertCurrent),
+        },
       ),
       expectedWriter: {
         ...(yielded ? { requireYielded: true } : {}),

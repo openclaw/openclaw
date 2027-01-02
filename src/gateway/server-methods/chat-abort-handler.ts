@@ -9,6 +9,7 @@ import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agen
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { resumeGoalAfterWithdrawal } from "../../auto-reply/reply/goal-continuation.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { isConfiguredSessionStoreAgentId } from "../../config/sessions/targets-configured-agents.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -85,12 +86,12 @@ export async function handleChatAbortRequestWithLifecycle(
 ): Promise<void> {
   const { params, respond, context, sessionMutationAuthorization } = options;
   const { requester, assertRequesterCurrent, narrow } = captureChatAbortAuthority(options);
-  const assertCurrent = () => {
-    assertRequesterCurrent();
-    sessionMutationAuthorization?.assertCurrent();
-    requester.sessionAuthority?.assertCurrent();
-    requester.personalAuthority?.assertCurrent();
-  };
+  const assertCurrent = composeSessionSourceAssertion([
+    assertRequesterCurrent,
+    sessionMutationAuthorization?.assertCurrent,
+    requester.sessionAuthority?.assertCurrent,
+    requester.personalAuthority?.assertCurrent,
+  ]);
   if (!assertValidParams(params, validateChatAbortParams, "chat.abort", respond)) {
     return;
   }

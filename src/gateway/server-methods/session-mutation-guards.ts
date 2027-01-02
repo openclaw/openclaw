@@ -87,6 +87,7 @@ export function readGatewayRequestMutationAuthority(
       assertNotAborted();
       assertSource();
     },
+    { hasOpaqueCheck: false },
   );
   const assertAdmittedInputCurrent =
     sessionMutationCommitGuard ?? captureWakeSourceAssertion(options);
@@ -205,6 +206,7 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
       signal?.throwIfAborted();
       assertSources();
     },
+    { hasOpaqueCheck: false },
   );
   const authority: GatewayRequestMutationAuthority = {
     assertPreparationCurrent: source.assertPreparationCurrent,

@@ -186,6 +186,10 @@ export function sessionSourcePredicateKeys(
   }
   return keys;
 }
+
+export function processOnlySessionSource(check: () => void): SessionSourceAssertion {
+  return Object.assign(() => check(), { sessionSourceKeys: () => [] });
+}
 let validatedSources: Map<SessionSourceAssertion, object> | undefined;
 
 export function bindSynchronousSessionSource(assertion: SessionSourceAssertion): void {
@@ -604,7 +608,9 @@ export function composeSessionSourceAssertion(
     },
   );
   const declared =
-    check === forwardSessionSources && !options?.preparedCheck && !options?.hasOpaqueCheck;
+    !options?.preparedCheck &&
+    (options?.hasOpaqueCheck === false ||
+      (check === forwardSessionSources && !options?.hasOpaqueCheck));
   composedSources.set(assertion, declared ? sources : undefined);
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);

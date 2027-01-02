@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import {
   clearTestEmbeddedRun,
   createEmbeddedRunHandle,
@@ -46,6 +47,8 @@ import {
   flushAgentToolUsage,
   readAgentToolUsageForRanking,
 } from "../../config/sessions/tool-usage.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import * as sqlite from "../../infra/bun-sqlite-library.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
@@ -71,6 +74,7 @@ import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runt
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import { createSessionLifecyclePersistenceOwner } from "../session-lifecycle-persistence-owner.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
@@ -993,33 +997,96 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it("replies to embedded Stop after saving killed while another chat is blocked", async () => {
+  it("saves ordinary run completion while another chat is blocked", async () => {
     const runId = randomUUID();
     const a = chat();
     const { scope, schema } = chat({ runId });
     const { sessionKey, sessionId, agentId } = scope;
-    const abort = vi.fn(() => clearTestEmbeddedRun(sessionId, handle, sessionKey));
-    const handle = createEmbeddedRunHandle({ runId, abort });
-    registerTestEmbeddedRun(sessionId, handle, sessionKey, undefined, agentId);
+    const runAdmission = prepareSystemAgentRunAdmission(
+      {},
+      runId,
+      agentId,
+      "chat-writers",
+      checkCurrent,
+    );
+    const owner = createSessionLifecyclePersistenceOwner();
     try {
+      await runAdmission.admit("embedded");
+      const runAuthority = getAgentRunContext(runId)?.delegatedAuthority;
+      const { writeContext } = captureAgentRunTerminalPersistence(runId);
+      assert(runAuthority && writeContext);
+      const { claimId, lifecycleGeneration } = runAuthority;
       const blocked = await block(a);
-      const respond = vi.fn();
-      const stop = Promise.resolve(stopSession(sessionKey, respond, undefined, { runId }, null));
-      expect(await inTime(stop)).not.toBe("blocked");
-      expect(abort).toHaveBeenCalledOnce();
-      expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
-        true,
-        expect.objectContaining({ status: "aborted", abortedRunId: runId }),
-      ]);
+      const ts = Date.now();
+      const complete = owner.observe({
+        agentId,
+        sessionKey,
+        writeContext,
+        authority: { claimId, lifecycleGeneration, runId },
+        event: {
+          runId,
+          sessionId,
+          lifecycleGeneration,
+          contextClaimId: claimId,
+          ts,
+          seq: 2,
+          stream: "lifecycle",
+          data: { phase: "end", endedAt: ts },
+        },
+      });
+      expect(await inTime(complete)).not.toBe("blocked");
       const sql = `select status, entry_json::jsonb->>'lastRunId' as run from ${schema}.session_nodes where current_session_id=$1`;
-      expect((await client.query(sql, [sessionId])).rows).toEqual([
-        { status: "killed", run: runId },
-      ]);
+      expect((await client.query(sql, [sessionId])).rows).toEqual([{ status: "done", run: runId }]);
       expect(await blocked()).toBe(1);
     } finally {
-      clearTestEmbeddedRun(sessionId, handle, sessionKey);
+      await gate?.query("ROLLBACK");
+      await owner.drain();
+      runAdmission.close();
     }
   });
+  it.each(["embedded", "whole-chat"])(
+    "replies to %s Stop after saving killed while another chat is blocked",
+    async (kind) => {
+      const runId = randomUUID();
+      const a = chat();
+      const { scope, schema } = chat({ runId });
+      const { sessionKey, sessionId, agentId } = scope;
+      const abort = vi.fn(() => clearTestEmbeddedRun(sessionId, handle, sessionKey));
+      const handle = createEmbeddedRunHandle({ runId, abort });
+      registerTestEmbeddedRun(sessionId, handle, sessionKey, undefined, agentId);
+      try {
+        const blocked = await block(a);
+        const respond = vi.fn();
+        const stop: Promise<unknown> =
+          kind === "embedded"
+            ? Promise.resolve(stopSession(sessionKey, respond, undefined, { runId }, null))
+            : rpc.invokeChatAbortHandler({
+                handler,
+                context: rpc.createChatAbortContext({ getRuntimeConfig }),
+                request: { sessionKey },
+                client: { connect: { scopes: ["operator.admin"] } },
+                respond,
+              });
+        expect(await inTime(stop)).not.toBe("blocked");
+        expect(abort).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+          true,
+          expect.objectContaining(
+            kind === "embedded"
+              ? { status: "aborted", abortedRunId: runId }
+              : { aborted: true, runIds: [runId] },
+          ),
+        ]);
+        const sql = `select status, entry_json::jsonb->>'lastRunId' as run from ${schema}.session_nodes where current_session_id=$1`;
+        expect((await client.query(sql, [sessionId])).rows).toEqual([
+          { status: "killed", run: runId },
+        ]);
+        expect(await blocked()).toBe(1);
+      } finally {
+        clearTestEmbeddedRun(sessionId, handle, sessionKey);
+      }
+    },
+  );
   it.each([2, 3])(
     "replies to Stop and saves the run as killed with %i writers blocked",
     async (count) => {
