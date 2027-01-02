@@ -20,7 +20,6 @@ import {
   splitMarkdownFileLineSuffix,
 } from "./markdown-file-links.ts";
 import { installMarkdownGitHubRefs } from "./markdown-github-refs.ts";
-import { installMarkdownHeadings } from "./markdown-headings.ts";
 import { installMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
 import { installMarkdownMath } from "./markdown-math.ts";
@@ -162,7 +161,6 @@ export function createMarkdownParser(
   );
   installAssistantTranscriptRoleMarkdown(markdownParser);
   installMarkdownDetails(markdownParser);
-  installMarkdownHeadings(markdownParser);
   installMarkdownMath(markdownParser);
   installMarkdownTables(markdownParser);
   installMarkdownWindowsPaths(markdownParser);

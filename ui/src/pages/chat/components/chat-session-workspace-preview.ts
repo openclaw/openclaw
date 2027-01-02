@@ -92,12 +92,9 @@ export function openWorkspaceItem(
     );
     const selectionId = preview.canonicalKey ?? itemId;
     workspace.activeId = selectionId;
-    const fileNavigation = options.line != null ? { line: options.line } : undefined;
-    if (options.fragment !== undefined || fileNavigation) {
+    if (options.line != null || options.fragment !== undefined) {
       preview.navigation =
-        options.fragment !== undefined
-          ? { ...fileNavigation, fragment: options.fragment }
-          : fileNavigation;
+        options.line != null ? { line: options.line } : { fragment: options.fragment! };
       workspace.navigationOrder = (workspace.navigationOrder ?? 0) + 1;
       preview.navigationOrder = workspace.navigationOrder;
       if (preview.content.kind === "file") {

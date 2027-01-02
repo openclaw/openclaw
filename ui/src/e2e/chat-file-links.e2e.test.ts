@@ -124,7 +124,7 @@ suite.define(() => {
       const targetPath = (path: string) => (root ? `${root}/${path}` : `./${path}`);
       const summaryRequest = root ? `${root}/reports/../summary.md` : "./summary.md";
       const markdown = name.endsWith(".md");
-      const source = `# Review report\n\n[Browser evidence](evidence/${name}#browser-components)\n\n[Summary](../summary.md)\n`;
+      const source = `# Review report\n\n[Browser evidence](evidence/${name}#browser-components-2)\n\n[Summary](../summary.md)\n`;
       const gateway = await installMockGateway(page, {
         workspace: "/workspace/nested-cwd",
         historyMessages: [chatMessage("assistant", `[Report](${requestPath(report)})`)],
@@ -142,9 +142,9 @@ suite.define(() => {
                 request: targetPath(evidence),
                 name,
                 content: markdown
-                  ? "# Evidence\n\n[Local](#browser-components)\n\n" +
+                  ? "# Evidence\n\n[Local](#browser-components-2)\n\n## Browser components\n\n## Browser components-1\n\n" +
                     "Background.\n\n".repeat(60) +
-                    "## browser-components\n\nThe intended result is 42.\n"
+                    "## Browser components\n\nThe intended result is 42.\n"
                   : "item,total\nwidgets,42",
               },
               {
@@ -185,7 +185,7 @@ suite.define(() => {
       const chatUrl = page.url();
       await reader.getByText("Browser evidence", { exact: true }).click();
       const target = markdown
-        ? reader.getByRole("heading", { name: "browser-components" })
+        ? reader.getByRole("heading", { name: "Browser components", exact: true }).last()
         : fileView.locator(".cm-content");
       const expectHeadingInView = () =>
         expect

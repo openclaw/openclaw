@@ -90,18 +90,19 @@ function FileMarkdown(props: { controls: FileViewControls; onSelect: (event: Eve
     },
     { equals: (a, b) => a.content === b.content && a.key === b.key },
   );
+  const fileNavigation = createMemo(() => props.controls.markdown?.navigation);
   let previousNavigation: FileSidebarNavigation | null | undefined;
   const markdownRef = createMarkdownRef(() => {
     const current = markdown();
-    const navigation = props.controls.markdown?.navigation;
+    const staticNavigation = fileNavigation();
     return {
       content: toSanitizedMarkdownFragment(current.content, current.options, renderMarkdownTokens),
       replaceKey: current,
       onUpdate: () => {
-        if (navigation !== previousNavigation && navigation?.fragment !== undefined) {
-          scrollMarkdownToFragment(article, navigation.fragment);
+        if (staticNavigation !== previousNavigation && staticNavigation?.fragment !== undefined) {
+          scrollMarkdownToFragment(article, staticNavigation.fragment);
         }
-        previousNavigation = navigation;
+        previousNavigation = staticNavigation;
       },
     };
   });

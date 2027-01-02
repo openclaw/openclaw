@@ -65,7 +65,6 @@ const allowedAttrs = [
   "data-code-highlight",
   "data-file-kind",
   "data-file-fragment",
-  "data-markdown-heading",
   "data-file-line",
   "data-file-path",
   "data-file-document-relative",
