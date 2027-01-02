@@ -120,7 +120,7 @@ afterEach(() => {
   clearPluginMetadataLifecycleCaches();
 });
 
-function mockPluginRegistry(ids: string[], effectiveEnabled: Record<string, boolean> = {}) {
+function mockPluginRegistry(ids: string[]) {
   inventory.load.mockImplementation(({ config }: { config: OpenClawConfig }) => {
     const installRecords = readInstallRecords();
     const installedManifests = loadPluginManifestRegistryMock({
@@ -135,10 +135,7 @@ function mockPluginRegistry(ids: string[], effectiveEnabled: Record<string, bool
     index.policyHash = JSON.stringify(config.plugins ?? {});
     index.installRecords = installRecords;
     for (const record of index.plugins) {
-      record.enabled =
-        effectiveEnabled[record.pluginId] ??
-        config.plugins?.entries?.[record.pluginId]?.enabled ??
-        false;
+      record.enabled = config.plugins?.entries?.[record.pluginId]?.enabled ?? false;
       recordInstalledPluginIndexInstallOwner(
         record,
         Object.hasOwn(installRecords, record.pluginId) ? record.pluginId : undefined,
@@ -336,19 +333,19 @@ it("applies enable in order using the previously committed config", async () => 
 });
 
 it.each([
-  { enabled: false, migrated: false, effectiveEnabled: true },
-  { enabled: false, migrated: true, effectiveEnabled: false },
-  { enabled: true, migrated: false, effectiveEnabled: true },
-  { enabled: true, migrated: true, effectiveEnabled: true },
+  { enabled: false, migrated: false },
+  { enabled: false, migrated: true },
+  { enabled: true, migrated: false },
+  { enabled: true, migrated: true },
 ])(
   "applies effective Workshop policy (enabled=$enabled, migrated=$migrated)",
-  async ({ enabled, migrated, effectiveEnabled }) => {
+  async ({ enabled, migrated }) => {
     const config: OpenClawConfig = {
       ...pluginConfig({ "skill-workshop": { enabled } }),
       ...(migrated ? { meta: { migrations: { skillWorkshopPlugin: true as const } } } : {}),
     };
     mockCurrentConfig(config);
-    mockPluginRegistry(["skill-workshop"], { "skill-workshop": effectiveEnabled });
+    mockPluginRegistry(["skill-workshop"]);
 
     await runPluginCli(enabled ? "enable" : "disable", "skill-workshop");
 
@@ -408,7 +405,7 @@ it("keeps a new Workshop disable inside the plugin include writer", async () => 
   await withTempDir("openclaw-cli-workshop-include-", async (root) => {
     const config = pluginConfig({});
     mockCurrentConfig(config);
-    mockPluginRegistry(["skill-workshop"], { "skill-workshop": true });
+    mockPluginRegistry(["skill-workshop"]);
     await runPluginCli("disable", "skill-workshop");
     const request = replaceConfigFileMock.mock.calls[0]?.[0];
     if (!request?.sourceConfig) {

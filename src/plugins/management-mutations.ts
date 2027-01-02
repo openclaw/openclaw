@@ -9,7 +9,10 @@ import {
   replaceConfigFile,
 } from "../config/config.js";
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
-import { materializeSkillWorkshopPlugin } from "../config/skill-workshop-plugin-migration.js";
+import {
+  materializeSkillWorkshopPlugin,
+  projectSkillWorkshopPluginPolicy,
+} from "../config/skill-workshop-plugin-migration.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { isDefaultClawHubBaseUrl, resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { reportClawHubPluginInstallTelemetry } from "../infra/clawhub-packages.js";
@@ -22,9 +25,10 @@ import {
   type PluginCapabilityConsentHandler,
 } from "./capability-consent.js";
 import { CLAWHUB_INSTALL_ERROR_CODE } from "./clawhub-error-codes.js";
-import { normalizePluginId } from "./config-state.js";
+import { normalizePluginId, resolveEffectiveEnableState } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { enableExplicitlySelectedPluginInConfig } from "./enable.js";
 import {
   assertRecordsOnlyUpdateConfigFresh,
@@ -371,8 +375,14 @@ export async function mutateManagedPluginEnabled(
     let next =
       policyPluginId === "skill-workshop" &&
       !params.enabled &&
-      installedPlugin.enabled &&
-      snapshot.config.plugins?.entries?.[policyPluginId]?.enabled === false
+      snapshot.config.plugins?.entries?.[policyPluginId]?.enabled === false &&
+      resolveEffectiveEnableState({
+        id: policyPluginId,
+        origin: installedPlugin.origin,
+        rootConfig: projectSkillWorkshopPluginPolicy(snapshot.config).config,
+        enabledByDefault: isPluginEnabledByDefaultForPlatform(installedPlugin),
+        channelIds: installedPlugin.contributions?.channels,
+      }).enabled
         ? materializeSkillWorkshopPlugin(snapshot.config).config
         : snapshot.config;
     if (params.enabled) {
