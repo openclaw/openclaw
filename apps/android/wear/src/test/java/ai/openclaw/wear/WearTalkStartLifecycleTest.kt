@@ -3,9 +3,14 @@ package ai.openclaw.wear
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.Manifest
 import android.content.Intent
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import androidx.activity.compose.setContent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +21,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,6 +76,57 @@ class WearTalkStartLifecycleTest {
 
   @Test
   fun returningBeforeLateStartResultDoesNotRestoreRevokedIntent() = checkLateStartResult(returnBeforeResult = true)
+
+  @Test
+  fun onlyStartedSpeechSurvivesDisplaySleepAndLeavingTheAppStopsIt() =
+    withActivity { controller, vm ->
+      val activity = controller.get()
+      val speaker = WearReplySpeaker(activity.applicationContext)
+      val settings = WearSettingsStore(activity)
+      activity.setContent { OpenClawWearApp(vm, settings, speaker) }
+      idle()
+      val worker = shadowOf((speaker.talkTestField("worker") as HandlerThread).looper)
+      val display = shadowOf(activity.getSystemService(PowerManager::class.java))
+      val audio = shadowOf(activity.applicationContext.getSystemService(AudioManager::class.java))
+      speaker.speak("Waiting for initialization")
+      worker.idle()
+      val engine = shadowOf(speaker.talkTestField("engine") as TextToSpeech)
+      display.turnScreenOn(false)
+      controller.pause().stop()
+      engine.onInitListener.onInit(TextToSpeech.SUCCESS)
+      worker.idle()
+      assertNull(audio.lastAudioFocusRequest)
+      assertNull(engine.lastSpokenText)
+
+      display.turnScreenOn(true)
+      controller
+        .restart()
+        .start()
+        .resume()
+        .visible()
+      idle()
+      speaker.speak("Controlled reply")
+      worker.idle()
+      assertNotNull(audio.lastAudioFocusRequest)
+      engine.utteranceProgressListener.onStart(speaker.talkTestField("activeUtterance") as String)
+      worker.idle()
+      assertTrue(speaker.isSpeaking.value)
+
+      display.turnScreenOn(false)
+      controller.pause().stop()
+      worker.idle()
+      assertFalse("Turning the display off must not end read-aloud", engine.isStopped)
+
+      display.turnScreenOn(true)
+      controller
+        .restart()
+        .start()
+        .resume()
+        .pause()
+        .stop()
+      worker.idle()
+      assertTrue("Leaving the app must end read-aloud", engine.isStopped)
+    }
 
   private fun checkLateStartResult(returnBeforeResult: Boolean) =
     withActivity { controller, vm ->
