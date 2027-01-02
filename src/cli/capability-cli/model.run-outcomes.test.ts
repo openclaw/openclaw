@@ -382,13 +382,15 @@ it.each([
         ...(expectedModel ? { model: expectedModel } : {}),
       });
       expect(sentParams?.provider).toBe(expectedProvider);
+      const isBareRemoteAlias = expectedProvider === undefined && expectedModel !== undefined;
       expect(callOptions?.caps).toEqual([
         "model-run-output",
         "session-scoped-events",
-        ...(expectedProvider === undefined && expectedModel !== undefined
-          ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY]
-          : []),
+        ...(isBareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : []),
       ]);
+      expect(callOptions?.requiredCapabilities).toEqual(
+        isBareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : undefined,
+      );
       expect(mocks.acquire).not.toHaveBeenCalled();
     }),
 );

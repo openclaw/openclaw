@@ -430,4 +430,12 @@ it("emits legacy, full and compact feature catalogs through the hello response",
   expect(changed.features.catalogRevision).not.toBe(catalogRevision);
   expect(changed.features.catalogUnchanged).toBeUndefined();
   expect(changed.features.capabilities).toContain(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS);
+  expect(changed.features.capabilities).not.toContain(
+    GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY,
+  );
+
+  const bareAlias = await sendHello(catalogRevision, [
+    GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY,
+  ]);
+  expect(bareAlias.features.capabilities).toContain(GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY);
 });

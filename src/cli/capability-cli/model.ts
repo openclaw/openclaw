@@ -552,6 +552,9 @@ export function registerModelCapabilityCommands(capability: Command): void {
                 GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
                 ...(bareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : []),
               ],
+              ...(bareRemoteAlias
+                ? { requiredCapabilities: [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] }
+                : {}),
               signal,
               timeoutMs: 120_000,
               clientName: modelOverride
