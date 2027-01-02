@@ -8,9 +8,14 @@ import type * as SessionSharingPreparation from "./session-sharing-preparation.j
 const failingReads = vi.hoisted(() => ({ left: 0 }));
 
 const { noticeGate, gated, settles } = vi.hoisted(() => {
-  const gate = {
-    at: undefined as "wait" | "inject" | undefined,
-    hold: undefined as Promise<void> | undefined,
+  const gate: {
+    at: "wait" | "inject" | undefined;
+    hold: Promise<void> | undefined;
+    reached: boolean;
+    settled: boolean;
+  } = {
+    at: undefined,
+    hold: undefined,
     reached: false,
     settled: false,
   };
