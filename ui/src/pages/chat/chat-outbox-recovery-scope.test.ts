@@ -275,13 +275,12 @@ function seedRecordedRecovery(
   source: string,
   routingSessionKey: string | undefined,
   extra: Partial<ChatQueueItem> = {},
-  version: 3 | 4 = 4,
 ) {
   const target = storageTargetForGateway(host.settings.gatewayUrl);
   sessionStorage.setItem(
-    version === 3 ? target.blobKey : target.key,
+    target.key,
     JSON.stringify({
-      version,
+      version: 4,
       gatewayOwner: target.gatewayOwner,
       sessions: {
         [`${source.toLowerCase()}\u0000agent:main`]: {
@@ -319,7 +318,6 @@ it.each([
     destination: "agent:main:review",
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "recorded case-distinct sibling",
@@ -328,7 +326,6 @@ it.each([
     destination: recoverySecond,
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "recorded same conversation",
@@ -337,7 +334,6 @@ it.each([
     destination: recoverySecond,
     fresh: false,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "legacy same conversation",
@@ -346,7 +342,6 @@ it.each([
     destination: recoverySecond,
     fresh: false,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "legacy different bucket",
@@ -355,7 +350,6 @@ it.each([
     destination: "agent:main:review",
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 4 as const,
   },
   {
     label: "recorded relocated bucket",
@@ -364,7 +358,6 @@ it.each([
     destination: "agent:main:main",
     fresh: true,
     pendingDefaults: false,
-    sourceVersion: 3 as const,
   },
   {
     label: "recorded pending-defaults conflict",
@@ -373,11 +366,10 @@ it.each([
     destination: "agent:main:review",
     fresh: true,
     pendingDefaults: true,
-    sourceVersion: 4 as const,
   },
 ])(
   "retries a confirmed $label recovery only in its chosen destination",
-  async ({ source, route, destination, fresh, pendingDefaults, sourceVersion }) => {
+  async ({ source, route, destination, fresh, pendingDefaults }) => {
     const physical = fresh ? "destination-physical" : "source-physical";
     const makeTarget = () =>
       makeChatHost({
@@ -439,7 +431,7 @@ it.each([
       );
       expect(entry).toBeDefined();
     } else {
-      entry = seedRecordedRecovery(host, source, route, {}, sourceVersion);
+      entry = seedRecordedRecovery(host, source, route);
     }
     const captured = captureChatOutboxRecoveryDestination(host, {
       sessionKey: destination,
