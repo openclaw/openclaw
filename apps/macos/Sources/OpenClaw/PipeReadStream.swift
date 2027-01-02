@@ -2,7 +2,6 @@ import Darwin
 import Foundation
 
 final class PipeReadStream: @unchecked Sendable {
-    // Darwin FIONREAD is _IOR('f', 127, int); Swift cannot import that C macro.
     private static let bytesAvailableRequest: UInt = 0x4004_667F
     private let source: DispatchSourceRead
     private let queue: DispatchQueue
@@ -28,14 +27,11 @@ final class PipeReadStream: @unchecked Sendable {
             throw error
         }
         let (closed, finished) = AsyncStream<Void>.makeStream()
-        // A cancelled waiter must still join cleanup without cancelling other waiters.
         self.completion = Task { for await _ in closed {} }
         self.queue = queue
         self.maximumChunkBytes = maximumChunkBytes
         self.onData = onData
         self.source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
-        // Only dispatch cleanup closes the duplicate: cancellation may overlap an
-        // active callback, and the original FileHandle can already be closed.
         self.source.setCancelHandler {
             _ = Darwin.close(descriptor)
             onClose()
@@ -58,8 +54,6 @@ final class PipeReadStream: @unchecked Sendable {
         self.queue.async {
             defer { self.close() }
             guard !self.source.isCancelled else { return }
-            // Drain the exit-time snapshot, not EOF: inherited writers can stay
-            // open or keep producing after the owned child has terminated.
             var available: Int32 = 0
             guard ioctl(Int32(self.source.handle), Self.bytesAvailableRequest, &available) == 0 else { return }
             while available > 0 {
