@@ -77,6 +77,15 @@ If a Windows job fails with `spawn sh ENOENT`, save it again with `openclaw cron
 
 `--display-name <name>` sets the label in lists. `edit --clear-display-name` removes it.
 
+Use `automations add|create --declaration-key <key>` when a script may create the
+same job more than once. If a job with that key already exists, the command
+updates its schedule, payload, delivery, and display name instead of creating a
+second job. Repeat every option you want to keep, including the trigger options.
+A run without `--trigger-script` removes the stored condition, and the job then
+runs on every scheduled tick. To change only the schedule, use
+`automations edit <job-id>`. The job keeps its original name. Omit `--disabled`
+to leave the existing enabled state unchanged.
+
 ## Schedule types
 
 In first position, use a cron expression or `every <duration>`, such as `"every 10m"`. Phrases such as `"every day at 9am"` do not work; use `"0 9 * * *"`.
@@ -115,6 +124,9 @@ The last three have a `--no-` form. `edit --clear-active-hours` and `edit --clea
 | `session:<id>` | One fixed session.                                                    |
 
 `--light-context` runs an isolated agent job without the workspace bootstrap files. On `add` or `create`, pass a message with `--message` or as a positional argument; `--light-context` is rejected with `--system-event`, `--command`, `--command-argv`, or `--script` before reading script input.
+
+Use `automations edit <job-id> --clear-session-key` to remove a job's stored
+session key. It can't be combined with `--session-key`.
 
 ### Binding older jobs to their conversation
 
