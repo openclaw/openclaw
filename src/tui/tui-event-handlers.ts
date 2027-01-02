@@ -2,6 +2,7 @@ import {
   hasSessionProjectionAcceptedFinal,
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { ChatLog, ChatLogOperations } from "./components/chat-log.js";
 import {
@@ -16,6 +17,7 @@ import { createTuiRunLifecycle } from "./tui-run-lifecycle.js";
 import {
   captureTuiSessionSelection,
   matchesSelectedTuiSession,
+  matchesTuiSessionMetadata,
   readTuiSessionUserMessage,
 } from "./tui-session-events.js";
 import {
@@ -42,6 +44,7 @@ import type {
   SessionChangedEvent,
   SessionMessageEvent,
   TuiHistoryLoadResult,
+  TuiHistoryRecovery,
   TuiSessionRow,
 } from "./tui-types.js";
 
@@ -58,6 +61,11 @@ type EventHandlerContext = Omit<
   };
   updateFooter: () => void;
   loadHistory: () => Promise<TuiHistoryLoadResult>;
+  hasPendingHistory?: () => boolean;
+  pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
+  invalidateOpeningHistory?: () => void;
+  onSessionSnapshot?: (sessionId: string, row: TuiSessionRow) => void;
+  confirmSessionReset?: (source: "snapshot" | "drain") => boolean;
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
@@ -84,6 +92,7 @@ export function createEventHandlers(context: EventHandlerContext) {
   const runCoordinator = new TuiSessionRunCoordinator({
     state,
     loadHistory,
+    pendingHistoryRecovery: context.pendingHistoryRecovery,
     hasDisplayedFailure: (runId) => chatLog.showFailureHint?.(runId) ?? false,
     restoreTerminalError: (message) => chatLog.addSystem(message),
     requestRender: (force) => tui.requestRender(force),
@@ -351,6 +360,20 @@ export function createEventHandlers(context: EventHandlerContext) {
     tui.requestRender();
   });
 
+  const readSessionEvent = (evt: SessionChangedEvent | SessionMessageEvent) => {
+    const sessionId = typeof evt.sessionId === "string" ? evt.sessionId : null;
+    const matchesCurrent = sessionId === state.currentSessionId;
+    const snapshotSessionId = sessionId ?? state.currentSessionId;
+    const row = evt.session;
+    const snapshot =
+      row &&
+      (!row.sessionId || row.sessionId === snapshotSessionId) &&
+      matchesTuiSessionMetadata(state, row)
+        ? row
+        : undefined;
+    return { sessionId, matchesCurrent, snapshot };
+  };
+
   const handleSessionsChangedEvent = eventHandler((evt: SessionChangedEvent) => {
     if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
       if (evt.reason === "reset" && evt.sessionKey) {
@@ -398,15 +421,32 @@ export function createEventHandlers(context: EventHandlerContext) {
       return clearStaleStreamingIfNoTrackedRunRemains(evt);
     }
 
-    const nextSessionId = typeof evt.sessionId === "string" ? evt.sessionId : null;
+    const { sessionId: nextSessionId, matchesCurrent, snapshot: row } = readSessionEvent(evt);
+    const snapshot = nextSessionId && row?.sessionId ? row : undefined;
+    const occurrence = state.sessionOccurrence;
+    const sameOccurrence =
+      nextSessionId && matchesCurrent && snapshot?.lifecycleRevision && occurrence
+        ? isSameSessionOccurrence(occurrence, {
+            sessionId: nextSessionId,
+            lifecycleRevision: snapshot.lifecycleRevision,
+          })
+        : undefined;
     const replacesKnownSession =
-      state.currentSessionId !== null &&
-      nextSessionId !== null &&
-      state.currentSessionId !== nextSessionId;
+      sameOccurrence === false ||
+      (state.currentSessionId !== null && nextSessionId !== null && !matchesCurrent);
     const { runIds, finalizedRunIds, displayedRunIds } =
       runCoordinator.collectTrackedSessionRunIds();
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
+      if (sameOccurrence) {
+        if (evt.reason === "reset" && context.confirmSessionReset?.("snapshot")) {
+          return;
+        }
+        if (!context.hasPendingHistory?.()) {
+          void runCoordinator.queueHistoryReload();
+        }
+        return;
+      }
       context.pauseMessageQueue?.();
       state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
       reduceTuiSessionProjection(state, {
@@ -420,11 +460,17 @@ export function createEventHandlers(context: EventHandlerContext) {
     }
     if (nextSessionId) {
       state.currentSessionId = nextSessionId;
+      if (snapshot?.lifecycleRevision) {
+        context.onSessionSnapshot?.(nextSessionId, snapshot);
+      }
     }
     if (typeof evt.updatedAt === "number" || evt.updatedAt === null) {
       state.sessionInfo.updatedAt = evt.updatedAt;
     }
     if (preserveRuns) {
+      if (!sameOccurrence) {
+        context.invalidateOpeningHistory?.();
+      }
       const persistedRunIds: string[] = [];
       for (const runId of runIds) {
         if (persistedTerminalRunIds.has(runId)) {
@@ -453,28 +499,40 @@ export function createEventHandlers(context: EventHandlerContext) {
         matchesSelectedTuiSession(state, selection) &&
         selection.agentId === state.currentAgentId
       ) {
-        chatLog.addSystem(`session ${state.currentSessionKey} reset`);
-        tui.requestRender();
+        context.confirmSessionReset?.("drain");
       }
     });
     tui.requestRender();
   });
 
   const handleSessionMessageEvent = eventHandler((evt: SessionMessageEvent) => {
+    if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
+      return;
+    }
+    const { sessionId, matchesCurrent, snapshot } = readSessionEvent(evt);
     const currentUpdatedAt = state.sessionInfo.updatedAt;
-    const priorSession =
-      evt.sessionId && state.currentSessionId && evt.sessionId !== state.currentSessionId;
+    const priorSession = evt.sessionId && state.currentSessionId && !matchesCurrent;
     const isOlderSnapshot =
       typeof evt.updatedAt === "number" && evt.updatedAt < (currentUpdatedAt ?? evt.updatedAt);
     if (
-      !matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true }) ||
-      (priorSession &&
-        (typeof evt.updatedAt !== "number" ||
-          (typeof currentUpdatedAt === "number" && evt.updatedAt <= currentUpdatedAt)))
+      priorSession &&
+      (typeof evt.updatedAt !== "number" ||
+        (typeof currentUpdatedAt === "number" && evt.updatedAt <= currentUpdatedAt))
     ) {
       return;
     }
 
+    if (!isOlderSnapshot) {
+      if (sessionId !== null) {
+        state.currentSessionId = sessionId;
+        getTuiSessionProjection(state);
+      }
+      if (typeof evt.updatedAt === "number" || evt.updatedAt === null) {
+        state.sessionInfo.updatedAt = evt.updatedAt;
+      }
+    }
+
+    const appliedRow = !isOlderSnapshot && snapshot && applySessionEventRow?.(snapshot);
     const unboundDisplayedRunIds = [...finalizedRunsWithDisplay.keys()].filter(
       (runId) => !persistedTerminalRunIds.has(runId),
     );
@@ -488,19 +546,9 @@ export function createEventHandlers(context: EventHandlerContext) {
       tui.requestRender();
     }
 
-    if (!isOlderSnapshot) {
-      if (typeof evt.sessionId === "string") {
-        state.currentSessionId = evt.sessionId;
-        getTuiSessionProjection(state);
-      }
-      if (typeof evt.updatedAt === "number" || evt.updatedAt === null) {
-        state.sessionInfo.updatedAt = evt.updatedAt;
-      }
-    }
-
     if (
       runCoordinator.routeSessionMessageRefresh(Boolean(liveUserMessage || authoritativeRunId)) &&
-      !(evt.session && applySessionEventRow?.(evt.session))
+      !appliedRow
     ) {
       void refreshSessionInfo?.();
     }

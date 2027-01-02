@@ -110,6 +110,7 @@ export const createTestSessionActions = (
     btw: { clear: vi.fn() },
     tui: makeTui(),
     opts: {},
+    localMode: overrides.opts?.local === true,
     state: createBaseState(),
     agentNames: new Map(),
     initialSessionInput: "",

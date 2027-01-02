@@ -20,6 +20,7 @@ export type TuiChatSubmitSnapshot = {
   historyLoaded: boolean;
   sessionTransition: "new" | "reset" | null;
   sessionTransitionEpoch: number;
+  sessionGenerationSignal?: AbortSignal;
 };
 
 type PendingSubmitState = { pendingSubmit: TuiPendingSubmit | null };
@@ -109,9 +110,10 @@ export function resolveTuiSessionActionAdmission(params: {
 export function tuiSessionActionBlockedMessage(
   admission: Exclude<TuiSessionActionAdmission, { status: "allowed" }>,
   local: boolean,
+  sessionKey?: string,
 ): string {
   return admission.reason === "session-loading"
-    ? "session history not ready — wait or retry /session"
+    ? `session history not ready — wait, or retry with /session ${sessionKey ?? "<key>"}`
     : local
       ? "local runtime not ready — message not sent"
       : "not connected to gateway — message not sent";
@@ -139,12 +141,10 @@ export function resolveTuiChatSubmitAdmission(params: {
   if (sessionAdmission.status === "blocked" && sessionAdmission.reason === "disconnected") {
     return sessionAdmission;
   }
-  const transitionCommand = snapshot
-    ? (snapshot.sessionTransition ??
-      (snapshot.sessionTransitionEpoch !== transition.epoch
-        ? (transition.active ?? transition.boundary)
-        : null))
-    : transition.active;
+  const transitionCommand =
+    snapshot?.sessionTransition ??
+    transition.active ??
+    (snapshot && snapshot.sessionTransitionEpoch !== transition.epoch ? transition.boundary : null);
   if (transitionCommand) {
     return { status: "blocked", reason: "session-transition", command: transitionCommand };
   }

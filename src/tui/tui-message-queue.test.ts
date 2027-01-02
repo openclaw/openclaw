@@ -82,6 +82,24 @@ describe("createTuiMessageQueue", () => {
     },
   );
 
+  it.each(["/new", "!note"])("can recall onto an edited literal draft %j", (draft) => {
+    const queue = createTuiMessageQueue();
+    queue.enqueue(entry("queued"));
+    expect(queue.recallForEditor(main, draft, 10)).toBeUndefined();
+    expect(queue.recallForEditor(main, draft, 10, "message")).toMatchObject({
+      action: "message",
+      raw: `queued\n${draft}`,
+    });
+  });
+
+  it("keeps the submitted action for identical message and command text", () => {
+    const queue = createTuiMessageQueue();
+    queue.enqueue(entry("/new"));
+    queue.enqueue(entry("/new", { action: "message" }));
+    expect(queue.recallForEditor(main, "", 10)).toMatchObject({ raw: "/new", action: "message" });
+    expect(queue.recallForEditor(main, "", 10)).toMatchObject({ raw: "/new", action: "command" });
+  });
+
   it("recalls trailing messages together but commands and shell lines one at a time", () => {
     const queue = createTuiMessageQueue();
     for (const raw of ["one", "/compact", "!git status", "!git diff", "two", "three"]) {

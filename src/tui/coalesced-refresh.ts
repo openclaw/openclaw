@@ -1,3 +1,5 @@
+import { createDeferredCore } from "../shared/deferred.js";
+
 type CoalescedRefreshWork = (requestRerun: () => void) => Promise<boolean | void>;
 
 export function createTuiRefreshCoalescer(refresh: CoalescedRefreshWork, afterDrain?: () => void) {
@@ -7,28 +9,31 @@ export function createTuiRefreshCoalescer(refresh: CoalescedRefreshWork, afterDr
     rerunRequested = true;
   };
 
+  const drain = async () => {
+    try {
+      do {
+        rerunRequested = false;
+        if ((await refresh(requestRerun)) === false) {
+          return;
+        }
+      } while (rerunRequested);
+      afterDrain?.();
+    } finally {
+      active = undefined;
+    }
+  };
+
   return {
     isRunning: () => active !== undefined,
-    async run(): Promise<void> {
+    run(): Promise<void> {
       if (active) {
         requestRerun();
         return active;
       }
-      const current = (async () => {
-        do {
-          rerunRequested = false;
-          if ((await refresh(requestRerun)) === false) {
-            return;
-          }
-        } while (rerunRequested);
-        afterDrain?.();
-      })();
-      active = current;
-      try {
-        await current;
-      } finally {
-        active = undefined;
-      }
+      const current = createDeferredCore();
+      active = current.promise;
+      current.resolve(drain());
+      return current.promise;
     },
   };
 }

@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { ChatLog } from "./components/chat-log.js";
 import type { TuiBackend } from "./tui-backend.js";
@@ -88,7 +92,12 @@ function createHarness({
     ...actions,
     spies,
     events: (overrides: Partial<Parameters<typeof createEventHandlers>[0]> = {}) =>
-      createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
+      createEventHandlers({
+        ...shared,
+        loadHistory: actions.loadHistory,
+        pendingHistoryRecovery: actions.pendingHistoryRecovery,
+        ...overrides,
+      }),
     commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
         returnTextToEditor: vi.fn(),
@@ -352,7 +361,12 @@ describe("tui session actions", () => {
     expect(state.sessionProjection?.entries).toEqual([]);
     expect(renderChat(chatLog)).not.toContain("PRIVATE RESEARCH HISTORY");
     expectCalls(1, spies.invalidateRunOwnership, spies.clearLocalRunIds);
-    expect(loadHistory).toHaveBeenCalledWith({ sessionKey: "global", agentId: "ops", limit: 200 });
+    expect(loadHistory).toHaveBeenCalledWith({
+      sessionKey: "global",
+      agentId: "ops",
+      limit: 200,
+      signal: expect.any(AbortSignal),
+    });
 
     history.resolve({
       messages: [],
@@ -624,6 +638,7 @@ describe("tui session actions", () => {
     await nextEventLoopTurn();
     expect(describeSession).toHaveBeenCalledTimes(1);
     expect(describeSession).toHaveBeenNthCalledWith(1, {
+      signal: expect.any(AbortSignal),
       sessionKey: "agent:main:main",
     });
 
@@ -686,7 +701,10 @@ describe("tui session actions", () => {
 
     await refreshSessionInfo();
 
-    expect(describeSession).toHaveBeenCalledWith({ sessionKey: key });
+    expect(describeSession).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: key,
+      signal: expect.any(AbortSignal),
+    });
     expect([
       state.sessionInfo.modelProvider,
       state.sessionInfo.model,
@@ -1065,6 +1083,7 @@ describe("tui session actions", () => {
     expect(loadHistory).toHaveBeenCalledWith({
       sessionKey: "agent:main:other",
       limit: 200,
+      signal: expect.any(AbortSignal),
     });
     expect(state).toMatchObject({
       currentSessionKey: "agent:main:other",
@@ -1304,7 +1323,7 @@ describe("tui session actions", () => {
         .fn()
         .mockImplementationOnce(() => historyA.promise)
         .mockImplementationOnce(() => historyB.promise);
-      const describeSession = vi.fn();
+      const describeSession = vi.fn<TuiBackend["describeSession"]>();
       if (outcome === "description success") {
         describeSession
           .mockReturnValueOnce(sessionInfoA.promise)
@@ -1328,9 +1347,12 @@ describe("tui session actions", () => {
         historyB.resolve(
           historyResult([{ role: "user", content: "message from B" }], { sessionId: "session-b" }),
         );
-        sessionInfoA.resolve(description(switchSession("A")));
         await vi.waitFor(() => expect(describeSession).toHaveBeenCalledTimes(2));
+        expect(describeSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
         sessionInfoB.resolve(description(switchSession("B")));
+        await secondSwitch;
+        expect(state.historyLoaded).toBe(true);
+        sessionInfoA.resolve(description(switchSession("A")));
       } else {
         historyB.resolve(switchHistory("B"));
       }
@@ -1389,6 +1411,459 @@ describe("tui session actions", () => {
       expect(requestRender.mock.calls).toEqual(expectedRenders);
     },
   );
+
+  function unavailableHistory(retryAfterMs?: number, method = "chat.history") {
+    return new GatewayClientRequestError({
+      code: "UNAVAILABLE",
+      message: "session history read timed out; retry shortly",
+      details: { method },
+      retryable: true,
+      retryAfterMs,
+    });
+  }
+
+  function historyTimeout(method: string) {
+    return new GatewayClientRequestTimeoutError({ method, timeoutMs: 30_000, requestSent: true });
+  }
+
+  it("backs off one read at a time after a history timeout and publishes ready once", async () => {
+    vi.useFakeTimers();
+    try {
+      const history = vi
+        .fn<TuiBackend["loadHistory"]>()
+        .mockRejectedValueOnce(historyTimeout("chat.history"))
+        .mockRejectedValueOnce(unavailableHistory(6_000))
+        .mockRejectedValueOnce(unavailableHistory())
+        .mockRejectedValueOnce(unavailableHistory())
+        .mockRejectedValueOnce(unavailableHistory(120_000))
+        .mockRejectedValueOnce(unavailableHistory())
+        .mockResolvedValueOnce({ messages: [] });
+      const onHistoryStateChange = vi.fn();
+      const chatLog = new ChatLog(20);
+      for (let i = 0; i < 19; i++) {
+        chatLog.addSystem(`retained row ${i}`);
+      }
+      const { loadHistory, state, pendingHistoryRecovery, events } = createHarness({
+        chatLog,
+        backend: { loadHistory: history },
+        context: { onHistoryStateChange },
+      });
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      expect(history.mock.calls[0]?.[0].recovery).toBeUndefined();
+
+      const handlers = events();
+      const delays = [2_000, 6_000, 8_000, 16_000, 120_000, 30_000];
+      for (const [index, delay] of delays.entries()) {
+        if (delay === 120_000) {
+          handlers.reconcileHistoryAfterGap();
+          handlers.reconcileHistoryAfterGap();
+        }
+        const rendered = renderChat(chatLog);
+        expect(rendered).toContain("retained row 0");
+        expect(rendered.match(/retrying automatically/g)).toHaveLength(1);
+        if (index > 0) {
+          expect(rendered).toContain("session history read timed out");
+        }
+        const pending = pendingHistoryRecovery()?.result;
+        expect(pending).toBeDefined();
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(history).toHaveBeenCalledTimes(index + 1);
+        expect(state.historyLoaded).toBe(false);
+        expect(onHistoryStateChange).toHaveBeenLastCalledWith("retrying");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(history.mock.calls[index + 1]?.[0].recovery).toBe(true);
+        await expect(pending).resolves.toMatchObject({ loaded: index === delays.length - 1 });
+      }
+      expect(renderChat(chatLog)).not.toContain("retrying automatically");
+      expect(state.historyLoaded).toBe(true);
+      expect(onHistoryStateChange).toHaveBeenLastCalledWith("ready", undefined);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(history).toHaveBeenCalledTimes(7);
+      expect(pendingHistoryRecovery()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["timer", "session"])("stops on a terminal result after a %s retry", async (trigger) => {
+    vi.useFakeTimers();
+    try {
+      const history = vi
+        .fn()
+        .mockRejectedValueOnce(unavailableHistory())
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "history unavailable",
+            retryable: false,
+          }),
+        );
+      const onHistoryStateChange = vi.fn();
+      const { loadHistory, setSession, state, events, chatLog } = createHarness({
+        chatLog: new ChatLog(),
+        backend: { loadHistory: history },
+        context: { onHistoryStateChange },
+      });
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      expect(onHistoryStateChange).toHaveBeenLastCalledWith("retrying");
+      if (trigger === "timer") {
+        await vi.advanceTimersByTimeAsync(2_000);
+      } else {
+        const handlers = events();
+        handlers.reconcileHistoryAfterGap();
+        handlers.reconcileHistoryAfterGap();
+        await setSession(state.currentSessionKey);
+      }
+      expect(renderChat(chatLog)).not.toContain("retrying automatically");
+      expect(renderChat(chatLog)).toContain("history failed: history unavailable");
+      expect(state.historyLoaded).toBe(false);
+      expect(onHistoryStateChange).toHaveBeenLastCalledWith("unavailable");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(history).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one retry notice during a sustained outage, then one final error", async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      const history = vi.fn<TuiBackend["loadHistory"]>(async () => {
+        attempt += 1;
+        if (attempt <= 25) {
+          throw new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: `outage-${attempt}-end`,
+            details: { method: "chat.history" },
+            retryable: true,
+          });
+        }
+        throw new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: "history unavailable for good",
+          retryable: false,
+        });
+      });
+      const { loadHistory, chatLog, pendingHistoryRecovery } = createHarness({
+        mockChatMethods: [],
+        backend: { loadHistory: history },
+      });
+      for (let row = 0; row < 170; row += 1) {
+        chatLog.addUser(`kept history row ${row}`);
+      }
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      for (let failure = 1; failure < 25; failure += 1) {
+        const pending = pendingHistoryRecovery()?.result;
+        expect(pending).toBeDefined();
+        await vi.advanceTimersByTimeAsync(Math.min(2_000 * 2 ** (failure - 1), 30_000));
+        await expect(pending).resolves.toMatchObject({ loaded: false, retrying: true });
+      }
+      expect(history).toHaveBeenCalledTimes(25);
+      const duringOutage = renderChat(chatLog);
+      expect(duringOutage.match(/retrying automatically/g)).toHaveLength(1);
+      expect(duringOutage).toContain("outage-25-end");
+      expect(duringOutage).not.toContain("outage-1-end");
+      expect(duringOutage).toContain("kept history row 0");
+      expect(duringOutage).toContain("kept history row 169");
+
+      const pending = pendingHistoryRecovery()?.result;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(pending).resolves.toEqual({ loaded: false });
+      expect(history).toHaveBeenCalledTimes(26);
+      const afterTerminal = renderChat(chatLog);
+      expect(afterTerminal).not.toContain("retrying automatically");
+      expect(afterTerminal.match(/history unavailable for good/g)).toHaveLength(1);
+      expect(afterTerminal).toContain("kept history row 0");
+      expect(afterTerminal).toContain("kept history row 169");
+      expect(pendingHistoryRecovery()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["other method", unavailableHistory(200, "sessions.list"), false, false],
+    ["other timeout", historyTimeout("chat.send"), false, false],
+    ["local failure", unavailableHistory(), true, false],
+    ["loaded refresh", unavailableHistory(), false, true],
+  ] as const)("does not retry a %s", async (_, error, local, historyLoaded) => {
+    vi.useFakeTimers();
+    try {
+      const history = vi.fn().mockRejectedValue(error);
+      const onHistoryStateChange = vi.fn();
+      const { loadHistory, state } = createHarness({
+        state: { historyLoaded },
+        backend: { loadHistory: history },
+        context: { onHistoryStateChange, opts: { local } },
+      });
+      await expect(loadHistory()).resolves.toEqual({ loaded: false });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(history).toHaveBeenCalledOnce();
+      expect(state.historyLoaded).toBe(historyLoaded);
+      expect(onHistoryStateChange).not.toHaveBeenCalledWith("retrying");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["resolve", "reject"])(
+    "discards a late %s after retiring the history load",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const late = createDeferred<unknown>();
+        const history = vi.fn<TuiBackend["loadHistory"]>(() => late.promise);
+        const onHistoryStateChange = vi.fn();
+        const { loadHistory, cancelHistoryLoad, state, addSystem } = createHarness({
+          backend: { loadHistory: history },
+          context: { onHistoryStateChange },
+        });
+        const result = loadHistory();
+        const signal = history.mock.calls[0]?.[0].signal;
+        expect(signal?.aborted).toBe(false);
+        cancelHistoryLoad();
+        expect(signal?.aborted).toBe(true);
+        if (outcome === "resolve") {
+          late.resolve(switchHistory("A"));
+        } else {
+          late.reject(unavailableHistory());
+        }
+        await expect(result).resolves.toEqual({ loaded: false, superseded: true });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(state.historyLoaded).toBe(false);
+        expect(state.currentSessionId).toBeNull();
+        expect(history).toHaveBeenCalledOnce();
+        expect(onHistoryStateChange.mock.calls).toEqual([["loading"]]);
+        expect(addSystem).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("reads once more for a gap that arrives after the recovery snapshot started", async () => {
+    vi.useFakeTimers();
+    try {
+      const snapshot = createDeferred<unknown>();
+      const history = vi
+        .fn<TuiBackend["loadHistory"]>()
+        .mockRejectedValueOnce(unavailableHistory())
+        .mockImplementationOnce(() => snapshot.promise)
+        .mockResolvedValueOnce({ messages: [], sessionInfo: mainSession });
+      const { loadHistory, events, state } = createHarness({ backend: { loadHistory: history } });
+      await loadHistory();
+      const handlers = events();
+      handlers.reconcileHistoryAfterGap();
+      await vi.advanceTimersByTimeAsync(2_000);
+      handlers.reconcileHistoryAfterGap();
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(history.mock.calls[1]?.[0].signal?.aborted).toBe(false);
+      snapshot.resolve({ messages: [], sessionInfo: mainSession });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(history).toHaveBeenCalledTimes(3);
+      expect(history.mock.calls[2]?.[0].recovery).toBeUndefined();
+      expect(state.historyLoaded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs an automatic history retry through the caller's reload", async () => {
+    vi.useFakeTimers();
+    try {
+      const loadHistoryBackend = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history read timed out; retry shortly",
+            retryable: true,
+          }),
+        )
+        .mockResolvedValueOnce({ messages: [] });
+      const { loadHistory, state } = createHarness({
+        state: { activeChatRunId: "run-before-sleep" },
+        backend: { loadHistory: loadHistoryBackend },
+      });
+      const reconnectResults: TuiHistoryLoadResult[] = [];
+      const reloadAfterReconnect = async (): Promise<TuiHistoryLoadResult> => {
+        const result = await loadHistory({
+          preserveBtw: true,
+          retry: reloadAfterReconnect,
+          recovery: reconnectResults.length > 0,
+        });
+        reconnectResults.push(result);
+        return result;
+      };
+
+      await expect(reloadAfterReconnect()).resolves.toEqual({ loaded: false, retrying: true });
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
+      expect(state.historyLoaded).toBe(true);
+      expect(reconnectResults).toEqual([
+        { loaded: false, retrying: true },
+        { loaded: true, runOutcome: { state: "completed" } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["backoff", "read"])(
+    "recovers the same selected key if its session rotates during %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      try {
+        const first = createDeferred<unknown>();
+        const latest = { key: "agent:main:main", sessionId: "replacement" };
+        const history = vi
+          .fn<TuiBackend["loadHistory"]>()
+          .mockImplementationOnce(() => first.promise)
+          .mockResolvedValueOnce({ sessionInfo: latest, messages: [] });
+        const { loadHistory, state, addUser } = createHarness({
+          backend: { loadHistory: history },
+          state: { currentSessionKey: latest.key, currentSessionId: "prior", sessionGeneration: 1 },
+        });
+        const loading = loadHistory();
+        if (phase === "backoff") {
+          first.reject(unavailableHistory());
+          await expect(loading).resolves.toEqual({ loaded: false, retrying: true });
+        }
+        Object.assign(state, { sessionGeneration: 2, currentSessionId: latest.sessionId });
+        if (phase === "read") {
+          first.resolve({ sessionId: "prior", messages: [{ role: "user", content: "stale" }] });
+          await expect(loading).resolves.toEqual({ loaded: false, superseded: true });
+        }
+        expect(state.historyLoaded).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(history).toHaveBeenCalledTimes(2);
+        expect(history.mock.calls[1]?.[0]).toMatchObject({
+          sessionKey: latest.key,
+          recovery: true,
+        });
+        expect(state).toMatchObject({ currentSessionId: latest.sessionId, historyLoaded: true });
+        expect(addUser).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("drops a pending history retry when the backend disconnects", async () => {
+    vi.useFakeTimers();
+    try {
+      const loadHistoryBackend = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history read timed out; retry shortly",
+            retryable: true,
+          }),
+        )
+        .mockRejectedValue(new Error("gateway not connected"));
+      const onHistoryStateChange = vi.fn();
+      const { loadHistory, cancelHistoryLoad, pendingHistoryRecovery, addSystem, events, chatLog } =
+        createHarness({
+          chatLog: new ChatLog(),
+          backend: { loadHistory: loadHistoryBackend },
+          context: { onHistoryStateChange },
+        });
+
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      expect(onHistoryStateChange).toHaveBeenLastCalledWith("retrying");
+
+      const pending = pendingHistoryRecovery()?.result;
+      const handlers = events();
+      handlers.reconcileHistoryAfterGap();
+      handlers.reconcileHistoryAfterGap();
+      expect(renderChat(chatLog)).toContain("retrying automatically");
+      cancelHistoryLoad();
+      expect(renderChat(chatLog)).not.toContain("retrying automatically");
+      await expect(pending).resolves.toEqual({ loaded: false, superseded: true });
+      expect(pendingHistoryRecovery()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(1);
+      expect(onHistoryStateChange).not.toHaveBeenCalledWith("unavailable");
+      expect(addSystem).not.toHaveBeenCalledWith(expect.stringContaining("gateway not connected"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not report an aborted history load as unavailable", async () => {
+    const onHistoryStateChange = vi.fn();
+    const { loadHistory } = createHarness({
+      backend: {
+        loadHistory: vi
+          .fn()
+          .mockRejectedValue(new DOMException("history loading stopped", "AbortError")),
+      },
+      context: { onHistoryStateChange },
+    });
+
+    await expect(loadHistory()).resolves.toEqual({ loaded: false });
+    expect(onHistoryStateChange).not.toHaveBeenCalledWith("unavailable");
+  });
+
+  it("marks a startup load superseded by a session switch instead of failed", async () => {
+    const historyA = createDeferred<unknown>();
+    const loadHistoryBackend = vi
+      .fn()
+      .mockImplementationOnce(() => historyA.promise)
+      .mockResolvedValueOnce(switchHistory("B"));
+    const { loadHistory, setSession, state } = createHarness({
+      state: { currentSessionKey: "agent:main:A" },
+      backend: { loadHistory: loadHistoryBackend },
+    });
+
+    const startupLoad = loadHistory();
+    await setSession("agent:main:B");
+    expect(state.historyLoaded).toBe(true);
+
+    historyA.resolve(switchHistory("A"));
+    await expect(startupLoad).resolves.toEqual({ loaded: false, superseded: true });
+    expect(state.currentSessionKey).toBe("agent:main:B");
+    expect(state.historyLoaded).toBe(true);
+  });
+
+  it("publishes the replacing session outcome when startup is superseded first", async () => {
+    const historyA = createDeferred<unknown>();
+    const historyB = createDeferred<unknown>();
+    const loadHistoryBackend = vi
+      .fn()
+      .mockImplementationOnce(() => historyA.promise)
+      .mockImplementationOnce(() => historyB.promise);
+    const onHistoryStateChange = vi.fn();
+    const { loadHistory, setSession, state } = createHarness({
+      state: { currentSessionKey: "agent:main:A" },
+      backend: { loadHistory: loadHistoryBackend },
+      context: { onHistoryStateChange },
+    });
+
+    const startupLoad = loadHistory();
+    const switchLoad = setSession("agent:main:B");
+
+    historyA.resolve(switchHistory("A"));
+    await expect(startupLoad).resolves.toEqual({ loaded: false, superseded: true });
+    expect(state.currentSessionKey).toBe("agent:main:B");
+    expect(state.historyLoaded).toBe(false);
+    expect(onHistoryStateChange).not.toHaveBeenCalledWith("unavailable");
+
+    historyB.reject(
+      new GatewayClientRequestError({
+        code: "UNAVAILABLE",
+        message: "session history is unavailable",
+        retryable: false,
+      }),
+    );
+    await switchLoad;
+    expect(state.historyLoaded).toBe(false);
+    expect(onHistoryStateChange.mock.calls).toEqual([["loading"], ["loading"], ["unavailable"]]);
+  });
 
   it("ignores stale session info after switching away and back to the same key", async () => {
     const firstHistoryA = createDeferred<unknown>();
@@ -1517,9 +1992,17 @@ describe("tui session actions", () => {
       const setActivityStatus = (text: string) => {
         state.activityStatus = text;
       };
+      const commands = h.commands({ setActivityStatus });
       const histories: Array<Promise<TuiHistoryLoadResult>> = [];
       const events = h.events({
         setActivityStatus,
+        confirmSessionReset: (source) => {
+          if (source !== "drain") {
+            return false;
+          }
+          commands.showSessionReset();
+          return true;
+        },
         updateFooter: vi.fn(),
         loadHistory: () => {
           const history = h.loadHistory();
@@ -1528,7 +2011,6 @@ describe("tui session actions", () => {
         },
         refreshSessionInfo: h.refreshSessionInfo,
       });
-      const commands = h.commands({ setActivityStatus });
       const notify = () =>
         events.handleSessionsChangedEvent({
           sessionKey: result.key,
@@ -1575,6 +2057,7 @@ describe("tui session actions", () => {
       const {
         state,
         addUser,
+        cancelHistoryLoad,
         addSystem,
         clearAll,
         applySessionMutationResult,
@@ -1635,7 +2118,7 @@ describe("tui session actions", () => {
         }),
       );
 
-      await expect(staleHistory).resolves.toEqual({ loaded: false });
+      await expect(staleHistory).resolves.toEqual({ loaded: false, superseded: true });
       await staleSessionInfo;
 
       expect(state).toMatchObject({
@@ -1648,6 +2131,7 @@ describe("tui session actions", () => {
       if (source === "external") {
         expect(addSystem).not.toHaveBeenCalled();
       }
+      cancelHistoryLoad();
     },
   );
 

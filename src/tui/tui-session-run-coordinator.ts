@@ -2,7 +2,12 @@ import { rememberBoundedKey } from "../infra/dedupe.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import { TuiStreamAssembler } from "./tui-stream-assembler.js";
 import { getPendingSubmitAcceptedRunId, hasPendingSubmit } from "./tui-submit-state.js";
-import type { ChatEvent, TuiHistoryLoadResult, TuiStateAccess } from "./tui-types.js";
+import type {
+  ChatEvent,
+  TuiHistoryLoadResult,
+  TuiHistoryRecovery,
+  TuiStateAccess,
+} from "./tui-types.js";
 
 export const MAX_TRACKED_RUNS = 200;
 const RETAINED_TRACKED_RUNS = 150;
@@ -41,6 +46,7 @@ type SessionRunObservation = { seenAt: number };
 type TuiSessionRunCoordinatorContext = {
   state: TuiStateAccess;
   loadHistory: () => Promise<TuiHistoryLoadResult>;
+  pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
   hasDisplayedFailure?: (runId: string) => boolean;
   restoreTerminalError: (message: string) => void;
   requestRender: (force?: boolean) => void;
@@ -67,7 +73,7 @@ export class TuiSessionRunCoordinator {
   private readonly historyReloadRunner = createTuiRefreshCoalescer(() =>
     this.drainHistoryReloadQueue(),
   );
-  private historyReloadQueued = false;
+  private queuedHistoryReload?: { recovery?: TuiHistoryRecovery };
   private historyReloadGeneration = 0;
 
   constructor(private readonly context: TuiSessionRunCoordinatorContext) {
@@ -173,6 +179,10 @@ export class TuiSessionRunCoordinator {
     return completedConfirmedRun;
   }
 
+  private isCurrentHistoryReload(generation: number): boolean {
+    return generation === this.historyReloadGeneration;
+  }
+
   captureHistoryRunMembership(): (activeRunIds?: readonly string[]) => void {
     const generation = this.historyReloadGeneration;
     const observations = Array.from(this.sessionRuns, ([runId, observation]) => ({
@@ -181,7 +191,7 @@ export class TuiSessionRunCoordinator {
       deferredEvent: this.historyReloadRuns.get(runId)?.deferredEvent,
     }));
     return (activeRunIds) => {
-      if (!activeRunIds || generation !== this.historyReloadGeneration) {
+      if (!activeRunIds || !this.isCurrentHistoryReload(generation)) {
         return;
       }
       const active = new Set(activeRunIds);
@@ -291,10 +301,23 @@ export class TuiSessionRunCoordinator {
     }
   }
 
-  private async loadHistoryPreservingTerminalErrors(): Promise<TuiHistoryLoadResult> {
+  private async loadHistoryPreservingTerminalErrors(
+    recovery?: TuiHistoryRecovery,
+  ): Promise<TuiHistoryLoadResult> {
     const generation = this.historyReloadGeneration;
-    const result = await this.context.loadHistory();
-    if (!result.loaded || generation !== this.historyReloadGeneration) {
+    const pending = recovery ?? this.context.pendingHistoryRecovery?.();
+    let result = await (pending?.result ?? this.context.loadHistory());
+    if (
+      pending?.readSignal &&
+      this.isCurrentHistoryReload(generation) &&
+      (result.loaded || (!result.retrying && !result.superseded))
+    ) {
+      if (!pending.followUp && !pending.readSignal.aborted) {
+        pending.followUp = this.context.loadHistory();
+      }
+      result = pending.followUp ? await pending.followUp : { loaded: false, superseded: true };
+    }
+    if (!result.loaded || !this.isCurrentHistoryReload(generation)) {
       return result;
     }
 
@@ -312,7 +335,8 @@ export class TuiSessionRunCoordinator {
   }
 
   private async drainHistoryReloadQueue(): Promise<void> {
-    if (!this.historyReloadQueued) {
+    const queued = this.queuedHistoryReload;
+    if (!queued) {
       return;
     }
 
@@ -334,10 +358,10 @@ export class TuiSessionRunCoordinator {
         reload.flags = 0;
       }
     }
-    this.historyReloadQueued = false;
+    this.queuedHistoryReload = undefined;
 
     const finishReload = (result: TuiHistoryLoadResult) => {
-      if (generation !== this.historyReloadGeneration) {
+      if (!this.isCurrentHistoryReload(generation)) {
         return;
       }
       for (const { runId, flags, deferredEvent, observation } of reloads) {
@@ -374,7 +398,7 @@ export class TuiSessionRunCoordinator {
       }
     };
 
-    await this.loadHistoryPreservingTerminalErrors().then(finishReload, () =>
+    await this.loadHistoryPreservingTerminalErrors(queued.recovery).then(finishReload, () =>
       finishReload({ loaded: false }),
     );
   }
@@ -385,16 +409,17 @@ export class TuiSessionRunCoordinator {
     displayedRunIds: Iterable<string> = [],
   ): Promise<boolean> {
     const generation = this.historyReloadGeneration;
-    const isCurrent = () => generation === this.historyReloadGeneration;
+    const isCurrent = () => this.isCurrentHistoryReload(generation);
     const historyOwned = new Set(historyOwnedRunIds);
     const displayed = new Set(displayedRunIds);
     const queuedRunIds = runIds ?? [];
+    const request = { recovery: this.context.pendingHistoryRecovery?.() };
 
     if (runIds === undefined) {
-      this.historyReloadQueued = true;
+      this.queuedHistoryReload = request;
     }
     for (const runId of queuedRunIds) {
-      this.historyReloadQueued = true;
+      this.queuedHistoryReload = request;
       const reload = this.historyReloadRuns.get(runId) ?? { flags: 0 };
       reload.flags |= HISTORY_RELOAD_QUEUED;
       if (historyOwned.has(runId)) {
@@ -405,7 +430,7 @@ export class TuiSessionRunCoordinator {
       }
       this.historyReloadRuns.set(runId, reload);
     }
-    if (!this.historyReloadQueued && !this.historyReloadRunner.isRunning()) {
+    if (!this.queuedHistoryReload && !this.historyReloadRunner.isRunning()) {
       return Promise.resolve(isCurrent());
     }
     return this.historyReloadRunner.run().then(isCurrent);
@@ -438,7 +463,7 @@ export class TuiSessionRunCoordinator {
     this.historyReloadRuns.clear();
     this.confirmedStreamRunIds.clear();
     this.rejectUnconfirmedRuns = false;
-    this.historyReloadQueued = false;
+    this.queuedHistoryReload = undefined;
     this.pendingHistoryRefresh = false;
     this.streamAssembler.clear();
   }

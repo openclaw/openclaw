@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
 import {
   normalizeAgentId,
@@ -15,9 +18,11 @@ import {
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
+import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
 import { MAX_MESSAGE_IMAGE_PREVIEWS } from "./components/message-images.js";
+import { historyRetryAfterMs } from "./gateway-chat-requests.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
   formatPrimitiveString,
@@ -51,6 +56,7 @@ import * as submit from "./tui-submit-state.js";
 import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
   TuiHistoryLoadResult,
+  TuiHistoryRecovery,
   TuiOptions,
   TuiSessionRow,
   TuiStateAccess,
@@ -62,6 +68,7 @@ type SessionActionContext = {
   btw: { clear: () => void };
   tui: TUI;
   opts: TuiOptions;
+  localMode: boolean;
   state: TuiStateAccess;
   agentNames: Map<string, string>;
   initialSessionInput: string;
@@ -72,10 +79,16 @@ type SessionActionContext = {
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
+  isReloadingReset?: () => boolean;
   isLocalRunId?: (runId: string) => boolean;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
+  onSessionSnapshot?: (sessionId: string, row: SessionInfoEntry) => void;
+  onHistoryStateChange?: (
+    phase: "loading" | "retrying" | "unavailable" | "ready",
+    rendered?: TuiStateAccess["sessionOccurrence"],
+  ) => void;
   flushEditorSubmit?: () => void;
 };
 
@@ -99,9 +112,43 @@ export function createSessionActions(context: SessionActionContext) {
     clearLocalRunIds,
     rememberSessionKey,
     onSessionSelection,
+    onHistoryStateChange,
   } = context;
-  let historyLoadGeneration = 0;
+  const historyRetryNoticeId = randomUUID();
+  const initialHistoryRetryMs = 2_000;
+  const maxHistoryRetryMs = 30_000;
+  let historyLoad = new AbortController();
+  let activeHistoryRead: AbortSignal | undefined;
+  let retryOpeningHistory: ((recovery: boolean) => Promise<TuiHistoryLoadResult>) | undefined;
+  let historyRecovery: TuiHistoryRecovery | undefined;
+  let openingSnapshot = new AbortController();
+  let historyRetryDelayMs = initialHistoryRetryMs;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
+
+  const historyReadSignal = () => {
+    const generation = state.sessionGenerationSignal;
+    return generation ? AbortSignal.any([historyLoad.signal, generation]) : historyLoad.signal;
+  };
+
+  const snapshotReadSignal = () => AbortSignal.any([historyReadSignal(), openingSnapshot.signal]);
+
+  const cancelHistoryLoad = (recovering = false) => {
+    retryOpeningHistory = undefined;
+    historyLoad.abort();
+    historyLoad = new AbortController();
+    if (!recovering) {
+      chatLog.dismissPendingSystem(historyRetryNoticeId);
+      historyRecovery = undefined;
+      historyRetryDelayMs = initialHistoryRetryMs;
+    }
+  };
+
+  const historyReady = (rendered?: TuiStateAccess["sessionOccurrence"]) => {
+    retryOpeningHistory = undefined;
+    state.historyLoaded = true;
+    historyRetryDelayMs = initialHistoryRetryMs;
+    onHistoryStateChange?.("ready", rendered);
+  };
 
   const applySessionSelection = (nextSelection: { key: string; agentId: string }) => {
     if (
@@ -113,6 +160,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
 
+    cancelHistoryLoad();
     context.flushEditorSubmit?.();
     client.cancelPendingRequests?.(captureTuiSessionSelection(state));
     invalidateRunOwnership?.();
@@ -279,6 +327,9 @@ export function createSessionActions(context: SessionActionContext) {
       return;
     }
 
+    if (entry?.sessionId && (params.snapshot || entry.lifecycleRevision)) {
+      context.onSessionSnapshot?.(entry.sessionId, entry);
+    }
     const next = { ...state.sessionInfo };
     copyDefinedSessionInfo(next, entry, [
       "thinkingLevel",
@@ -355,19 +406,21 @@ export function createSessionActions(context: SessionActionContext) {
 
   const runRefreshSessionInfo = async () => {
     const selection = captureTuiSessionSelection(state);
-    const historyGeneration = historyLoadGeneration;
+    const signal = snapshotReadSignal();
     const sessionGeneration = state.sessionGeneration ?? 0;
     const isCurrentRefresh = () =>
-      historyGeneration === historyLoadGeneration &&
+      !signal.aborted &&
       sessionGeneration === (state.sessionGeneration ?? 0) &&
       matchesTuiSessionSelection(state, selection);
     try {
-      const result = await client.describeSession({
+      const description = client.describeSession({
+        signal,
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) && selection.sessionKey !== "unknown"
           ? { agentId: selection.agentId }
           : {}),
       });
+      const result = await racePromiseWithAbortSignal(description, signal);
       if (!isCurrentRefresh()) {
         return;
       }
@@ -440,7 +493,8 @@ export function createSessionActions(context: SessionActionContext) {
     if (!result?.entry) {
       return false;
     }
-    historyLoadGeneration += 1;
+    cancelHistoryLoad();
+    invalidateRunOwnership?.();
     state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
     reduceTuiSessionProjection(state, {
       type: "sessionReset",
@@ -453,7 +507,7 @@ export function createSessionActions(context: SessionActionContext) {
     chatLog.clearAll();
     btw.clear();
     chatLog.addSystem(`session ${state.currentSessionKey}`);
-    state.historyLoaded = true;
+    historyReady();
     void rememberSessionKey?.(state.currentSessionKey);
     tui.requestRender(true);
     return true;
@@ -470,27 +524,97 @@ export function createSessionActions(context: SessionActionContext) {
 
   const loadHistory = async ({
     preserveBtw = false,
-  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    retry,
+    recovery = false,
+  }: {
+    preserveBtw?: boolean;
+    retry?: (recovery: boolean) => Promise<TuiHistoryLoadResult>;
+    recovery?: boolean;
+  } = {}): Promise<TuiHistoryLoadResult> => {
+    cancelHistoryLoad(recovery);
+    const { signal } = historyLoad;
+    const snapshot = openingSnapshot.signal;
+    if (recovery && historyRecovery) {
+      historyRecovery = { ...historyRecovery, readSignal: signal };
+    }
+    if (!state.historyLoaded) {
+      retryOpeningHistory = retry;
+      if (!recovery) {
+        onHistoryStateChange?.("loading");
+      }
+    }
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
-    const generation = ++historyLoadGeneration;
-    const sessionGeneration = state.sessionGeneration ?? 0;
     const selection = captureTuiSessionSelection(state);
+    const openingOccurrence = state.sessionOccurrence;
+    let sessionGeneration = state.sessionGeneration ?? 0;
+    const ownsSelection = () => !signal.aborted && matchesTuiSessionSelection(state, selection);
     const isCurrentLoad = () =>
-      generation === historyLoadGeneration &&
-      (state.sessionGeneration ?? 0) === sessionGeneration &&
-      matchesTuiSessionSelection(state, selection);
-    try {
-      const read = await readTuiSessionHistory({
-        client,
-        sessionKey: selection.sessionKey,
-        agentId: selection.agentId,
-        homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
-        limit: opts.historyLimit ?? 200,
-        pendingRunId: state.pendingSubmit?.runId,
-        isCurrent: isCurrentLoad,
+      ownsSelection() && (state.sessionGeneration ?? 0) === sessionGeneration;
+    const canApplySnapshot = () => isCurrentLoad() && !snapshot.aborted;
+    const canRecover = () => !context.localMode && !state.historyLoaded && ownsSelection();
+    const scheduleRecovery = (retryAfterMs: number) => {
+      const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, {
+        minMs: isCurrentLoad() ? historyRetryDelayMs : initialHistoryRetryMs,
       });
-      if (!read || !isCurrentLoad()) {
-        return { loaded: false };
+      const gatewayRetryAt = performance.now() + Math.min(retryAfterMs, delayMs);
+      const backoffSignal = historyReadSignal();
+      const cancelled = { loaded: false, superseded: true } as const;
+      const attempt: Promise<TuiHistoryLoadResult> = sleepWithAbort(delayMs, backoffSignal, {
+        ref: false,
+      })
+        .catch((err: unknown) => {
+          if (signal.aborted || !backoffSignal.aborted) {
+            throw err;
+          }
+          return sleepWithAbort(Math.ceil(gatewayRetryAt - performance.now()), signal, {
+            ref: false,
+          });
+        })
+        .then(
+          () => {
+            if (!canRecover()) {
+              return cancelled;
+            }
+            historyRetryDelayMs = isCurrentLoad()
+              ? Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs)
+              : initialHistoryRetryMs;
+            return retry ? retry(true) : loadHistory({ preserveBtw, recovery: true });
+          },
+          () => cancelled,
+        )
+        .finally(() => {
+          if (historyRecovery?.result === attempt) {
+            historyRecovery = undefined;
+          }
+        });
+      historyRecovery = { result: attempt };
+      onHistoryStateChange?.("retrying");
+    };
+    const superseded = (): TuiHistoryLoadResult => {
+      if (canRecover()) {
+        scheduleRecovery(0);
+      }
+      return { loaded: false, superseded: true };
+    };
+    activeHistoryRead = signal;
+    try {
+      const readSignal = snapshotReadSignal();
+      const read = await racePromiseWithAbortSignal(
+        readTuiSessionHistory({
+          client,
+          signal: readSignal,
+          recovery,
+          sessionKey: selection.sessionKey,
+          agentId: selection.agentId,
+          homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
+          limit: opts.historyLimit ?? 200,
+          pendingRunId: state.pendingSubmit?.runId,
+          isCurrent: canApplySnapshot,
+        }),
+        readSignal,
+      );
+      if (!read || !canApplySnapshot()) {
+        return superseded();
       }
       const record = read.history as {
         messages?: unknown[];
@@ -510,6 +634,23 @@ export function createSessionActions(context: SessionActionContext) {
         runtimePluginsPrewarm?: { status?: string; error?: string };
       };
       const sessionInfo = record.sessionInfo;
+      const sessionId =
+        typeof sessionInfo?.sessionId === "string"
+          ? sessionInfo.sessionId
+          : typeof record.sessionId === "string"
+            ? record.sessionId
+            : null;
+      const occurrence = sessionId
+        ? { sessionId, lifecycleRevision: sessionInfo?.lifecycleRevision }
+        : undefined;
+      const observed = state.sessionOccurrence;
+      if (
+        !openingOccurrence &&
+        observed &&
+        (!occurrence || !isSameSessionOccurrence(observed, occurrence))
+      ) {
+        return superseded();
+      }
       const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
       if (adoptSessionKey(historyKey, Boolean(read.legacyHistoryKey))) {
         selection.sessionKey = state.currentSessionKey;
@@ -519,12 +660,7 @@ export function createSessionActions(context: SessionActionContext) {
         sessionInfo && sessionInfo.thinkingLevel === undefined && record.thinkingLevel !== undefined
           ? { ...sessionInfo, thinkingLevel: record.thinkingLevel }
           : sessionInfo;
-      state.currentSessionId =
-        typeof sessionInfo?.sessionId === "string"
-          ? sessionInfo.sessionId
-          : typeof record.sessionId === "string"
-            ? record.sessionId
-            : null;
+      state.currentSessionId = sessionId;
       applySessionInfo({
         entry: historySessionInfo ?? {
           sessionId: record.sessionId,
@@ -538,9 +674,11 @@ export function createSessionActions(context: SessionActionContext) {
         snapshot: Boolean(historySessionInfo),
       });
       if (!sessionInfo) {
-        await refreshSessionInfo();
-        if (!isCurrentLoad()) {
-          return { loaded: false };
+        sessionGeneration = state.sessionGeneration ?? 0;
+        const metadataSignal = snapshotReadSignal();
+        await racePromiseWithAbortSignal(refreshSessionInfo(), metadataSignal);
+        if (!canApplySnapshot()) {
+          return superseded();
         }
       }
       for (const receipt of record.inputReceipts ?? []) {
@@ -662,7 +800,7 @@ export function createSessionActions(context: SessionActionContext) {
         setActivityStatus("streaming");
       }
       const openingSession = !state.historyLoaded;
-      state.historyLoaded = true;
+      historyReady(occurrence);
       if (record.runtimePluginsPrewarm?.status === "failed") {
         chatLog.addSystem(
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
@@ -715,18 +853,40 @@ export function createSessionActions(context: SessionActionContext) {
           : {}),
       };
     } catch (err) {
-      if (isCurrentLoad() && !isAbortError(err)) {
-        chatLog.addSystem(`history failed: ${formatTuiErrorMessage(err)}`);
-        tui.requestRender(true);
+      if (!canApplySnapshot()) {
+        return superseded();
       }
-      return { loaded: false };
+      if (isAbortError(err)) {
+        chatLog.dismissPendingSystem(historyRetryNoticeId);
+        return { loaded: false };
+      }
+      const retryAfterMs = canRecover() ? historyRetryAfterMs(err) : undefined;
+      const message = `history failed: ${formatTuiErrorMessage(err)}`;
+      if (retryAfterMs !== undefined) {
+        scheduleRecovery(retryAfterMs);
+        chatLog.addPendingSystem(historyRetryNoticeId, `${message} — retrying automatically`);
+      } else {
+        chatLog.dismissPendingSystem(historyRetryNoticeId);
+        if (!state.historyLoaded) {
+          onHistoryStateChange?.("unavailable");
+        }
+        chatLog.addSystem(message);
+      }
+      tui.requestRender(true);
+      return retryAfterMs !== undefined ? { loaded: false, retrying: true } : { loaded: false };
+    } finally {
+      if (activeHistoryRead === signal) {
+        activeHistoryRead = undefined;
+      }
     }
   };
+
+  const reopenHistory = () => retryOpeningHistory?.(false) ?? loadHistory();
 
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
     state.initialSessionApplied = true;
-    const history = changed || !state.historyLoaded ? loadHistory() : undefined;
+    const history = changed || !state.historyLoaded ? reopenHistory() : undefined;
     const selection = onSessionSelection?.(history);
     if (!history) {
       void rememberSessionKey?.(state.currentSessionKey);
@@ -737,8 +897,19 @@ export function createSessionActions(context: SessionActionContext) {
 
   const abortActive = async (params?: { wholeSession?: boolean }) => {
     const admission = submit.resolveTuiSessionActionAdmission(state);
-    if (admission.status === "blocked") {
-      chatLog.addSystem(submit.tuiSessionActionBlockedMessage(admission, opts.local === true));
+    const liveAfterReset =
+      !context.localMode && state.activeChatRunId && context.isReloadingReset?.();
+    if (
+      admission.status === "blocked" &&
+      !(admission.reason === "session-loading" && liveAfterReset)
+    ) {
+      chatLog.addSystem(
+        submit.tuiSessionActionBlockedMessage(
+          admission,
+          opts.local === true,
+          state.currentSessionKey,
+        ),
+      );
       tui.requestRender();
       return;
     }
@@ -847,6 +1018,17 @@ export function createSessionActions(context: SessionActionContext) {
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory,
+    reopenHistory,
+    hasPendingHistory: () => activeHistoryRead === historyLoad.signal || Boolean(historyRecovery),
+    pendingHistoryRecovery: () => historyRecovery,
+    invalidateOpeningHistory: () => {
+      if (!context.localMode && !state.historyLoaded) {
+        const stale = openingSnapshot;
+        openingSnapshot = new AbortController();
+        stale.abort();
+      }
+    },
+    cancelHistoryLoad,
     setSession,
     abortActive,
   };

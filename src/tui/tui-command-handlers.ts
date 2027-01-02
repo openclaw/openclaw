@@ -39,7 +39,7 @@ import {
   toTuiImageSource,
   type TuiPendingImageAttachment,
 } from "./tui-image-attachments.js";
-import { isSameTuiQueueScope } from "./tui-message-queue.js";
+import { isSameTuiQueueScope, queueScopeKey } from "./tui-message-queue.js";
 import {
   captureTuiSessionIncarnation,
   captureTuiSessionSelection,
@@ -114,19 +114,23 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     runAuthFlow,
     requestExit,
   } = context;
-  const sessionTransition: Parameters<typeof resolveTuiChatSubmitAdmission>[0]["transition"] = {
-    active: null,
-    boundary: null,
-    epoch: 0,
-  };
+  type SessionTransition = Parameters<typeof resolveTuiChatSubmitAdmission>[0]["transition"];
+  let activeTransition: SessionTransition["active"] = null;
+  const boundaries = new Map<string, Omit<SessionTransition, "active">>();
+  const currentBoundary = () =>
+    boundaries.get(queueScopeKey(captureTuiSessionSelection(state))) ?? {
+      epoch: 0,
+      boundary: null,
+    };
   type PickerRequest = { overlay?: OverlayHandle; refreshModels?: TuiBackend["onModelsChanged"] };
   let pickerRequest: PickerRequest | null = null;
   client.onModelsChanged = (scope) => pickerRequest?.refreshModels?.(scope);
 
   const captureMessageAdmission = (): TuiChatSubmitSnapshot => ({
     historyLoaded: state.historyLoaded,
-    sessionTransition: sessionTransition.active,
-    sessionTransitionEpoch: sessionTransition.epoch,
+    sessionTransition: activeTransition,
+    sessionTransitionEpoch: currentBoundary().epoch,
+    sessionGenerationSignal: state.sessionGenerationSignal,
   });
 
   const resolveMessageAdmission = (message: string, snapshot?: TuiChatSubmitSnapshot) =>
@@ -136,7 +140,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       activeChatRunId: state.activeChatRunId,
       pendingSubmit: state.pendingSubmit,
       message,
-      transition: sessionTransition,
+      transition: { active: activeTransition, ...currentBoundary() },
       snapshot,
       allowDuringPending: isTuiBtwCommand(message),
     });
@@ -152,7 +156,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         chatLog.addSystem(`session change in progress; wait for /${admission.command} to finish`);
         break;
       default:
-        chatLog.addSystem(tuiSessionActionBlockedMessage(admission, opts.local === true));
+        chatLog.addSystem(
+          tuiSessionActionBlockedMessage(admission, opts.local === true, state.currentSessionKey),
+        );
         if (admission.reason === "disconnected") {
           setActivityStatus("disconnected");
         }
@@ -173,35 +179,115 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     chatLog.addSystem(`/${name} is not available in local embedded mode; message not sent`);
   };
 
+  const resetNoticeId = randomUUID();
+  const showSessionReset = () =>
+    chatLog.addPendingSystem(resetNoticeId, `session ${state.currentSessionKey} reset`);
+
   const autoMessage = opts.message?.trim();
-  let launchAfterTransition: (() => Promise<void>) | undefined;
-  const sendInitialMessage = async (options?: {
-    history?: Promise<TuiHistoryLoadResult>;
+  const launchStop = isAbortRequestText(autoMessage);
+  const stopNotice = "initial /stop not issued — type /stop in the intended chat to stop it";
+  type SessionSelection = ReturnType<typeof captureTuiSessionIncarnation>["selection"];
+  type PendingLaunch = { target: SessionSelection; noticeId?: string; lifetime?: AbortSignal };
+  let pendingLaunch: PendingLaunch | undefined;
+
+  const syncLaunchRetryNotice = (alias?: SessionSelection) => {
+    if (!pendingLaunch) {
+      return;
+    }
+    if (alias && isSameTuiQueueScope(alias, pendingLaunch.target)) {
+      pendingLaunch.target = captureTuiSessionSelection(state);
+      pendingLaunch.lifetime = state.sessionGenerationSignal;
+    }
+    const { target } = pendingLaunch;
+    const current = matchesTuiSessionSelection(state, target);
+    if (current) {
+      pendingLaunch.lifetime ??= state.sessionGenerationSignal;
+    }
+    if (!current || (state.sessionGeneration ?? 0) > 0) {
+      state.autoMessageSent = true;
+      pendingLaunch.noticeId ??= randomUUID();
+    }
+    const { noticeId } = pendingLaunch;
+    if (!noticeId) {
+      return;
+    }
+    if (!current) {
+      chatLog.dismissPendingSystem(noticeId);
+      return;
+    }
+    if (pendingLaunch.lifetime && pendingLaunch.lifetime !== state.sessionGenerationSignal) {
+      chatLog.dismissPendingSystem(noticeId);
+      pendingLaunch = undefined;
+      if (!state.historyLoaded) {
+        chatLog.addSystem(launchStop ? stopNotice : "initial message not sent — session changed");
+      }
+      return;
+    }
+    if (state.historyLoaded && launchStop) {
+      chatLog.dismissPendingSystem(noticeId);
+      chatLog.addSystem(stopNotice);
+      pendingLaunch = undefined;
+      return;
+    }
+    chatLog.addPendingSystem(
+      noticeId,
+      launchStop
+        ? stopNotice
+        : "initial message not sent — retry it after the session is ready (↑ to recall)",
+    );
+  };
+
+  const prepareInitialMessage = (options?: {
+    target?: SessionSelection;
     withheldReason?: string;
   }) => {
+    if (!autoMessage || state.autoMessageSent || pendingLaunch) {
+      return;
+    }
+    if (options?.withheldReason) {
+      state.autoMessageSent = true;
+      if (launchStop) {
+        pendingLaunch = { target: captureTuiSessionSelection(state), noticeId: randomUUID() };
+        syncLaunchRetryNotice();
+        return;
+      }
+      context.returnTextToEditor(
+        autoMessage,
+        `message not sent — ${options.withheldReason}; it's in this chat's input box`,
+      );
+      return;
+    }
+    pendingLaunch = { target: options?.target ?? captureTuiSessionSelection(state) };
+    syncLaunchRetryNotice();
+  };
+
+  let launchAfterTransition: (() => Promise<void>) | undefined;
+  const sendInitialMessage = async (options?: { history?: Promise<TuiHistoryLoadResult> }) => {
     if (!autoMessage || state.autoMessageSent || !state.isConnected) {
       return;
     }
     state.autoMessageSent = true;
-    const target = sessionTransition.active && captureTuiSessionSelection(state);
+    pendingLaunch ??= { target: captureTuiSessionSelection(state) };
+    const attempt = pendingLaunch;
     const send = async () => {
-      if (options?.withheldReason) {
-        context.returnTextToEditor(
-          autoMessage,
-          `message not sent — ${options.withheldReason}; it's in this chat's input box`,
-        );
-      } else if (
-        (options?.history && !(await options.history).loaded) ||
-        (target && !matchesTuiSessionSelection(state, target)) ||
+      const unavailable = options?.history && !(await options.history).loaded;
+      if (attempt.noticeId) {
+        return;
+      }
+      if (
+        unavailable ||
+        !matchesTuiSessionSelection(state, attempt.target) ||
         resolveMessageAdmission(autoMessage).status === "blocked"
       ) {
-        chatLog.addSystem("initial message not sent — retry it after the session is ready");
+        attempt.noticeId = randomUUID();
+        syncLaunchRetryNotice();
       } else {
+        pendingLaunch = undefined;
         await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
       }
       tui.requestRender();
     };
-    if (target) {
+    if (activeTransition) {
       launchAfterTransition = send;
     } else {
       await send();
@@ -259,7 +345,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     }
   };
 
-  type SessionSelection = ReturnType<typeof captureTuiSessionIncarnation>["selection"];
   const sessionAgent = ({ sessionKey, agentId }: SessionSelection) =>
     parseAgentSessionKey(sessionKey) ? undefined : { agentId };
 
@@ -499,9 +584,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     }
     let incarnation = captureTuiSessionIncarnation(state);
     const { selection, sessionId } = incarnation;
-    sessionTransition.active = command;
-    sessionTransition.boundary = command;
-    sessionTransition.epoch += 1;
+    activeTransition = command;
+    const boundary = { boundary: command, epoch: currentBoundary().epoch + 1 };
+    boundaries.set(queueScopeKey(selection), boundary);
     let settleDraft: ((createdKey?: string) => void) | undefined;
     try {
       if (command === "new") {
@@ -549,7 +634,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           await loadHistory("reset");
         }
         if (incarnation.isCurrent()) {
-          chatLog.addSystem(`session ${state.currentSessionKey} reset`);
+          showSessionReset();
         }
       }
     } catch (err) {
@@ -561,8 +646,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
     } finally {
       settleDraft?.();
-      sessionTransition.active = null;
-      sessionTransition.epoch += 1;
+      activeTransition = null;
+      boundary.epoch += 1;
       const launch = launchAfterTransition;
       launchAfterTransition = undefined;
       await launch?.();
@@ -894,7 +979,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       return;
     }
     const descriptor = resolveTuiCommandDescriptor(name);
-    const command = sessionTransition.active;
+    const command = activeTransition;
     const commandName = descriptor?.name ?? "";
     const chatDraft =
       !descriptor || (args && (commandName === "btw" || commandName === "followup"));
@@ -975,6 +1060,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     if (!isBtw) {
       unconfirmedSends.add(sendSelection);
     }
+    const generation = state.sessionGenerationSignal;
     let returnedToQueue = false;
     const holdQueueAfterFailedSend = () => {
       if (unconfirmedSends.delete(sendSelection)) {
@@ -1031,6 +1117,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       tui.requestRender();
       const sendResult = await client.sendChat({
+        signal: generation,
         sessionKey: sendSelection.sessionKey,
         ...sessionAgent(sendSelection),
         sessionId: sendSessionId,
@@ -1047,6 +1134,16 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       const terminalAckStatus = normalizeTerminalChatSendAckStatus(sendResult.status);
       const terminalAck = terminalAckStatus !== undefined;
       sendFailed = terminalAck && terminalAckStatus !== "ok";
+      if (
+        pendingLaunch?.noticeId &&
+        !sendFailed &&
+        text.trim() === autoMessage &&
+        isSameTuiQueueScope(pendingLaunch.target, sendSelection)
+      ) {
+        chatLog.dismissPendingSystem(pendingLaunch.noticeId);
+        pendingLaunch = undefined;
+        tui.requestRender();
+      }
       const current = isCurrentSendViewport();
       if (sendFailed) {
         holdQueueAfterFailedSend();
@@ -1158,10 +1255,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         tui.requestRender();
       }
     } catch (err) {
+      const canceled = isAbortError(err);
       forgetRunId?.(runId);
       holdQueueAfterFailedSend();
       if (!isCurrentSendViewport()) {
         clearPendingSubmit(state, runId);
+        if (generation?.aborted && !isBtw) {
+          chatLog.dropPendingUser(runId);
+          tui.requestRender();
+        }
         return;
       }
       if (!isBtw) {
@@ -1171,7 +1273,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         clearPendingSubmit(state, runId);
         dropFailedSend(runId);
       }
-      const canceled = isAbortError(err);
       chatLog.addSystem(
         canceled
           ? "send canceled"
@@ -1182,13 +1283,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       tui.requestRender();
     } finally {
-      if (
-        sendFailed &&
-        !returnedToQueue &&
+      const keepImages =
         pendingAttachments.length > 0 &&
-        (isCurrentSendViewport() || !matchesTuiSessionSelection(state, sendSelection))
-      ) {
-        context.restorePendingAttachments?.(pendingAttachments, text, sendSelection);
+        (isCurrentSendViewport() || !matchesTuiSessionSelection(state, sendSelection));
+      if (sendFailed && !returnedToQueue && (generation?.aborted || keepImages)) {
+        context.rememberFailedDraft?.(pendingAttachments, text, sendSelection);
       }
     }
   };
@@ -1196,7 +1295,24 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   return {
     handleCommand,
     sendMessage,
+    prepareInitialMessage,
     sendInitialMessage,
+    showSessionReset,
+    syncLaunchRetryNotice,
+    retireParkedLaunch: (scope: SessionSelection) => {
+      if (pendingLaunch?.noticeId && isSameTuiQueueScope(scope, pendingLaunch.target)) {
+        chatLog.dismissPendingSystem(pendingLaunch.noticeId);
+        pendingLaunch = undefined;
+      }
+    },
+    recallInitialMessage: () =>
+      pendingLaunch?.noticeId &&
+      autoMessage &&
+      !launchStop &&
+      matchesTuiSessionSelection(state, pendingLaunch.target) &&
+      resolveMessageAdmission(autoMessage).status === "allowed"
+        ? { action: "message" as const, raw: autoMessage, attachments: [] }
+        : undefined,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,

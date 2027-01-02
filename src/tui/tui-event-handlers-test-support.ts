@@ -67,6 +67,7 @@ export const createTuiEventHandlersHarness = (
   const context = {
     state,
     pauseMessageQueue,
+    confirmSessionReset: vi.fn(),
     chatLog: createMockChatLog(),
     btw: createMockBtwPresenter(),
     tui: { requestRender: vi.fn() },

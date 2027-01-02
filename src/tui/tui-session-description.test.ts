@@ -24,6 +24,7 @@ describe("TUI session description ownership", () => {
     await refreshSessionInfo();
 
     expect(describeSession).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
       sessionKey: "global",
       agentId: "main",
     });
@@ -62,6 +63,7 @@ describe("TUI session description ownership", () => {
       await refreshSessionInfo();
 
       expect(describeSession).toHaveBeenCalledWith({
+        signal: expect.any(AbortSignal),
         sessionKey: selectedKey,
         ...(selectedKey === "global" ? { agentId: "work" } : {}),
       });

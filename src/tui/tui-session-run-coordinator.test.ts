@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeTuiState } from "./tui-event-test-support.js";
 import { createTuiRunIdTracker, TuiSessionRunCoordinator } from "./tui-session-run-coordinator.js";
-import type { ChatEvent, TuiHistoryLoadResult, TuiStateAccess } from "./tui-types.js";
+import type {
+  ChatEvent,
+  TuiHistoryLoadResult,
+  TuiHistoryRecovery,
+  TuiStateAccess,
+} from "./tui-types.js";
 const completedHistory = { loaded: true, runOutcome: { state: "completed" } } as const;
 const activeHistory = (runId: string): TuiHistoryLoadResult => ({
   loaded: true,
@@ -11,6 +16,7 @@ const activeHistory = (runId: string): TuiHistoryLoadResult => ({
 function createCoordinator(overrides?: {
   state?: Partial<TuiStateAccess>;
   loadHistory?: () => Promise<TuiHistoryLoadResult>;
+  pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
 }) {
   const state = makeTuiState({
     currentSessionId: "session-main",
@@ -19,6 +25,7 @@ function createCoordinator(overrides?: {
   });
   const context = {
     state,
+    pendingHistoryRecovery: overrides?.pendingHistoryRecovery,
     loadHistory: vi.fn(overrides?.loadHistory ?? (async () => ({ ...completedHistory }))),
     restoreTerminalError: vi.fn<(message: string) => void>(),
     requestRender: vi.fn<(force?: boolean) => void>(),
@@ -350,6 +357,28 @@ describe("TuiSessionRunCoordinator", () => {
       expectFinalized(finalizeHistoryOwnedRun, "run-gap");
     },
   );
+  it.each(["success", "terminal"])(
+    "uses one newer snapshot for gaps queued after a recovery read starts (%s)",
+    async (outcome) => {
+      const read = createDeferred<TuiHistoryLoadResult>();
+      const controller = new AbortController();
+      const recovery = { result: read.promise, readSignal: controller.signal };
+      const { coordinator, loadHistory, finalizeHistoryOwnedRun } = createCoordinator({
+        pendingHistoryRecovery: () => recovery,
+        loadHistory: async () => {
+          controller.abort();
+          return completedHistory;
+        },
+      });
+      coordinator.queueGapHistoryReload(["run-gap"]);
+      coordinator.queueGapHistoryReload(["run-gap"]);
+      read.resolve(outcome === "success" ? activeHistory("run-gap") : { loaded: false });
+      await vi.waitFor(() => expect(finalizeHistoryOwnedRun).toHaveBeenCalledTimes(1));
+      expect(loadHistory).toHaveBeenCalledTimes(1);
+      expectFinalized(finalizeHistoryOwnedRun, "run-gap");
+    },
+  );
+
   it("discards a stale in-flight reload when the selected session resets", async () => {
     const { coordinator, finalizeHistoryOwnedRun, replayHistoryRunEvent, resolveHistory } =
       createControlledCoordinator();

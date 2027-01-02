@@ -413,6 +413,7 @@ export class GatewayPendingRequests {
           );
           startupRetry = setTimeout(send, startupRetryDelayMs);
           startupRetry.unref?.();
+          this.#invoke("startup retry hint", () => options?.onStartupRetryHint?.(hint));
         };
         if (
           method === "agent.identity.get" ||

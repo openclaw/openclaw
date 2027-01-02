@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   type HelloOk,
@@ -33,6 +34,11 @@ const { GatewayChatClient } = await import("./gateway-chat.js");
 const { GatewayClient, GatewayClientRequestError } = await import("../gateway/client.js");
 const connection = { url: "ws://127.0.0.1:18789", token: "test-token" };
 const model = (id: string, name = id) => ({ provider: "fixture", id, name });
+const historyOptions = {
+  timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  signal: expect.any(AbortSignal),
+  onStartupRetryHint: expect.any(Function),
+};
 const writeOptions = {
   timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
   signal: expect.any(AbortSignal),
@@ -78,13 +84,13 @@ function legacyParameterError(method: string, parameter: string) {
   });
 }
 
-function startupError(message: string, details: Record<string, string>) {
+function startupError(message: string, details: Record<string, string>, retryAfterMs = 250) {
   return new GatewayClientRequestError({
     code: "UNAVAILABLE",
     message,
     details,
     retryable: true,
-    retryAfterMs: 250,
+    retryAfterMs,
   });
 }
 
@@ -407,6 +413,136 @@ describe("GatewayChatClient", () => {
     }
   });
 
+  it.each([
+    { recovery: true, retryAfterMs: 250 },
+    { recovery: false, retryAfterMs: 120_000 },
+  ])(
+    "tries history once for recovery=$recovery and retryAfterMs=$retryAfterMs without sending local controls",
+    async ({ recovery, retryAfterMs }) => {
+      vi.useFakeTimers();
+      const data = { messages: [] };
+      const { request, client } = mockClient(data);
+      const error = startupError("history unavailable", { method: "chat.history" }, retryAfterMs);
+      request.mockRejectedValueOnce(error);
+      const controller = new AbortController();
+      await expect(
+        client.loadHistory({ sessionKey: "main", signal: controller.signal, recovery }),
+      ).rejects.toBe(error);
+      expectRequests(request, ["chat.history", { sessionKey: "main" }, historyOptions]);
+      const signal = request.mock.calls[0]?.[2]?.signal;
+      expect(signal?.aborted).toBe(false);
+      controller.abort();
+      expect(signal?.aborted).toBe(true);
+
+      const selected = { sessionKey: "main", limit: 20 };
+      const elapsed = retryAfterMs === 120_000 ? 60_001 : 0;
+      if (elapsed) {
+        const failed = vi.fn();
+        void client.loadHistory(selected).catch(failed);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            gatewayCode: "UNAVAILABLE",
+            retryable: true,
+            retryAfterMs,
+            details: { method: "chat.history" },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(elapsed);
+        expect(request).toHaveBeenCalledOnce();
+      }
+      const reopened = client.loadHistory(selected);
+      await vi.advanceTimersByTimeAsync(retryAfterMs - elapsed - 1);
+      expect(request).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(reopened).resolves.toEqual(data);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1]?.[1]).toEqual(selected);
+    },
+  );
+
+  it("waits out a retry hint longer than five seconds on a refresh within the budget", async () => {
+    vi.useFakeTimers();
+    const data = { messages: [] };
+    const { request, client } = mockClient(data);
+    request.mockRejectedValueOnce(
+      startupError("history unavailable", { method: "chat.history" }, 8_000),
+    );
+    const refreshed = client.loadHistory({ sessionKey: "main" });
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(refreshed).resolves.toEqual(data);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops startup polling when a selected history read is superseded", async () => {
+    vi.useFakeTimers();
+    const { request, client } = mockClient();
+    request.mockRejectedValueOnce(startupError("history unavailable", { method: "chat.history" }));
+    const controller = new AbortController();
+    const result = client.loadHistory({ sessionKey: "main", signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("retains the server delay when a reset replaces a waiting history read", async () => {
+    vi.useFakeTimers();
+    const data = { messages: [] };
+    const { request, client } = mockClient(data);
+    request.mockRejectedValueOnce(startupError("history unavailable", { method: "chat.history" }));
+    const selected = { sessionKey: "main", agentId: "work" };
+    const controller = new AbortController();
+    const initial = client.loadHistory({ ...selected, signal: controller.signal, limit: 10 });
+    await vi.advanceTimersByTimeAsync(50);
+    controller.abort();
+    const replacement = client.loadHistory({ ...selected, limit: 20 });
+    await expect(initial).rejects.toMatchObject({ name: "AbortError" });
+    const other = client.loadHistory({ ...selected, agentId: "other" });
+    expect(request.mock.calls[1]?.[1]).toEqual({ ...selected, agentId: "other" });
+    await expect(other).resolves.toEqual(data);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls[2]?.[1]).toEqual({ ...selected, limit: 20 });
+    await expect(replacement).resolves.toEqual(data);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps independent history deadlines while switching chats", async () => {
+    vi.useFakeTimers();
+    const data = { messages: [] };
+    const { request, client } = mockClient(data);
+    const first = { sessionKey: "agent:work:first" };
+    const second = { sessionKey: "agent:work:second" };
+    const unavailable = startupError("history unavailable", { method: "chat.history" }, 1_000);
+    for (const chat of [first, second]) {
+      request.mockRejectedValueOnce(unavailable);
+      await expect(client.loadHistory({ ...chat, recovery: true })).rejects.toBe(unavailable);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    const selected = { ...first, agentId: "work" };
+    const reopened = client.loadHistory(selected);
+    await vi.advanceTimersByTimeAsync(799);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reopened).resolves.toEqual(data);
+    expect(request.mock.calls[2]?.[1]).toEqual(selected);
+
+    const next = client.loadHistory(second);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toEqual(data);
+    expect(request.mock.calls[3]?.[1]).toEqual(second);
+  });
+
   it("retries startup-unavailable history only while the backend is active", async () => {
     vi.useFakeTimers();
 
@@ -467,7 +603,7 @@ describe("GatewayChatClient", () => {
         expect.objectContaining({ ...scope, message: "hello", idempotencyKey: runId }),
         writeOptions,
       ],
-      ["chat.history", { ...scope, limit: 50 }],
+      ["chat.history", { ...scope, limit: 50 }, historyOptions],
       ["chat.abort", { ...scope, runId }],
       ["models.list", { agentId: "work" }],
     );
@@ -495,10 +631,11 @@ describe("GatewayChatClient", () => {
     ).resolves.toMatchObject({ sessionId: "session-1", messages: [full, short] });
     expectRequests(
       request,
-      ["chat.history", { sessionKey: "agent:main:long", limit: 50 }],
+      ["chat.history", { sessionKey: "agent:main:long", limit: 50 }, historyOptions],
       [
         "chat.message.get",
         { sessionKey: "agent:main:long", sessionId: "session-1", messageId: "msg-long" },
+        { signal: expect.any(AbortSignal) },
       ],
     );
   });
@@ -783,6 +920,18 @@ const oldListing = makeTuiSessionList({ defaults: oldDescription.defaults });
 const currentListing = makeTuiSessionList({ defaults: currentDescription.defaults });
 
 describe("GatewayChatClient session description lifetime", () => {
+  it("retires both metadata reads with the selected history", async () => {
+    const { request, client } = mockClient();
+    const controller = new AbortController();
+    const read = client.describeSession({
+      sessionKey: metadataSessionKey,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
+    expect(request.mock.calls.map((call) => call[2]?.signal?.aborted)).toEqual([true, true]);
+  });
+
   it.each([
     { heldMethod: "sessions.describe", transition: "stop", failure: false },
     { heldMethod: "sessions.describe", transition: "reconnect", failure: true },

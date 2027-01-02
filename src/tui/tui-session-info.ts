@@ -10,6 +10,7 @@ export type SessionInfoDefaults = {
 export type SessionInfoEntry = SessionInfo & {
   key?: string;
   sessionId?: string;
+  lifecycleRevision?: string;
   modelOverride?: string;
   providerOverride?: string;
 };

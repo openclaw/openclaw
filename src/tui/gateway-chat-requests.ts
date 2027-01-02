@@ -3,10 +3,12 @@ import {
   GatewayClientRequestError,
   GatewayClientRequestTimeoutError,
 } from "../../packages/gateway-client/src/request-error.js";
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sleep } from "../utils/sleep.js";
+import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { TuiHistoryRequest, TuiRequestScope } from "./tui-backend.js";
 import { loadFullTextForCappedHistory } from "./tui-history-full-text.js";
 
@@ -14,7 +16,10 @@ type WriteRequest = <T>(method: string, params: unknown) => Promise<T>;
 
 const STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS = 60_000;
 const STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS = 500;
-const STARTUP_CHAT_HISTORY_MAX_RETRY_MS = 5_000;
+
+function requestAgentId({ agentId, sessionKey }: TuiRequestScope) {
+  return agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+}
 
 function isRetryableStartupUnavailable(err: unknown): err is GatewayClientRequestError {
   if (!(err instanceof GatewayClientRequestError)) {
@@ -31,10 +36,11 @@ function isRetryableStartupUnavailable(err: unknown): err is GatewayClientReques
   return typeof detailMethod !== "string" || detailMethod === "chat.history";
 }
 
-function resolveStartupRetryDelayMs(err: GatewayClientRequestError): number {
-  const retryAfterMs =
-    typeof err.retryAfterMs === "number" ? err.retryAfterMs : STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS;
-  return Math.min(Math.max(retryAfterMs, 100), STARTUP_CHAT_HISTORY_MAX_RETRY_MS);
+export function historyRetryAfterMs(err: unknown): number | undefined {
+  if (err instanceof GatewayClientRequestTimeoutError && err.method === "chat.history") {
+    return 0;
+  }
+  return isRetryableStartupUnavailable(err) ? (err.retryAfterMs ?? 0) : undefined;
 }
 
 export function isLegacyParameterError(err: unknown, method: string, parameter: string): boolean {
@@ -48,16 +54,21 @@ export function isLegacyParameterError(err: unknown, method: string, parameter: 
 export class GatewayChatRequests {
   private readonly lifetime = new AbortController();
   private readonly pendingWrites = new Set<TuiRequestScope & { controller: AbortController }>();
-  readonly signal = this.lifetime.signal;
+  private readonly historyRetryAt = new Map<string, number>();
 
   constructor(private readonly client: Pick<GatewayClient, "request">) {}
+
+  signalFor(caller?: AbortSignal): AbortSignal {
+    const { signal } = this.lifetime;
+    return caller ? AbortSignal.any([signal, caller]) : signal;
+  }
 
   stop(): void {
     this.lifetime.abort();
   }
 
   cancelPending(scope: TuiRequestScope): void {
-    const agentId = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
+    const agentId = requestAgentId(scope);
     for (const pending of this.pendingWrites) {
       if (
         pending.sessionKey === scope.sessionKey &&
@@ -72,13 +83,14 @@ export class GatewayChatRequests {
   async write<T>(
     scope: TuiRequestScope,
     operation: (request: WriteRequest) => Promise<T>,
+    generation?: AbortSignal,
   ): Promise<T> {
     const pending = {
       ...scope,
-      agentId: scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId,
+      agentId: requestAgentId(scope),
       controller: new AbortController(),
     };
-    const signal = AbortSignal.any([this.signal, pending.controller.signal]);
+    const signal = AbortSignal.any([this.signalFor(generation), pending.controller.signal]);
     const deadline = performance.now() + GATEWAY_STARTUP_ADMISSION_WAIT_MS;
     this.pendingWrites.add(pending);
     try {
@@ -152,33 +164,76 @@ export class GatewayChatRequests {
     }
   }
 
-  async loadHistory(opts: TuiHistoryRequest) {
-    const history = await this.requestHistory(opts);
+  async loadHistory({ signal: caller, recovery, ...opts }: TuiHistoryRequest) {
+    const signal = this.signalFor(caller);
+    const history = await this.requestHistory(opts, signal, recovery);
     const sessionId = readStringField(asOptionalRecord(history), "sessionId");
     return await loadFullTextForCappedHistory(
       history,
       async (messageId) =>
-        await this.client.request("chat.message.get", {
-          sessionKey: opts.sessionKey,
-          ...(opts.agentId ? { agentId: opts.agentId } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          messageId,
-        }),
-      this.signal,
+        await this.client.request(
+          "chat.message.get",
+          {
+            sessionKey: opts.sessionKey,
+            ...(opts.agentId ? { agentId: opts.agentId } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            messageId,
+          },
+          { signal },
+        ),
+      signal,
     );
   }
 
-  private async requestHistory(opts: TuiHistoryRequest) {
-    const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
+  private async requestHistory(opts: TuiHistoryRequest, signal: AbortSignal, recovery?: boolean) {
+    const started = performance.now();
+    const deadline = started + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
+    for (const [chat, expiresAt] of this.historyRetryAt) {
+      if (expiresAt <= started) {
+        this.historyRetryAt.delete(chat);
+      }
+    }
+    const key = JSON.stringify([requestAgentId(opts), opts.sessionKey]);
+    const rememberRetryHint = (retryAfterMs: number) => {
+      if (retryAfterMs > 0 && !signal.aborted) {
+        const at = performance.now() + resolveSafeTimeoutDelayMs(retryAfterMs);
+        this.historyRetryAt.set(key, Math.max(at, this.historyRetryAt.get(key) ?? 0));
+      }
+    };
     for (;;) {
-      this.signal.throwIfAborted();
+      signal.throwIfAborted();
+      const now = performance.now();
+      const budget = Math.floor(deadline - now);
+      const remaining = Math.max(0, Math.ceil((this.historyRetryAt.get(key) ?? now) - now));
+      if (remaining >= budget) {
+        throw new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: "History retry exceeds the refresh window",
+          retryable: true,
+          retryAfterMs: remaining,
+          details: { method: "chat.history" },
+        });
+      }
+      if (remaining > 0) {
+        await sleep(remaining, signal);
+        continue;
+      }
       try {
-        return await this.client.request("chat.history", opts);
+        return await this.client.request("chat.history", opts, {
+          signal,
+          timeoutMs: Math.min(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, budget),
+          onStartupRetryHint: rememberRetryHint,
+        });
       } catch (err) {
-        if (performance.now() >= deadline || !isRetryableStartupUnavailable(err)) {
+        if (!isRetryableStartupUnavailable(err)) {
           throw err;
         }
-        await sleep(resolveStartupRetryDelayMs(err), this.signal);
+        rememberRetryHint(err.retryAfterMs ?? 0);
+        const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
+        if (recovery || performance.now() + delay >= deadline) {
+          throw err;
+        }
+        await sleep(delay, signal);
       }
     }
   }

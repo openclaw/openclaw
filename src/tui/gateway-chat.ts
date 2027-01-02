@@ -307,6 +307,7 @@ export class GatewayChatClient implements TuiBackend {
           timeoutMs: opts.timeoutMs,
           idempotencyKey: runId,
         }),
+      opts.signal,
     );
     const acceptedRunId = normalizeOptionalString(response?.runId) ?? runId;
     const status = normalizeOptionalString(response?.status);
@@ -333,7 +334,7 @@ export class GatewayChatClient implements TuiBackend {
 
   async loadImage(opts: TuiImageRequest): Promise<TuiImageData> {
     const { loadGatewayImage } = await import("./gateway-image-loader.js");
-    const signal = AbortSignal.any([opts.signal, this.requests.signal]);
+    const signal = this.requests.signalFor(opts.signal);
     const credentials = [
       this.hello?.auth.deviceToken,
       ...(this.hello?.auth.method === "password"
@@ -377,7 +378,7 @@ export class GatewayChatClient implements TuiBackend {
     opts: Parameters<TuiBackend["describeSession"]>[0],
   ): Promise<TuiSessionDescription> {
     const agentId = opts.agentId ?? parseAgentSessionKey(opts.sessionKey)?.agentId;
-    const signal = this.requests.signal;
+    const signal = this.requests.signalFor(opts.signal);
     for (;;) {
       signal.throwIfAborted();
       const connection = this.ready;

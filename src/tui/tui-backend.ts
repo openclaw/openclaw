@@ -24,7 +24,10 @@ import type { SessionInfo, TuiSessionRow } from "./tui-types.js";
 export type TuiHistoryRequest = Pick<
   ChatHistoryParams,
   "sessionKey" | "agentId" | "limit" | "inputRunIds"
->;
+> & {
+  signal?: AbortSignal;
+  recovery?: boolean;
+};
 
 export type TuiChatAttachment = {
   type: "image";
@@ -38,6 +41,7 @@ export type TuiChatAttachment = {
 };
 
 export type ChatSendOptions = {
+  signal?: AbortSignal;
   sessionKey: string;
   agentId?: string;
   sessionId?: string | null;
@@ -199,7 +203,7 @@ export type TuiBackend = {
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (
-    opts: Pick<ChatSendOptions, "sessionKey" | "agentId">,
+    opts: Pick<TuiHistoryRequest, "sessionKey" | "agentId" | "signal">,
   ) => Promise<TuiSessionDescription>;
   listAgents: () => Promise<TuiAgentsList>;
   patchSession: (opts: SessionsPatchParams) => Promise<SessionsPatchResult>;
