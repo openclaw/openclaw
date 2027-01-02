@@ -566,18 +566,12 @@ test("group writes require active membership and text access, without a probe se
 function deliveryFixture(t, dispatch) {
   const f = fixture(t);
   const events = new EventEmitter();
-  const iterUpdates = f.client.iterUpdates.bind(f.client);
   const invoke = f.client.invoke.bind(f.client);
-  let first = true;
   Object.assign(f.client, {
     isClosed: () => false,
     on: events.on.bind(events),
     off: events.off.bind(events),
     iterUpdates() {
-      if (first) {
-        first = false;
-        return iterUpdates();
-      }
       const stream = on(events, "update", { close: ["close"] });
       return {
         async next() {
@@ -588,6 +582,18 @@ function deliveryFixture(t, dispatch) {
       };
     },
     async invoke(request) {
+      // Both the authorization and reply iterators see the same TDLib update stream.
+      if (request._ === "getOption" || request._ === "setTdlibParameters") {
+        events.emit("update", {
+          _: "updateAuthorizationState",
+          authorization_state: {
+            _:
+              request._ === "getOption"
+                ? "authorizationStateWaitTdlibParameters"
+                : "authorizationStateReady",
+          },
+        });
+      }
       if (!["sendMessage", "sendMessageAlbum"].includes(request._)) {
         return invoke(request);
       }
@@ -693,31 +699,43 @@ test("photo probe expands the caption and matches a reply inside the thread", as
   assert.equal(result.sentMessages[0].threadId, 4);
 });
 
-test("wait filters a native reply by sender, thread and lower bound without sending", async (t) => {
-  const { run, emit, client } = deliveryFixture(t, () => assert.fail("unexpected send"));
-  const iter = client.iterUpdates.bind(client);
-  let n = 0;
-  client.iterUpdates = () => {
-    const stream = iter();
-    if (++n === 2) {
-      for (const [id, sender, thread] of [
-        [9, 42, 4],
-        [11, 10, 4],
-        [12, 42, 6],
-        [13, 42, 4],
-      ]) {
-        emit({
-          _: "updateNewMessage",
-          message: {
-            ...delivered(id, "match", sender),
-            topic_id: { _: "messageTopicThread", message_thread_id: thread },
-          },
-        });
-      }
+test("wait keeps replies received during authorization, identity checks and chat resolution", async (t) => {
+  const { run, client, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
+  const invoke = client.invoke.bind(client);
+  client.invoke = async (request) => {
+    if (request._ === "setTdlibParameters") {
+      emit({ _: "updateNewMessage", message: delivered(10, "before") });
+    } else if (request._ === "getMe") {
+      emit({ _: "updateNewMessage", message: delivered(11, "match", 99) });
+    } else if (request._ === "getChat") {
+      emit({ _: "updateNewMessage", message: { ...delivered(12, "match"), chat_id: 84 } });
+      emit({ _: "updateNewMessage", message: delivered(13, "match") });
     }
-    return stream;
+    return invoke(request);
   };
-  const result = await run(
+  const result = await run("wait", "--expect", "match", "--timeout-ms", "500");
+  assert.equal(result.ok, true);
+  assert.equal(result.message.messageId, 13);
+  assert.equal(result.observedCount, 3);
+});
+
+test("wait discards queued replies on a tester identity mismatch", async (t) => {
+  const { run, client, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
+  const invoke = client.invoke.bind(client);
+  client.invoke = async (request) => {
+    if (request._ === "getMe") {
+      emit({ _: "updateNewMessage", message: delivered(13, "match") });
+      return { ...(await invoke(request)), id: 44 };
+    }
+    return invoke(request);
+  };
+  await assert.rejects(run("wait", "--timeout-ms", "500"), /does not match the saved identity/);
+  assert.equal(client.closed, 1);
+});
+
+test("wait filters a native reply by sender, thread and lower bound without sending", async (t) => {
+  const { run, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
+  const pending = run(
     "wait",
     "--expect",
     "match",
@@ -732,6 +750,22 @@ test("wait filters a native reply by sender, thread and lower bound without send
     "--timeout-ms",
     "500",
   );
+  await setImmediate();
+  for (const [id, sender, thread] of [
+    [9, 42, 4],
+    [11, 10, 4],
+    [12, 42, 6],
+    [13, 42, 4],
+  ]) {
+    emit({
+      _: "updateNewMessage",
+      message: {
+        ...delivered(id, "match", sender),
+        topic_id: { _: "messageTopicThread", message_thread_id: thread },
+      },
+    });
+  }
+  const result = await pending;
   assert.equal(result.message.messageId, 13);
   assert.equal(result.observedCount, 4);
   assert.deepEqual(result.observed, []);

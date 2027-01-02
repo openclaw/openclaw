@@ -7,7 +7,7 @@ import {
   probeTelegramRuntime,
   proofAuthority,
 } from "./telegram-client.mjs";
-import { sendAndObserve, verifyReplyTarget } from "./telegram-delivery.mjs";
+import { sendAndObserve, verifyReplyTarget, waitForReply } from "./telegram-delivery.mjs";
 import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
 import { normalizeMessage, photoFile } from "./telegram-message.mjs";
 import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
@@ -252,7 +252,13 @@ export async function runTelegramUserCommand(
     }
   }
   const client = open({ check });
+  let waiting;
   try {
+    // A passive wait can receive its reply while TDLib is authorizing or resolving the chat.
+    // Queue now and consume only after verifying the leased tester and the target.
+    if (command === "wait") {
+      waiting = client.iterUpdates();
+    }
     if (probe) {
       client.on("update", rememberUser);
     }
@@ -353,24 +359,19 @@ export async function runTelegramUserCommand(
               /^\d+$/u.test(from) ? from : await resolveTelegramChat(request, "@" + from),
               "bot user id",
             );
-      if (deliver) {
-        await verifyReplyTarget(request, chatId, replyTo, forumTopicId, threadId);
+      const target = { chatId, sutUserId: sender, probe, replyTo, threadId, signal: stop };
+      if (waiting) {
+        return finish(await waitForReply({ ...target, updates: waiting, afterId }));
       }
+      await verifyReplyTarget(request, chatId, replyTo, forumTopicId, threadId);
       const result = await sendAndObserve({
+        ...target,
         client,
-        chatId,
-        sutUserId: sender,
         files,
-        replyTo,
-        threadId,
         forumTopicId,
-        waitOnly: command === "wait",
-        afterId,
         username: user.sutUsername,
         clock,
-        signal: stop,
         text,
-        probe,
       });
       return finish(result);
     }
@@ -407,6 +408,10 @@ export async function runTelegramUserCommand(
     if (probe) {
       client.off("update", rememberUser);
     }
-    await client.close();
+    try {
+      await waiting?.return();
+    } finally {
+      await client.close();
+    }
   }
 }

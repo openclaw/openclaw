@@ -191,7 +191,7 @@ export function sendDirect({
   });
 }
 
-async function waitForReply({
+export async function waitForReply({
   updates,
   chatId,
   sutUserId,
@@ -260,8 +260,6 @@ export async function sendAndObserve({
   text,
   files = [],
   probe,
-  waitOnly = false,
-  afterId = 0,
   replyTo,
   threadId,
   forumTopicId,
@@ -271,18 +269,6 @@ export async function sendAndObserve({
   // Subscribe before sending so a fast reply can arrive before the outgoing receipt.
   const updates = probe ? client.iterUpdates() : undefined;
   try {
-    if (waitOnly) {
-      return await waitForReply({
-        updates,
-        chatId,
-        sutUserId,
-        probe,
-        afterId,
-        replyTo,
-        threadId,
-        signal,
-      });
-    }
     const payload = files.length && !probe ? { text } : expandText(text, username, clock);
     const outgoing = await sendDirect({
       client,
