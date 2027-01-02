@@ -48,6 +48,7 @@ import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWorkspaceStart
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.PreparedChatComposerDrafts
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
@@ -352,6 +353,7 @@ class MainViewModel internal constructor(
   savedStateHandle: SavedStateHandle,
   private val resolveShareMimeType: (Uri) -> String? = app.contentResolver::getType,
   shareLaunchCapacity: Int = MAX_PENDING_CHAT_SHARES,
+  draftCheckpoint: PreparedChatComposerDrafts? = null,
 ) : AndroidViewModel(app) {
   constructor(
     app: Application,
@@ -360,6 +362,17 @@ class MainViewModel internal constructor(
     app = app,
     prefs = (app as NodeApp).prefs,
     savedStateHandle = savedStateHandle,
+  )
+
+  internal constructor(
+    app: Application,
+    savedStateHandle: SavedStateHandle,
+    draftCheckpoint: PreparedChatComposerDrafts?,
+  ) : this(
+    app = app,
+    prefs = (app as NodeApp).prefs,
+    savedStateHandle = savedStateHandle,
+    draftCheckpoint = draftCheckpoint,
   )
 
   private val nodeApp = app as NodeApp
@@ -423,12 +436,18 @@ class MainViewModel internal constructor(
   private var attachedComposerRuntime: NodeRuntime? = null
   private var removeChatSessionDeletionListener: (() -> Unit)? = null
 
-  // SavedStateHandle preserves a bounded set of complete owner-scoped drafts through process
-  // recreation. Durable admission clears only the accepted snapshot, so later edits survive.
+  private val durableDrafts =
+    draftCheckpoint?.bind(
+      savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY],
+      restorePersisted = nodeApp.composerDraftsRestored.compareAndSet(false, true),
+    )
   internal val chatComposerState =
     ChatComposerStateStore(
-      initialDrafts = chatComposerTextDraftsFromSnapshot(savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY]),
-      onDraftSnapshotChanged = { snapshot -> savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY] = snapshot },
+      initialDrafts = chatComposerTextDraftsFromSnapshot(durableDrafts?.initial ?: savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY]),
+      onDraftSnapshotChanged = { snapshot ->
+        savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY] = snapshot
+        durableDrafts?.save(snapshot)
+      },
       replies = ChatReplyDrafts(savedStateHandle[CHAT_COMPOSER_REPLIES_STATE_KEY]) { savedStateHandle[CHAT_COMPOSER_REPLIES_STATE_KEY] = it },
     )
   private val assistantAutoSendLock = Any()
@@ -447,10 +466,9 @@ class MainViewModel internal constructor(
       // A pending checkpoint is hidden until the durable outbox gives a definitive answer.
       // Database errors leave it parked instead of exposing text that may already be sending.
       viewModelScope.launch {
-        val runtime = runCatching { ensureRuntime() }.getOrNull() ?: return@launch
         recoveredChatComposerSends.forEach { pending ->
           val admitted =
-            runCatching { runtime.chat.wasOutboxCommandAdmitted(pending.commandId) }.getOrNull() ?: return@forEach
+            runCatching { durableDrafts?.wasAdmitted(pending.commandId) ?: ensureRuntime().chat.wasOutboxCommandAdmitted(pending.commandId) }.getOrNull() ?: return@forEach
           chatComposerState.resolveRecoveredSend(
             commandId = pending.commandId,
             fallbackOwner = pending.owner,
@@ -832,7 +850,11 @@ class MainViewModel internal constructor(
   internal fun loadChatHistoryPage(part: ChatHistoryPart) = ensureRuntime().chat.loadHistoryPage(part)
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
-  val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  internal val chatDraftSaveFailed: StateFlow<Boolean> = durableDrafts?.failed ?: MutableStateFlow(false)
+  val chatError: StateFlow<String?> =
+    combine(runtimeState(initial = null) { it.chat.errorText }, chatDraftSaveFailed) { error, draftNotSaved ->
+      if (draftNotSaved) nativeString("Your draft could not be saved. Keep this chat open and try again.") else error
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
   internal val chatModelFailure: StateFlow<ChatModelFailure?> = runtimeState(initial = null) { it.chat.modelFailure }
   val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
   val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
@@ -985,6 +1007,7 @@ class MainViewModel internal constructor(
     // Repeat after suspending share cleanup. Any callback that raced the first tombstone is
     // serialized with this final token-and-attachment purge before cleanup returns.
     chatComposerState.removeMediaOwners(matches)
+    durableDrafts?.flush()
   }
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
@@ -2804,6 +2827,7 @@ class MainViewModel internal constructor(
       try {
         accepted =
           runCatchingCancellable {
+            durableDrafts?.flush()
             ensureRuntime().sendChatForOwnerAwaitAcceptance(
               owner = request.owner,
               message = request.message,

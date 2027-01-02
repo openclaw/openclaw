@@ -698,6 +698,8 @@ class RoomChatCommandOutbox internal constructor(
 ) : ChatCommandOutbox {
   internal constructor(database: ClientStateDatabase) : this({ database })
 
+  internal suspend fun initializeStorage() = openDatabase().withOutboxTransaction {}
+
   internal data class DeliveryState(
     val attemptVersion: Int,
     val branchEpoch: Int,

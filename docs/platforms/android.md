@@ -164,6 +164,7 @@ openclaw gateway call node.list --params "{}"
 - **Chat actions** (⋮): **New chat**, **Find in chat**, [**Side Chat**](/tools/btw), [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
 - **Find in chat** searches loaded messages. Tap a result or **Load earlier messages** to search further back.
 - **New chat** doesn't interrupt replies. Before sending, tap the selected agent’s name to switch, keeping drafts and attachments. Offline chats are created on reconnect.
+- Unsent text is saved on the phone across app restarts and updates. See [draft limits and cleanup](/reference/database-schemas/personal-data#native-chat-composer-drafts). Attachments are not saved with the text. If a save warning appears, copy your text before closing the chat.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.

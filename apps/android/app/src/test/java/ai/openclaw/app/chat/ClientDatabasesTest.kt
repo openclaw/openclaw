@@ -1,5 +1,10 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.ui.chat.CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS
+import ai.openclaw.app.ui.chat.CHAT_COMPOSER_MAX_DRAFT_OWNERS
+import ai.openclaw.app.ui.chat.ChatComposerStateStore
+import ai.openclaw.app.ui.chat.ChatComposerTextDraftStore
+import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import android.database.sqlite.SQLiteDatabase
 import androidx.room3.RoomDatabase
 import androidx.room3.executeSQL
@@ -23,6 +28,143 @@ import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class ClientDatabasesTest {
+  @Test
+  fun draftTextImportsSurvivingStateOnceAndReopensWithoutAnActivityCheckpoint() =
+    runTest {
+      val names = databaseNames()
+      val owner = ChatComposerOwner("gateway-a", "main", "agent:main:existing")
+      val legacy = ChatComposerTextDraftStore().also { it[owner] = "Existing draft stays here" }.snapshot()
+      withDatabases(names) { databases ->
+        val binding = databases.prepareComposerDrafts().bind(legacy)
+        val state = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+        assertEquals("Existing draft stays here", state[owner])
+        state[owner] = "Edited after restore"
+        binding.flush()
+        assertEquals(1, databases.clientStateDatabase().userVersion())
+      }
+      withCleanDatabases(names) { databases ->
+        val binding = databases.prepareComposerDrafts().bind(legacy)
+        val state = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+        assertEquals("Edited after restore", state[owner])
+        state[owner] = ""
+        binding.flush()
+        val restored = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(legacy).initial))
+        assertEquals("", restored[owner])
+      }
+    }
+
+  @Test
+  fun admittedSendsStayClearedAfterRestartWithoutLosingLaterOrOtherDrafts() =
+    runTest {
+      val names = databaseNames()
+      val sent = ChatComposerOwner("gateway-a", "main", "agent:main:sent")
+      val edited = sent.copy(sessionKey = "agent:main:edited")
+      val parked = sent.copy(sessionKey = "agent:main:parked")
+      withDatabases(names) { databases ->
+        val binding = databases.prepareComposerDrafts().bind(null)
+        val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+        state.textDrafts[parked] = "Other existing draft"
+        for (owner in listOf(sent, edited)) {
+          state.textDrafts[owner] = "Send once"
+          val request = requireNotNull(state.beginSend(owner).request)
+          binding.flush()
+          if (owner == edited) state.textDrafts[owner] = "Words typed after Send"
+          assertTrue(
+            databases.commandOutbox().enqueue(
+              gatewayId = "gateway-a",
+              sessionKey = owner.sessionKey,
+              text = request.message,
+              thinkingLevel = "off",
+              nowMs = 1,
+              ownerAgentId = owner.agentId,
+              idempotencyKey = request.commandId,
+            ) is ChatOutboxEnqueueResult.Queued,
+          )
+          if (owner == sent) state.completeSend(request, accepted = true)
+        }
+        binding.flush()
+      }
+      withCleanDatabases(names) { databases ->
+        val binding = databases.prepareComposerDrafts().bind(null)
+        val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+        for (pending in state.recoveredSends()) {
+          assertTrue(databases.commandOutbox().wasAdmitted(pending.commandId))
+          state.resolveRecoveredSend(pending.commandId, pending.owner, admitted = true)
+        }
+        binding.flush()
+        assertEquals("", state.textDrafts[sent])
+        assertEquals("Words typed after Send", state.textDrafts[edited])
+        assertEquals("Other existing draft", state.textDrafts[parked])
+        assertEquals(2, databases.commandOutbox().load("gateway-a").size)
+        val reopened = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial))
+        assertEquals("", reopened[sent])
+        assertEquals("Words typed after Send", reopened[edited])
+      }
+    }
+
+  @Test
+  fun sessionAndGatewayRemovalSettleQueuedDraftWritesBeforeClearingTheirOwners() =
+    runTest {
+      val names = databaseNames()
+      val deleted = ChatComposerOwner("gateway-a", "main", "agent:main:deleted")
+      val sibling = deleted.copy(sessionKey = "agent:main:kept")
+      val other = deleted.copy(gatewayStableId = "gateway-b")
+      withDatabases(names, setOf("gateway-a", "gateway-b")) { databases ->
+        val binding = databases.prepareComposerDrafts().bind(null)
+        val state = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+        state[deleted] = "Deleted chat draft"
+        state[sibling] = "Other chat draft"
+        state[other] = "Other Gateway draft"
+        databases.commandOutbox().deleteForSession("gateway-a", deleted.sessionKey, "main")
+        val afterDelete = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial))
+        assertEquals("", afterDelete[deleted])
+        assertEquals("Other chat draft", afterDelete[sibling])
+        assertEquals("Other Gateway draft", afterDelete[other])
+        RoomChatCommandOutbox(databases.clientStateDatabase()).deleteForSession("gateway-a", sibling.sessionKey, "main")
+        val olderReaderDelete = chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial)
+        assertFalse(olderReaderDelete.drafts.containsKey(sibling))
+        assertEquals("Other Gateway draft", olderReaderDelete.drafts[other])
+        databases.commitGatewayRemoval("gateway-a")
+      }
+      withCleanDatabases(names, setOf("gateway-b")) { databases ->
+        val restored = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial))
+        assertEquals("", restored[deleted])
+        assertEquals("", restored[sibling])
+        assertEquals("Other Gateway draft", restored[other])
+      }
+    }
+
+  @Test
+  fun overlappingComposersKeepNewerTextAndShareTheExistingCheckpointLimits() =
+    runTest {
+      withCleanDatabases(databaseNames()) { databases ->
+        val first = databases.prepareComposerDrafts().bind(null)
+        val second = databases.prepareComposerDrafts().bind(null)
+        val a = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(first.initial), first::save)
+        val b = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(second.initial), second::save)
+        val owner = ChatComposerOwner("gateway-a", "main", "agent:main:shared")
+        a[owner] = "First words"
+        first.flush()
+        b[owner] = "Newer words"
+        second.flush()
+        a[owner] = ""
+        first.flush()
+        assertEquals("Newer words", chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial).drafts[owner])
+        for (index in 0..CHAT_COMPOSER_MAX_DRAFT_OWNERS) {
+          a[owner.copy(sessionKey = "agent:main:bounded-$index")] = "Draft $index"
+        }
+        first.flush()
+        assertEquals(CHAT_COMPOSER_MAX_DRAFT_OWNERS, chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial).drafts.size)
+        for (index in 1..3) a[owner.copy(sessionKey = "agent:main:large-$index")] = "x".repeat(24 * 1024)
+        first.flush()
+        val saved = databases.prepareComposerDrafts().bind(null).initial
+        assertTrue(saved.sumOf(String::length) <= CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS)
+        val restored = chatComposerTextDraftsFromSnapshot(saved)
+        assertFalse(restored.drafts.containsKey(owner.copy(sessionKey = "agent:main:large-1")))
+        assertEquals("x".repeat(24 * 1024), restored.drafts[owner.copy(sessionKey = "agent:main:large-3")])
+      }
+    }
+
   @Test
   fun retainedStoresRejectOperationsAfterDatabaseOwnerCloses() =
     runTest {

@@ -112,6 +112,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -198,6 +199,7 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val draftSaveFailed by viewModel.chatDraftSaveFailed.collectAsState()
   val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
   val modelFailure by viewModel.chatModelFailure.collectAsState()
   val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
@@ -1009,12 +1011,20 @@ internal fun ChatScreen(
     }
     // The connection line already says this; any other failure still shows while offline.
     errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
+      val uriHandler = LocalUriHandler.current
       ChatNotice(
         title = nativeString("Chat needs attention"),
         actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
-          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+          if (draftSaveFailed) {
+            {
+              ClawSecondaryButton(
+                text = nativeString("Learn more"),
+                onClick = { uriHandler.openUri("https://docs.openclaw.ai/platforms/android#chat") },
+              )
+            }
+          } else if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
             {
               ClawSecondaryButton(
                 text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),

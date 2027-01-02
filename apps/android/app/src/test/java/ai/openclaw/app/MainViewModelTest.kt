@@ -35,6 +35,28 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MainViewModelTest {
+  @Test
+  fun draftRestoreDoesNotStartTheRuntimeOrRecoverAnotherActivitysLiveSend() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication() as NodeApp
+      app.prefs.setOnboardingCompleted(false)
+      val models = ViewModelStore()
+      try {
+        assertNull(app.peekRuntime())
+        val first = MainViewModel(app, SavedStateHandle(), app.prepareChatComposerDrafts()).also { models.put("first", it) }
+        val owner = ChatComposerOwner("gateway-a", "main", "agent:main:pending")
+        first.chatComposerState.textDrafts[owner] = "Sending from the first Activity"
+        assertNotNull(first.chatComposerState.beginSend(owner).request)
+        val second = MainViewModel(app, SavedStateHandle(), app.prepareChatComposerDrafts()).also { models.put("second", it) }
+        assertTrue(second.chatComposerState.recoveredSends().isEmpty())
+        assertEquals("", second.chatComposerState.textDrafts[owner])
+        assertNull(app.peekRuntime())
+      } finally {
+        models.clear()
+        app.onTerminate()
+      }
+    }
+
   @After
   fun resetNodeServiceStartSuppression() {
     val app = RuntimeEnvironment.getApplication()

@@ -65,6 +65,16 @@ the app's `client-state.sqlite`, so a draft survives a restart or crash.
 
 The Share extension and the Watch do not use these drafts.
 
+Android keeps unsent text in its existing `client-state.db`, with the current limit
+of 16 chats and a 64K-character checkpoint. Attachments are not included. Text
+survives app restarts and in-place updates after it has been saved by a version
+with this support. Text already discarded by an older app cannot be recovered.
+Surviving Android saved task state is imported on first use.
+
+Sending clears only the accepted text; words typed afterward stay. Deleting a
+chat clears its text, and forgetting a Gateway or signing out clears the drafts
+belonging to that connection. Other chats and accounts are unchanged.
+
 ## Apple OpenClaw ID node enrollment
 
 Apple apps keep OpenClaw ID node enrollments in

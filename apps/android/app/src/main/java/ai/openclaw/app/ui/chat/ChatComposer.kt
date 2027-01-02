@@ -22,8 +22,8 @@ import java.util.WeakHashMap
 internal const val CHAT_COMPOSER_MAX_DRAFT_OWNERS = 16
 internal const val CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS = 64 * 1024
 internal const val CHAT_COMPOSER_MAX_SEND_CHARS = 20_000
-private const val CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS = 8
-private const val CHAT_COMPOSER_DRAFT_RECORD = "draft"
+internal const val CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS = 8
+internal const val CHAT_COMPOSER_DRAFT_RECORD = "draft"
 private const val CHAT_COMPOSER_PENDING_SEND_RECORD = "pending-send"
 private const val CHAT_COMPOSER_PENDING_SEND_WITHOUT_INPUT_RECORD = "pending-send-without-input"
 private const val CHAT_COMPOSER_PENDING_MENTIONS_RECORD = "pending-mentions"
@@ -253,41 +253,45 @@ internal class ChatComposerTextDraftStore(
     publishSnapshot()
   }
 
-  internal fun snapshot(onOmitted: (ChatComposerOwner) -> Unit = {}): ArrayList<String> {
-    var remainingChars = CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS
-    val records = mutableListOf<List<String>>()
-    // Pending ids are the crash-consistency boundary. Always checkpoint the marker; keep its
-    // draft too when it fits, so restart can restore it only after proving no outbox row exists.
-    pendingSends.values.forEach { pending ->
-      val fullEntry = pendingSendCheckpointEntry(pending, includeInput = true)
-      val entry =
-        if (fullEntry.sumOf(String::length) <= remainingChars) {
-          fullEntry
-        } else {
-          pendingSendCheckpointEntry(pending, includeInput = false)
-        }
-      records += entry
-      remainingChars -= entry.sumOf(String::length)
-      if (entry === fullEntry && pending.mentions.isNotEmpty()) {
-        records += listOf(CHAT_COMPOSER_PENDING_MENTIONS_RECORD) + pending.owner.toCheckpointValues() + listOf(pending.commandId, encodeChatHumanMentions(pending.mentions))
+  internal fun snapshot(onOmitted: (ChatComposerOwner) -> Unit = {}): ArrayList<String> =
+    encodeChatComposerDrafts(drafts, mentions, pendingSends.values, onOmitted)
+}
+
+private fun encodeChatComposerDrafts(
+  drafts: List<Pair<ChatComposerOwner, String>>,
+  mentions: Map<ChatComposerOwner, List<ChatHumanMention>>,
+  pendingSends: Collection<PendingChatComposerSend>,
+  onOmitted: (ChatComposerOwner) -> Unit = {},
+): ArrayList<String> {
+  var remainingChars = CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS
+  val records = mutableListOf<List<String>>()
+  pendingSends.forEach { pending ->
+    val fullEntry = pendingSendCheckpointEntry(pending, includeInput = true)
+    val entry =
+      if (fullEntry.sumOf(String::length) <= remainingChars) {
+        fullEntry
+      } else {
+        pendingSendCheckpointEntry(pending, includeInput = false)
       }
+    records += entry
+    remainingChars -= entry.sumOf(String::length)
+    if (entry === fullEntry && pending.mentions.isNotEmpty()) {
+      records += listOf(CHAT_COMPOSER_PENDING_MENTIONS_RECORD) + pending.owner.toCheckpointValues() + listOf(pending.commandId, encodeChatHumanMentions(pending.mentions))
     }
-    val retainedNewestFirst = mutableListOf<List<String>>()
-    // SavedStateHandle is written into the Activity transaction. Keep the full in-memory drafts,
-    // but checkpoint only the newest complete entries that fit the bounded process-death budget.
-    for ((owner, text) in drafts.asReversed()) {
-      val entry = listOf(CHAT_COMPOSER_DRAFT_RECORD) + owner.toCheckpointValues() + listOf(encodeChatHumanMentions(mentions(owner)), text)
-      val entryChars = entry.sumOf(String::length)
-      if (entryChars > remainingChars) {
-        onOmitted(owner)
-        continue
-      }
-      retainedNewestFirst += entry
-      remainingChars -= entryChars
-    }
-    records += retainedNewestFirst.asReversed()
-    return ArrayList(records.flatten())
   }
+  val retainedNewestFirst = mutableListOf<List<String>>()
+  for ((owner, text) in drafts.asReversed()) {
+    val entry = listOf(CHAT_COMPOSER_DRAFT_RECORD) + owner.toCheckpointValues() + listOf(encodeChatHumanMentions(mentions[owner].orEmpty()), text)
+    val entryChars = entry.sumOf(String::length)
+    if (entryChars > remainingChars) {
+      onOmitted(owner)
+      continue
+    }
+    retainedNewestFirst += entry
+    remainingChars -= entryChars
+  }
+  records += retainedNewestFirst.asReversed()
+  return ArrayList(records.flatten())
 }
 
 private fun pendingSendCheckpointEntry(
@@ -328,6 +332,48 @@ internal fun chatComposerTextDraftsFromSnapshot(values: List<String>?): ChatComp
     }
   }
   return ChatComposerDraftSnapshot(drafts = restored, pendingSends = pending, mentions = mentions)
+}
+
+internal fun mergeChatComposerDraftCheckpoints(
+  before: List<String>,
+  after: List<String>,
+  stored: List<String>,
+): List<String> {
+  fun key(entry: List<String>): List<String> =
+    if (entry[0] == CHAT_COMPOSER_DRAFT_RECORD) {
+      entry.take(6)
+    } else {
+      listOf(if (entry[0] == CHAT_COMPOSER_PENDING_SEND_WITHOUT_INPUT_RECORD) CHAT_COMPOSER_PENDING_SEND_RECORD else entry[0]) + entry.subList(1, 7)
+    }
+
+  val previous = before.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).associateBy(::key)
+  val next = after.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).associateBy(::key)
+  val merged = stored.chunked(CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS).associateByTo(linkedMapOf(), ::key)
+  previous.forEach { (owner, entry) ->
+    if (owner !in next && merged[owner] == entry) merged.remove(owner)
+  }
+  next.forEach { (owner, entry) ->
+    if (previous[owner] != entry) {
+      merged.remove(owner)
+      merged[owner] = entry
+    }
+  }
+  val previousOrder = previous.filterValues { it[0] == CHAT_COMPOSER_DRAFT_RECORD }.keys
+  val nextOrder = next.filterValues { it[0] == CHAT_COMPOSER_DRAFT_RECORD }.keys
+  if (previousOrder.toList() != nextOrder.toList()) {
+    nextOrder.forEach { owner -> merged.remove(owner)?.let { merged[owner] = it } }
+  }
+  val records = merged.values.filterNot { it[0] == CHAT_COMPOSER_PENDING_MENTIONS_RECORD } + merged.values.filter { it[0] == CHAT_COMPOSER_PENDING_MENTIONS_RECORD }
+  val snapshot = chatComposerTextDraftsFromSnapshot(records.flatten())
+  val bounded =
+    snapshot.copy(
+      drafts =
+        snapshot.drafts.entries
+          .toList()
+          .takeLast(CHAT_COMPOSER_MAX_DRAFT_OWNERS)
+          .associate { it.toPair() },
+    )
+  return encodeChatComposerDrafts(bounded.drafts.toList(), bounded.mentions, bounded.pendingSends)
 }
 
 private fun mergeChatComposerDraftText(

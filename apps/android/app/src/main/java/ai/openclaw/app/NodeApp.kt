@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ToolDisplayConfig
+import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.notifyNativeLocaleChanged
@@ -18,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -47,6 +49,7 @@ class NodeApp : Application() {
 
   // System share senders can create overlapping Activity tasks; keep one bounded process queue.
   internal val chatShareDraftSeq = AtomicLong()
+  internal val composerDraftsRestored = AtomicBoolean()
   internal val chatShareDraftQueue = ChatShareDraftQueue()
   internal val conversationNotificationLaunchStore = ConversationNotificationLaunchStore()
   internal val permissionRequester by lazy { PermissionRequester(this) }
@@ -54,6 +57,9 @@ class NodeApp : Application() {
   private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private val runtimeLock = Any()
   private var runtimeInstance: NodeRuntime? = null
+  private val clientDatabaseOwner = lazy {
+    AndroidClientDatabases.start(this, registeredGatewayIds = prefs.gatewayRegistry.entries.value.map { it.stableId }.toSet())
+  }
   private val nodeServiceControlLock = Any()
 
   private class NodeServiceIntent
@@ -84,10 +90,12 @@ class NodeApp : Application() {
   /** Creates a cold-process runtime with foreground-only capabilities disabled before publication. */
   internal fun ensureBackgroundRuntime(): NodeRuntime = ensureRuntime(initialForeground = false)
 
+  internal suspend fun prepareChatComposerDrafts() = peekRuntime()?.prepareChatComposerDrafts() ?: clientDatabaseOwner.value.prepareComposerDrafts()
+
   private fun ensureRuntime(initialForeground: Boolean): NodeRuntime =
     synchronized(runtimeLock) {
       runtimeInstance
-        ?: NodeRuntime(this, prefs, initialForeground = initialForeground, browserSessions = browserSessions).also {
+        ?: NodeRuntime(this, prefs, initialForeground = initialForeground, browserSessions = browserSessions, clientDatabasesOverride = clientDatabaseOwner.value).also {
           runtimeInstance = it
           disconnectIfStopped(it)
         }
@@ -146,7 +154,7 @@ class NodeApp : Application() {
     val runtime =
       synchronized(runtimeLock) {
         runtimeInstance
-          ?: NodeRuntime.forGatewayAuthReset(this, prefs, browserSessions).also { runtimeInstance = it }
+          ?: NodeRuntime.forGatewayAuthReset(this, prefs, browserSessions, clientDatabaseOwner.value).also { runtimeInstance = it }
       }
     return runtime.resetGatewaySetupAuth(stableId)
   }
@@ -179,5 +187,10 @@ class NodeApp : Application() {
     // explicit locale refresh signal.
     NativeStringResources.setConfigurationLocales(newConfig)
     notifyNativeLocaleChanged()
+  }
+
+  override fun onTerminate() {
+    if (clientDatabaseOwner.isInitialized()) clientDatabaseOwner.value.close()
+    super.onTerminate()
   }
 }
