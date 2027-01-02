@@ -639,7 +639,9 @@ export function enqueueSessionEventForHost(
           : sentBeforeFailure === "delivered"
             ? "answered"
             : status === "failed" || unconfirmed
-              ? "failed"
+              ? startedAtMs === undefined
+                ? "unread"
+                : "failed"
               : answered
                 ? "answered"
                 : undefined,
