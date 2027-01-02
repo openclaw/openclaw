@@ -38,6 +38,7 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
+import * as messageCache from "./message-cache.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
@@ -1169,4 +1170,32 @@ it.each([
   const ctx = harness.replySpy.mock.calls[0]?.[0];
   expect(ctx?.media?.filter((media) => media.path)).toHaveLength(1);
   expect(typeof ctx?.ReplyChain?.[0]?.mediaPath).toBe(unique ? "undefined" : "string");
+});
+
+it("stops work in a group even when its history save fails", async () => {
+  const create = messageCache.createTelegramMessageCache;
+  const record = vi.fn(async () => {
+    throw new Error("database or disk is full");
+  });
+  const cache = vi
+    .spyOn(messageCache, "createTelegramMessageCache")
+    .mockImplementation((params) => ({ ...create(params), record }));
+  try {
+    const bot = await configuredBot({
+      ...openUnstreamed,
+      groupPolicy: "open",
+      groups: { "*": { requireMention: false } },
+    });
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      message: groupCommand("/stop"),
+    });
+    expect(record).toHaveBeenCalled();
+    expect(apiCalls).toHaveBeenCalledWith(
+      "sendMessage",
+      expect.objectContaining({ text: "⚙️ Nothing was running." }),
+    );
+  } finally {
+    cache.mockRestore();
+  }
 });

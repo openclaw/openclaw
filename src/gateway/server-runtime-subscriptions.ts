@@ -72,6 +72,7 @@ import {
   isCurrentChatAbortTerminalDispatch,
   markChatAbortTerminalOutcome,
   type ChatAbortTerminalDispatch,
+  waitForUserStopPersistence,
 } from "./chat-abort-lifecycle-internal.js";
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
 import { projectLifecycleChatErrorDetail } from "./server-chat-error-kind.js";
@@ -552,7 +553,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             persistence,
           });
           if (!tracked) {
-            void persistence.catch((error: unknown) => {
+            const userStop = evt.data.aborted === true && evt.data.stopReason === "stop";
+            void (userStop ? waitForUserStopPersistence(persistence) : persistence).catch((error: unknown) => {
               params.log.warn("Terminal session persistence failed", { runId: evt.runId, error });
             });
           }
