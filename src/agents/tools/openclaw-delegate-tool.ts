@@ -245,13 +245,13 @@ export function createOpenClawDelegateToolsForRun(
     label: "OpenClaw",
     catalogMode: "direct-only",
     description:
-      "Set up/repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install published ClawHub Templates. Not for routine work. " +
+      "Set up/repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install ClawHub Templates. Not for routine work. " +
       "Free text uses a model. Without one: 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>' or 'config validate'. " +
       "Run 'configure model provider <id>'. Only with the exact path it returns, send 'config set-ref <path> <source> <ref-id> provider <alias>'. Use saved references from this setup or masked entry only. Never request or echo keys, invent resolvers or send CLI flags. " +
       "Custom/local provider IDs are user-defined. api selects protocol. " +
       "connectMcpServer requires a direct owner chat and human consent. " +
-      "To add one, always send it with \"config set mcp.servers['<name>'] {url:'<url>',transport:'streamable-http',auth:'oauth'}\" (or sse). " +
-      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless Full Access or standing delegation. Approve in this chat (buttons, /approve), Control UI or apps.",
+      "To add one without headers, always send it with \"config set mcp.servers['<name>'] {url:'<url>',transport:'streamable-http',auth:'oauth'}\" (or sse). " +
+      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless Full Access or standing delegation. Approve in chat (buttons, /approve), Control UI or apps.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {
