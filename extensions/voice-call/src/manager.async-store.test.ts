@@ -122,6 +122,7 @@ async function createDelayedStore(
           assertCurrent() {},
         });
         const original = { ...store };
+        const operationFactory = expectDefined(original.createOperation, "worker transaction");
         const intercept = async <R>(write: () => Promise<R>) => {
           if (options.namespace !== "call-record-events") {
             return write();
@@ -143,9 +144,9 @@ async function createDelayedStore(
           return result;
         };
         const createOperation = <Operations extends PluginStateOperationDefinitions>(
-          ...args: Parameters<typeof original.createOperation<Operations>>
+          ...args: Parameters<typeof operationFactory<Operations>>
         ): PluginStateOperation<Operations> => {
-          const op = original.createOperation<Operations>(...args);
+          const op = operationFactory<Operations>(...args);
           return {
             execute: (command, params) =>
               command.type === "withdraw"
