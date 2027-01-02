@@ -9519,7 +9519,7 @@ struct ChatViewModelTests {
             historyResponses: [historyPayload()],
             composerCapabilityCatalogHook: { key, _ in
                 await reads.append(key)
-                return key == "agent:main:broken" ? failed : catalog
+                return key == "agent:main:broken" || Task.isCancelled ? failed : catalog
             }))
         func open(_ key: String) async {
             vm.switchSession(to: key)
@@ -9549,7 +9549,10 @@ struct ChatViewModelTests {
         await open("agent:main:b")
         await open("agent:main:a")
         #expect(await reads.current() == reloaded)
-        await vm.loadComposerCapabilitiesForAdd()
+        let closedAdd = Task { await vm.loadComposerCapabilitiesForAdd() }
+        closedAdd.cancel()
+        await closedAdd.value
+        #expect(vm.composerCapabilityErrorMessage == nil)
         #expect(await reads.current() == reloaded + ["agent:main:a"])
 
         await open("agent:writer:c")

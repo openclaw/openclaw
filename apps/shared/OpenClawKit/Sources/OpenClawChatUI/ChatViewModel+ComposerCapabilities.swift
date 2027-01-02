@@ -347,9 +347,10 @@ extension OpenClawChatViewModel {
         {
             self.composerCapabilityState.missedChanges = true
         }
-        await self.loadComposerCapabilities(
-            force: !self.composerCapabilityOwnerMatches || self.composerCapabilityErrorMessage != nil ||
-                self.composerCapabilityState.missedChanges)
+        let force = !self.composerCapabilityOwnerMatches || self.composerCapabilityErrorMessage != nil ||
+            self.composerCapabilityState.missedChanges
+        // Closing the sheet cancels its task. The read must still finish, or it counts as failed.
+        await Task { await self.loadComposerCapabilities(force: force) }.value
     }
 
     func loadComposerCapabilities(force: Bool = false) async {
