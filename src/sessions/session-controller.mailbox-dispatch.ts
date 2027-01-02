@@ -309,12 +309,13 @@ async function prepareSessionControllerMailboxSelection(
   mailbox: SessionControllerMailbox,
   selection: MailboxSelection,
 ): Promise<void> {
-  mailbox.preparing = true;
+  mailbox.preparing = selection.first;
+  const ownsPreparation = () => mailbox.preparing === selection.first;
   const generation = mailbox.abortController;
   const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(selection.first));
   let currentSelection = selection;
   const assertCurrent = () => {
-    const current = selectSessionControllerMailbox(mailbox);
+    const current = ownsPreparation() ? selectSessionControllerMailbox(mailbox) : undefined;
     if (
       generation !== mailbox.abortController ||
       generation.signal.aborted ||
@@ -353,6 +354,9 @@ async function prepareSessionControllerMailboxSelection(
     prepared.assertCurrent();
     preparedSelection = { ...currentSelection, sources: prepared.items };
   } catch (error) {
+    if (!ownsPreparation()) {
+      return;
+    }
     updateFollowupRetryHeartbeatsWithCustody(
       error,
       selection.sources,
@@ -371,7 +375,9 @@ async function prepareSessionControllerMailboxSelection(
       }
     }
   } finally {
-    mailbox.preparing = false;
+    if (ownsPreparation()) {
+      mailbox.preparing = undefined;
+    }
   }
   if (preparedSelection) {
     claimSessionControllerMailboxSelection(mailbox, preparedSelection);

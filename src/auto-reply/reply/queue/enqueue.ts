@@ -177,6 +177,7 @@ export function enqueueFollowupRun(
       displaceGoal(goal.controllerInput!, [input]);
       completeFollowupRunLifecycle(goal);
     }
+    const preparingBeforeOverflow = queue.preparing;
     if (!skipOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
@@ -266,7 +267,7 @@ export function enqueueFollowupRun(
         onAbort();
       }
     }
-    if (restartIfIdle) {
+    if (restartIfIdle || (preparingBeforeOverflow && !queue.preparing && queue.dispatchEnabled)) {
       queue.dispatchEnabled = true;
       queue.wake();
     }
@@ -405,9 +406,17 @@ function applyFollowupQueueOverflow(
           carryPendingGroupHistory(item, [...survivors.filter((s) => !exempt.has(s)), run]);
         }
       }
-      for (const item of dropped) {
-        retireOverflowInput(item, run);
-        completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
+      const wasClearing = queue.clearing;
+      if (queue.preparing) {
+        queue.clearing = true;
+      }
+      try {
+        for (const item of dropped) {
+          retireOverflowInput(item, run);
+          completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
+        }
+      } finally {
+        queue.clearing = wasClearing;
       }
       const latest = dropped.at(-1);
       if (latest?.run.sessionKey) {
