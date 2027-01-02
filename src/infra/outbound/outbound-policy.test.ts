@@ -187,4 +187,23 @@ describe("outbound policy helpers", () => {
     expect(applied.presentation?.blocks.length).toBeGreaterThan(0);
     expect(applied.message).toBe("hello");
   });
+
+  it.each(["#price-$&-alerts", "#$$-ops", "#$'ops", "#$`ops"])(
+    "inserts origin label %s literally in prefix and suffix templates",
+    async (originLabel) => {
+      mocks.lookupDirectoryDisplay.mockResolvedValueOnce(originLabel);
+      const decoration = await buildCrossContextDecoration({
+        cfg: { tools: { message: { crossContext: { marker: { suffix: " ({channel})" } } } } },
+        channel: "workspace",
+        target: "C999",
+        toolContext: { currentChannelId: "C123", currentChannelProvider: "workspace" },
+      });
+      if (!decoration) {
+        throw new Error("Expected cross-context decoration");
+      }
+      expect(
+        applyCrossContextDecoration({ message: "hello", decoration, preferPresentation: false }),
+      ).toEqual({ message: `[from ${originLabel}] hello (${originLabel})` });
+    },
+  );
 });
