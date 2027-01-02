@@ -155,25 +155,29 @@ struct DashboardCloseShortcutTests {
         #expect(!window.isVisible)
     }
 
-    @Test func `close window command closes the focused window rather than the main window`() async throws {
-        let server = try await DashboardHTTPFixture.start()
-        defer { server.stop() }
-        let controller = self.makeController(server: server)
-        defer { controller.closeDashboard() }
-        try await controller.waitForDocumentLoad()
-        let dashboard = try #require(controller.window)
-        let panel = NSWindow(
-            contentRect: NSRect(x: 100, y: 100, width: 240, height: 120),
+    @Test func `close window command closes the focused window rather than the main window`() {
+        _ = AppKitTestSupport.application
+        let main = self.closableWindow(origin: NSPoint(x: 100, y: 100))
+        let focused = self.closableWindow(origin: NSPoint(x: 160, y: 160))
+        main.orderFront(nil)
+        focused.orderFront(nil)
+        defer {
+            main.close()
+            focused.close()
+        }
+        AppNavigationActions.closeWindow(keyWindow: focused, mainWindow: main)
+        #expect(!focused.isVisible)
+        #expect(main.isVisible)
+    }
+
+    private func closableWindow(origin: NSPoint) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(origin: origin, size: NSSize(width: 240, height: 120)),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false)
-        panel.isReleasedWhenClosed = false
-        panel.orderFront(nil)
-        defer { panel.close() }
-        AppNavigationActions.closeWindow(keyWindow: panel, mainWindow: dashboard)
-        try await TestWait.state("focused window close") { !panel.isVisible }
-        #expect(!panel.isVisible)
-        #expect(dashboard.isVisible)
+        window.isReleasedWhenClosed = false
+        return window
     }
 
     private func installCloseMenu() -> NSMenu? {

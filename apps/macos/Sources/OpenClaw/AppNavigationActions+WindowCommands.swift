@@ -31,7 +31,7 @@ extension AppNavigationActions {
         }
     }
 
-    /// Prefers the frontmost Gateway, then the first entry in Gateway menu order.
+    /// Resolves the fallback Gateway from the catalog: the preferred target when present, otherwise the first entry.
     static func newWindowTarget(
         entries: [DashboardGatewayEntry],
         preferred: DashboardGatewayTarget) -> DashboardGatewayTarget?
