@@ -282,7 +282,14 @@ it("shows the image a chat started by another chat sends after its helper finish
   await start(coordinator, `${marker}_START`, signal);
   await expectProofIdle();
   assert(typeof chat === "string");
-  const answers = await visibleAnswers(chat);
+  const shown = chat;
+  await vi.waitFor(
+    async () =>
+      expect((await visibleAnswers(shown)).join("\n")).toContain("/api/chat/media/outgoing/"),
+    { timeout: 20_000 },
+  );
+  await expectProofIdle();
+  const answers = await visibleAnswers(shown);
   expect(answers.filter((answer) => answer.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
   expect(answers.join("\n")).not.toContain("MEDIA:");
 });
