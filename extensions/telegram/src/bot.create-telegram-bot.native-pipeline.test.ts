@@ -1186,15 +1186,29 @@ it("stops work in a group even when its history save fails", async () => {
       groupPolicy: "open",
       groups: { "*": { requireMention: false } },
     });
+    const started = createDeferred<AbortSignal | undefined>();
+    harness.replySpy.mockImplementationOnce(
+      (_ctx, options) =>
+        new Promise((resolve) => {
+          const signal = options?.abortSignal;
+          signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+          started.resolve(signal);
+        }),
+    );
+    record.mockResolvedValueOnce(undefined as never);
+    const working = bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      message: { ...groupCommand("/stop"), text: "work", entities: [] },
+    });
+    const signal = await started.promise;
+    expect(signal?.aborted).toBe(false);
     await bot.handleUpdate({
       update_id: nextTelegramTestMessageId(),
       message: groupCommand("/stop"),
     });
-    expect(record).toHaveBeenCalled();
-    expect(apiCalls).toHaveBeenCalledWith(
-      "sendMessage",
-      expect.objectContaining({ text: "⚙️ Nothing was running." }),
-    );
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    await working;
+    expect(record).toHaveBeenCalledTimes(2);
   } finally {
     cache.mockRestore();
   }
