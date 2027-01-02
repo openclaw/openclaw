@@ -104,10 +104,13 @@ export async function detectUnsafeExecControlShellCommand(
 ): Promise<UnsafeExecControlShellCommandKind | null> {
   const windows = normalizeLowercaseStringOrEmpty(context.platform).startsWith("win");
   const inspectionCommand = windows ? command.replaceAll("\r\n", "\n") : command;
-  const rawCommand = trimShellBoundaryWhitespace(inspectionCommand);
+  const rawCommand =
+    !windows && inspectionCommand.includes("<<")
+      ? inspectionCommand
+      : trimShellBoundaryWhitespace(inspectionCommand);
   let explanation: CommandExplanation;
   try {
-    explanation = await explainShellCommand(rawCommand, { allowLiteralControlArguments: !windows });
+    explanation = await explainShellCommand(rawCommand, { posixSource: !windows });
   } catch (error) {
     if (
       error instanceof CommandExplanationWorkLimitError ||

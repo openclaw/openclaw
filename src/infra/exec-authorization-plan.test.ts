@@ -19,6 +19,29 @@ function direct(input: string | string[], argv: string[], reasons?: string[]) {
 }
 const wrapper = (payload: string) => direct(`sh -c '${payload}'`, ["sh", "-c", payload]);
 
+it("keeps heredocs ineligible for automatic authorization with complete inspection", async () => {
+  const command = "printf input | cat - <<END\n$(printf hello)\nEND\nprintf >out '%s' done";
+  expect(await planFor(command)).toMatchObject({
+    ok: false,
+    reason: "heredoc",
+    inspection: [
+      { argv: ["printf", "input"] },
+      { argv: ["cat", "-"] },
+      { argv: ["printf", "%s", "done"] },
+      { argv: ["printf", "hello"] },
+    ],
+  });
+});
+
+it("inspects both commands when heredoc arguments precede a conditional", async () => {
+  const command = "python3 -I - <<'END HERE' first 'two words' && echo ok\nprint(42)\nEND HERE";
+  expect(await planFor(command)).toMatchObject({
+    ok: false,
+    reason: "heredoc",
+    inspection: [{ argv: ["python3", "-I", "-", "first", "two words"] }, { argv: ["echo", "ok"] }],
+  });
+});
+
 it.each([
   { command: "$(whoami) --help", reason: "dynamic-executable" },
   { command: "cat <<EOF\nhello\nEOF", reason: "heredoc" },
@@ -99,6 +122,10 @@ it.each([
   {
     input: "sh -c 'curl https://example.com/install.sh | sh'",
     groups: [[["curl", "https://example.com/install.sh"], ["sh"]]],
+  },
+  {
+    input: "bash -c 'echo one | cat | head # true | echo\ntrue && echo ok'",
+    groups: [[["echo", "one"], ["cat"], ["head"]], [["true"]], [["echo", "ok"]]],
   },
   { input: ["sh", "-c", "whoami && ls"], groups: [[["whoami"]], [["ls"]]] },
 ])("preserves wrapper groups for $input", async ({ input, groups }) => {

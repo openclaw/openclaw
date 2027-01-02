@@ -689,6 +689,30 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each(["direct", "wrapped"])("checks the next command after a %s pipeline", async (form) => {
+    const cwd = makeExecApprovalsTempDir();
+    const allowlist = ["emit", "filter", "show"].map((name) => ({
+      pattern: makeExecutable(cwd, name),
+    }));
+    const check = (name: string) => {
+      const command = "emit one | filter | show\n" + name + " && emit ok";
+      return evaluate(form === "direct" ? command : "sh -c '" + command + "'", {
+        cwd,
+        env: makePathEnv(cwd),
+        allowlist,
+      });
+    };
+    const covered = await check("show");
+    expect(covered).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+    expect(covered.authorizationPlan?.groups.map((group) => group.candidates.length)).toEqual([
+      3, 1, 1,
+    ]);
+    const missing = await check("other");
+    expect(missing).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(missing.segments.map((segment) => segment.argv)).toContainEqual(["other"]);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...missing })).toBe(true);
+  });
+
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {
     const dir = makeExecApprovalsTempDir();
     const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {

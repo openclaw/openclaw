@@ -62,7 +62,13 @@ describe("command explainer tree-sitter runtime", () => {
     });
     try {
       const explanations = await Promise.all(
-        Array.from({ length: 4 }, () => explainShellCommand(`bash -c 'sh -c "echo hello"'`)),
+        Array.from({ length: 4 }, (_, index) =>
+          explainShellCommand(
+            index % 2
+              ? `bash -c 'sh -c "echo hello"'`
+              : "sh -c 'echo one | cat | head\ntrue && echo ok'",
+          ),
+        ),
       );
       expect(explanations.every((explanation) => explanation.ok)).toBe(true);
       expect(liveTrees.size).toBe(0);
@@ -114,6 +120,185 @@ describe("command explainer tree-sitter runtime", () => {
     const explanation = await explainShellCommand(source);
     expect(explanation.shapes).toEqual(expect.arrayContaining(shapes));
     expectExecutables(explanation.topLevelCommands, executables);
+  });
+
+  it.each([
+    ["echo one | cat | head\ntrue && echo ok", "and"],
+    ["echo one |\ncat | head # true | echo\n# next\n  'true' || echo ok", "or"],
+    ["echo one | cat | head\n\n  true && echo ok", "and"],
+  ])("separates the next statement from the pipeline in %s", async (source, operator) => {
+    const { ok, topLevelCommands, risks, operators } = await explainShellCommand(source);
+    expect(ok).toBe(true);
+    expect(risks).toEqual([]);
+    expect(topLevelCommands.map((step) => step.argv)).toEqual([
+      ["echo", "one"],
+      ["cat"],
+      ["head"],
+      ["true"],
+      ["echo", "ok"],
+    ]);
+    expect(operators?.map((entry) => entry.kind)).toEqual([
+      "pipe",
+      "pipe",
+      "newline-sequence",
+      operator,
+    ]);
+    for (const step of topLevelCommands) {
+      expect(source.slice(step.span.startIndex, step.span.endIndex)).toBe(step.text);
+      const lines = source.slice(0, step.span.startIndex).split("\n");
+      expect(step.span.startPosition).toEqual({
+        row: lines.length - 1,
+        column: lines.at(-1)?.length,
+      });
+    }
+  });
+
+  it.each(["", " # note", " # &&"])(
+    "separates a pipeline from a heredoc regardless of the trailing comment %j",
+    async (comment) => {
+      const source = `echo one | cat | head${comment}\ncat <<EOF\nheader\nEOF\nprintf ok`;
+      const { topLevelCommands, operators, risks } = await explainShellCommand(source);
+      expect(topLevelCommands.map((step) => step.argv)).toEqual([
+        ["echo", "one"],
+        ["cat"],
+        ["head"],
+        ["cat"],
+        ["printf", "ok"],
+      ]);
+      expect(operators?.map((op) => op.kind)).toEqual([
+        "pipe",
+        "pipe",
+        "newline-sequence",
+        "newline-sequence",
+      ]);
+      expect(risks.map((risk) => risk.kind)).toEqual(["heredoc"]);
+      expect(topLevelCommands[3]?.span.startPosition).toEqual({ row: 1, column: 0 });
+    },
+  );
+
+  it("keeps the pipeline boundary when recovering a heredoc operand before a conditional", async () => {
+    const source = "echo one | cat | head\ncat - <<EOF b && printf OK && printf done\nline\nEOF";
+    const { topLevelCommands, operators, risks } = await explainShellCommand(source);
+    expect(topLevelCommands.slice(2).map((step) => step.argv)).toEqual([
+      ["head"],
+      ["cat", "-", "b"],
+      ["printf", "OK"],
+      ["printf", "done"],
+    ]);
+    expect(operators?.map((op) => op.kind)).toEqual([
+      "pipe",
+      "pipe",
+      "newline-sequence",
+      "and",
+      "and",
+    ]);
+    expect(risks.map((risk) => risk.kind)).toEqual(["heredoc"]);
+    expect(topLevelCommands[3]?.span.startPosition).toEqual({ row: 1, column: 0 });
+  });
+
+  it("keeps ordered stdin and the following literal command in a nested pipeline script", async () => {
+    const source = String.raw`bash -c 'echo one | cat | head
+cat first - <<EOF
+header
+EOF
+printf "%s" '\''part*'\'''`;
+    const { nestedCommands, operators, risks } = await explainShellCommand(source);
+    expect(nestedCommands.map((step) => step.argv)).toEqual([
+      ["echo", "one"],
+      ["cat"],
+      ["head"],
+      ["cat", "first", "-"],
+      ["printf", "%s", "part*"],
+    ]);
+    expect(operators?.map((op) => op.kind)).toEqual([
+      "pipe",
+      "pipe",
+      "newline-sequence",
+      "newline-sequence",
+    ]);
+    expect(risks.map((risk) => risk.kind)).toEqual(["shell-wrapper", "heredoc"]);
+    const receiver = nestedCommands[3]!;
+    expect(source.slice(receiver.span.startIndex, receiver.span.endIndex)).toBe("cat first -");
+  });
+
+  it("retains the enclosing argument and nested source across pipeline boundaries", async () => {
+    const payload = "echo 🙂 | cat | head\ntrue && echo ok";
+    const argument = "$(" + payload + ")";
+    const source = 'echo "' + argument + '"';
+    const explanation = await explainShellCommand(source);
+    expect(explanation.topLevelCommands).toMatchObject([
+      { text: source, argv: ["echo", argument], argvSource: ["echo", '"' + argument + '"'] },
+    ]);
+    expectExecutables(explanation.nestedCommands, ["echo", "cat", "head", "true", "echo"]);
+    expect(explanation.nestedCommands.at(-1)?.span).toMatchObject({
+      startPosition: { row: 1, column: 8 },
+      endPosition: { row: 1, column: 15 },
+    });
+  });
+
+  it("keeps redirect targets separate from the next command's arguments", async () => {
+    const next = "node > output -e 'console.log(42)'";
+    const source = "echo one | cat | head\n" + next + " && echo ok";
+    const explanation = await expectSourceRisk(source, { kind: "inline-eval", command: "node" });
+    const step = explanation.topLevelCommands[3];
+    expect(step).toMatchObject({
+      text: next,
+      argv: ["node", "-e", "console.log(42)"],
+      argvSource: ["node", "-e", "'console.log(42)'"],
+    });
+    expect(step?.argvSpans?.map((span) => source.slice(span.startIndex, span.endIndex))).toEqual(
+      step?.argvSource,
+    );
+    expect(explanation.operators?.at(-1)?.kind).toBe("and");
+  });
+
+  it.each(["2>&- other", "2<&- other", "2>&1 other", "other 2>&-"])(
+    "distinguishes descriptor redirection from command arguments in %s",
+    async (tail) => {
+      const source = "echo one | cat | head\ncat " + tail + " && echo ok";
+      const explanation = await explainShellCommand(source);
+      expect(explanation.topLevelCommands[3]).toMatchObject({
+        argv: ["cat", "other"],
+        text: "cat " + tail,
+      });
+      expect(explanation.operators?.at(-1)?.kind).toBe("and");
+    },
+  );
+
+  it("separates a continued comment from the following command", async () => {
+    const explanation = await explainShellCommand(
+      "echo one | cat | head \\\n# note\ntrue && echo ok",
+    );
+    expectExecutables(explanation.topLevelCommands, ["echo", "cat", "head", "true", "echo"]);
+    expect(explanation.operators?.map((op) => op.kind)).toEqual([
+      "pipe",
+      "pipe",
+      "newline-sequence",
+      "and",
+    ]);
+    expectRisk(explanation.risks, { kind: "line-continuation" });
+  });
+
+  it("inspects earlier arguments when a nested pipeline becomes executable", async () => {
+    const source = "cat > output input; sh -c 'echo one | cat | head\ntrue && echo ok'";
+    const explanation = await explainShellCommand(source);
+    expect(explanation.topLevelCommands[0]).toMatchObject({
+      argv: ["cat", "input"],
+      text: "cat > output input",
+    });
+    expectExecutables(explanation.nestedCommands, ["echo", "cat", "head", "true", "echo"]);
+  });
+
+  it("keeps a continued argument in the final pipeline stage", async () => {
+    const explanation = await expectSourceRisk("echo one | cat | head \\\n-n 1 && echo ok", {
+      kind: "line-continuation",
+    });
+    expect(explanation.topLevelCommands.map((step) => step.argv)).toEqual([
+      ["echo", "one"],
+      ["cat"],
+      ["head", "-n", "1"],
+      ["echo", "ok"],
+    ]);
   });
 
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
@@ -210,6 +395,7 @@ describe("command explainer tree-sitter runtime", () => {
     ["sh -c 'printf %s '\"value\"", ["printf", "%s", "value"], "printf %s '\"value"],
     ['bash -c "printf a\\\nb"', ["printf", "ab"], "printf a\\\nb"],
     ["bash -c 'cat <<EOF\nλ🦀\nEOF'", ["cat"], "cat"],
+    ["bash -c 'cat - - <<-EOF\n\tλ🦀\n\tEOF'", ["cat", "-", "-"], "cat - -"],
   ])("preserves decoded argv and wrapper source spans: %s", async (source, argv, rawCommand) => {
     const explanation = await explainShellCommand(source);
     expect(explanation.ok).toBe(true);
@@ -357,6 +543,140 @@ describe("command explainer tree-sitter runtime", () => {
   });
 
   it.each([
+    ["python3 -I - <<'END HERE' one 'two words'", ["-I", "-", "one", "'two words'"]],
+    ["python3 - one <<'END HERE' two", ["-", "one", "two"]],
+    ["python3 >out -I - <<'END HERE' after", ["-I", "-", "after"]],
+    ["python3 - <<'END HERE' >out after 2>err last", ["-", "after", "last"]],
+    ["python3 - <<'END HERE' 2>&- last", ["-", "last"]],
+  ] as const)(
+    "keeps stdin and positional arguments in source order for %s",
+    async (line, words) => {
+      const source = `true && ${line}\nprint('λ')\nEND HERE`;
+      const result = await explainShellCommand(source);
+      expect(result.risks.map((risk) => risk.kind)).not.toContain("ambiguous-token-separator");
+      const step = result.topLevelCommands[1]!;
+      expect(step.argv).toEqual(["python3", ...words.map((word) => word.replaceAll("'", ""))]);
+      expect(step.argvSource).toEqual(["python3", ...words]);
+      expect(
+        step.argvSpans?.map(({ startIndex, endIndex }) => source.slice(startIndex, endIndex)),
+      ).toEqual(step.argvSource);
+      expect(step.text).toBe(line);
+      expect(source.slice(step.span.startIndex, step.span.endIndex)).toBe(line);
+    },
+  );
+
+  it.each([
+    ["cat - <<END", "END", "&&", "and", "cat -"],
+    ["cat - <<'END | HERE'", "END | HERE", "&&", "and", "cat -"],
+    ["cat - <<'printf done || HERE'", "printf done || HERE", "&&", "and", "cat -"],
+    ["cat - <<END 2>&-", "END", "&&", "and", "cat -"],
+    ["cat - <<END 2>&- other", "END", "&&", "and", "cat - <<END 2>&- other"],
+    ["! cat - <<END 2>&1", "END", "||", "or", "cat -"],
+  ])("finds the conditional after %s", async (header, marker, op, kind, text) => {
+    const payload = `${header} ${op} printf done\nline\n${marker}`;
+    for (const source of [payload, `bash -c "${payload}"`]) {
+      const result = await explainShellCommand(source);
+      const [receiver, next] = source === payload ? result.topLevelCommands : result.nestedCommands;
+      expect(result.operators).toMatchObject([{ kind, fromCommandId: receiver?.id }]);
+      expect(receiver?.text).toBe(text);
+      expect(receiver?.argv).toEqual(text.endsWith("other") ? ["cat", "-", "other"] : ["cat", "-"]);
+      expect(
+        receiver?.argvSpans?.map((span) => source.slice(span.startIndex, span.endIndex)),
+      ).toEqual(receiver?.argv);
+      expect(next?.argv).toEqual(["printf", "done"]);
+    }
+  });
+
+  it.each([
+    [["other"], ["other"], "&&", "and"],
+    [["first", "'two words'"], ["first", "two words"], "||", "or"],
+    [["123"], ["123"], "&&", "and"],
+    [["'o'ther"], ["other"], "&&", "and"],
+  ] as const)(
+    "keeps the heredoc receiver and both conditionals after %j",
+    async (words, argv, op, kind) => {
+      const receiver = `cat - <<END ${words.join(" ")}`;
+      const source = `${receiver} && printf first ${op} printf second\nbody\nEND`;
+      const result = await explainShellCommand(source);
+      expect(result.ok).toBe(true);
+      const [cat, first] = result.topLevelCommands;
+      expect(result.topLevelCommands.map((step) => step.argv)).toEqual([
+        ["cat", "-", ...argv],
+        ["printf", "first"],
+        ["printf", "second"],
+      ]);
+      expect(cat?.text).toBe(receiver);
+      expect(cat?.argvSpans?.map((span) => source.slice(span.startIndex, span.endIndex))).toEqual([
+        "cat",
+        "-",
+        ...words,
+      ]);
+      expect(result.operators).toMatchObject([
+        { kind: "and", fromCommandId: cat?.id },
+        { kind, fromCommandId: first?.id },
+      ]);
+    },
+  );
+
+  it.each(["&&", "||"])("keeps enclosing argument text across a heredoc before %s", async (op) => {
+    const substitution = `$(cat - <<'END HERE' first 'two words' ${op} printf done\nline\nEND HERE\n)`;
+    const word = `"${substitution}"`;
+    const result = await explainShellCommand(`echo ${word}`);
+    expect(result.ok).toBe(true);
+    expect(result.topLevelCommands[0]).toMatchObject({
+      argv: ["echo", substitution],
+      argvSource: ["echo", word],
+    });
+    expectRisk(result.risks, { kind: "dynamic-argument", text: word });
+    expect(result.nestedCommands.map((step) => step.argv)).toEqual([
+      ["cat", "-", "first", "two words"],
+      ["printf", "done"],
+    ]);
+  });
+
+  it.each([
+    ["", "ordinary", ["cat", "-"]],
+    ["", "tr\\\nx\nprintf done", ["cat", "-"]],
+    [" input", "ordinary", ["cat", "-", "input"]],
+  ])(
+    "keeps leading heredoc backslashes out of a conditional for %s and %s",
+    async (arg, data, argv) => {
+      const source = `cat - <<true${arg} && printf suffix\n\\\\\n${data}\ntrue`;
+      const result = await expectSourceRisk(
+        source,
+        { kind: "heredoc" },
+        source.slice(source.indexOf("<<")),
+      );
+      expect(result.ok).toBe(true);
+      expect(result.topLevelCommands.map((step) => step.argv)).toEqual([
+        argv,
+        ["printf", "suffix"],
+      ]);
+      expect(result.topLevelCommands[1]?.text).toBe("printf suffix");
+      expect(result.operators?.map((operator) => operator.kind)).toEqual(["and"]);
+    },
+  );
+
+  it.each([
+    ["cat -<<EOF", "hello", "EOF"],
+    ["cat - <<EOF", "EOF data\nnext", "EOF"],
+    ["cat - <<'END λ'", "λ🦀", "END λ"],
+    ["cat - <<EOF", "\\$PWD", "EOF"],
+    ["cat - <<EOF", "wrapped\\\nline", "EOF"],
+  ])("keeps heredoc bytes out of argv for %s and %s", async (line, data, marker) => {
+    const source = `${line}\n${data}\n${marker}`;
+    const result = await expectSourceRisk(
+      source,
+      { kind: "heredoc" },
+      source.slice(source.indexOf("<<")),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.risks.map((risk) => risk.kind)).not.toContain("ambiguous-token-separator");
+    expectCommand(result.topLevelCommands, ["cat", "-"]);
+    expect(result.topLevelCommands[0]?.text).toBe("cat -");
+  });
+
+  it.each([
     ["x=$((y)); :", true],
     ["x=${z:y}; :", true],
     ["x=${!y}; :", true],
@@ -390,7 +710,11 @@ describe("command explainer tree-sitter runtime", () => {
   });
 
   it("rejects syntax trees beyond the explanation work limit without returning partial data", async () => {
-    const source = "$( ".repeat(11_000) + "echo hi" + " )".repeat(11_000);
+    const source =
+      "echo one | cat | head\ntrue && echo ok\n" +
+      "$( ".repeat(11_000) +
+      "echo hi" +
+      " )".repeat(11_000);
     await expect(explainShellCommand(source)).rejects.toThrow(CommandExplanationWorkLimitError);
   });
 });
