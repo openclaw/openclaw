@@ -1,13 +1,12 @@
 import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { findSkillCommand } from "../../../../src/shared/skill-command-lookup.js";
-import { listen } from "../reactive/listener.ts";
 import {
   getSkillDisplayName,
+  resolveSkillReference,
   SLASH_COMMANDS,
-  subscribeSlashCommands,
   type SlashCommandDef,
 } from "./commands.ts";
-import { SKILL_REFERENCE_TOKEN } from "./skill-reference-token.ts";
+import { SKILL_REFERENCE_TOKEN, isEscapedReference } from "./skill-reference-token.ts";
 
 export { subscribeSlashCommands } from "./commands.ts";
 
@@ -78,28 +77,12 @@ export function readComposerSkillReferences(
     const end = start + name.length + 1;
     if (
       !lowerCase.test(name) ||
+      isEscapedReference(value, start) ||
       (editingAt !== undefined && start < editingAt && editingAt <= end)
     ) {
       continue;
     }
-    let escapes = 0;
-    for (let at = start - 1; at >= 0 && value[at] === "\\"; at--) {
-      escapes++;
-    }
-    if (escapes % 2) {
-      continue;
-    }
-    const lookup = name.toLowerCase().replaceAll("_", "-");
-    const command =
-      commands.find(
-        (item) => item.source === "skill" && item.skillReferenceable === true && item.name === name,
-      ) ??
-      commands.find(
-        (item) =>
-          item.source === "skill" &&
-          item.skillReferenceable === true &&
-          item.name.replaceAll("_", "-") === lookup,
-      );
+    const command = resolveSkillReference(name, commands);
     if (command) {
       references.push({ start, end, name: command.name, label: getSkillDisplayName(command) });
     }
@@ -123,90 +106,4 @@ export function transcriptSkillReferences(
           [markdown.slice(invocation ?? start, end), label] as const,
       )
     : undefined;
-}
-
-export function createNativeSkillProbe(
-  node: HTMLTextAreaElement,
-  requestActivation: () => void,
-  signal: AbortSignal,
-) {
-  const dispose = subscribeSlashCommands(requestActivation);
-  listen(node, "selectionchange", requestActivation, { signal });
-  let inspected: string | undefined;
-  let literalEnd: number | undefined;
-  let insertion: { data: string; start: number; end: number } | undefined;
-
-  function mightHaveReferences() {
-    const value = node.value;
-    if (value !== inspected) {
-      inspected = value;
-      insertion = undefined;
-      if (value.trimStart().startsWith("/")) {
-        literalEnd = undefined;
-        return true;
-      }
-      literalEnd = -1;
-      for (const match of value.matchAll(SKILL_REFERENCE_TOKEN)) {
-        if (lowerCase.test(match[1]!)) {
-          literalEnd = undefined;
-          break;
-        }
-        literalEnd = match.index + match[0].length;
-      }
-    }
-    return literalEnd === undefined;
-  }
-
-  return {
-    dispose,
-    hasReferences(editingValue?: string) {
-      return (
-        mightHaveReferences() &&
-        readComposerSkillReferences(
-          node.value,
-          editingValue === node.value ? node.selectionStart : undefined,
-        ).length > 0
-      );
-    },
-    beforeInput(event: InputEvent) {
-      const { data } = event;
-      const start = node.selectionStart;
-      insertion =
-        event.isTrusted &&
-        !event.isComposing &&
-        event.inputType === "insertText" &&
-        data &&
-        !data.includes("$") &&
-        !data.includes("/") &&
-        literalEnd !== undefined &&
-        start > literalEnd &&
-        node.value === inspected
-          ? {
-              data,
-              start,
-              end: node.selectionEnd,
-            }
-          : undefined;
-    },
-    input(event: InputEvent) {
-      const value = node.value;
-      if (
-        insertion &&
-        inspected !== undefined &&
-        event.isTrusted &&
-        !event.isComposing &&
-        event.inputType === "insertText" &&
-        event.data === insertion.data &&
-        value.length ===
-          inspected.length + insertion.start - insertion.end + insertion.data.length &&
-        node.selectionStart === insertion.start + insertion.data.length &&
-        value.startsWith(inspected.slice(0, insertion.start)) &&
-        value.startsWith(insertion.data, insertion.start) &&
-        value.endsWith(inspected.slice(insertion.end))
-      ) {
-        inspected = value;
-      }
-      insertion = undefined;
-    },
-  };
 }

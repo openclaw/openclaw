@@ -20,13 +20,13 @@ Open Settings with Shift-Command-Comma (Apple) or Ctrl-Shift-Comma. **Back to ap
 
 Form edits save automatically. These need **Save**: **Advanced → Raw**, **Channels**, **Team → Roles**, and **Agent settings → Files**.
 
-| Situation                                    | What to do                                                                                                 |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Couldn’t apply settings.**                 | Read the reason, then choose **Retry** or **Discard changes**. Discard removes all unsaved edits.          |
-| Someone else changed the same setting        | Your draft is kept. In Channels, choose **Reload** to take the newer value or **Overwrite** to keep yours. |
-| The connection drops while you edit          | Autosave pauses. After you reconnect, **Save** keeps the edits and **Reload Config** discards them.        |
-| You switch Gateways before a change is saved | The change stays with its original Gateway. Reconnect there to retry, or discard it.                       |
-| You close the tab with unsaved edits         | The browser asks for confirmation.                                                                         |
+| Situation                                    | What to do                                                                                                          |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Couldn’t apply settings.**                 | Read the reason, then choose **Retry** or **Discard changes**. Discard removes all unsaved edits.                   |
+| Someone else changed the same setting        | Your draft is kept. In Channels, choose **Reload** to take the newer value or **Overwrite** to keep yours.          |
+| The connection drops while you edit          | Interrupted form saves finish after reconnecting. Otherwise, **Save** keeps edits; **Reload Config** discards them. |
+| You switch Gateways before a change is saved | The change stays with its original Gateway. Reconnect there to retry, or discard it.                                |
+| You close the tab with unsaved edits         | The browser asks for confirmation.                                                                                  |
 
 ## Models and accounts
 
@@ -427,7 +427,7 @@ The **MCP** page edits OpenClaw-managed servers under `mcp.servers`.
 1. Add, enable, disable, or remove servers. Choose Streamable HTTP, SSE, or stdio; stdio commands accept quoted arguments.
 2. Edit the `mcp` section for environment, working directory, headers, TLS/mTLS, OAuth, tool filters, and Codex settings.
 3. Edits save automatically. You cannot undo removing a server.
-4. To check servers, use `openclaw mcp status --verbose` or `openclaw mcp doctor --probe`. To reload them, use `openclaw mcp reload`.
+4. Check servers: `openclaw mcp status --verbose`, or `openclaw mcp doctor --probe` with the Gateway stopped. Reload them: `openclaw mcp reload`.
 
 See [MCP](/cli/mcp).
 

@@ -111,8 +111,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     readOwner: () => owner,
   });
   let backendReady = createDeferredCore();
+  let backendReadinessHeld = false;
   const notifyBackendReady = () => {
-    if (state.phase === "running" && owner.attachment?.backend) {
+    if (!backendReadinessHeld && state.phase === "running" && owner.attachment?.backend) {
       backendReady.resolve();
     }
   };
@@ -212,6 +213,16 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       (state.phase === "waiting_for_global_lane") !==
         (transition.state.phase === "waiting_for_global_lane") ||
       state.result !== transition.state.result;
+    if (
+      !backendReadinessHeld &&
+      state.phase === "running" &&
+      (transition.state.phase === "memory_flushing" ||
+        transition.state.phase === "preflight_compacting") &&
+      owner.attachment?.backend
+    ) {
+      backendReady = createDeferredCore();
+      backendReadyByOperation.set(operation, backendReady);
+    }
     state = transition.state;
     if (installed && changedProgress) {
       notifyGatewayWorkMetricsChanged(owner.aliases);
@@ -513,6 +524,18 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     setPhase(phase) {
       apply({ type: "phase", phase });
     },
+    get backendReadinessHeld() {
+      return backendReadinessHeld;
+    },
+    holdBackendReadiness() {
+      backendReadinessHeld = true;
+      backendReady = createDeferredCore();
+      backendReadyByOperation.set(operation, backendReady);
+      return () => {
+        backendReadinessHeld = false;
+        notifyBackendReady();
+      };
+    },
     markWaitingForDeferredMaintenance() {
       apply({ type: "maintenance-wait" });
     },
@@ -643,6 +666,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       } else {
         owner.attachment = { operation, backend };
       }
+      backendReadinessHeld = false;
       notifyBackendReady();
       if (controller.signal.aborted) {
         handle.cancel("superseded");
@@ -651,10 +675,22 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     detachBackend(handle) {
       const attachment = owner.attachment;
       if (owner.active === operation && attachment?.backend?.handle === handle) {
-        backendReady.resolve();
-        if (!ended() && !state.abortFrozen && !state.cleared) {
-          backendReady = createDeferredCore();
-          backendReadyByOperation.set(operation, backendReady);
+        const continuing = !ended() && !state.abortFrozen && !state.cleared;
+        if (
+          continuing &&
+          (backendReadinessHeld ||
+            state.phase === "memory_flushing" ||
+            state.phase === "preflight_compacting")
+        ) {
+          if (!backendReadinessHeld) {
+            apply({ type: "phase", phase: "queued" });
+          }
+        } else {
+          backendReady.resolve();
+          if (continuing) {
+            backendReady = createDeferredCore();
+            backendReadyByOperation.set(operation, backendReady);
+          }
         }
         attachment.backend = undefined;
         if (!("handle" in attachment) && attachment.projectSessionActive === undefined) {

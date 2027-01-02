@@ -9,7 +9,11 @@ import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { Frame, Page } from "playwright-core";
 import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
-import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
+import type {
+  BrowserDownloadCandidate,
+  BrowserDownloadResult,
+  PendingBrowserDownload,
+} from "./download-types.js";
 import {
   assertBrowserNavigationAllowed,
   assertBrowserNavigationResultAllowed,
@@ -18,10 +22,7 @@ import {
   parseBrowserNavigationUrl,
 } from "./navigation-guard.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
-import {
-  createDownloadCaptureForPage,
-  type PendingBrowserDownload,
-} from "./pw-download-capture.js";
+import { createDownloadCaptureForPage, DownloadGoneError } from "./pw-download-capture.js";
 import {
   armObservedDialogResponseOnPage,
   ensurePageState,
@@ -68,6 +69,8 @@ function createExplicitDownloadCapture(
     page: Page;
     state: ReturnType<typeof ensurePageState>;
     timeoutMs: number;
+    callerTimeoutMs?: number;
+    browserFilesystemLocal?: boolean;
     outPath?: string;
     rootDir?: string;
     signal?: AbortSignal;
@@ -83,6 +86,8 @@ function createExplicitDownloadCapture(
   return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
     pendingDownload: params.pendingDownload,
+    callerTimeoutMs: params.callerTimeoutMs,
+    browserFilesystemLocal: params.browserFilesystemLocal,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
@@ -338,6 +343,8 @@ export async function waitForDownloadViaPlaywright(
       page,
       state,
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
+      browserFilesystemLocal: opts.browserFilesystemLocal,
       outPath: opts.path,
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
@@ -345,7 +352,9 @@ export async function waitForDownloadViaPlaywright(
       pendingDownload,
     });
     return await capture.promise.catch((error: unknown) => {
-      retirePendingDownload = !signal.aborted && isPolicyDenyNavigationError(error);
+      retirePendingDownload =
+        !signal.aborted &&
+        (isPolicyDenyNavigationError(error) || error instanceof DownloadGoneError);
       throw error;
     });
   };
@@ -416,6 +425,8 @@ export async function downloadViaPlaywright(
     page,
     state,
     timeoutMs: timeout,
+    callerTimeoutMs: opts.timeoutMs && timeout,
+    browserFilesystemLocal: opts.browserFilesystemLocal,
     outPath,
     rootDir: opts.rootDir,
     signal: opts.signal,
@@ -506,6 +517,8 @@ export async function downloadCurrentDocumentViaPlaywright(
       page,
       state: ensurePageState(page),
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
+      browserFilesystemLocal: opts.browserFilesystemLocal,
       rootDir: opts.rootDir ?? resolveImplicitDownloadRoot(),
       signal,
       beforeSave: async (download) => {

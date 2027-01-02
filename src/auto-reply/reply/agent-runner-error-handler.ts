@@ -43,6 +43,7 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isSharedChat } from "../../sessions/session-chat-type-shared.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -143,6 +144,7 @@ export async function handleAgentExecutionError(params: {
         runId: params.runId,
         sessionKey: turn.sessionKey,
         onTerminalEvent: run.internalEventExecution?.onTerminalEvent,
+        suppressErrorNotice: run.internalEventExecution?.suppressErrorNotice,
         startedAt: params.state.turnStartedAtMs,
         getLifecycleGeneration: () => params.state.lifecycleGeneration,
         resolveTerminationFields: (error) =>
@@ -493,7 +495,12 @@ export async function handleAgentExecutionError(params: {
   );
   const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";
   const specificAccessCopy = !reply.summaryAsTitle
-    ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure)
+    ? renderSpecificProviderAccessFailureCopy(
+        failoverFacts.specificProviderAccessFailure,
+        isSharedChat(turn.sessionCtx.ChatType, turn.sessionKey)
+          ? undefined
+          : failoverFacts.provider,
+      )
     : undefined;
   if (specificAccessCopy) {
     return await settleFailure({ text: specificAccessCopy }, terminalMetadata);

@@ -4,9 +4,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
+import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
+import { clearCronOwnerAccountPins } from "../human-owner.js";
 import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
@@ -29,7 +31,7 @@ import type {
 } from "../types.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
-import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
+import { normalizeDeclarativeLabel, replaysFailureDelivery } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
@@ -52,13 +54,19 @@ import {
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
 import { mergeCronPayload } from "./payload-merge.js";
-import { describeCronHostExecutionRestriction } from "./state.js";
+import { type CronUpdateOptions, describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
 function resetJobFailureState(job: CronStoredJob): void {
   delete job.state.autoDisabled;
-  job.state.consecutiveErrors = 0;
+  const { consecutiveErrors, lastError } = job.state;
+  const sourceWaits =
+    (job.schedule.kind === "stream" || job.schedule.kind === "on-exit") &&
+    Boolean(consecutiveErrors && readOperatorRefusalCause(lastError));
+  if (!sourceWaits) {
+    job.state.consecutiveErrors = 0;
+  }
   job.state.scheduleErrorCount = 0;
   if (job.schedule.kind === "stream") {
     job.state.streamRestartExhausted = undefined;
@@ -369,18 +377,34 @@ function isOneShotSchedule(kind: CronSchedule["kind"]) {
   return kind === "at" || kind === "on-exit";
 }
 
-export function applyJobPatch(
-  job: CronStoredJob,
+type JobPatchOptions = DeliveryValidationOptions & {
+  defaultAgentId?: string;
+  scheduleValidationNowMs?: number;
+  cronConfig?: CronConfig;
+  scheduledToolPolicy?: CronScheduledToolPolicy | null;
+  toolsAllowProvenance?: CronToolsAllowProvenance;
+  toolsAllowExecTarget?: CronToolsAllowExecTarget;
+};
+
+export function prepareCronUpdateDraft(
+  draft: CronStoredJob,
   patch: CronJobPatch,
-  opts?: {
-    defaultAgentId?: string;
-    scheduleValidationNowMs?: number;
-    cronConfig?: CronConfig;
-    scheduledToolPolicy?: CronScheduledToolPolicy | null;
-    toolsAllowProvenance?: CronToolsAllowProvenance;
-    toolsAllowExecTarget?: CronToolsAllowExecTarget;
-  } & DeliveryValidationOptions,
+  opts: JobPatchOptions & Pick<CronUpdateOptions, "adoptPersonalOwner" | "sourceConversation">,
 ) {
+  const previousOwnerProfileId = draft.ownerProfileId;
+  if (opts.adoptPersonalOwner) {
+    draft.owner = opts.adoptPersonalOwner;
+  }
+  applyJobPatch(draft, patch, opts);
+  if (opts.sourceConversation) {
+    draft.sourceConversation = opts.sourceConversation;
+  }
+  if (draft.ownerProfileId !== previousOwnerProfileId) {
+    clearCronOwnerAccountPins(draft);
+  }
+}
+
+export function applyJobPatch(job: CronStoredJob, patch: CronJobPatch, opts?: JobPatchOptions) {
   const wasEnabled = job.enabled;
   applyLifetime(job, patch, opts?.scheduleValidationNowMs);
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
@@ -700,13 +724,18 @@ export function applyDeclarativeJobSpec(
     toolsAllowExecTarget: opts.toolsAllowExecTarget,
   });
   const delivery = resolveInitialCronDelivery(input);
-  if (delivery) {
-    job.delivery = structuredClone(delivery);
-  } else {
-    delete job.delivery;
+  const replay = replaysFailureDelivery(job, delivery);
+  if (!replay) {
+    delete job.failureDeliveryIntent;
+    if (delivery) {
+      job.delivery = structuredClone(delivery);
+    } else {
+      delete job.delivery;
+    }
   }
+  const reenable = opts.enabledExplicit && input.enabled && enablingResetsFailureState(job);
   if (opts.enabledExplicit) {
-    if (input.enabled && enablingResetsFailureState(job)) {
+    if (reenable) {
       resetJobFailureState(job);
     }
     job.enabled = input.enabled;
@@ -723,4 +752,8 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
+  return {
+    reenabled: reenable,
+    replayedFailureChannel: replay ? job.delivery?.failureDestination?.channel : undefined,
+  };
 }

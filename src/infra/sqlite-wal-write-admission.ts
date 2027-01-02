@@ -34,6 +34,7 @@ export type SqliteWalPeriodicResult = {
   reclaimedPages: number;
   checkpoint?: SqliteWalCheckpointSnapshot;
   deferred?: boolean;
+  plannerStatisticsDeferred?: boolean;
 };
 
 export type DeferredMaintenance = () => "wait" | "done";

@@ -2314,10 +2314,10 @@ describe("ci workflow guards", () => {
         `#!${testNodeExecPath}`,
         'import { appendFileSync } from "node:fs"; appendFileSync(process.env.COMMANDS, JSON.stringify(process.argv.slice(2)) + "\\n");',
       ]);
-      writeExecutable(path.join(bin, "python3"), [
-        `#!${testNodeExecPath}`,
+      writeFileSync(
+        path.join(root, ".ci-harness/scripts/ios-access-restart-proof.mjs"),
         'import { appendFileSync } from "node:fs"; appendFileSync(process.env.RESTART_COMMANDS, JSON.stringify(process.argv.slice(2)) + "\\n");',
-      ]);
+      );
       const job = readCiWorkflow().jobs["ios-build"];
       const step = requiredWorkflowStep(job.steps, "Run focused iOS lifecycle simulator tests");
       const commandFile = path.join(root, "commands.jsonl");
@@ -2344,7 +2344,7 @@ describe("ci workflow guards", () => {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as string[]);
-      expect(restarts).toEqual([["scripts/ios-access-restart-proof.py", "fixture-phone"]]);
+      expect(restarts).toEqual([["fixture-phone"]]);
       const main = readFileSync(commandFile, "utf8")
         .trim()
         .split("\n")

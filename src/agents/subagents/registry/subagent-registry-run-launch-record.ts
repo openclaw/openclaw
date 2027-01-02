@@ -28,6 +28,7 @@ export function createFailedQueuedRun(
 export type RegisterSubagentRunParams = {
   runId: string;
   startedByPluginId?: string;
+  toolsAllow?: string[];
   requesterTurnRunId?: string;
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
   requiresCompletionAuthority?: SubagentRunRecord["requiresCompletionAuthority"];
@@ -109,6 +110,7 @@ export function createSubagentRegistrationRecord(
     requesterSessionKey,
     requesterOrigin,
     progressOrigin: registerParams.progressOrigin,
+    toolsAllow: registerParams.toolsAllow,
     requesterDisplayKey: registerParams.requesterDisplayKey,
     requesterAgentId: prepared.requesterAgentId,
     task: registerParams.task,

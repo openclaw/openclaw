@@ -15,7 +15,7 @@ import {
   readDiscordMessage,
   readRetryAfter,
 } from "./rest-errors.js";
-import { appendQuery, createRouteKey } from "./rest-routes.js";
+import { appendQuery, createRouteKey, isInteractionCallback } from "./rest-routes.js";
 import { RestScheduler, type RequestPriority, type RequestQuery } from "./rest-scheduler.js";
 import { isDiscordRateLimitBody } from "./schemas.js";
 
@@ -95,11 +95,21 @@ function coerceResponseBody(raw: string): unknown {
   }
 }
 
+export function resolveDiscordWaitSignal({
+  signal,
+  callerSignal,
+}: Pick<RequestClientOptions, "signal" | "callerSignal">) {
+  return signal && callerSignal
+    ? AbortSignal.any([signal, callerSignal])
+    : (callerSignal ?? signal);
+}
+
 export class RequestClient {
   readonly options: NormalizedRequestClientOptions;
   protected token: string;
   protected customFetch: DiscordEndpointRuntime["fetch"] | undefined;
   private readonly guardedEndpoint: boolean;
+  private readonly waitSignal?: AbortSignal;
   private scheduler: RestScheduler<RequestDispatchData>;
 
   constructor(token: string, options?: RequestClientOptions) {
@@ -115,6 +125,7 @@ export class RequestClient {
     this.customFetch = resolvedOptions?.fetch;
     this.guardedEndpoint = endpoint !== undefined;
     this.options = normalizeRequestClientOptions(resolvedOptions);
+    this.waitSignal = resolveDiscordWaitSignal(this.options);
     this.scheduler = new RestScheduler<RequestDispatchData>(
       async (request) =>
         await this.executeRequest(
@@ -163,8 +174,7 @@ export class RequestClient {
           assertReadAuthority?.();
         }
       : assertReadAuthority;
-    const callerSignal = this.options.callerSignal;
-    callerSignal?.throwIfAborted();
+    this.waitSignal?.throwIfAborted();
     assertCurrent?.();
     if (!this.options.queueRequests) {
       return await this.executeRequest(method, path, params, routeKey, assertCurrent, effect);
@@ -172,10 +182,10 @@ export class RequestClient {
     return await this.scheduler.enqueue({
       method,
       path,
-      priority: getRequestPriority(method, path),
+      priority: getRequestPriority(routeKey),
       query: params.query,
       data: { data: params.data, assertCurrent, effect },
-      ...(callerSignal ? { signal: callerSignal } : {}),
+      ...(this.waitSignal ? { signal: this.waitSignal } : {}),
     });
   }
 
@@ -256,11 +266,9 @@ function normalizeRequestClientOptions(
   };
 }
 
-function getRequestPriority(method: string, path: string): RequestPriority {
-  const normalizedMethod = method.toUpperCase();
-  const normalizedPath = path.toLowerCase();
-  if (/^\/interactions\/\d+\/[^/]+\/callback$/.test(normalizedPath)) {
+function getRequestPriority(routeKey: string): RequestPriority {
+  if (isInteractionCallback(routeKey)) {
     return "critical";
   }
-  return normalizedMethod === "GET" ? "background" : "standard";
+  return routeKey.startsWith("GET ") ? "background" : "standard";
 }

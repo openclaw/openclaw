@@ -249,6 +249,8 @@ function createService(
   };
 }
 
+let attemptUsages: unknown[] = [];
+
 const harness = createTurnHistoryHarness<
   {
     note: (text: string) => Promise<void>;
@@ -264,7 +266,7 @@ const harness = createTurnHistoryHarness<
     lostWhileSending?: string;
     afterRestart?: true;
     retried?: true;
-    outputs?: "drops" | "hangs" | "is unavailable";
+    outputs?: "drops" | "hangs" | "is unavailable" | "times out";
     unsent?: "last" | "answer saved later" | "after a late answer";
   },
   Awaited<ReturnType<typeof runAgentsApiAttempt>>
@@ -311,8 +313,9 @@ const harness = createTurnHistoryHarness<
             signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
           });
         }
-        throw options.outputs === "is unavailable"
-          ? OpenAI.APIError.generate(503, undefined, "unavailable", new Headers())
+        const status = { "is unavailable": 503, "times out": 408 }[options.outputs as string];
+        throw status
+          ? OpenAI.APIError.generate(status, undefined, options.outputs, new Headers())
           : new TypeError("fetch failed");
       },
     );
@@ -355,19 +358,36 @@ const harness = createTurnHistoryHarness<
         idempotencyKey: `agentsapi:${id}`,
       },
     ]);
+  const saveAnswer = async (id: string) =>
+    await createSessionTurnHistory(target).append([
+      {
+        ...createAgentHarnessToolCallMessage(
+          { api: "openai-agents", provider: "openai", modelId: params.model.id },
+          { id, name: "bash" },
+          1,
+        ),
+        content: [{ type: "text", text: "LATE ANSWER" }],
+        stopReason: "stop",
+        idempotencyKey: `agentsapi:${id}:answer`,
+      },
+    ]);
+  if (options?.unsent === "answer saved later") {
+    await run.steerRecorder("ANSWERED BEFORE").persistApproved();
+    await saveAnswer("session-fixture:turn-0:oldest");
+  }
   if (options?.afterRestart) {
     await run.steerRecorder("EARLIER").persistApproved();
     await saveEarlier("tool:turn-1:gateway:call");
   }
   if (options?.unsent) {
-    await saveEarlier(
+    await saveAnswer(
       options.unsent === "after a late answer"
         ? "session-fixture:turn-0:late"
         : "session-fixture:turn-1:before",
     );
     await run.steerRecorder("NEXT").persistApproved();
     if (options.unsent === "answer saved later") {
-      await saveEarlier("session-fixture:turn-1:after");
+      await saveAnswer("session-fixture:turn-1:after");
     }
   }
   if (options?.afterRestart) {
@@ -394,9 +414,11 @@ const harness = createTurnHistoryHarness<
       ),
     );
   let result = await attempt();
+  attemptUsages = [result.attemptUsage];
   if (options?.retried) {
     expect(result.terminal).toMatchObject({ kind: "failed" });
     result = await attempt();
+    attemptUsages.push(result.attemptUsage);
   }
   await service.finished();
   expect(vi.spyOn(AgentsApiClient.prototype, "create").mock.calls).toHaveLength(
@@ -722,13 +744,14 @@ it("returns the finished answer when the connection failed before the turn close
     },
     { retried: true },
   );
+  expect(attemptUsages).toEqual([expect.objectContaining({ total: 2 }), {}]);
   expect(sentMessages()).toBe(1);
   expect(result.terminal).toEqual({ kind: "ok" });
   expect(result.assistantTexts).toEqual(["FINISHED ANSWER"]);
   expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:FINISHED ANSWER"]);
 });
 
-it.each(["drops", "hangs", "is unavailable"] as const)(
+it.each(["drops", "hangs", "is unavailable", "times out"] as const)(
   "returns the finished answer when the service %s while files are collected",
   async (outputs) => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -738,6 +761,7 @@ it.each(["drops", "hangs", "is unavailable"] as const)(
       retried: true,
     });
     expect(vi.spyOn(AgentsApiClient.prototype, "artifacts").mock.calls).toHaveLength(2);
+    expect(attemptUsages).toEqual([expect.objectContaining({ total: 2 }), {}]);
     expect(sentMessages()).toBe(1);
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual(["FINISHED ANSWER"]);
@@ -802,7 +826,9 @@ it.each([
   expect(sentMessages()).toBe(1);
   if ("unsent" in options) {
     const [sent] = vi.spyOn(AgentsApiClient.prototype, "message").mock.calls;
-    expect(JSON.stringify(sent?.[1])).toContain("NEXT");
+    const text = JSON.stringify(sent?.[1]);
+    expect(text.split("NEXT")).toHaveLength(2);
+    expect(text).not.toContain("ANSWERED BEFORE");
   }
   expect(result.assistantTexts).toEqual(["NEW ANSWER"]);
 });

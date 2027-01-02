@@ -1,5 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChannelResolverAdapter } from "../channels/plugins/types.adapters.js";
+import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { channelsResolveCommand } from "./channels/resolve.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -144,6 +147,50 @@ describe("channelsResolveCommand", () => {
       expect(mocks.resolveMessageChannelSelection).not.toHaveBeenCalled();
     },
   );
+
+  it("points an unknown channel to the channel catalog", async () => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValueOnce({});
+    await expect(
+      channelsResolveCommand({ channel: "slakc", entries: ["general"] }, runtime),
+    ).rejects.toThrow(/Unknown channel "slakc".*channels list --all/);
+  });
+
+  it("masks a multiline unknown channel and keeps the catalog hint", async () => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValueOnce({});
+    const channel = "lineA9\nlineB7";
+    onTestFinished(resetSecretRedactionRegistryForTest);
+    registerSecretValueForRedaction(channel);
+    await expect(
+      channelsResolveCommand({ channel, entries: ["general"] }, runtime),
+    ).rejects.toThrow(/Unknown channel "\*\*\*".*channels list --all/);
+  });
+
+  it("masks a configured header value in the unknown-channel hint", async () => {
+    const previous = runtimeConfigPublication.current;
+    onTestFinished(() => {
+      runtimeConfigPublication.current = previous;
+    });
+    const channel = "fixture-channel";
+    const headers = { "X-Proxy-Auth": `Key ${channel}` };
+    runtimeConfigPublication.current = {
+      config: { tools: { media: { image: { request: { headers } } } } },
+      revision: {},
+    };
+    mocks.resolveInstallableChannelPlugin.mockResolvedValueOnce({});
+    await expect(
+      channelsResolveCommand({ channel, entries: ["general"] }, runtime),
+    ).rejects.toThrow(/Unknown channel "\*\*\*".*channels list --all/);
+  });
+
+  it("distinguishes the selected workspace from the shared inventory", async () => {
+    mocks.loadConfig.mockReturnValue({ agents: { entries: { main: {}, ops: {} } } });
+    mocks.resolveInstallableChannelPlugin.mockResolvedValueOnce({});
+    await expect(
+      channelsResolveCommand({ agent: "ops", channel: "orhcid", entries: ["general"] }, runtime),
+    ).rejects.toThrow(
+      /Unknown channel "orhcid".*channel ID.*workspace.*"ops".*channels list --all.*shared/i,
+    );
+  });
 
   it("tells users to add an explicit catalog channel before resolving", async () => {
     mocks.resolveInstallableChannelPlugin.mockResolvedValue({

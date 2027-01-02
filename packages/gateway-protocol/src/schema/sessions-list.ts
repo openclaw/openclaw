@@ -38,6 +38,7 @@ export const SessionsListParamsSchema = closedObject({
   excludeCronKeys: Type.Optional(Type.Boolean()),
   excludeSystem: Type.Optional(Type.Boolean()),
   excludeDock: Type.Optional(Type.Boolean()),
+  excludeSideChats: Type.Optional(Type.Boolean()),
   configuredAgentsOnly: Type.Optional(Type.Boolean()),
   includeDerivedTitles: Type.Optional(Type.Boolean()),
   includeLastMessage: Type.Optional(Type.Boolean()),
