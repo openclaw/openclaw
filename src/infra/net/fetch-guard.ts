@@ -104,10 +104,14 @@ export type GuardedFetchResult = {
   dispatcherReused?: boolean;
 };
 
-const preservedBodyFetchResults = new WeakSet<GuardedFetchResult>();
+const preservedBodyFetchResults = new WeakMap<GuardedFetchResult, "direct" | "redirected">();
 
-export function guardedFetchPreservedRequestBody(result: GuardedFetchResult): boolean {
-  return preservedBodyFetchResults.has(result);
+export function guardedFetchPreservedRequestBody(
+  result: GuardedFetchResult,
+  directOnly = false,
+): boolean {
+  const continuity = preservedBodyFetchResults.get(result);
+  return directOnly ? continuity === "direct" : continuity !== undefined;
 }
 
 export class GuardedFetchRedirectError extends Error {
@@ -779,7 +783,7 @@ async function fetchWithSsrFGuardInternal(
         currentInit?.body === params.init.body &&
         !response.redirected
       ) {
-        preservedBodyFetchResults.add(result);
+        preservedBodyFetchResults.set(result, redirectCount === 0 ? "direct" : "redirected");
       }
       return result;
     } catch (err) {

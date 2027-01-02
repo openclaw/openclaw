@@ -1,14 +1,24 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Api } from "openclaw/plugin-sdk/llm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
+import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
+import { recordModelResponseRequestBodyContinuity } from "../../../../packages/ai/src/transports/model-request-body.js";
+import { captureApiRejection } from "../../../../packages/ai/src/utils/provider-failure.js";
+import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import { resetDiagnosticEventsForTest } from "../../../infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../../../llm/model-transport-context.js";
+import {
+  pickFallbackThinkingLevel,
+  resolveThinkingRetry,
+} from "../../embedded-agent-helpers/thinking.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagnostic-events.js";
@@ -78,6 +88,158 @@ describe("model stream transport context", () => {
       }
     },
   );
+
+  it.each([
+    {
+      name: "skips an equivalent offer after a direct passive dispatch",
+      direct: true,
+      effort: "minimal",
+      offer: "low",
+      expected: undefined,
+    },
+    {
+      name: "retries an eligible alias that encodes a distinct direct offer",
+      direct: true,
+      effort: "high",
+      offer: "low",
+      onlyMinimal: true,
+      expected: "minimal",
+    },
+    {
+      name: "skips an offered Off alias that encodes the same rejected effort",
+      direct: true,
+      effort: "minimal",
+      offer: "off, low",
+      offAlias: true,
+      expected: undefined,
+    },
+    {
+      name: "keeps logical retry order after a body-preserving redirect",
+      direct: false,
+      effort: "minimal",
+      offer: "low",
+      expected: "low",
+    },
+    {
+      name: "keeps logical retry order when the wrapped payload hook can mutate",
+      direct: true,
+      effort: "minimal",
+      offer: "low",
+      mutable: true,
+      expected: "low",
+    },
+    {
+      name: "keeps a direct between-tools request on the logical retry path",
+      direct: true,
+      effort: "off",
+      offer: "low",
+      expected: "low",
+    },
+    {
+      name: "keeps the mandatory retry without an explicit offer",
+      direct: true,
+      effort: "high",
+      expected: "minimal",
+    },
+  ] as const)("$name", async (testCase) => {
+    const model = makeProviderModelFixture<"anthropic-messages">({
+      id: "claude-sonnet-5-5",
+      provider: "fixture-messages",
+      api: "anthropic-messages",
+      baseUrl: "https://messages.example.test",
+      reasoning: true,
+      params: { claudeCapabilities: { disabledThinking: true } },
+      ...("offAlias" in testCase ? { thinkingLevelMap: { off: "low" } } : {}),
+    });
+    const requests: Request[] = [];
+    const message =
+      ("offAlias" in testCase ? "Invalid value." : "Reasoning is required.") +
+      ("offer" in testCase ? " Supported values are: " + testCase.offer + "." : "");
+    const host = createAiTransportHost({
+      buildModelFetch: () => async (input, init) => {
+        const request = new Request(input, init);
+        requests.push(request);
+        const response = Response.json(
+          {
+            type: "error",
+            error: { type: "invalid_request_error", param: "reasoning.effort", message },
+          },
+          { status: 400 },
+        );
+        recordModelResponseRequestBodyContinuity(
+          response,
+          testCase.direct ? request.url : new URL("/complete", request.url).href,
+          testCase.direct,
+        );
+        return response;
+      },
+    });
+    const options: SimpleStreamOptions = {
+      apiKey: "fixture-key",
+      reasoning: testCase.effort,
+      onPayload:
+        "mutable" in testCase
+          ? (payload) => Object.assign(payload as object, { max_tokens: 1024 })
+          : undefined,
+    };
+    const stream = wrap(createAnthropicMessagesTransportStreamFn(), {
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+    });
+    const context = { messages: [{ role: "user" as const, content: "fixture", timestamp: 1 }] };
+    const send = (reasoning: SimpleStreamOptions["reasoning"]) =>
+      runWithAiTransportHost(host, async () =>
+        (await stream(model, context, { ...options, reasoning })).result(),
+      );
+    const result = await send(testCase.effort);
+    expect(result.stopReason).toBe("error");
+    expect(requests).toHaveLength(1);
+    const [firstRequest] = requests;
+    assert(firstRequest);
+    const first = await firstRequest.json();
+    expect(first).toMatchObject({
+      ...(testCase.effort === "off"
+        ? { thinking: { type: "between_tools" } }
+        : {
+            thinking: { type: "adaptive" },
+            output_config: { effort: testCase.effort === "minimal" ? "low" : testCase.effort },
+          }),
+      ...("mutable" in testCase ? { max_tokens: 1024 } : {}),
+    });
+    const rejection = captureApiRejection(result.errorMessage, result);
+    const eligible = "onlyMinimal" in testCase ? ["minimal"] : ["low", "minimal"];
+    if ("offAlias" in testCase) {
+      eligible.push("off");
+    }
+    const retry = {
+      ...rejection,
+      responseApi: result.api,
+      model,
+      attempted: new Set<ThinkLevel>([testCase.effort]),
+      canRetry: (level: ThinkLevel) => eligible.includes(level),
+    };
+    expect(resolveThinkingRetry(retry)?.level).toBe(
+      "onlyMinimal" in testCase
+        ? undefined
+        : "offAlias" in testCase
+          ? "off"
+          : "offer" in testCase
+            ? "low"
+            : "minimal",
+    );
+    const next = pickFallbackThinkingLevel(retry);
+    expect(next).toBe(testCase.expected);
+    if ("onlyMinimal" in testCase) {
+      assert(next === "minimal");
+      await send(next);
+      expect(requests).toHaveLength(2);
+      const [, retryRequest] = requests;
+      assert(retryRequest);
+      expect(await retryRequest.json()).toMatchObject({ output_config: { effort: "low" } });
+    }
+    expect([...retry.attempted]).toEqual([testCase.effort]);
+  });
 
   it.each([undefined, 0, 2])(
     "marks an explicit retry budget of %s for the transport",

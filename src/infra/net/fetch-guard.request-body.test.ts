@@ -34,6 +34,7 @@ it("dispatches fresh bytes from an immutable Blob across redirects and retries",
     try {
       expect(result.response.status).toBe(expectedStatus);
       expect(guardedFetchPreservedRequestBody(result)).toBe(true);
+      expect(guardedFetchPreservedRequestBody(result, true)).toBe(false);
     } finally {
       await result.release();
     }
@@ -72,23 +73,28 @@ it.each([
     expect(result.response.status).toBe(422);
     expect(result.finalUrl).toBe(new URL(entry.location, "https://public.example/start").href);
     expect(guardedFetchPreservedRequestBody(result)).toBe(entry.preserved);
+    expect(guardedFetchPreservedRequestBody(result, true)).toBe(false);
   } finally {
     await result.release();
   }
 });
 
-it("withholds body continuity if the underlying transport has already redirected", async () => {
-  const response = new Response(null, { status: 422 });
-  Object.defineProperty(response, "redirected", { value: true });
-  const result = await fetchWithSsrFGuard({
-    url: "https://public.example/start",
-    fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(response),
-    capture: false,
-    init: { method: "POST", body: '{"messages":[]}' },
-  });
-  try {
-    expect(guardedFetchPreservedRequestBody(result)).toBe(false);
-  } finally {
-    await result.release();
-  }
-});
+it.each([false, true])(
+  "reports a direct body only when the underlying response was not redirected (%s)",
+  async (redirected) => {
+    const response = new Response(null, { status: 422 });
+    Object.defineProperty(response, "redirected", { value: redirected });
+    const result = await fetchWithSsrFGuard({
+      url: "https://public.example/start",
+      fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(response),
+      capture: false,
+      init: { method: "POST", body: '{"messages":[]}' },
+    });
+    try {
+      expect(guardedFetchPreservedRequestBody(result)).toBe(!redirected);
+      expect(guardedFetchPreservedRequestBody(result, true)).toBe(!redirected);
+    } finally {
+      await result.release();
+    }
+  },
+);

@@ -9,23 +9,6 @@ import {
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
-type MessagesRetryGuard = (dispatchKey: string, effort: unknown) => Error | undefined;
-const messagesRetryGuards = new WeakMap<object, MessagesRetryGuard>();
-
-export function markModelRequestMessagesRetryGuard(
-  observer: object,
-  guard: MessagesRetryGuard,
-): void {
-  messagesRetryGuards.set(observer, guard);
-}
-
-function readModelRequestMessagesRetryGuard(
-  options: object | undefined,
-): MessagesRetryGuard | undefined {
-  const observer: unknown = options && Reflect.get(options, "onResponse");
-  return typeof observer === "function" ? messagesRetryGuards.get(observer) : undefined;
-}
-
 export function markModelPayloadObserver<T extends object>(
   observer: T,
   wrapped?: object,
@@ -174,11 +157,10 @@ type ModelRequestBodyState = {
 export function rejectedModelRequestError(
   message: string,
   failure: Pick<ProviderErrorProjection, "errorCode" | "errorType" | "errorBody">,
-  foregroundMessagesRetry?: true,
 ): Error {
   const { errorCode, errorType, errorBody } = failure;
   const error = Object.assign(new Error(message), { errorCode, errorType, errorBody });
-  return linkProviderFailure(error, failure, foregroundMessagesRetry);
+  return linkProviderFailure(error, failure);
 }
 
 function readModelRequestBodyState(options: object): ModelRequestBodyState | undefined {
@@ -200,38 +182,24 @@ export function modelRequestBodyState(
 
 const modelResponseRequestBodyContinuity = new WeakMap<
   Response,
-  false | { vertexPrediction: boolean; endpointKey?: string }
+  false | { vertexPrediction: boolean; direct: boolean }
 >();
 
 export function recordModelResponseRequestBodyContinuity(
   response: Response,
   finalUrl: string | undefined,
+  direct = false,
 ): void {
   modelResponseRequestBodyContinuity.set(
     response,
     finalUrl === undefined
       ? false
-      : {
-          vertexPrediction: isVertexMessagesPrediction(finalUrl),
-          endpointKey: modelEndpointKey(URL.parse(finalUrl)),
-        },
+      : { vertexPrediction: isVertexMessagesPrediction(finalUrl), direct },
   );
 }
 
 function modelFetchUrl(input: RequestInfo | URL): URL | null {
   return URL.parse(input instanceof Request ? input.url : input.toString());
-}
-
-function modelEndpointKey(url: URL | null): string | undefined {
-  if (url === null) {
-    return undefined;
-  }
-  url.hash = "";
-  return sha256Hex(url.href);
-}
-
-function messagesDispatchKey(endpointKey: string, model: string | null): string {
-  return sha256Hex(JSON.stringify([endpointKey, model]));
 }
 
 function isVertexMessagesPrediction(url: string): boolean {
@@ -247,7 +215,7 @@ function isVertexMessagesPrediction(url: string): boolean {
 function readSerializedMessagesThinking(
   body: BodyInit | null | undefined,
   modelInUrl: boolean,
-): { model: string | null; thinking: unknown; effort: unknown } | undefined {
+): { thinking: unknown; effort: unknown } | undefined {
   try {
     const json =
       typeof body === "string"
@@ -262,14 +230,13 @@ function readSerializedMessagesThinking(
     if (request.json[0] !== "{") {
       return undefined;
     }
-    let model: string | null | undefined = modelInUrl ? null : undefined;
+    let model = modelInUrl;
     let messages = false;
     let thinking: ModelRequestJson | undefined;
     let output: ModelRequestJson | undefined;
     for (const [key, value] of request.members()) {
       if (key === "model") {
-        const name: unknown = value.json[0] === '"' ? JSON.parse(value.json) : undefined;
-        model = typeof name === "string" ? name : undefined;
+        model = value.json[0] === '"';
       } else if (key === "messages") {
         messages = value.json[0] === "[";
       } else if (key === "thinking") {
@@ -278,7 +245,7 @@ function readSerializedMessagesThinking(
         output = value;
       }
     }
-    if (model === undefined || !messages) {
+    if (!model || !messages) {
       return undefined;
     }
     const type = thinking && readSerializedModelRequestProperty(thinking.json, "type");
@@ -286,7 +253,6 @@ function readSerializedMessagesThinking(
       return undefined;
     }
     return {
-      model,
       thinking: type,
       effort:
         type === "adaptive" && output
@@ -306,11 +272,6 @@ export function withModelRequestBodyBytes(
   const state = modelRequestBodyState(options ?? {});
   state.reportsBytes = true;
   const usesNativeFetch = observeMessages && fetch === globalThis.fetch;
-  const checkMessagesRetry = observeMessages
-    ? readModelRequestMessagesRetryGuard(options)
-    : undefined;
-  const attemptSignal: unknown =
-    checkMessagesRetry && options ? Reflect.get(options, "signal") : undefined;
   return (input, init) => {
     if (typeof init?.body === "string") {
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));
@@ -323,35 +284,6 @@ export function withModelRequestBodyBytes(
       return fetch(input, init);
     }
     const body = init?.body;
-    const method = init?.method ?? (input instanceof Request ? input.method : undefined);
-    const isPost = method?.toUpperCase() === "POST";
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    if (
-      checkMessagesRetry &&
-      isPost &&
-      !signal?.aborted &&
-      !(attemptSignal instanceof AbortSignal && attemptSignal.aborted)
-    ) {
-      const url = modelFetchUrl(input);
-      const endpoint = modelEndpointKey(url);
-      const request =
-        endpoint &&
-        readSerializedMessagesThinking(
-          body,
-          Boolean(
-            observeMessages.allowVertexModelInUrl && url && isVertexMessagesPrediction(url.href),
-          ),
-        );
-      if (endpoint && request && request.effort !== undefined) {
-        const duplicate = checkMessagesRetry(
-          messagesDispatchKey(endpoint, request.model),
-          request.effort,
-        );
-        if (duplicate) {
-          return Promise.reject(duplicate);
-        }
-      }
-    }
     return fetch(input, init).then((response) => {
       if (isNonValidationStatus(response.status)) {
         return response;
@@ -359,26 +291,23 @@ export function withModelRequestBodyBytes(
       const continuity =
         modelResponseRequestBodyContinuity.get(response) ??
         (usesNativeFetch && !response.redirected && modelFetchUrl(input)?.href === response.url
-          ? {
-              vertexPrediction: isVertexMessagesPrediction(response.url),
-              endpointKey: modelEndpointKey(URL.parse(response.url)),
-            }
+          ? { vertexPrediction: isVertexMessagesPrediction(response.url), direct: true }
           : false);
-      if (continuity && isPost) {
+      if (continuity) {
+        const method = init?.method ?? (input instanceof Request ? input.method : undefined);
         const request = readSerializedMessagesThinking(
           body,
-          observeMessages.allowVertexModelInUrl === true && continuity.vertexPrediction,
+          observeMessages.allowVertexModelInUrl === true &&
+            method?.toUpperCase() === "POST" &&
+            continuity.vertexPrediction,
         );
         if (request) {
-          const endpoint = continuity.endpointKey;
           recordSelectedMessagesRequest(
             response.headers,
             request.thinking,
             request.effort,
             observeMessages.canonicalProjection,
-            endpoint && endpoint === modelEndpointKey(modelFetchUrl(input))
-              ? messagesDispatchKey(endpoint, request.model)
-              : undefined,
+            continuity.direct,
           );
         }
       }

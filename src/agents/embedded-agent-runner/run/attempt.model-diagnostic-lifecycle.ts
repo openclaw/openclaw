@@ -382,7 +382,7 @@ export function createModelLifecycle(params: {
     ...options,
     requestId: callId,
     ...((options?.headers || traceparent) && { headers }),
-    onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
+    onPayload: markModelPayloadObserver(onPayload, originalOnPayload, () => true),
     onResponse,
   };
   if (ctx.providerRetryMaxRetries !== undefined) {

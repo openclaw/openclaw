@@ -5,15 +5,13 @@ import {
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AnthropicEffort } from "../../../packages/ai/src/provider-options.js";
-import {
-  resolveAnthropicThinkingEffort,
-  supportsClaudeAdaptiveThinking,
-} from "../../../packages/ai/src/providers/anthropic-model-contract.js";
+import { supportsClaudeAdaptiveThinking } from "../../../packages/ai/src/providers/anthropic-model-contract.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import { resolveAnthropicWireApi } from "../../../packages/ai/src/transports/anthropic-messages-api.js";
+import { applyAnthropicThinkingOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import { prepareOpenAICompletionsReasoning } from "../../../packages/ai/src/transports/openai-completions-params.js";
-import { readRejectedMessagesRequest } from "../../../packages/ai/src/utils/provider-failure.js";
+import { readRejectedMessagesEffort } from "../../../packages/ai/src/utils/provider-failure.js";
 import { toThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import {
   ALL_THINKING_LEVELS,
@@ -36,42 +34,25 @@ type ThinkingRetryInput = Partial<ApiRejection> & {
   canRetry?: (level: ThinkLevel) => boolean;
 };
 
-type RejectedMessagesAttempts = Map<string, Map<AnthropicEffort, Error>>;
-
-const rejectedMessagesAttempts = new WeakMap<ReadonlySet<ThinkLevel>, RejectedMessagesAttempts>();
-
-export function getRejectedMessagesAttempts(route: ReadonlySet<ThinkLevel>) {
-  return rejectedMessagesAttempts.get(route);
-}
-
-export function recordRejectedMessagesAttempt(
-  route: ReadonlySet<ThinkLevel>,
-  dispatchKey: string,
-  effort: AnthropicEffort,
-  error: Error,
-) {
-  const attempts =
-    rejectedMessagesAttempts.get(route) ?? new Map<string, Map<AnthropicEffort, Error>>();
-  const replays = attempts.get(dispatchKey) ?? new Map<AnthropicEffort, Error>();
-  if (!replays.has(effort)) {
-    replays.set(effort, error);
-  }
-  attempts.set(dispatchKey, replays);
-  rejectedMessagesAttempts.set(route, attempts);
-  return attempts;
-}
-
 export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLevel | undefined {
-  return resolveThinkingRetryDecision(params, true)?.level;
+  const api = params.responseApi ?? params.model?.api;
+  const rejectedEffort =
+    api && resolveAnthropicWireApi(api) === "anthropic-messages"
+      ? readRejectedMessagesEffort(params)
+      : undefined;
+  return resolveThinkingRetryDecision(params, rejectedEffort)?.level;
 }
 
 // A rejected body stays rejected even if the offered alternative is unavailable.
 // Another request from the same compaction may still trigger a retry.
 export function resolveThinkingRetry(params: ThinkingRetryInput) {
-  return resolveThinkingRetryDecision(params, false);
+  return resolveThinkingRetryDecision(params);
 }
 
-function resolveThinkingRetryDecision(params: ThinkingRetryInput, foreground: boolean) {
+function resolveThinkingRetryDecision(
+  params: ThinkingRetryInput,
+  rejectedEffort?: AnthropicEffort,
+) {
   const selection = selectProviderRejection(params);
   const rejection = selection.kind === "selected" ? selection.thinking : undefined;
   if (!rejection || rejection.kind === "summary") {
@@ -87,25 +68,12 @@ function resolveThinkingRetryDecision(params: ThinkingRetryInput, foreground: bo
     // no next level here, even if another summary triggers a retry.
     return { level: undefined };
   }
-  const responseApi = params.responseApi ?? params.model?.api;
-  const messages =
-    foreground && responseApi && resolveAnthropicWireApi(responseApi) === "anthropic-messages";
-  const receipt = messages ? readRejectedMessagesRequest(params) : undefined;
-  const history = messages ? rejectedMessagesAttempts.get(params.attempted) : undefined;
-  const observed = receipt?.dispatchKey ? history?.get(receipt.dispatchKey) : undefined;
   const level = selectAllowedLevel(
     params,
     supported,
     requiresReasoning,
     templateLevels !== undefined,
-    receipt || history
-      ? {
-          attempted: observed?.keys(),
-          effort: receipt?.effort,
-          canonicalProjection:
-            receipt?.canonicalProjection === true && receipt.dispatchKey !== undefined,
-        }
-      : undefined,
+    supported.length > 0 && templateLevels === undefined ? rejectedEffort : undefined,
   );
   return { level };
 }
@@ -115,25 +83,19 @@ function selectAllowedLevel(
   supported: readonly string[],
   requiresReasoning: boolean,
   chatTemplate: boolean,
-  messagesRoute:
-    | {
-        attempted?: Iterable<AnthropicEffort>;
-        effort?: AnthropicEffort;
-        canonicalProjection: boolean;
-      }
-    | undefined,
+  rejectedEffort?: AnthropicEffort,
 ): ThinkLevel | undefined {
-  // The managed Completions transport can redirect a tool turn to Responses.
-  // Use the API reported by the failed request instead of predicting the route.
   const messagesModel =
-    messagesRoute?.canonicalProjection &&
+    rejectedEffort &&
     params.model &&
+    resolveAnthropicWireApi(params.model.api) === "anthropic-messages" &&
     supportsClaudeAdaptiveThinking(params.model)
       ? { ...params.model, api: "anthropic-messages" as const }
       : undefined;
-  const api = messagesRoute
-    ? undefined
-    : (resolveOpenAIThinkingApi(params.responseApi) ?? resolveOpenAIThinkingApi(params.model?.api));
+  // The managed Completions transport can redirect a tool turn to Responses.
+  // Use the API reported by the failed request instead of predicting the route.
+  const api =
+    resolveOpenAIThinkingApi(params.responseApi) ?? resolveOpenAIThinkingApi(params.model?.api);
   const selected = api ? params.model : undefined;
   const model = api && selected && api !== selected.api ? { ...selected, api } : selected;
   const completions = model && prepareOpenAICompletionsReasoning(model, params.thinkingExplicit);
@@ -144,12 +106,16 @@ function selectAllowedLevel(
   const compat = model && toThinkingCatalogEntry(model).compat;
   const sessionOwned = ownsThinkingProfile(compat);
   const wireEffort = (level: ThinkLevel) => {
-    if (messagesModel && level !== "off" && isProviderThinkLevel(level)) {
-      const selection = clampThinkingLevel(messagesModel, mapThinkingLevel(level));
-      const option = resolveAgentReasoningOption(messagesModel, selection);
-      return option && option !== "off"
-        ? resolveAnthropicThinkingEffort(messagesModel, option)
-        : "off";
+    if (messagesModel && isProviderThinkLevel(level)) {
+      const projected: Parameters<typeof applyAnthropicThinkingOptions>[1] = {
+        maxTokens: messagesModel.maxTokens,
+      };
+      const reasoning = resolveAgentReasoningOption(
+        messagesModel,
+        clampThinkingLevel(messagesModel, mapThinkingLevel(level)),
+      );
+      applyAnthropicThinkingOptions(messagesModel, projected, { reasoning }, "transport");
+      return projected.effort ?? (reasoning === "off" ? "off" : undefined);
     }
     if (!model || !isProviderThinkLevel(level)) {
       return level;
@@ -176,21 +142,14 @@ function selectAllowedLevel(
     return normalizeOpenAIReasoningEffort(completions?.projectEffort(value) ?? value);
   };
   const attempted = new Set<string | undefined>(
-    messagesModel ? undefined : Array.from(params.attempted, wireEffort),
+    messagesModel ? [rejectedEffort] : Array.from(params.attempted, wireEffort),
   );
-  if (messagesModel) {
-    for (const effort of messagesRoute?.attempted ?? []) {
-      attempted.add(effort);
-    }
-    if (messagesRoute?.effort) {
-      attempted.add(messagesRoute.effort);
-    }
-  }
-  const tried = ({ level, effort }: { level: ThinkLevel; effort: string | undefined }) =>
-    attempted.has(effort) || Boolean(messagesModel && params.attempted.has(level));
+  const triedLevel = (level: ThinkLevel) =>
+    messagesModel !== undefined && params.attempted.has(level);
   const untriedOff = () =>
     !compat?.thinkingRequired &&
-    !tried({ level: "off", effort: wireEffort("off") }) &&
+    !attempted.has(wireEffort("off")) &&
+    !triedLevel("off") &&
     params.canRetry?.("off") !== false
       ? "off"
       : undefined;
@@ -215,11 +174,6 @@ function selectAllowedLevel(
         // A switch-only endpoint cannot distinguish two enabled tiers.
         // Respect the offered name when available, otherwise use the switch.
         return candidates.some((c) => c.level === level && c.effort === "on") ? level : "on";
-      }
-      if (messagesModel && level && isProviderThinkLevel(level)) {
-        return candidates.some(({ effort }) => effort === level)
-          ? level
-          : (candidates.find((candidate) => candidate.level === level)?.effort ?? level);
       }
       if (!model || binary) {
         return level ?? value;
@@ -255,13 +209,14 @@ function selectAllowedLevel(
       // An omitted field can restore the endpoint's default. Prefer an
       // explicit disabled effort if any eligible level actually sends it.
       const exact = candidates.filter(
-        (candidate) => candidate.effort === entry && !tried(candidate),
+        ({ level, effort }) => effort === entry && !triedLevel(level),
       );
       const matches = exact.length
         ? exact
         : candidates.filter(
             ({ level, effort }) =>
-              !tried({ level, effort }) &&
+              !attempted.has(effort) &&
+              !triedLevel(level) &&
               ((value === "off" &&
                 ((switchOnly && effort === "off") || (level === "off" && effort === undefined))) ||
                 (binary && effort === "on" && level === value)),
@@ -280,15 +235,20 @@ function selectAllowedLevel(
   for (const { level, effort } of candidates) {
     if (
       !effort ||
-      (messagesRoute && advertised.size > 0 && tried({ level, effort })) ||
       (advertised.size && !advertised.has(effort) && !(binary && advertised.has(level)))
     ) {
       continue;
     }
     const rank = THINKING_LEVEL_RANKS[ALL_THINKING_LEVELS.find((id) => id === effort) ?? level];
-    if (!minimum || rank < minimum.rank) {
+    if (
+      !minimum ||
+      rank < minimum.rank ||
+      (messagesModel && rank === minimum.rank && triedLevel(minimum.level) && !triedLevel(level))
+    ) {
       minimum = { level, effort, rank };
     }
   }
-  return minimum && !tried(minimum) ? minimum.level : undefined;
+  return minimum && !attempted.has(minimum.effort) && !triedLevel(minimum.level)
+    ? minimum.level
+    : undefined;
 }

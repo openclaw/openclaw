@@ -564,6 +564,7 @@ export function buildGuardedModelFetch(
       recordModelResponseRequestBodyContinuity(
         prepared,
         guardedFetchPreservedRequestBody(result) ? result.finalUrl : undefined,
+        guardedFetchPreservedRequestBody(result, true),
       );
     }
     return prepared;
