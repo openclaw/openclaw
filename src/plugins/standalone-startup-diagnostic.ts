@@ -3,6 +3,7 @@ import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../utils.js";
 import { resolvePluginActivationSourceConfig } from "./activation-source-config.js";
+import { normalizePluginsConfigWithResolverCore } from "./config-normalization-shared.js";
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { loadGatewayStartupPluginPlan } from "./gateway-startup-plugin-loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
@@ -36,6 +37,10 @@ export function collectStandaloneStartupDiagnostics(params: {
   const { config, metadata, workspaceDir } = params;
   const env = params.env ?? process.env;
   const pluginsConfig = normalizePluginsConfig(config.plugins);
+  const startupPluginsConfig = normalizePluginsConfigWithResolverCore(
+    config.plugins,
+    metadata.normalizePluginId,
+  );
   const files = new Set(
     pluginsConfig.loadPaths.map((entry) => path.resolve(resolveUserPath(entry, env))),
   );
@@ -53,15 +58,15 @@ export function collectStandaloneStartupDiagnostics(params: {
     ) {
       return false;
     }
-    const state = resolveEffectivePluginActivationState({
-      id,
-      origin,
-      config: pluginsConfig,
-      rootConfig: config,
+    const policy = { id, origin, rootConfig: config };
+    const startup = resolveEffectivePluginActivationState({
+      ...policy,
+      config: startupPluginsConfig,
     });
     return (
-      state.enabled &&
-      state.explicitlyEnabled &&
+      startup.enabled &&
+      startup.explicitlyEnabled &&
+      resolveEffectivePluginActivationState({ ...policy, config: pluginsConfig }).enabled &&
       resolvePluginConfigEnablement({ config, pluginId: id, manifest: record }).mode === "ready"
     );
   });

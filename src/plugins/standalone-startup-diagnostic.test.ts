@@ -79,6 +79,30 @@ describe("standalone plugin file startup warning", () => {
       warns: false,
     },
     {
+      name: "its legacy ID denied, which the startup plan follows",
+      manifest: { legacyPluginIds: ["old-tool-policy"] },
+      plugins: { ...enabled, deny: ["old-tool-policy"] },
+      warns: false,
+    },
+    {
+      name: "its legacy ID disabled, which the startup plan follows",
+      manifest: { legacyPluginIds: ["old-tool-policy"] },
+      plugins: { allow: [id], entries: { "old-tool-policy": { enabled: false } } },
+      warns: false,
+    },
+    {
+      name: "only its legacy ID enabled, which the startup plan follows",
+      manifest: { legacyPluginIds: ["old-tool-policy"] },
+      plugins: { entries: { "old-tool-policy": { enabled: true } } },
+      warns: true,
+    },
+    {
+      name: "both IDs allowlisted",
+      manifest: { legacyPluginIds: ["old-tool-policy"] },
+      plugins: { allow: [id, "old-tool-policy"] },
+      warns: true,
+    },
+    {
       name: "required config missing, which the loader rejects",
       manifest: {
         configSchema: {
