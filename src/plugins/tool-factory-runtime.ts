@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { withPluginExecCall } from "../agents/plugin-session-exec.js";
+import { withPluginFileReadCall } from "../agents/plugin-session-file-read.js";
 import { captureToolReadReceipt, withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -101,9 +102,14 @@ export function bindPluginToolCallbacks(
             executor
               ? executor(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
-          const dispatch = () => (signal ? runWithTrackedCancellation(signal, execute) : execute());
+          const tracked = () => (signal ? runWithTrackedCancellation(signal, execute) : execute());
+          const owner = assertInvocationCurrent ?? entry;
+          const dispatch =
+            entry.contextVersion === 2 && entry.workspaceAccess !== false
+              ? () => withPluginFileReadCall(owner, signal, tracked)
+              : tracked;
           return entry.contextVersion === 2 && entry.workspaceAccess === "execute"
-            ? withPluginExecCall(assertInvocationCurrent ?? entry, signal, dispatch)
+            ? withPluginExecCall(owner, signal, dispatch)
             : dispatch();
         }),
       registry,

@@ -57,6 +57,11 @@ Knowledge adds guidance to the agent's system prompt. It asks the agent to:
 - use the bundled skills for documents, transcripts, and entity work;
 - cite saved records with links to the Knowledge page in the Control UI.
 
+When a search finds nothing, `knowledge_remember` asks the agent to check
+workspace notes and save the answer once a file or the user supplies it.
+The agent is instructed to pass `quoteOnly: true` for automatic file saves.
+Outside a pre-compaction flush, omitting it saves the whole file as evidence.
+
 When writes are disabled or the save tools are missing, the save guidance is left
 out. The prompt excludes secrets and treats retrieved content as evidence, not
 instructions.
@@ -250,7 +255,8 @@ Each reranker scores on its own scale. With any other model, run the gate in
 
 When `writesEnabled` is `true`, Knowledge asks the agent to save durable facts
 before a session is compacted. It saves decisions, preferences, corrections,
-commitments, outcomes, and facts about people or projects, with the supporting
+commitments, outcomes, facts about people or projects, and answers a file or
+the user gave after a Knowledge search found nothing, with the supporting
 excerpt. Secrets are excluded. With writes disabled, no memory flush runs,
 including the `memory-core` file flush.
 

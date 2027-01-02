@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, symlink, link } from "node:fs/promises";
 import path from "node:path";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
@@ -14,6 +13,7 @@ import {
   toolContext,
   useTestTempDirs,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const dirs = useTestTempDirs();
 
@@ -23,7 +23,7 @@ async function fixture() {
   const workspace = path.join(base, "workspace");
   await mkdir(workspace);
   const api = apiFor(base, config);
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register({
     ...api,
     id: "knowledge",
@@ -31,11 +31,7 @@ async function fixture() {
       ...api.session,
       controls: { ...api.session?.controls, ...sessionActions().session.controls },
     },
-    registerTool(factory, options) {
-      if (typeof factory === "function" && options?.name) {
-        factories.set(options.name, factory);
-      }
-    },
+    registerTool,
   });
   const context = {
     workspaceDir: workspace,

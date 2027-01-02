@@ -133,6 +133,11 @@ function installAdditiveTables(db: DatabaseSync): void {
       UNIQUE(scope,agent_id,session_id,call_id,operation,action,record_id,revision)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);
+    CREATE TABLE IF NOT EXISTS workspace_quote_sources_v1 (
+      scope TEXT NOT NULL, artifact TEXT NOT NULL, workspace TEXT NOT NULL, path TEXT NOT NULL,
+      start_line INTEGER NOT NULL, end_line INTEGER NOT NULL,
+      PRIMARY KEY(scope,artifact,workspace,path)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS scribe_checkpoints_v1 (
       scope TEXT NOT NULL, agent_id TEXT NOT NULL, scribe TEXT NOT NULL, key TEXT NOT NULL,
       state TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,

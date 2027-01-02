@@ -333,6 +333,7 @@ export function readRecentIndex(
   scope: Scope,
   binding: string,
   asOf: number,
+  snapshots: string[],
 ): string {
   const key = scopeKey(scope),
     at = new Date(asOf).toISOString();
@@ -421,5 +422,5 @@ export function readRecentIndex(
   if (!pages.size && !claims.size) {
     throw new ScanRequired();
   }
-  return renderRecentIndex([...pages.values()], [...claims.values()], asOf);
+  return renderRecentIndex([...pages.values()], [...claims.values()], asOf, snapshots);
 }

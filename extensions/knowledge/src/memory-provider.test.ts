@@ -745,3 +745,43 @@ it("omits store capability when writesEnabled is false or no excerpt verifier is
   expect(nv.capabilities.storeFields).toBeUndefined();
   expect(nv.store).toBeUndefined();
 });
+
+it("search and get keep returning a document claim's saved text, marked as not checked, with paging", async () => {
+  const f = await memoryFixture(tempDirs);
+  const line = "- Guest Wi-Fi: ocl-guest-5g";
+  const upload = await f.service.attach(
+    {
+      requestId: randomUUID(),
+      filename: "wifi.md",
+      attribution: "Document: wifi.md",
+      offset: 0,
+      data: Buffer.from(`${line}\n`).toString("base64"),
+      final: true,
+    },
+    f.tool,
+  );
+  const saved = await f.service.remember(
+    {
+      requestId: randomUUID(),
+      attribution: { source: upload.evidence?.source ?? "", start_line: 1, end_line: 1 },
+      excerpt: line,
+      items: [{ kind: "fact", text: "The guest Wi-Fi is ocl-guest-5g." }],
+    },
+    f.tool,
+  );
+  const id = saved.items[0]?.id;
+  const { provider } = await f.open();
+  const hits = (await provider.search({ query: "guest Wi-Fi" })).hits.filter(
+    (hit: { reference: { id: string } }) => hit.reference.id === id,
+  );
+  expect(hits).toHaveLength(1);
+  const [hit] = hits;
+  expect(hit?.excerpt).toContain("ocl-guest-5g");
+  expect(hit?.excerpt).toContain("not checked against the file");
+  const first = hit && (await provider.get({ reference: hit.reference, lines: 1 }));
+  expect(first?.text).toContain("ocl-guest-5g");
+  const rest = hit && (await provider.get({ reference: hit.reference, from: 2, lines: 50 }));
+  expect(rest?.text).toContain("not checked against the file");
+  expect(rest?.text).toContain("ocl-guest-5g");
+  await provider.close();
+});

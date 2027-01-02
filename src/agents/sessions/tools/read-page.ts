@@ -7,6 +7,22 @@ import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-l
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead } from "./truncate.js";
 
+const wholeFileText = new WeakMap<object, { path: string; text: string }>();
+
+export function markWholeFileTextDetails(details: ReadToolDetails, path: unknown, text: string) {
+  if (typeof path === "string" && details.kind === "text") {
+    wholeFileText.set(details, { path, text });
+  }
+}
+
+export function wholeFileTextForPath(details: unknown, path: string): string | undefined {
+  if (typeof details !== "object" || !details) {
+    return undefined;
+  }
+  const file = wholeFileText.get(details);
+  return file?.path === path ? file.text : undefined;
+}
+
 type BoundedReadTextPage = {
   details: Extract<ReadToolDetails, { kind: "text" | "truncated" }>;
   text: string;

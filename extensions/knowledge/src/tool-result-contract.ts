@@ -7,6 +7,7 @@ import { CorrectionRef, Receipt } from "./mutation-contract.js";
 import { PageBudget } from "./page-budget.js";
 import { RememberOutput, RememberResult } from "./remember-contract.js";
 import { SearchOutput } from "./retrieval-contract.js";
+import { SourceCheck } from "./source-check-contract.js";
 import { StoreState } from "./stores-contract.js";
 import { PageRow, Ref, Row } from "./tool-rows.js";
 
@@ -68,6 +69,7 @@ const LeanRecordFields = Type.Object(
     about: Type.Optional(Type.Array(Ref, { maxItems: 100 })),
     source: Type.Optional(Ref),
     attribution: Type.Optional(text(1000)),
+    sourceCheck: Type.Optional(SourceCheck),
     attributionConfidence: Type.Optional(
       Type.Object(
         {
@@ -161,6 +163,7 @@ export const LeanHit = Type.Object(
     hash: text(64),
     lifecycle: Type.Optional(text(20)),
     snippet: Type.Optional(text(COMPACT_SNIPPET_CHARS)),
+    sourceCheck: Type.Optional(SourceCheck),
     via: Type.Optional(Via),
     correctionRef: Type.Optional(CorrectionRef),
   },

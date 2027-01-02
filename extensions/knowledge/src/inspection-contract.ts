@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { text, Evidence, Envelope, Field, Definition } from "./model.js";
+import { SourceCheck } from "./source-check-contract.js";
 
 const optionalBool = () => Type.Optional(Type.Boolean());
 const offset = Type.Optional(Type.Integer({ minimum: 0 }));
@@ -197,6 +198,7 @@ export const RecordOutput = Type.Object(
             }),
           ),
           attribution: Type.Optional(text(1000)),
+          sourceCheck: Type.Optional(SourceCheck),
           assertionOrigin: Type.Optional(text(30)),
           claimKind: Type.Optional(text(30)),
           owner: Type.Optional(Summary),

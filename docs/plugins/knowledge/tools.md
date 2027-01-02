@@ -147,7 +147,42 @@ pump is running” against “The pump is not running.” The refusal names the 
 resubmit the supported claims.
 
 For a workspace file, pass `attribution: { filePath, start_line, end_line }`, and
-optionally `sha256` to pin a version. For a file already saved in Knowledge, use
+optionally `sha256` to pin a version. Knowledge checks the quote against those
+lines and keeps the file as evidence. Pass `quoteOnly: true` to keep just the
+quoted passage. The agent is instructed to use this option for automatic saves.
+During a pre-compaction flush, Knowledge always keeps just the quote.
+
+When a claim’s attribution starts with `Document:` and a space, you get a
+`sourceCheck` in `knowledge_grep`,
+`knowledge_lookup` and `knowledge_record` results. When the chat may use `read`,
+Knowledge reads the file the quote came from through that tool and reports
+`verified` (the quote is still on the lines it was saved from) or `changed` (it
+isn't). Empty and whitespace-only files count as changed. A year quoted from a
+date still matches if the date has the same year. When you save a quote, use a
+complete name or number. For example, `ocl-guest` cannot stand for
+`ocl-guest-east`.
+Knowledge reports `unavailable` when the chat cannot read the file as requested,
+the file is missing, the saved passage exceeds 16 KiB, or Knowledge has no
+workspace file on record. If you cite just part of a saved quote, Knowledge
+checks the corresponding lines in the original file. When it cannot tell which
+lines they were, it reports `unavailable`.
+For multiple citations, a changed passage takes precedence. Knowledge reports
+`verified` only when it can check every citation and all still match.
+Knowledge records the file for quotes saved with a `filePath` citation and for
+files attached with `knowledge_attach_file`; bytes uploaded with
+`knowledge_attach` carry no file path, so claims citing them report
+`unavailable`. The saved quote stays available as what the source said when it
+was saved.
+
+The Knowledge Index lists these claims by ID. The agent uses `knowledge_record`
+when available. It can also check claims with `knowledge_lookup` or
+`knowledge_grep`. If an owner’s private chat has no way to retrieve records,
+the agent gets the saved titles of listed document claims as unchecked snapshots.
+General memory search and the attribution line of a saved
+record identify the quote as an unchecked snapshot.
+`knowledge_records`, `knowledge_timeline` and `knowledge_evidence_read` show saved
+text without a check.
+For a file already saved in Knowledge, use
 `{ source: evidence.source, start_line, end_line }`.
 
 To retry a save, pass the original `requestId` and identical input. To check

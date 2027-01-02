@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -59,6 +59,8 @@ import {
   RememberInput,
 } from "./remember-contract.js";
 import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import { isDocumentClaim, type SourceCheck } from "./source-check-contract.js";
+import { checkSavedSources } from "./source-freshness.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -273,6 +275,35 @@ export function createKnowledgeService(
           }),
         );
     const now = () => new Date().toISOString();
+    const checkSources = async (
+      context: FeatureInvocationContext,
+      claims: {
+        id: string;
+        kind: string;
+        attribution?: string;
+        apply: (check: SourceCheck) => void;
+      }[],
+    ) => {
+      const documents = claims.filter(isDocumentClaim);
+      if (context.source !== "tool" || !documents.length) {
+        return;
+      }
+      const checks = await checkSavedSources(
+        documents.map(({ id, attribution }) => ({ id, attribution: attribution ?? "" })),
+        context.tool,
+        context.signal,
+        (ids, workspace) =>
+          use(context, "read", (runtime, access) =>
+            runtime.client.call("workspaceQuotes", access, { ids, workspace }),
+          ),
+      );
+      for (const claim of documents) {
+        const check = checks.get(claim.id);
+        if (check) {
+          claim.apply(check);
+        }
+      }
+    };
     return {
       session_activity: (input, context) =>
         context.source !== "session-action"
@@ -297,9 +328,19 @@ export function createKnowledgeService(
       attach_file: (input, context) =>
         use(context, "write", async (runtime, access) => {
           const { attachWorkspaceFile } = await import("./attachment-file.js");
-          return attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
+          const upload = await attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
             runtime.client.call("attach", access, chunk),
           );
+          const workspace =
+            context.source === "tool" ? attachmentWorkspace(context.tool) : undefined;
+          if (upload.evidence && workspace) {
+            await runtime.client.call("recordWorkspaceFile", access, {
+              artifact: upload.evidence.path,
+              workspace,
+              path: relative(workspace, resolve(workspace, input.filePath)).split(sep).join("/"),
+            });
+          }
+          return upload;
         }),
       attachment: call("attachment"),
       evidence_read: call("evidenceRead"),
@@ -339,6 +380,7 @@ export function createKnowledgeService(
                 typeof input.attribution !== "string" && "filePath" in input.attribution
                   ? attachmentWorkspace(context.tool)
                   : undefined,
+              flush: Boolean(context.tool.memoryFlush),
             });
           });
         } catch (error) {
@@ -1018,8 +1060,32 @@ export function createKnowledgeService(
           issues: catalog.issues,
         };
       },
-      grep: call("search"),
-      lookup: call("lookup"),
+      grep: async (input, context) => {
+        const found = await call("search")(input, context);
+        await checkSources(
+          context,
+          found.hits.map((hit) => ({
+            id: hit.record.id,
+            kind: hit.record.kind,
+            attribution: hit.attribution,
+            apply: (check) => (hit.sourceCheck = check),
+          })),
+        );
+        return found;
+      },
+      lookup: async (input, context) => {
+        const found = await call("lookup")(input, context);
+        await checkSources(
+          context,
+          found.hits.map((hit) => ({
+            id: hit.record.id,
+            kind: hit.record.kind,
+            attribution: hit.attribution,
+            apply: (check) => (hit.sourceCheck = check),
+          })),
+        );
+        return found;
+      },
       records_detail: call("records", false, () => ({
         facets: { kinds: {}, origins: {} },
         records: [],
@@ -1050,7 +1116,24 @@ export function createKnowledgeService(
           idempotencyKey: input.requestId,
         });
       },
-      record_detail: call("record"),
+      record_detail: async (input, context) => {
+        const detail = await call("record")(input, context);
+        const record = detail.record;
+        await checkSources(
+          context,
+          record
+            ? [
+                {
+                  id: record.id,
+                  kind: record.kind,
+                  attribution: record.attribution,
+                  apply: (check) => (record.sourceCheck = check),
+                },
+              ]
+            : [],
+        );
+        return detail;
+      },
       ontology: call("ontology"),
       diagnostics: call("diagnostics", false, () => ({
         issues: [],

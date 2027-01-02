@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { utimes, writeFile } from "node:fs/promises";
+import { unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
@@ -49,6 +49,46 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
     hookContext(f),
   );
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
+});
+
+it("supplies unchecked document labels only when an owner cannot retrieve records", async () => {
+  const f = await memoryFixture(tempDirs);
+  const room = "Meet in Room 12.";
+  f.tool.tool.workspaceDir = path.dirname(f.root);
+  const file = path.join(f.tool.tool.workspaceDir, "rooms.md");
+  await writeFile(file, room);
+  await f.service.remember(
+    {
+      attribution: { filePath: "rooms.md", start_line: 1, end_line: 1 },
+      excerpt: room,
+      quoteOnly: true,
+      items: [{ kind: "fact", text: room }],
+    },
+    f.tool,
+  );
+  await unlink(file);
+  const event = { prompt: "Where do we meet?", messages: [] };
+  const context = hookContext(f, { trigger: "user", runId: randomUUID() });
+  const index = await f.hooks.before_prompt_build(event, context);
+  expect(index.appendSystemContext).not.toContain(room);
+  const hint = async (lookup: boolean) => {
+    const results = await Promise.all(
+      (f.hookList.before_prompt_build ?? []).map((hook) =>
+        hook(event, {
+          ...context,
+          toolAuthority: {
+            allows: (name: string) => name === "read",
+            routeForPluginTool: (_plugin: string, name: string) =>
+              lookup && name === "knowledge_lookup" ? "dispatch" : undefined,
+            assertActive() {},
+          },
+        }),
+      ),
+    );
+    return results.map((result) => result?.appendContext).join("");
+  };
+  expect(await hint(false)).toMatch(/unchecked[\s\S]*Meet in Room 12/u);
+  expect(await hint(true)).not.toContain(room);
 });
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {

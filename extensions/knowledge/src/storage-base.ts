@@ -28,6 +28,7 @@ import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
+import { REMEMBER_QUOTE_FILENAME } from "./remember-contract.js";
 import { observeWithdrawals } from "./retrieval.js";
 import type { ScanDirectories } from "./scan-primitives.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
@@ -320,6 +321,17 @@ export class StorageBase {
       );
     }
   }
+  protected rememberExcerpt<T extends { path: string }>(
+    changes: readonly T[],
+    scope: string,
+    request: string,
+  ) {
+    const base = `${scope}/artifacts/${request}/`;
+    return changes.find(
+      (change) =>
+        change.path === base + "excerpt.txt" || change.path === base + REMEMBER_QUOTE_FILENAME,
+    );
+  }
   protected gitStatus(db: DatabaseSync, scope: string) {
     const waiting = db
       .prepare(
@@ -399,8 +411,7 @@ export class StorageBase {
             checkpointOriginalReader(db, scope, batch.token),
           );
           const excerpt =
-            typeof request === "string" &&
-            batch.changes.find((c) => c.path === `${scope}/artifacts/${request}/excerpt.txt`);
+            typeof request === "string" && this.rememberExcerpt(batch.changes, scope, request);
           if (excerpt && typeof excerpt.raw === "string") {
             excerpt.fileHash = digest(excerpt.raw);
             excerpt.raw = null;

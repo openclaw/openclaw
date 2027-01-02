@@ -36,6 +36,11 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       );
     }
   }
+  if (!record && tools.has("memory_search")) {
+    lines.push(
+      "For a saved file claim in the Knowledge Index, use memory_search with the question and match the record ID. Check the file before treating the saved answer as current.",
+    );
+  }
   if (lookup && grep) {
     lines.push(
       "Use knowledge_lookup({ query }) only for an exact record ID, full title or declared alias; if it returns missing, use knowledge_grep before concluding that no relevant record exists.",

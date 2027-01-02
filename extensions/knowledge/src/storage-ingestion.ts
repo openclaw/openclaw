@@ -39,6 +39,7 @@ import {
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
+  REMEMBER_QUOTE_FILENAME,
 } from "./remember-contract.js";
 import {
   planRemember,
@@ -59,6 +60,11 @@ import {
   type Prepared,
 } from "./storage-types.js";
 import { digest } from "./vault.js";
+import {
+  matchesSavedQuote,
+  recordWorkspaceSource,
+  savedQuoteSource,
+} from "./workspace-sources.worker.js";
 
 const RELINK_BASIS = {
   page: "recorded source page",
@@ -628,7 +634,9 @@ export class StorageIngestion extends StorageLifecycle {
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
+    flush = false,
   ): Promise<RememberOutput> {
+    const quoteOnly = flush || input.quoteOnly === true;
     if (
       !Check(RememberInput, input) ||
       !input.requestId ||
@@ -742,29 +750,55 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     this.assertReadable();
-    const { plan, fingerprint, documentEvidence, attribution } = await this.run(
+    const citation = input.attribution;
+    const file =
+      workspace && typeof citation !== "string" && "filePath" in citation
+        ? {
+            scope,
+            workspace,
+            path: path
+              .relative(workspace, path.resolve(workspace, citation.filePath))
+              .split(path.sep)
+              .join("/"),
+            start_line: citation.start_line,
+            end_line: citation.end_line,
+          }
+        : undefined;
+    const { plan, fingerprint, documentEvidence, attribution, quotedFile } = await this.run(
       access,
       async (vault) => {
         let document;
         let sourceLabel: string;
+        let passage: string | undefined = sourceExcerpt;
         if (typeof input.attribution === "string") {
           sourceLabel = input.attribution;
         } else {
           const { retainRememberDocument } = await import("./attachment-file.js");
-          document = await retainRememberDocument(
+          const cited = await retainRememberDocument(
             input.attribution,
             input.excerpt,
             path.join(this.config.root, scope),
             workspace,
             access.assertCurrent,
             (chunk) => this.attach(chunk, access),
+            quoteOnly,
+            (artifact) =>
+              this.store.withDatabase((db) => Boolean(savedQuoteSource(db, scope, artifact))),
           );
-          sourceLabel = document.evidence.attribution;
+          if ("evidence" in cited) {
+            document = cited;
+            passage = cited.passage;
+            sourceLabel = cited.evidence.attribution;
+          } else {
+            sourceLabel = cited.attribution;
+            passage = cited.lines;
+          }
         }
         const data = await vault.scan(),
           withdrawn = this.store.withDatabase((db) =>
             withdrawnIds(db, this.retrievalBinding(access)),
           );
+        const citesFile = !document && typeof input.attribution !== "string";
         return {
           attribution: sourceLabel,
           documentEvidence: document?.evidence,
@@ -774,14 +808,37 @@ export class StorageIngestion extends StorageLifecycle {
             {
               items: input.items,
               attribution: sourceLabel,
-              excerpt: document ? document.passage : sourceExcerpt,
+              excerpt: passage,
+              fileQuote: file
+                ? {
+                    excerpt: sourceExcerpt,
+                    matches: (artifact) =>
+                      this.store.withDatabase((db) => matchesSavedQuote(db, { ...file, artifact })),
+                  }
+                : undefined,
             },
             withdrawn,
           ),
           fingerprint: data.ontology?.fingerprint,
+          quotedFile: citesFile,
         };
       },
     );
+    const recordSource = (artifact: string) => {
+      if (file) {
+        this.store.withDatabase((db) =>
+          recordWorkspaceSource(db, {
+            ...file,
+            artifact,
+            start_line: quotedFile ? file.start_line : 0,
+            end_line: quotedFile ? file.end_line : 0,
+          }),
+        );
+      }
+    };
+    if (documentEvidence) {
+      recordSource(documentEvidence.path);
+    }
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
       const find = (id: string) =>
@@ -797,7 +854,7 @@ export class StorageIngestion extends StorageLifecycle {
         find(requestId) ?? (!prior && legacyFlushRequestId ? find(legacyFlushRequestId) : undefined)
       );
     });
-    const filename = "excerpt.txt";
+    const filename = quotedFile ? REMEMBER_QUOTE_FILENAME : "excerpt.txt";
     const mediaType = "text/plain";
     let recovered: AttachOutput | undefined;
     if (uploadId) {
@@ -840,6 +897,9 @@ export class StorageIngestion extends StorageLifecycle {
         start_line: 1,
         end_line: excerpt.split(/\r?\n/).length,
       };
+      if (quotedFile) {
+        recordSource(evidence.path);
+      }
       const { receipt, preparedRecordId } = await this.publishBatch(
         {
           requestId,

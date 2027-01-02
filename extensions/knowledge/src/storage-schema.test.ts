@@ -101,6 +101,7 @@ it.each([1, 2, 3, 4, 5])(
       "recent_requests_v1",
       "scribe_checkpoints_v1",
       "session_activity",
+      "workspace_quote_sources_v1",
     ]);
   },
 );

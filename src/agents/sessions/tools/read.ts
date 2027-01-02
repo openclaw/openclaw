@@ -52,7 +52,7 @@ import {
 import { savedOutputExpiredMessage } from "./private-temp-file.js";
 import { classifyReadAttachment, hasAudioSamples } from "./read-audio.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
-import { createBoundedReadTextPage } from "./read-page.js";
+import { createBoundedReadTextPage, markWholeFileTextDetails } from "./read-page.js";
 import {
   createReadTextCapture,
   decodeReadTextBuffer,
@@ -720,6 +720,10 @@ function createReadToolDefinitionInternal(
                   buffer.length === 0
                     ? "File is empty (0 bytes)."
                     : `File contains no readable text (${buffer.length} bytes).`;
+                if (!note && buffer.length === 0) {
+                  textDetails = { kind: "text", content: outputText };
+                  markWholeFileTextDetails(textDetails, path, "");
+                }
               } else if (totalFileLines !== undefined && startLine >= totalFileLines) {
                 outputText = `Offset ${offset} is beyond end of file (${totalFileLines} lines total). Retry with offset <= ${totalFileLines}.`;
               } else if (cursor > 0 && cursor >= firstLineLength) {
@@ -758,6 +762,9 @@ function createReadToolDefinitionInternal(
                 });
                 outputText = page.text;
                 textDetails = page.details;
+                if (!note && startLine === 0 && !cursor && endLine === totalFileLines) {
+                  markWholeFileTextDetails(textDetails, path, textDetails.content);
+                }
                 if (!selectedHasText) {
                   const subject =
                     startLine === 0 && endLine === totalFileLines ? "File" : "Selected range";

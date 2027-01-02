@@ -108,6 +108,7 @@ export function evidencePassageReader(
   e: Omit<Evidence, "sha256"> & { sha256: string | null },
   previewChars: number,
   sink?: OriginalSink,
+  matchPassage?: (chunk: string, final?: boolean) => boolean,
 ) {
   const ranged = e.start_line !== undefined || e.end_line !== undefined;
   if (
@@ -141,7 +142,9 @@ export function evidencePassageReader(
             excerpt += piece;
             previewComplete = piece.length < s.length || excerpt.length === previewChars;
           }
-          if (e.quote && !found) {
+          if (matchPassage && !found) {
+            found = matchPassage(s);
+          } else if (e.quote && !found) {
             const part = tail + s;
             found = part.includes(e.quote);
             tail = part.slice(-e.quote.length);
@@ -178,7 +181,7 @@ export function evidencePassageReader(
     }
     if (
       (ranged && (!validText || e.end_line! > lines!.lineCount)) ||
-      (e.quote && (!validText || !found))
+      (e.quote && (!validText || (!found && !matchPassage?.("", true))))
     ) {
       throw new Error("Evidence locator does not match");
     }

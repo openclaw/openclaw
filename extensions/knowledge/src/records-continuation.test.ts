@@ -2,23 +2,18 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import type { contract } from "./contract.js";
 import plugin from "./index.js";
 import { sessionActions, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const dirs = useTestTempDirs();
 
 it("registered inventory follows every returned offset through a large filtered store", async () => {
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   const f = await storeFixture(dirs.make("records-continuation-"), {
-    extra: {
-      ...sessionActions(),
-      registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-        factories.set(options.name, factory);
-      },
-    },
+    extra: { ...sessionActions(), registerTool },
   });
   const directory = path.join(f.root, "private", "projects");
   await mkdir(directory, { recursive: true });

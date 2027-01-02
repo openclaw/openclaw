@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { buildMemoryIndex, promptLabel } from "./memory-index.js";
+import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import type { LoadedRecord } from "./model.js";
 
 const AS_OF = Date.parse("2026-10-23T06:00:00Z");
@@ -211,4 +212,27 @@ it("keeps later claims eligible when an earlier title cannot fit", () => {
   const expected = full.replace(first, promptLabel(first, 110)!);
   expect(buildMemoryIndex(records, AS_OF, expected.length)).toBe(expected);
   expect(expected).toContain(second);
+});
+
+it("lists a claim saved from a document without its value", () => {
+  const quoted = rec("claim", {
+    title: "Meet in Room 12",
+    meta: { claim_kind: "fact", attribution: "Document: rooms.md", occurred_at: "2026-10-01" },
+  });
+  const spoken = rec("claim", {
+    title: "Budget is fixed",
+    meta: { claim_kind: "fact", attribution: "Ada" },
+  });
+  const index = buildMemoryIndex([quoted, spoken], AS_OF);
+  const prompt = (tools: string[]) =>
+    [index, ...buildKnowledgeMemoryPrompt({ availableTools: new Set(tools) })].join("\n");
+  const limited = prompt(["memory_search", "memory_get"]);
+  expect(limited).toContain(quoted.id);
+  expect(limited).not.toContain("knowledge_record");
+  expect(limited).toContain("memory_search");
+  expect(prompt(["knowledge_record"])).toContain("knowledge_record");
+  expect(index).toContain("check the cited lines");
+  expect(index).not.toContain("Room 12");
+  expect(index).not.toContain("2026-10-01");
+  expect(index).toContain("- fact: Budget is fixed");
 });

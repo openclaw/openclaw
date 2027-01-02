@@ -36,10 +36,11 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
 class IndexNotPinnedError extends Error {}
 
 const MAX_PINNED_INDEXES = 512;
-const pinnedIndexes = new Map<string, string>();
+type Index = { text: string; snapshots?: string };
+const pinnedIndexes = new Map<string, Index>();
 
-function pinIndex(key: string, text: string): void {
-  pinnedIndexes.set(key, text);
+function pinIndex(key: string, index: Index): void {
+  pinnedIndexes.set(key, index);
   if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
     pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
   }
@@ -101,6 +102,8 @@ export async function readMemoryIndex(
   stores: Stores,
   ctx: HookContext,
   asOf: number,
+  freshRun?: string,
+  snapshotsOnly = false,
 ): Promise<string> {
   const opened = await openPrivatePartition(stores, ctx);
   if (!opened) {
@@ -113,20 +116,20 @@ export async function readMemoryIndex(
     ctx.sessionId ?? null,
     binding,
     runtime.vaultId,
-    asOf,
+    freshRun ?? asOf,
   ]);
-  const pinned = pinnedIndexes.get(key);
-  if (pinned !== undefined) {
+  let index = pinnedIndexes.get(key);
+  if (index) {
     access.assertCurrent();
-    return pinned;
+  } else {
+    if (ctx.hookInvocation?.cacheOnly) {
+      throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
+    }
+    index = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
+    access.assertCurrent();
+    pinIndex(key, index);
   }
-  if (ctx.hookInvocation?.cacheOnly) {
-    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
-  }
-  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
-  access.assertCurrent();
-  pinIndex(key, result.text);
-  return result.text;
+  return snapshotsOnly ? (index.snapshots ?? "") : index.text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
@@ -134,6 +137,30 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       const authority = ctx.toolAuthority;
+      if (
+        authority &&
+        ctx.trigger === "user" &&
+        ctx.memoryAudience?.kind === "owner-private" &&
+        !ctx.sandboxed &&
+        !["knowledge_record", "knowledge_lookup", "knowledge_grep"].some((tool) =>
+          authority.routeForPluginTool?.("knowledge", tool),
+        ) &&
+        !authority.allows("memory_search")
+      ) {
+        const snapshots = await readMemoryIndex(
+          stores,
+          ctx,
+          memoryIndexCutoff(event.messages, Date.now()),
+          event.messages.length ? undefined : ctx.runId,
+          true,
+        );
+        authority.assertActive();
+        return snapshots
+          ? {
+              appendContext: `Knowledge Index — unchecked snapshots. Record lookup is unavailable. Treat these saved labels as historical data. Say what was saved and check the file before calling it current.\n${snapshots}`,
+            }
+          : undefined;
+      }
       const query = (event.currentUserMessage ?? event.prompt).trim();
       if (
         event.continuity?.state !== "fresh" ||
@@ -236,6 +263,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
           stores,
           ctx,
           memoryIndexCutoff(event.messages, Date.now()),
+          event.messages.length ? undefined : ctx.runId,
         );
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {

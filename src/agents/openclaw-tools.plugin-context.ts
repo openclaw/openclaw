@@ -69,6 +69,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
   | "resolveSessionExec"
+  | "resolveSessionFileRead"
   | "pluginExecutionAuthority"
 > & {
   pluginToolSandbox?: {

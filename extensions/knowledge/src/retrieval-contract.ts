@@ -4,6 +4,7 @@ import { Summary } from "./inspection-contract.js";
 import { text, Envelope } from "./model.js";
 import { ClaimInput } from "./mutation-contract.js";
 import { QueryFreshness } from "./query-freshness.js";
+import { SourceCheck } from "./source-check-contract.js";
 
 const filters = {
   kind: Type.Optional(Envelope.properties.kind),
@@ -72,6 +73,7 @@ const hit = Type.Object({
   score: Type.Union([Type.Number(), Type.Null()]),
   attribution: text(1000),
   assertionOrigin: text(30),
+  sourceCheck: Type.Optional(SourceCheck),
   evidence: Type.Array(locator, { maxItems: 3 }),
   evidenceTruncated: Type.Boolean(),
 });

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
@@ -12,6 +13,7 @@ import {
 } from "./chronicle.js";
 import type { ConnectionsInput } from "./connections-contract.js";
 import { connections } from "./connections.js";
+import { inspectEvidence } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
 import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
@@ -21,6 +23,7 @@ import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
 import { readRecentIndex } from "./recent-index.js";
 import type { RecentInput } from "./recent.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
 import type { SearchInput, LookupInput } from "./retrieval-contract.js";
 import {
@@ -38,9 +41,11 @@ import {
   returnedRecords,
   type ActivityInput,
 } from "./session-activity.js";
+import type { SavedQuote } from "./source-freshness.js";
 import { StorageConversations } from "./storage-conversations.js";
 import { scopeKey } from "./storage-types.js";
 import { verifyRecords } from "./verification.js";
+import { recordWorkspaceSource, workspaceSourceRows } from "./workspace-sources.worker.js";
 
 const GATE_INDEX_MAX_ENTRIES = 2_000;
 
@@ -110,6 +115,132 @@ export class KnowledgeStorage extends StorageConversations {
         scribeCheckpoint(db, { scope: scopeKey(access.scope), agentId: access.agentId }, input),
       );
     });
+  }
+  async workspaceQuotes(input: { ids: string[]; workspace: string }, access: VaultAccess) {
+    if (
+      !Array.isArray(input.ids) ||
+      input.ids.some((id) => typeof id !== "string") ||
+      typeof input.workspace !== "string"
+    ) {
+      throw new Error("Invalid saved-source lookup.");
+    }
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const scope = scopeKey(access.scope);
+      const found: SavedQuote[] = [];
+      for (const id of input.ids) {
+        const records = data.records.filter((r) => r.id === id);
+        const record = records.length === 1 ? records[0] : undefined;
+        if (
+          record?.kind !== "claim" ||
+          record.lifecycle === "withdrawn" ||
+          !record.metadata.attribution?.startsWith("Document: ")
+        ) {
+          continue;
+        }
+        const evidence = record.metadata.evidence ?? [];
+        const rows = input.workspace
+          ? this.store.withDatabase((db) =>
+              workspaceSourceRows(
+                db,
+                scope,
+                input.workspace,
+                evidence.map((e) => e.path),
+              ),
+            )
+          : [];
+        const files: SavedQuote["files"] = [];
+        let unmapped = false;
+        for (const cited of evidence) {
+          const matches = rows.filter((row) => row.artifact === cited.path);
+          if (!matches.length) {
+            unmapped = true;
+            continue;
+          }
+          let quote = cited.quote;
+          const generated = matches.some((row) => row.start_line > 0);
+          let retainedLines: string[] | undefined;
+          if (quote === undefined || generated) {
+            try {
+              if (
+                (generated || !cited.start_line) &&
+                (cited.size ?? 0) > REMEMBER_EXCERPT_MAX_BYTES
+              ) {
+                unmapped = true;
+                continue;
+              }
+              const { excerpt, excerptTruncated } = inspectEvidence(
+                path.join(this.config.root, scope),
+                generated ? { ...cited, start_line: undefined, end_line: undefined } : cited,
+                REMEMBER_EXCERPT_MAX_BYTES,
+              );
+              if (
+                excerptTruncated ||
+                Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
+                excerpt.includes("\u0000")
+              ) {
+                unmapped = true;
+                continue;
+              }
+              if (generated && cited.start_line) {
+                retainedLines = excerpt.split(/\r?\n/u);
+                quote ??= retainedLines.slice(cited.start_line - 1, cited.end_line).join("\n");
+              }
+              quote ??= excerpt;
+            } catch {
+              unmapped = true;
+              continue;
+            }
+          }
+          for (const row of matches) {
+            let startLine = row.start_line || (cited.start_line ?? 1);
+            let endLine = row.end_line || cited.end_line;
+            if (
+              retainedLines &&
+              cited.start_line &&
+              cited.end_line &&
+              (cited.start_line !== 1 || cited.end_line !== retainedLines.length)
+            ) {
+              if (retainedLines.length !== row.end_line - row.start_line + 1) {
+                unmapped = true;
+                continue;
+              }
+              startLine = row.start_line + cited.start_line - 1;
+              endLine = row.start_line + cited.end_line - 1;
+            }
+            files.push({ path: row.path, startLine, endLine, quote });
+          }
+        }
+        found.push({ id, day: record.metadata.recorded_at?.slice(0, 10), files, unmapped });
+      }
+      access.assertCurrent();
+      return found;
+    });
+  }
+  async recordWorkspaceFile(
+    input: { artifact: string; workspace: string; path: string },
+    access: VaultAccess,
+  ) {
+    if (
+      !input.artifact.startsWith("artifacts/") ||
+      !path.isAbsolute(input.workspace) ||
+      !input.path ||
+      path.isAbsolute(input.path) ||
+      input.path.split("/").includes("..")
+    ) {
+      throw new Error("Invalid workspace file record.");
+    }
+    access.assertCurrent();
+    this.store.withDatabase((db) =>
+      recordWorkspaceSource(db, {
+        scope: scopeKey(access.scope),
+        artifact: input.artifact,
+        workspace: input.workspace,
+        path: input.path,
+        start_line: 0,
+        end_line: 0,
+      }),
+    );
   }
   async evidenceRead(input: EvidenceReadInput, access: VaultAccess) {
     if (!Check(EvidenceReadInput, input)) {
@@ -239,10 +370,12 @@ export class KnowledgeStorage extends StorageConversations {
       throw new Error("Invalid memory index cutoff.");
     }
     access.assertCurrent();
-    const recent = this.recentIndex(input.asOf, access);
+    const snapshots: string[] = [];
+    const result = (text: string) => ({ text, snapshots: snapshots.join("\n") || undefined });
+    const recent = this.recentIndex(input.asOf, access, snapshots);
     if (recent !== undefined) {
       access.assertCurrent();
-      return { text: recent };
+      return result(recent);
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
@@ -250,10 +383,10 @@ export class KnowledgeStorage extends StorageConversations {
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
       access.assertCurrent();
-      return { text: buildMemoryIndex(records, input.asOf) };
+      return result(buildMemoryIndex(records, input.asOf, undefined, snapshots));
     });
   }
-  private recentIndex(asOf: number, access: VaultAccess): string | undefined {
+  private recentIndex(asOf: number, access: VaultAccess, snapshots: string[]): string | undefined {
     if (!this.config.writesEnabled) {
       return undefined;
     }
@@ -264,7 +397,14 @@ export class KnowledgeStorage extends StorageConversations {
           this.identity(db, files);
           return this.assertPublishedReadable(db)
             ? undefined
-            : readRecentIndex(db, files, access.scope, this.retrievalBinding(access), asOf);
+            : readRecentIndex(
+                db,
+                files,
+                access.scope,
+                this.retrievalBinding(access),
+                asOf,
+                snapshots,
+              );
         }),
       );
     } catch {

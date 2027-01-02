@@ -50,6 +50,7 @@ import { resolveToCwd } from "./sessions/tools/path-utils.js";
 import {
   createBoundedReadTextPage,
   formatReadContinuationNotice,
+  markWholeFileTextDetails,
 } from "./sessions/tools/read-page.js";
 import type { ReadToolContinuation } from "./sessions/tools/tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./sessions/tools/truncate.js";
@@ -345,7 +346,11 @@ async function executeReadWithAdaptivePaging(params: {
     aggregatedContent = candidateContent;
     aggregatedBytes = candidateBytes;
     if (!pageContinuation || reachedEof) {
-      return withToolResultText(pageResult, aggregatedText, aggregatedContent);
+      const whole = withToolResultText(pageResult, aggregatedText, aggregatedContent);
+      if (initialOffset === 1 && !hasExplicitLimit && typeof params.args.cursor !== "number") {
+        markWholeFileTextDetails(whole.details, params.args.path, aggregatedContent);
+      }
+      return whole;
     }
     if (hasExplicitLimit || page === MAX_ADAPTIVE_READ_PAGES - 1) {
       return withReadContinuation(
