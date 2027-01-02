@@ -783,6 +783,7 @@ struct ChatGatewayRequestTests {
             fallbackAgentID: "fallback")
         #expect(scoped.params["scope"]?.value as? String == "text")
         #expect(scoped.params["includeArgs"]?.value as? Bool == true)
+        #expect(scoped.params["provider"]?.value as? String == "webchat")
         #expect(scoped.params["agentId"]?.value as? String == "reviewer")
 
         let global = OpenClawChatGatewayRequests.commandsList(

@@ -164,27 +164,34 @@ describe("session lifecycle state", () => {
       ...runningEntry,
       lifecycleRunId: "predecessor",
       activeWriterRunId: "successor",
-      resumeAfterRestart: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+      resumeAfterRestart: {
+        sourceRunId: "predecessor",
+        traceparent: "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01",
+        operatorSource: { kind: "unavailable", reason: "no-source" },
+      },
     } as const;
     const operatorSource = {
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
     } as const;
+    const sourcePolicy = { toolsAllow: ["read"], settings: { permissionMode: "read-only" } };
     const start: SessionLifecyclePatchInput = {
       canonicalKey: "agent:main:takeover",
       currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
       exactCronRun: false,
       event: startEvent(1_500, "successor"),
       gatewayShutdown: true,
-      restartOperatorSource: operatorSource,
+      restartSource: { operatorSource, sourcePolicy },
     };
     expect(
       projectSessionLifecyclePatch(entry, { ...start, gatewayShutdown: undefined }).patch,
     ).not.toHaveProperty("resumeAfterRestart");
     const started = projectSessionLifecyclePatch(entry, start).patch;
-    const marker = { sourceRunId: "successor", operatorSource };
+    const marker = { sourceRunId: "successor", operatorSource, sourcePolicy };
     expect(started).toMatchObject({ lifecycleRunId: "successor", resumeAfterRestart: marker });
-    const successor = { ...entry, ...started };
+    expect(started?.resumeAfterRestart).not.toHaveProperty("traceparent");
+    const traceparent = "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01";
+    const successor = { ...entry, ...started, resumeAfterRestart: { ...marker, traceparent } };
     const completed = projectSessionLifecyclePatch(successor, {
       ...start,
       event: lifecycleEvent({ phase: "end", stopReason: "end_turn" }, { runId: "successor" }),
@@ -199,12 +206,12 @@ describe("session lifecycle state", () => {
         { phase: "end", aborted: true, stopReason: "restart" },
         { runId: "successor" },
       ),
-      restartOperatorSource: undefined,
+      restartSource: undefined,
     }).patch;
     expect(stopped).toMatchObject({
       status: "killed",
       lastRunId: "successor",
-      resumeAfterRestart: marker,
+      resumeAfterRestart: { ...marker, traceparent },
     });
   });
 

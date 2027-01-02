@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import {
   renderComposer as renderNewSession,
@@ -14,6 +14,8 @@ import {
 import { makeCapabilities } from "./components/chat-composer-menu.test-support.ts";
 import "../../styles/base.css";
 import "../../styles/chat/composer.css";
+
+beforeAll(() => import("./components/chat-attachment-preview-strip.tsx"));
 
 let viewport: { width: number; height: number };
 beforeEach(() => {
@@ -113,6 +115,7 @@ it("focuses the atomic editor during a mobile tap and consumes a retargeted tool
     mentions: [{ profileId: "alex-one", start: 0, end: 5 }],
   });
   document.body.append(container);
+  await vi.dynamicImportSettled();
   await expect
     .poll(() => container.querySelector<HTMLElement>('[data-composer-editor="true"]'))
     .not.toBeNull();
@@ -146,6 +149,7 @@ it("rests a retained empty editor in the same one-line capsule as the textarea",
   });
   document.body.append(container);
   container.style.cssText = "position:fixed;bottom:0;left:16px;width:358px";
+  await vi.dynamicImportSettled();
   await expect.poll(() => container.querySelector(".cm-editor")).not.toBeNull();
   renderComposerInto(container, { ...props, draft: "", mentions: [] });
   await expect

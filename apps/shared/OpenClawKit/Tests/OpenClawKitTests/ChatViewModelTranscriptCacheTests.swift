@@ -229,6 +229,47 @@ struct ChatViewModelTranscriptCacheTests {
         #expect(transport.observedHistoryRequestCount() == (invalidated ? 1 : 0))
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func `reply streaming while a chat opens keeps its opening page`(beforePageRead: Bool) async {
+        let cached = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "cached")], timestamp: 1)
+        let live = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "running",
+            messages: [liveHistoryMessage(role: "user", text: "question", timestamp: 2)],
+            thinkingLevel: nil,
+            sessionInfo: .init(hasActiveRun: true, key: "main"),
+            inFlightRun: OpenClawChatInFlightRun(runId: "run", text: "Hel"))
+        let transport = GatedHistoryChatTransport { _, _ in live }
+        let vm = makeViewModel(
+            transport: transport, cache: TestTranscriptCache(transcripts: ["main": [cached]]), load: false)
+        defer { vm.detachTransport() }
+
+        let request = vm.beginHistoryRequest()
+        vm.paintFromCacheIfNeeded(session: request.session)
+        await vm.transcriptCacheReadTask?.value
+
+        let stream = { @MainActor @Sendable in
+            _ = vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+                runId: "run",
+                sessionKey: "main",
+                state: "delta",
+                message: AnyCodable(["role": "assistant", "content": [["type": "text", "text": "Hello"]]]),
+                errorMessage: nil)))
+        }
+        if beforePageRead { stream() }
+        let result = await vm.refreshHistory(request: request, policy: .init(), openingPage: {
+            if !beforePageRead { await stream() }
+            return live
+        })
+        #expect(result.applied)
+        #expect(await visibleTexts(vm) == ["question"])
+        #expect(vm.streamingAssistantText == "Hello")
+        #expect(vm.pendingRuns == ["run"])
+        #expect(transport.observedHistoryRequestCount() == 0)
+    }
+
     @Test
     @MainActor
     func invalidationDuringOpeningPageWaitDoesNotReadRetiredHistory() async {

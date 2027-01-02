@@ -1,8 +1,9 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
 import { registerIdCli } from "./id-cli.js";
-import { promptText } from "./prompt.js";
+import { PromptInputClosedError, promptText } from "./prompt.js";
 
 vi.mock(import("./gateway-rpc.js"), async (original) => ({
   ...(await original()),
@@ -102,6 +103,11 @@ it("does not start when the operator types the wrong hostname", async () => {
   vi.mocked(promptText).mockResolvedValue("yes");
   expect(await reset()).toEqual([{ action: "status" }, { action: "preview" }]);
   expect(process.exitCode).toBe(2);
+  vi.mocked(promptText).mockRejectedValue(new PromptInputClosedError());
+  gateway.mockResolvedValueOnce({ state: "idle" }).mockResolvedValueOnce(preview);
+  const closed = reset();
+  await expect(closed).rejects.toBeInstanceOf(ExpectedCliError);
+  await expect(closed).rejects.toThrow(/add `--yes` to your original command/u);
 });
 
 it("never treats unknown as a hostname", async () => {

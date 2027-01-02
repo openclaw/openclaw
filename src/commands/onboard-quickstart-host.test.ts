@@ -3,6 +3,9 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
+import { assertNoOpenClawAgentDatabaseLeases } from "../state/openclaw-agent-db-lease.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
@@ -143,6 +146,21 @@ it.each([
   expect(h.close).toHaveBeenCalledOnce();
 });
 
+it("releases the setup agent database before the foreground Gateway runs migrations", async () => {
+  const stateDir = testTempDirs.make("openclaw-quickstart-state-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  onTestFinished(() => closeOpenClawAgentDatabasesAsync(stateDir));
+  openOpenClawAgentDatabase({ agentId: "main" });
+
+  const h = createHostHarness();
+  mocks.startGateway.mockImplementationOnce(async () => {
+    assertNoOpenClawAgentDatabaseLeases("main");
+    return { wait: Promise.resolve(), close: h.close };
+  });
+  await runQuickstartForegroundGateway({ runtime: h.runtime });
+  expect(mocks.startGateway).toHaveBeenCalledOnce();
+});
+
 it("opens the welcome only after the foreground Gateway is ready", async () => {
   const h = createHostHarness();
   const sessionKey = "agent:ada:dashboard:already-saved";
@@ -173,7 +191,7 @@ it("opens the welcome only after the foreground Gateway is ready", async () => {
     expect.objectContaining({ sessionKey }),
   );
   expect(h.runtime.log).toHaveBeenCalledWith(
-    expect.stringContaining("/chat/ada/dashboard/already-saved"),
+    expect.stringContaining("path=%2Fchat%2Fada%2Fdashboard%2Falready-saved"),
   );
 });
 
@@ -317,6 +335,22 @@ it("npx foreground summary formats both background and reopen commands", async (
     `Run ${cli} to open the TUI, or ${cli} dashboard to reopen the web dashboard.`,
   );
 });
+
+it.each(["durable", "npx"] as const)(
+  "%s foreground summary preserves explicit default profile in install hint",
+  async (kind) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    const cli = kind === "npx" ? `npx openclaw@${VERSION}` : "openclaw";
+    const log = await captureSummary({
+      kind,
+      tuiCommand: cli,
+      dashboardCommand: `${cli} dashboard`,
+    });
+    expect(log).toHaveBeenCalledWith(
+      `To keep the Gateway running in the background later: ${cli} --profile default gateway install`,
+    );
+  },
+);
 
 it.each([
   [

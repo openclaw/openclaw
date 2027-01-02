@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/skill-authoring-runtime";
 import {
   loadUtilityCompletion,
+  runWithWorkshopTrace,
   type WorkshopChange,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import {
@@ -29,7 +30,7 @@ import {
   WorkshopWriteError,
 } from "./library.js";
 import { getWorkshopRuntime, workshopLog } from "./runtime.js";
-import { MAX_BODY_BYTES } from "./skill-lint.js";
+import { findBlockingSkillLintErrorInBundle, MAX_BODY_BYTES } from "./skill-lint.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 
 type DietSkillTarget = { config: OpenClawConfig; agentId: string; skillName: string };
@@ -306,7 +307,16 @@ function buildCandidate(params: {
     }
   }
   for (const [file, content] of files) {
-    validateWorkshopSkillFile(params.config, params.name, file, content);
+    validateWorkshopSkillFile(params.config, params.name, file, content, {
+      checkBlockingLint: false,
+    });
+  }
+  const blockingLint = findBlockingSkillLintErrorInBundle(
+    files.map(([, content]) => content),
+    params.liveSkillMd,
+  );
+  if (blockingLint) {
+    throw new WorkshopWriteError(blockingLint);
   }
   return { skillMd, references };
 }
@@ -558,14 +568,16 @@ export async function runWorkshopSkillDiet(params: {
   const complete =
     params.complete ??
     (await createSkillDietCompletion(config, agentId, params.abortSignal, assertLive));
-  return await dietWorkshopSkill({
-    config,
-    agentId,
-    name,
-    complete: async (request) => {
-      assertLive();
-      return await complete(request);
-    },
-    assertLive,
-  });
+  return await runWithWorkshopTrace(config, "skill-diet", () =>
+    dietWorkshopSkill({
+      config,
+      agentId,
+      name,
+      complete: async (request) => {
+        assertLive();
+        return await complete(request);
+      },
+      assertLive,
+    }),
+  );
 }

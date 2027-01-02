@@ -182,10 +182,10 @@ A listed tool can still refuse a call. Do not infer permission from tool presenc
 `prepareAgentWorkspaceContext` from `openclaw/plugin-sdk/agent-harness-runtime` prepares bounded workspace context with the bootstrap hooks, privacy filters, and character budgets.
 
 - `scope: "full"` separates the agent instruction snapshot, persona, remaining project context, and tool-routed memory references.
-- `scope: "instructions-only"` selects the workspace's root `AGENTS.md` without persona or memory guidance.
+- `scope: "instructions-only"` selects the workspace's root `AGENTS.md` without persona or memory guidance. When the agent sets [`sharedAgentsDir`](/gateway/config-agents/workspace-and-bootstrap), it also returns the shared `AGENTS.md`. That file has `sharedAgents: true`, and the workspace `AGENTS.md` wins where the two conflict.
 - Optional `projectPath` maps file paths after budgeting. It does not transfer or mount files.
 
-`buildAgentWorkspaceInstructionSnapshot(contextFiles, workspaceDir)` renders the root instruction document from already-bounded context. An empty string is a successful capture; keep preparation failures distinguishable and retryable.
+`buildAgentWorkspaceInstructionSnapshot(contextFiles, workspaceDir)` renders the root instruction document, and the shared `AGENTS.md` if present, from already-bounded context. An empty string is a successful capture; keep preparation failures distinguishable and retryable.
 
 Agents API does not support per-turn developer instructions, persona refresh, or turn-scoped memory guidance.
 
@@ -227,7 +227,7 @@ Host `requestApproval` returns an ID. Call `waitForApproval` with it, then reche
 | List sessions by persisted key             | `listSessionEntriesByKeyAsync` (`session-store-runtime` or `runtime.agent.session`)                                                                                                                                     |
 | Disclose entries after awaited preparation | `runtime.agent.session.withSessionEntriesAsync` (also `session-store-runtime`)                                                                                                                                          |
 
-Synchronous SQLite helpers stay available through 2026-12-31; see the [compatibility timeline](/plugins/sdk-migration/removal-timeline), [session and command preparation](/plugins/sdk-migration#session-and-command-preparation), and [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
+Synchronous SQLite helpers stay available while removal is pending; see the [compatibility timeline](/plugins/sdk-migration/removal-timeline), [session and command preparation](/plugins/sdk-migration#session-and-command-preparation), and [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
 
 `listSessionEntriesByKeyAsync` takes one `keySelection`:
 

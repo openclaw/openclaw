@@ -224,6 +224,7 @@ enum IOSDeviceSettingsActions {
         #if DEBUG
         NotificationDeliveryInputs.tokenRequestedAgain = true
         #endif
+        OpenClawAppModelRegistry.appModel?.beginAppleRegistration()
         UIApplication.shared.registerForRemoteNotifications()
     }
 

@@ -1,6 +1,8 @@
+import { runWithChildDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { getCronExecutionTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { resolveScheduledRequester } from "../execution-context.js";
-import { cronOperatorSourceRefusal } from "../operator-source-error.js";
+import { cronHostRefusal } from "../host-refusal.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import type { CronStoredJob } from "../types.js";
@@ -43,7 +45,7 @@ export async function executeScriptCronJob(
       abortSignal,
       executionIdentity: options?.executionIdentity,
     })
-    .catch((error: unknown) => cronOperatorSourceRefusal(error, job));
+    .catch(cronHostRefusal);
   if (!isCronActiveJobMarkerCurrent(options?.activeJobMarker)) {
     return {
       status: "error" as const,
@@ -119,17 +121,21 @@ export async function executeScriptCronJob(
         return {
           status: "error" as const,
           error:
-            "This automation has no saved sign-in for a follow-up. Recreate it from an authenticated request.",
+            "This automation could not start its follow-up because it has no owner. An administrator can take it over on the Automations page.",
         };
       }
-      const wakeResult = await wake(state, {
+      const request = {
         mode: result.wake,
         text: notify ?? `script job ${job.name} completed`,
         agentId: expectedTarget.agentId,
         sessionKey: job.sessionKey,
         expectedTarget,
         commitGuard: assertCurrent,
-      });
+      };
+      const trace = getCronExecutionTrace(job.id);
+      const wakeResult = await (trace
+        ? runWithChildDiagnosticTraceContext(trace, () => wake(state, request))
+        : wake(state, request));
       if (!wakeResult.ok) {
         return { status: "error" as const, error: wakeResult.reason ?? "Wake was refused" };
       }

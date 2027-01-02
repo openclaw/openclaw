@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveQueueSettingsCore } from "./settings.js";
+import { DEFAULT_QUEUE_DEBOUNCE_MS } from "./state.js";
 
 describe("resolveQueueSettingsCore", () => {
   it.each([
@@ -49,6 +50,22 @@ describe("resolveQueueSettingsCore", () => {
       cap: 20,
       dropPolicy: "summarize",
     });
+  });
+
+  it.each([
+    ["constructor", "followup", DEFAULT_QUEUE_DEBOUNCE_MS],
+    ["__proto__", "followup", DEFAULT_QUEUE_DEBOUNCE_MS],
+    ["toString", "followup", DEFAULT_QUEUE_DEBOUNCE_MS],
+    ["discord", "collect", 750],
+  ] as const)("uses only configured channel overrides for %s", (channel, mode, debounceMs) => {
+    const queue = {
+      mode: "followup",
+      byChannel: { discord: "collect" },
+      debounceMsByChannel: { discord: 750 },
+    } as const;
+    const settings = resolveQueueSettingsCore({ cfg: { messages: { queue } }, channel });
+    expect(settings).toMatchObject({ mode, debounceMs });
+    expect(Number.isFinite(settings.debounceMs)).toBe(true);
   });
 
   it("maps retired persisted session queue modes to compatible modes", () => {

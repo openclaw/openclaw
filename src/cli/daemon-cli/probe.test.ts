@@ -35,6 +35,36 @@ function createDaemonStatus(rpc: NonNullable<DaemonStatus["rpc"]>): DaemonStatus
 }
 
 describe("probeGatewayStatus", () => {
+  const url = "ws://127.0.0.1:19191";
+  const timeoutMs = 5_000;
+
+  function resetGatewayMocks() {
+    callGatewayMock.mockReset();
+    probeGatewayMock.mockReset();
+  }
+
+  function createSecretRefConfig() {
+    return {
+      gateway: {
+        auth: {
+          mode: "token",
+          token: { source: "exec", provider: "vault", id: "gateway/token" },
+        },
+      },
+      secrets: {
+        providers: {
+          vault: { source: "exec", command: "/bin/false" },
+        },
+      },
+    } as const;
+  }
+
+  async function probeFailedJsonStatus() {
+    const result = await probeGatewayStatus({ url, timeoutMs, json: true });
+    assert(!result.ok);
+    return result;
+  }
+
   const pairingPendingAuth = {
     role: null,
     scopes: [],
@@ -77,16 +107,7 @@ describe("probeGatewayStatus", () => {
       gatewayReached: true,
     });
 
-    const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
-      timeoutMs: 5_000,
-      json: true,
-    });
-
-    assert(!result.ok);
-    if (result.ok) {
-      throw new Error("expected failed gateway probe");
-    }
+    const result = await probeFailedJsonStatus();
     expect(result.connectFailure).toEqual({
       kind: "pairing-required",
       detailCode: "PAIRING_REQUIRED",
@@ -109,16 +130,7 @@ describe("probeGatewayStatus", () => {
         close: { code: 1006, reason: "" },
       });
 
-      const result = await probeGatewayStatus({
-        url: "ws://127.0.0.1:19191",
-        timeoutMs: 5_000,
-        json: true,
-      });
-
-      assert(!result.ok);
-      if (result.ok) {
-        throw new Error("expected failed gateway probe");
-      }
+      const result = await probeFailedJsonStatus();
       expect(gatewayProbeResultSawGateway(result)).toBe(false);
     },
   );
@@ -135,16 +147,7 @@ describe("probeGatewayStatus", () => {
       auth: pairingPendingAuth,
     });
 
-    const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
-      timeoutMs: 5_000,
-      json: true,
-    });
-
-    assert(!result.ok);
-    if (result.ok) {
-      throw new Error("expected failed gateway probe");
-    }
+    const result = await probeFailedJsonStatus();
     expect(result.connectFailure).toEqual({ kind: "gateway-rejected" });
 
     const json = JSON.stringify(createDaemonStatus(result));
@@ -155,8 +158,7 @@ describe("probeGatewayStatus", () => {
   it.each([undefined])(
     "uses a status RPC with local port override %s when requireRpc is enabled",
     async (localPortOverride) => {
-      callGatewayMock.mockReset();
-      probeGatewayMock.mockReset();
+      resetGatewayMocks();
       callGatewayMock.mockImplementationOnce(async (opts) => {
         opts.onHelloOk?.({
           server: { version: "2026.8.1", buildId: "build-1", connId: "conn-1" },
@@ -166,10 +168,10 @@ describe("probeGatewayStatus", () => {
       });
 
       const result = await probeGatewayStatus({
-        url: "ws://127.0.0.1:19191",
+        url,
         token: "temp-token",
         tlsFingerprint: "abc123",
-        timeoutMs: 5_000,
+        timeoutMs,
         json: true,
         requireRpc: true,
         localPortOverride,
@@ -212,13 +214,12 @@ describe("probeGatewayStatus", () => {
   );
 
   it("keeps required status to one timeout-bound RPC", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     callGatewayMock.mockResolvedValueOnce({ status: "ok" });
     const config = {};
 
     await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
+      url,
       token: "temp-token",
       config,
       preauthHandshakeTimeoutMs: 30_000,
@@ -245,8 +246,7 @@ describe("probeGatewayStatus", () => {
   });
 
   it("omits config-backed credentials from the status RPC when disabled", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     callGatewayMock.mockResolvedValueOnce({ status: "ok" });
     probeGatewayMock.mockResolvedValueOnce({
       ok: true,
@@ -256,25 +256,13 @@ describe("probeGatewayStatus", () => {
         capability: "admin_capable",
       },
     });
-    const config = {
-      gateway: {
-        auth: {
-          mode: "token",
-          token: { source: "exec", provider: "vault", id: "gateway/token" },
-        },
-      },
-      secrets: {
-        providers: {
-          vault: { source: "exec", command: "/bin/false" },
-        },
-      },
-    } as const;
+    const config = createSecretRefConfig();
 
     await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
+      url,
       token: "temp-token",
       config,
-      timeoutMs: 5_000,
+      timeoutMs,
       requireRpc: true,
       allowRpcConfigCredentials: false,
     });
@@ -295,25 +283,12 @@ describe("probeGatewayStatus", () => {
   });
 
   it("fails before the status RPC when config credentials are disabled without explicit auth", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
 
     const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
-      config: {
-        gateway: {
-          auth: {
-            mode: "token",
-            token: { source: "exec", provider: "vault", id: "gateway/token" },
-          },
-        },
-        secrets: {
-          providers: {
-            vault: { source: "exec", command: "/bin/false" },
-          },
-        },
-      },
-      timeoutMs: 5_000,
+      url,
+      config: createSecretRefConfig(),
+      timeoutMs,
       requireRpc: true,
       allowRpcConfigCredentials: false,
     });
@@ -330,21 +305,19 @@ describe("probeGatewayStatus", () => {
   });
 
   it("prefers the close reason over a generic timeout when both are present", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     mockPairingPendingCloseProbe("timeout");
 
     const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
-      timeoutMs: 5_000,
+      url,
+      timeoutMs,
     });
 
     expectPairingPendingCloseResult(result);
   });
 
   it("redacts credential-bearing URLs echoed in probe failure text", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     probeGatewayMock.mockResolvedValueOnce({
       ok: false,
       error: "connect failed to ws://user:secret@gw.example.com:18789?token=abc123",
@@ -352,8 +325,8 @@ describe("probeGatewayStatus", () => {
     });
 
     const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
-      timeoutMs: 5_000,
+      url,
+      timeoutMs,
     });
 
     assert(!result.ok);
@@ -363,15 +336,14 @@ describe("probeGatewayStatus", () => {
   });
 
   it("redacts credential-bearing URLs in thrown probe errors", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     probeGatewayMock.mockRejectedValueOnce(
       new Error("dial ws://user:secret@gw.example.com:18789 refused"),
     );
 
     const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
-      timeoutMs: 5_000,
+      url,
+      timeoutMs,
     });
 
     assert(!result.ok);
@@ -380,8 +352,7 @@ describe("probeGatewayStatus", () => {
   });
 
   it("preserves event-loop evidence when an admitted status RPC times out", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     callGatewayMock.mockImplementationOnce(async (opts) => {
       opts.onHelloOk({
         auth: { role: "operator", scopes: ["operator.read"] },
@@ -410,9 +381,9 @@ describe("probeGatewayStatus", () => {
     });
 
     const result = await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
+      url,
       token: "temp-token",
-      timeoutMs: 5_000,
+      timeoutMs,
       requireRpc: true,
     });
 
@@ -430,8 +401,7 @@ describe("probeGatewayStatus", () => {
   });
 
   it("passes an explicit CLI --url override to callGateway", async () => {
-    callGatewayMock.mockReset();
-    probeGatewayMock.mockReset();
+    resetGatewayMocks();
     callGatewayMock.mockImplementationOnce(async (opts) => {
       opts.onHelloOk?.({
         server: { version: "2026.8.1", buildId: "build-1", connId: "conn-1" },
@@ -442,10 +412,10 @@ describe("probeGatewayStatus", () => {
 
     const urlOverride = "wss://explicit.example:19001";
     await probeGatewayStatus({
-      url: "ws://127.0.0.1:19191",
+      url,
       urlOverride,
       token: "explicit-token",
-      timeoutMs: 5_000,
+      timeoutMs,
       requireRpc: true,
     });
 

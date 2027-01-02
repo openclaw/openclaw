@@ -30,13 +30,13 @@ import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-re
 import { supportedSpawnModelChoice } from "../subagents/spawn/subagent-spawn.test-helpers.js";
 import { testing as spawnTesting } from "../subagents/spawn/subagent-spawn.test-support.js";
 import { observeSwarmSchedulerWork } from "../subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
-import { resolveAgentTimeoutMs } from "../timeout.js";
-import { createAgentsWaitTool } from "./agents-wait-tool.js";
-import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import {
   consumeSwarmStructuredOutput,
   peekSwarmStructuredOutput,
-} from "./structured-output-tool.js";
+} from "../subagents/swarm/swarm-structured-output.js";
+import { resolveAgentTimeoutMs } from "../timeout.js";
+import { createAgentsWaitTool } from "./agents-wait-tool.js";
+import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 
 vi.mock("../../browser-lifecycle-cleanup.js", { spy: true });
 vi.mock("../../context-engine/init.js", { spy: true });

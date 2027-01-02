@@ -359,12 +359,13 @@ suite.define(() => {
         );
         await edited.locator(".chat-queue__edit-cancel").click();
         await expect.poll(() => left.locator(".chat-queue__edit-input").count()).toBe(0);
-        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
         const first = (await gateway.getRequests("chat.send"))[1]!;
         expect(first.params).toMatchObject({
           message: attachment.text,
           sessionKey: "agent:main:main",
           idempotencyKey: attachment.sendRunId,
+          queueMode: "followup",
           attachments: [
             {
               fileName: "split.txt",
@@ -373,17 +374,16 @@ suite.define(() => {
             },
           ],
         });
-        await expectRequestCountStable(gateway, "chat.send", 2);
-        await gateway.emitChatFinal({
-          runId: String(requireRecord(first.params).idempotencyKey),
-          text: "Original attachment completed.",
-        });
-        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
         const second = (await gateway.getRequests("chat.send"))[2]!;
         expect(second.params).toMatchObject({
           message: tail.text,
           sessionKey: "agent:main:main",
           idempotencyKey: tail.sendRunId,
+          queueMode: "followup",
+        });
+        await gateway.emitChatFinal({
+          runId: String(requireRecord(first.params).idempotencyKey),
+          text: "Original attachment completed.",
         });
         await gateway.emitChatFinal({
           runId: String(requireRecord(second.params).idempotencyKey),
@@ -416,15 +416,16 @@ suite.define(() => {
         const solidModule = await page.evaluateHandle<
           typeof import("../test-helpers/solid-render.tsx")
         >('import("/src/test-helpers/solid-render.tsx")');
-        const legacyKey = `openclaw.control.chatComposer.v2:${encodeURIComponent("ws://recovery-fence.test")}`;
+        const legacyKey = `openclaw.control.chatComposer.v4:${encodeURIComponent("ws://recovery-fence.test")}`;
         const legacyValue = JSON.stringify({
-          version: 2,
+          version: 4,
           gatewayOwner: "ws://recovery-fence.test",
-          sessions: {
-            "global\u0000agent:main": {
-              draft: "Retained confirmation draft",
-              draftRevision: 1,
-              updatedAt: 1,
+          sessions: {},
+          recovery: {
+            saved: {
+              sourceVersion: 2,
+              sourceScopeKey: "global\u0000agent:main",
+              session: { draft: "Retained confirmation draft", draftRevision: 1, updatedAt: 1 },
             },
           },
         });
@@ -530,7 +531,7 @@ suite.define(() => {
             `openclaw.control.chatComposer.v4:${encodeURIComponent("ws://recovery-fence.test")}`,
           );
           if (!raw) {
-            throw new Error("Missing migrated recovery state");
+            throw new Error("Missing saved recovery state");
           }
           return JSON.parse(raw) as {
             sessions: Record<string, unknown>;

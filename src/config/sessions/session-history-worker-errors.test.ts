@@ -38,8 +38,18 @@ const { createVisibilityFailureDelta, observed, typedFailures } =
   await import("./session-history-worker-errors.test-support.js");
 await import("./session-transcript.worker.js");
 let sequence = 0;
+const nextPath = () => `/reader-${++sequence}.sqlite`;
+const candidatesFor = (file: string) => [{ path: file, physicalPath: file }];
+const inventoryInput = () => ({
+  config: {},
+  agentIds: ["main"],
+  env: {},
+  paths: new Map(),
+  registeredDatabases: [],
+});
+
 function input() {
-  const database = { agentId: "main", path: `/reader-${++sequence}.sqlite` };
+  const database = { agentId: "main", path: nextPath() };
   const scope = {
     agentId: "main",
     databaseAgentId: "main",
@@ -49,14 +59,6 @@ function input() {
   return {
     database,
     scope,
-    candidates: [{ path: database.path, physicalPath: database.path }],
-    inventory: {
-      config: {},
-      agentIds: ["main"],
-      env: {},
-      paths: new Map(),
-      registeredDatabases: [],
-    },
     read: () =>
       withSessionHistoryWorkerDatabase(database, (owner) => owner.readEntryPresence(scope)),
   };
@@ -120,12 +122,6 @@ function installWorkerTransport() {
     assert(reply.status === "ok" && "value" in reply);
     return structuredClone(reply.value);
   });
-}
-
-async function readThroughWorker() {
-  const request = input();
-  installWorkerTransport();
-  return await request.read();
 }
 
 beforeEach(() => {
@@ -234,7 +230,9 @@ it.each(
     if (fails) {
       observed.close.mockImplementation(throwError(cleanup));
     }
-    const failure: unknown = await readThroughWorker().catch((caught: unknown) => caught);
+    const { read } = input();
+    installWorkerTransport();
+    const failure: unknown = await read().catch((caught: unknown) => caught);
     const primary: unknown = failure instanceof AggregateError ? failure.errors[0] : failure;
     const expectedError = { name: error.name, message: error.message };
     if (
@@ -301,7 +299,8 @@ it("retires idle history workers under critical pressure after active scopes rel
 
 it("retains aliases until native cleanup and preserves later read custody", async () => {
   useAdmittedHistoryReader();
-  const { database, candidates, read } = input();
+  const { database, read } = input();
+  const candidates = candidatesFor(database.path);
   const unownedPath = "/synthetic/unowned.sqlite";
   candidates.push({ path: unownedPath, physicalPath: unownedPath });
   const cleanup = deferCleanup();
@@ -337,7 +336,9 @@ it("retains aliases until native cleanup and preserves later read custody", asyn
 });
 
 it("settles candidate handles before registry continuation without retiring the worker", async () => {
-  const { database, candidates, inventory } = input();
+  const databasePath = nextPath();
+  const candidates = candidatesFor(databasePath);
+  const inventory = inventoryInput();
   const cleanup = deferCleanup(true);
   observed.run
     .mockResolvedValueOnce(workerReply({ kind: "session-target-registry-required" }))
@@ -364,7 +365,7 @@ it("settles candidate handles before registry continuation without retiring the 
   }
   expect(continued).toBe(true);
   expectCustody(2, 0, 1);
-  expect(observed.closeResources).toHaveBeenCalledWith(JSON.stringify([{ path: database.path }]));
+  expect(observed.closeResources).toHaveBeenCalledWith(JSON.stringify([{ path: databasePath }]));
 });
 
 it.each([
@@ -374,7 +375,8 @@ it.each([
   ["registry-required-after-failure", true],
 ] as const)("settles inventory readers for %s (capable=%s)", async (reason, capable) => {
   closeCapabilities.explicitSqliteCloseReleasesNativeResources = capable;
-  const { candidates, inventory } = input();
+  const candidates = candidatesFor(nextPath());
+  const inventory = inventoryInput();
   observed.run.mockResolvedValue(
     workerReply(
       reason === "registry-required-after-failure"

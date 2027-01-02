@@ -330,6 +330,25 @@ it.each([
   );
 });
 
+it.each([
+  ["SPACE", "spaces/AbCdEf1"],
+  ["DM", undefined],
+])("keeps the exact space ID for the rule lookup: %s", async (type, expected) => {
+  const { buildContext, dispatch } = createHarness();
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/AbCdEf1", type },
+    message: {
+      name: "spaces/AbCdEf1/messages/one",
+      sender: { name: "users/fixture", type: "HUMAN" },
+      text: "Hello",
+    },
+  });
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ extra: expect.objectContaining({ GroupPolicyChannel: expected }) }),
+  );
+});
+
 it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {
   const { dispatch, runTurn } = createHarness();
   const message = {

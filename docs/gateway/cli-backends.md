@@ -166,16 +166,19 @@ openclaw config set agents.defaults.timeoutSeconds 43200
 
 Background work started inside a CLI stops with its subprocess when the turn hits its limit. For durable long work, use a detached [sub-agent](/tools/subagents), which has no run timeout by default, or an [ACP agent](/tools/acp-agents).
 
-Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. A command still running after the default 10-second yield window returns a process handle, and its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
+Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; native `Bash` is disabled. After the default 10-second yield window, a running command returns a process handle; its completion wakes the conversation when notifications are enabled. Otherwise, use `process poll`.
 
 ### Claude CLI specifics
 
-OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read or forward its tokens. Usage polling is separate; see [Usage tracking](/concepts/usage-tracking).
+OpenClaw runs Claude Code, which manages login and subscriptions. Agent turns never read or forward tokens. [Usage tracking](/concepts/usage-tracking) polls separately.
 
-- **Version.** OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Memory.** Before starting another warm process, OpenClaw needs 1024 MiB of available host memory and closes idle processes if needed. On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole number such as `512`, or `0` to skip the check. Lower values increase out-of-memory risk. At most 16 sessions stay warm.
+- **Version.** Requires Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
+- **Capacity.** `agents.defaults.cliLiveSessionMax` (positive integer) overrides automatic sizing (16–64; 2/CPU, 1 per 2 GiB). Above 16, one slot is user-only.
+- **When busy.** Users queue first. [`agent.cli-session-slot-user`](/gateway/configuration-reference#operation-timeouts) defaults to unlimited; internal turns to 10s. **Stop** cancels. `agent` RPCs reserve half the wait for fallback.
+- **Memory.** Idle sessions close below `agents.defaults.cliLiveSessionMinFreeMiB` (default 1024). Lowering or disabling (`0`) risks exhaustion. Above 16, processes need 2 GiB beyond the floor.
+- **Linux only.** `agents.defaults.cliLiveSessionSwapWeight` (0–1, default `0`) credits available swap toward this floor. Swapping can slow turns.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
-- **Permissions.** OpenClaw always uses Claude Code's default permission mode and checks that each native tool is available to the run, even when Claude settings would preapprove it. OpenClaw's exec policy does not gate Claude's own tools or third-party MCP tools Claude calls.
+- **Permissions.** OpenClaw uses Claude Code's default permission mode and checks each native tool's availability, even when Claude settings preapprove it. Its exec policy does not gate Claude's own or third-party MCP tools.
 
 `/think` levels map to Claude Code's `--effort` flag and, for models that allow fixed thinking budgets, to `MAX_THINKING_TOKENS`:
 
@@ -210,7 +213,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 
 ## Sessions
 
-**Resume.** After a restart, `claude-cli` resumes from the stored session id when its project transcript exists. A missing transcript starts fresh (`reason=transcript-missing`). Stopping or timing out a turn keeps the session. A resumed session also receives recent messages it missed, such as cron results.
+**Resume.** After restart, `claude-cli` resumes by session ID or starts fresh without its project transcript (`reason=missing-transcript`). Stops and timeouts preserve sessions. Claude receives the eight latest missed messages, including mid-turn results, plus the omitted count. Quoted scheduler notices count toward omissions but not the limit.
 
 **Reset.** Automatic reset is disabled by default. `/reset` and daily or idle `session.reset` policies start a new CLI session. So does a changed auth profile id, static API key, static token, or OAuth account identity, but not token rotation. Changed MCP tool names also do, logged as `cli session reset: provider=<backend> reason=prompt-tools`.
 
@@ -238,7 +241,7 @@ With `attestNativeLogin` on, OpenClaw reads the access token the Claude process 
 
 ### Reseed history cap
 
-A fresh CLI session receives at most 12,288 characters of history by default. Claude CLI backends scale this with the model's context window.
+A fresh CLI session receives at most 12,288 characters of history by default. This scales with the model's context window for Claude CLI, up to 262,144 characters, and for Gemini CLI, up to 28,500. With Gemini CLI, a long current message leaves less room for history.
 
 ## Fallback prelude from claude-cli sessions
 
@@ -248,9 +251,11 @@ A turn that called a tool and then exceeded the stream output limit (`CLI JSONL 
 
 ## Images
 
-Attached images reach Claude as native image blocks. For other backends, OpenClaw passes image paths through the plugin's image flag, or appends the paths to the prompt. Claude's automatic `@file` expansion is disabled.
+Claude gets attached images as native image blocks, with `@file` expansion disabled. Other backends get image paths via the plugin's image flag or the prompt.
 
-With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
+With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the workspace.
+
+Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
 
 <a id="plugin-owned-defaults" />
 
@@ -309,9 +314,9 @@ To support compaction in your own backend, see [CLI backend plugins](/plugins/cl
 
 ## Bundle MCP overlays
 
-With `bundleMcp: true`, OpenClaw starts a loopback HTTP MCP server for the CLI process and merges enabled bundle-MCP servers into the backend's MCP config. Its token (`OPENCLAW_MCP_TOKEN`) is valid only for the current run, session, account, and channel.
+With `bundleMcp: true`, OpenClaw adds its loopback HTTP server and enabled bundle servers to the CLI's MCP config. `OPENCLAW_MCP_TOKEN` is scoped to the run, session, account, and channel.
 
-- `claude-cli` uses a generated MCP config file. If Claude Code reports the `openclaw` server as not connected during startup, the turn fails. Optional servers that fail do not stop the turn.
+- `claude-cli` retries failed or pending `openclaw` connections once before sending. Optional servers don't block sends. Set `MCP_TIMEOUT` in the backend environment (milliseconds) to override both waits: 5000 for status, 30000 for connection per launch.
 - `google-gemini-cli` uses a generated system settings file. Gemini CLI 0.60.0 and later ignore it for non-root runs on macOS or Linux, so OpenClaw puts the servers in user settings there. A run with an exact tool list denies every other tool and does not run hooks from the workspace `.gemini/settings.json`.
 
 **Automations** created through the bridge without a finite `toolsAllow` follow the owner session's tool policy. A finite list is capped to the bridge's tools. To change a saved automation's tools, run `openclaw cron edit <id> --tools <list>`; this replaces the whole list.
@@ -349,6 +354,8 @@ On Linux and Windows, you can keep the existing login while using separate setti
 On macOS, a nonempty secure-storage directory selects its own Keychain entry and does not reuse the default login. Set only `CLAUDE_CONFIG_DIR` and log in for that directory.
 
 When the two directories differ, OpenClaw cannot attest the native login for [history recovery](#history-account-boundaries). Native resume still works.
+
+A skill can also set `CLAUDE_CONFIG_DIR` through `skills.entries.<skill>.env`. The directory then applies only to runs that load that skill, and OpenClaw resumes their Claude sessions from it. Keep the skill available on later turns; without it, the session file is not found and a new Claude session starts.
 
 <a id="limitations" />
 

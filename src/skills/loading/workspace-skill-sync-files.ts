@@ -1,27 +1,71 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   assertDirectoryIdentitySync,
+  probePathCaseInsensitiveSync,
   readDirectoryIdentity,
   type DirectoryIdentity,
 } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "@openclaw/fs-safe/durability";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root, type Root } from "@openclaw/fs-safe/root";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
-import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
+import {
+  collectNestedErrorCandidates,
+  settleWithCleanup,
+} from "../../infra/error-graph-internal.js";
+import {
+  capturePathRemovalGuard,
+  removalErrnoCode,
+  removePathWithinRoot,
+} from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { retryAsync } from "../../infra/retry.js";
+import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
+import type { VerifiedSandboxNode } from "../../shared/sandbox-node-runtime.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
+import {
+  decodeSkillLibraryFile,
+  prepareSkillBundle,
+  readSkillBundleTree,
+} from "../library/bundle.js";
+import { SkillLibraryError } from "../skill-library-error.js";
+import { stageSandboxNode, verifyExistingSandboxNode } from "./sandbox-node-files.js";
+import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
+import {
+  parseSyncedSkillRuntime,
+  planSkillRetirement,
+  obsoleteSkillDestinations,
+  type SyncedSkillGeneration,
+  type SyncedGuestCopy,
+} from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
 const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777;
 // NFS renames a deleted file that is still open to this name and removes it on last close.
 const NFS_PLACEHOLDER = /^\.nfs[\da-f]{16,}$/u;
-export const SKILLS_SYNC_BATCH_CONCURRENCY = 8;
+export const SKILLS_SYNC_BATCH_SIZE = 8;
+const SKILLS_SYNC_COPY_CONCURRENCY = 2;
+const DEFERRED_RETIREMENT_ERRORS = new Set([
+  "EACCES",
+  "EPERM",
+  "EBUSY",
+  "ENOTEMPTY",
+  "EROFS",
+  "ENOSPC",
+  "EDQUOT",
+  "EIO",
+  "ESTALE",
+]);
+const GENERATION_FILE_ERRORS = ["EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EFBIG", "ENOENT"];
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
 type SkillsSyncCopyBatchEntry = {
@@ -32,8 +76,27 @@ type SkillsSyncCopyBatchEntry = {
 type SkillsSyncCopyBatchFailure = { index: number; message: string };
 export type SkillsSyncFilesystemOperation =
   | { operation: "prepare"; directory: string }
+  | {
+      operation: "verify-node";
+      target: SkillsSyncTarget;
+      arch: LinuxNodeRuntimeArch;
+      cachedStamp?: string;
+    }
   | { operation: "remove-manifest"; target: SkillsSyncTarget }
+  | {
+      operation: "retire-generations";
+      target: SkillsSyncTarget;
+      qualified: SyncedSkillGeneration[];
+      registeredConsumers?: string[];
+      settledGuestCopies?: SyncedGuestCopy[];
+    }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
+  | {
+      operation: "stage-node";
+      target: SkillsSyncTarget;
+      packageRoot: string;
+      arch: LinuxNodeRuntimeArch;
+    }
   | {
       operation: "copy";
       target: SkillsSyncTarget;
@@ -52,11 +115,25 @@ export type SkillsSyncFilesystemOperation =
       destination: string;
       files: SkillLibraryFile[];
     }
-  | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown };
-type SkillsSyncFilesystemPreparedTarget = { target: SkillsSyncTarget; manifest: unknown };
+  | {
+      operation: "generation";
+      target: SkillsSyncTarget;
+      destination: string;
+      files: SkillLibraryFile[];
+      revision: string;
+    }
+  | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown; durable?: boolean };
+type SkillsSyncFilesystemPreparedTarget = {
+  target: SkillsSyncTarget;
+  manifest: unknown;
+  caseSensitive: boolean;
+};
 export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
-  | { failed: SkillsSyncCopyBatchFailure[] };
+  | VerifiedSandboxNode
+  | { retirementDeferred: string }
+  | { failed: SkillsSyncCopyBatchFailure[] }
+  | { generation: Result<void, "write-failed" | "content-mismatch"> };
 
 export async function runSkillsSyncFilesystem(
   request: Extract<SkillsSyncFilesystemOperation, { operation: "prepare" }>,
@@ -94,15 +171,131 @@ export async function runSkillsSyncFilesystem(
     assertCurrent();
     phase("manifest_read");
     const manifest = await tryReadJson<unknown>(path.join(request.directory, MANIFEST));
+    const caseSensitive =
+      probePathCaseInsensitiveSync(path.join(request.directory, ".gitignore"), {
+        allowTemporaryProbe: false,
+      }) === false;
+    assertDirectoryIdentitySync(request.directory + path.sep + ".", identity);
     assertCurrent();
-    return { target: { directory: request.directory, identity }, manifest };
+    return { target: { directory: request.directory, identity }, manifest, caseSensitive };
   }
-  const target = await root(request.target.directory, { assertBeforeMutation: assertCurrent });
+  const assertMutationCurrent =
+    request.operation === "generation" || request.operation === "retire-generations"
+      ? retainMutationAuthority(assertCurrent)
+      : assertCurrent;
+  const target = await root(request.target.directory, {
+    assertBeforeMutation: assertMutationCurrent,
+  });
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
+    case "verify-node":
+      return await verifyExistingSandboxNode(
+        target,
+        request.arch,
+        assertCurrent,
+        request.cachedStamp,
+      );
+    case "stage-node":
+      return await stageSandboxNode(target, request.packageRoot, request.arch, assertCurrent);
     case "remove-manifest":
       await target.remove(MANIFEST, { force: true });
       break;
+    case "retire-generations": {
+      const manifest = await tryReadJson<unknown>(path.join(request.target.directory, MANIFEST));
+      assertMutationCurrent();
+      if (!isRecord(manifest)) {
+        break;
+      }
+      const runtime = parseSyncedSkillRuntime(manifest.runtime);
+      if (!runtime) {
+        break;
+      }
+      const planned = await planSkillRetirement(
+        request.target.directory,
+        runtime,
+        request.qualified,
+        async (arch) => {
+          assertMutationCurrent();
+          try {
+            await verifyExistingSandboxNode(target, arch, assertMutationCurrent);
+            return true;
+          } catch (error) {
+            assertMutationCurrent();
+            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+              throw error;
+            }
+            return false;
+          }
+        },
+        request.registeredConsumers,
+      );
+      assertMutationCurrent();
+      const copies = runtime.guestCopies ?? [];
+      const recorded = copies.map((copy) =>
+        request.settledGuestCopies?.some((done) => isDeepStrictEqual(done, copy))
+          ? { ...copy, retired: true as const }
+          : copy,
+      );
+      const remaining = recorded.filter((copy) => !copy.retired);
+      if (!planned && remaining.length === copies.length) {
+        break;
+      }
+      const retirement = planned ?? { ...runtime };
+      if (remaining.length) {
+        retirement.guestCopies = remaining;
+      } else {
+        delete retirement.guestCopies;
+      }
+      const obsolete = obsoleteSkillDestinations(runtime, retirement, manifest.destinations);
+      const next = { ...manifest, runtime: retirement };
+      let checkpoint = manifest;
+      if (recorded.some((copy, index) => copy !== copies[index])) {
+        checkpoint = { ...manifest, runtime: { ...runtime, guestCopies: recorded } };
+        await target.writeJson(MANIFEST, checkpoint, { trailingNewline: true, durable: true });
+        assertMutationCurrent();
+      }
+      try {
+        for (const destination of obsolete) {
+          const settled = recorded.find((copy) => copy.destination === destination);
+          if (!settled) {
+            await removeSyncedSkillPath(target, destination, assertMutationCurrent);
+            continue;
+          }
+          const folder = path.join(request.target.directory, destination);
+          const guard = capturePathRemovalGuard(folder);
+          if (!guard) {
+            continue;
+          }
+          if (!(await matchesSyncedSkillHost(folder, settled))) {
+            (retirement.guestCopies ??= []).push(settled);
+            continue;
+          }
+          await removeSyncedSkillPath(target, destination, () => {
+            assertMutationCurrent();
+            guard();
+          });
+        }
+        assertMutationCurrent();
+        await target.writeJson(MANIFEST, next, { trailingNewline: true, durable: true });
+      } catch (error) {
+        assertMutationCurrent();
+        const code = removalErrnoCode(error);
+        if (!code || !DEFERRED_RETIREMENT_ERRORS.has(code)) {
+          throw error;
+        }
+        const observed = await target.readJson(MANIFEST, { symlinks: "reject" });
+        assertMutationCurrent();
+        assertDirectoryIdentitySync(
+          request.target.directory + path.sep + ".",
+          request.target.identity,
+        );
+        if (!isDeepStrictEqual(observed, checkpoint) && !isDeepStrictEqual(observed, next)) {
+          throw error;
+        }
+        return { retirementDeferred: code };
+      }
+      break;
+    }
     case "remove":
       await removeSyncedSkillPath(target, request.relativePath, assertCurrent);
       break;
@@ -138,7 +331,7 @@ export async function runSkillsSyncFilesystem(
             });
           }
         }),
-        limit: SKILLS_SYNC_BATCH_CONCURRENCY,
+        limit: SKILLS_SYNC_COPY_CONCURRENCY,
         errorMode: "stop",
         throwOnError: false,
       });
@@ -162,8 +355,79 @@ export async function runSkillsSyncFilesystem(
         );
       }
       break;
+    case "generation": {
+      const mismatch = new Error("Staged sandbox skill does not match its admitted generation.");
+      let stage: "unopened" | "active" | "removed" = "unopened";
+      try {
+        const { staging, create, publish, cleanup } = await createSandboxSkillStage(
+          target,
+          path.basename(request.destination),
+          assertMutationCurrent,
+        );
+        stage = "active";
+        await settleWithCleanup(
+          (async () => {
+            assertMutationCurrent();
+            const entryLast = request.files.toSorted(
+              (a, b) => Number(a.path === "SKILL.md") - Number(b.path === "SKILL.md"),
+            );
+            for (const file of entryLast) {
+              assertMutationCurrent();
+              await create(
+                file.path,
+                decodeSkillLibraryFile(file),
+                file.executable ? 0o555 : 0o444,
+              );
+            }
+            const copied = await readSkillBundleTree(path.join(request.target.directory, staging));
+            assertMutationCurrent();
+            if (prepareSkillBundle(copied).revision !== request.revision) {
+              throw mismatch;
+            }
+            await publish();
+            assertMutationCurrent();
+          })(),
+          async () => {
+            await cleanup();
+            stage = "removed";
+          },
+          "Sandbox skill publication and retirement both failed.",
+        );
+        return { generation: ok(undefined) };
+      } catch (error) {
+        assertMutationCurrent();
+        assertDirectoryIdentitySync(
+          request.target.directory + path.sep + ".",
+          request.target.identity,
+        );
+        if (stage === "active") {
+          throw error;
+        }
+        if (error === mismatch) {
+          return { generation: err("content-mismatch") };
+        }
+        if (
+          stage === "unopened" &&
+          error instanceof FsSafeError &&
+          error.code === "insecure-permissions"
+        ) {
+          return { generation: err("write-failed") };
+        }
+        if (
+          collectNestedErrorCandidates(error).some((cause) =>
+            GENERATION_FILE_ERRORS.some((code) => hasErrnoCode(cause, code)),
+          )
+        ) {
+          return { generation: err("write-failed") };
+        }
+        throw error;
+      }
+    }
     case "manifest":
-      await target.writeJson(MANIFEST, request.manifest, { trailingNewline: true, durable: false });
+      await target.writeJson(MANIFEST, request.manifest, {
+        trailingNewline: true,
+        durable: request.durable ?? false,
+      });
       break;
   }
   return undefined;
@@ -199,6 +463,25 @@ async function ensureSyncedSkillsDirectory(
 function isBusyRemovalError(error: unknown): boolean {
   const code = removalErrnoCode(error);
   return code === "EBUSY" || code === "ENOTEMPTY";
+}
+
+async function matchesSyncedSkillHost(folder: string, copy: SyncedGuestCopy) {
+  if ((await readSyncedSkillHost(folder)) !== copy.host) {
+    return false;
+  }
+  try {
+    return prepareSkillBundle(await readSkillBundleTree(folder)).revision === copy.revision;
+  } catch (error) {
+    if (error instanceof SkillLibraryError && error.code === "INVALID_BUNDLE") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export async function readSyncedSkillHost(folder: string) {
+  const stat = await fsp.lstat(folder, { bigint: true }).catch(ignoreMissingPath);
+  return stat?.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : undefined;
 }
 
 async function removeSyncedSkillPath(
@@ -269,16 +552,8 @@ async function copySkillTree(
     stat.size === destinationStat.size &&
     stat.mode === destinationStat.mode
   ) {
-    const hashes = [
-      sha256File(source, { maxBytes: stat.size }),
-      sha256File(destination, { maxBytes: destinationStat.size }),
-    ] as const;
-    const [sourceContent, destinationContent] = await Promise.all(hashes).catch(
-      async (error: unknown) => {
-        await Promise.allSettled(hashes);
-        throw error;
-      },
-    );
+    const sourceContent = await sha256File(source, { maxBytes: stat.size });
+    const destinationContent = await sha256File(destination, { maxBytes: destinationStat.size });
     if (sourceContent.digest === destinationContent.digest) {
       return;
     }

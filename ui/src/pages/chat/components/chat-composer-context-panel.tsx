@@ -3,10 +3,13 @@ import {
   formatPromptCacheHitRate,
   latestRunUsage,
 } from "../../../../../src/shared/prompt-cache-hit-rate.js";
+import type { ModelAuthStatusProvider } from "../../../api/types.ts";
 import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import {
   formatCompactMs,
   formatCompactTokenCount,
@@ -14,15 +17,18 @@ import {
   formatCountdown,
 } from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
 import type {
   ContextNoticeProps,
   getContextNoticeViewModel,
 } from "./chat-composer-context-model.ts";
-import { ContextCompactButton } from "./chat-context-compact.tsx";
+import { ContextCompactButton, createContextCompactRequest } from "./chat-context-compact.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+
+registerEnglishCatalog(registerChatComposerContextEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
   export: "ChatContextBreakdown",
@@ -99,6 +105,53 @@ function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
   );
 }
 
+export function ComposerContextDetails(
+  props: ContextNoticeProps & {
+    model: ReturnType<typeof getContextNoticeViewModel>;
+    providers: readonly ModelAuthStatusProvider[];
+    quota:
+      | null
+      | "unknown"
+      | {
+          provider: ModelAuthStatusProvider;
+          usage: NonNullable<ModelAuthStatusProvider["usage"]>;
+          windows: ProviderQuotaGroup["windows"];
+          budgets: ProviderQuotaGroup["budgets"];
+        };
+    open: boolean;
+  },
+) {
+  const hasSubscription = createMemo(() =>
+    props.providers.some((provider) =>
+      provider.profiles.some((profile) => profile.type === "oauth" || profile.type === "token"),
+    ),
+  );
+  const currentGroup = createMemo<ProviderQuotaGroup | undefined>(() => {
+    const selection = props.quota;
+    if (!selection || selection === "unknown") {
+      return undefined;
+    }
+    const { provider, usage, windows, budgets } = selection;
+    return {
+      providers: [provider.provider],
+      displayName: provider.displayName,
+      plan: usage.plan,
+      accountEmail: usage.accountEmail,
+      updatedAt: usage.updatedAt,
+      windows,
+      budgets,
+    };
+  });
+  return (
+    <ChatComposerContextPanel
+      {...props}
+      currentGroup={currentGroup()}
+      quotaUnknown={props.quota === "unknown"}
+      hasSubscription={hasSubscription()}
+    />
+  );
+}
+
 export function ChatComposerContextPanel(
   props: ContextNoticeProps & {
     model: ReturnType<typeof getContextNoticeViewModel>;
@@ -108,12 +161,19 @@ export function ChatComposerContextPanel(
     open: boolean;
   },
 ) {
+  const compactRequest = createContextCompactRequest(() => props.onCompact);
   const showCosts = () => !props.currentGroup && !props.hasSubscription;
   const usageHref = () => `${normalizeBasePath(props.providerUsage?.basePath ?? "")}/usage`;
   const formatStat = (value: number | null) =>
     value === null ? t("usage.common.emptyValue") : formatCompactTokenCount(value);
   const latest = createMemo(
-    () => (props.open && props.model ? latestRunUsage(props.messages, showCosts()) : undefined),
+    () =>
+      props.open && props.model
+        ? latestRunUsage(
+            props.messages,
+            showCosts() && !props.runActive ? (props.model.cost ?? undefined) : undefined,
+          )
+        : undefined,
     { lazy: true },
   );
   const promptCache = createMemo(() => {
@@ -158,6 +218,12 @@ export function ChatComposerContextPanel(
       const values = total ?? context;
       const bound = (value: string) => (total?.().partial ? "≥ " : "") + value;
       const tokens = (key: "input" | "output") => bound(formatStat(values()[key]));
+      const inputLabel = () =>
+        t(
+          total
+            ? "chat.composer.contextUsage.inputShort"
+            : "chat.composer.contextUsage.runInputExcludingCache",
+        );
       const cost = () => {
         if (total?.().unpriced) {
           return t("chat.composer.contextUsage.unpriced");
@@ -177,7 +243,7 @@ export function ChatComposerContextPanel(
             title={
               columns().includes("input")
                 ? undefined
-                : `${t("chat.composer.contextUsage.inputShort")} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
+                : `${inputLabel()} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
             }
           >
             {t(
@@ -256,32 +322,36 @@ export function ChatComposerContextPanel(
       </div>
     );
   };
+  const actions = () => (
+    <Show when={props.onOpenContext || (props.model && props.onCompact)}>
+      <div class="context-usage__actions">
+        <Show when={props.onOpenContext}>
+          <button type="button" class="context-usage__open" onClick={() => props.onOpenContext?.()}>
+            {t("chat.sessionDetails.contextOpen")}
+            <Icon name="chevronRight" />
+          </button>
+        </Show>
+        <Show when={props.model}>
+          <ContextCompactButton
+            request={compactRequest}
+            compactionStatus={props.compactionStatus}
+            runActive={props.runActive}
+            connected={props.connected !== false}
+          />
+        </Show>
+      </div>
+    </Show>
+  );
   const details = (total: () => SessionCostTotal | null = () => null) => (
     <>
-      <div class="context-usage__actions">
-        <button
-          type="button"
-          class="context-usage__open"
-          disabled={!props.onOpenContext}
-          onClick={() => props.onOpenContext?.()}
-        >
-          {t("chat.sessionDetails.contextOpen")}
-          <Icon name="chevronRight" />
-        </button>
-        <ContextCompactButton
-          onCompact={props.onCompact}
-          compactionStatus={props.compactionStatus}
-          runActive={props.runActive}
-          connected={props.connected !== false}
-        />
-      </div>
+      {actions()}
       <div class="context-usage__separator" />
 
       <UsageTable total={total} />
     </>
   );
   return (
-    <section class="context-usage__popover" aria-label={t("chat.composer.contextUsage.title")}>
+    <>
       <Show when={props.model}>
         {(context) => (
           <>
@@ -326,6 +396,12 @@ export function ChatComposerContextPanel(
           </>
         )}
       </Show>
+      <Show when={!props.model && props.onOpenContext}>
+        <p class="context-usage__stats" role="status">
+          {t("chat.sessionDetails.contextUsageUnavailable")}
+        </p>
+        {actions()}
+      </Show>
       <Show when={props.currentGroup}>
         {(group) => <QuotaGroup group={group()} usageHref={usageHref()} />}
       </Show>
@@ -334,6 +410,6 @@ export function ChatComposerContextPanel(
           {t("chat.composer.contextUsage.quotaAccountUnknown")}
         </p>
       </Show>
-    </section>
+    </>
   );
 }

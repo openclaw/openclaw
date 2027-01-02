@@ -10,7 +10,7 @@ import {
   resolveKnownAnthropicModelRef,
 } from "./claude-model-refs.js";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
-import { ANTHROPIC_API_KEY_CACHE_RETENTION } from "./model-profiles/api-key-cache.generated.js";
+import { ANTHROPIC_API_KEY_PROFILE_DEFAULTS } from "./model-profiles/api-key-cache.generated.js";
 
 const ANTHROPIC_PROVIDER_API = "anthropic-messages";
 const ANTHROPIC_API_KEY_DEFAULT_ALLOWLIST_REFS = [
@@ -227,7 +227,7 @@ export function applyAnthropicConfigDefaults(params: {
   if (authMode === "api_key") {
     // Seed params before request preparation so an explicit value still wins and
     // the environment only supplies retention when the params stay absent.
-    const cacheRetention = ANTHROPIC_API_KEY_CACHE_RETENTION;
+    const cacheRetention = ANTHROPIC_API_KEY_PROFILE_DEFAULTS.cache.retention;
     const primary = resolveKnownAnthropicModelRef(resolveAgentModelPrimaryValue(defaults.model));
     const parsedPrimary = primary ? parseAnthropicModelRef(primary) : null;
     const refs = [

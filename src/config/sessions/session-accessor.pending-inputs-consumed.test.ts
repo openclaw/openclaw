@@ -8,6 +8,8 @@ import { projectChatDisplayMessages } from "../../gateway/chat-display-projectio
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe } from "../../sessions/owed.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
@@ -44,8 +46,10 @@ import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createSessionActorFactory } from "./session-actor-durable.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import { cancelWaitingResultsForReset } from "./session-participation-queue.kernel.js";
 import { retireLegacyOwedOutput } from "./session-pending-input-legacy-output.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "./session-pending-input-receipts.js";
+import { discardSessionPendingInput } from "./session-pending-input-withdrawal.js";
 import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
@@ -63,7 +67,7 @@ const query = (sql: string) => database().db.prepare(sql);
 const rows = (sql: string) => query(sql).all();
 const pendingRows = (fields: string) =>
   rows(`SELECT ${fields} FROM session_pending_inputs ORDER BY seq`);
-const actorPendingInputs = async () => {
+const actorHasUnconsumedInputs = async () => {
   const actor = await createSessionActorFactory({ ...options(), path: database().path }).acquire(
     {
       sessionKey: scope().sessionKey,
@@ -72,7 +76,7 @@ const actorPendingInputs = async () => {
     { assertCurrent() {}, assertReadable() {} },
   );
   try {
-    return (await actor.read({ assertCurrent() {}, authorize() {} })).pendingInputs;
+    return (await actor.read({ assertCurrent() {}, authorize() {} })).hasUnconsumedInputs;
   } finally {
     await actor.release();
   }
@@ -201,6 +205,41 @@ it("retries display-only input after its receipt is retired without accepting ch
   ).rejects.toThrow("conflicts with the committed input");
 });
 
+it("retries input whose turn already recorded its model prompt without accepting changed text", async () => {
+  const runId = "started-retry";
+  const source = await stage(runId);
+  await source.run(() =>
+    persistSessionTranscriptTurn(scope(), { messages: [{ message: source.message }] }),
+  );
+  await finish(source);
+  const projection = { modelPromptProjection: { version: 1, text: "sent prompt" } };
+  const recorded = query(
+    "UPDATE transcript_events SET event_json = json_set(event_json, '$.message.__openclaw', json(?)) WHERE json_extract(event_json, '$.message.role') = 'user'",
+  ).run(JSON.stringify(projection));
+  expect(recorded.changes).toBe(1);
+  const retry = await stage(runId, { trackCompletion: true });
+  expect(retry.message).toMatchObject({ __openclaw: projection });
+  await finish(retry);
+  await expect(
+    request(runId, { trackCompletion: true, message: message(runId, "changed text") }),
+  ).rejects.toThrow("conflicts with the committed input");
+});
+
+it("does not confirm a retry that a message hook blocks before the comparison", async () => {
+  const runId = "blocked-retry";
+  const source = await stage(runId);
+  await source.run(() =>
+    persistSessionTranscriptTurn(scope(), { messages: [{ message: source.message }] }),
+  );
+  await finish(source);
+  const retry = await stage(runId, {
+    message: message(runId, "changed text"),
+    prepareMessageAfterIdempotencyCheck: () => undefined,
+  });
+  await expect(retry.validateCommittedReplay?.()).resolves.toBeUndefined();
+  await finish(retry);
+});
+
 it.each([false, true])(
   "permits exact persistence after custody closes (collected: %s)",
   async (collected) => {
@@ -296,9 +335,9 @@ it("commits one collected message and retains exact source receipts across rewri
     message("collect-c", "First approved input\nSecond approved input"),
   );
   expect((await listSessionPendingInputs(scope())).total).toBe(2);
-  expect(await actorPendingInputs()).toHaveLength(2);
+  expect(await actorHasUnconsumedInputs()).toBe(true);
   const appended = await promote(aggregate);
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(appended).toMatchObject({ appended: true, messageId: aggregate.inputId });
   expect(
     (await readSessionSubmittedInput(scope(), "collect-c:user"))?.["__openclaw"],
@@ -316,7 +355,7 @@ it("commits one collected message and retains exact source receipts across rewri
   await finish(aggregate, "cancelled");
   await replaceTranscriptEvents(scope(), []);
   await restart();
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(await readSessionSubmittedInput(scope(), "collect-a:user")).toEqual(first.message);
   expect(await readSessionSubmittedInput(scope(), "collect-b:user")).toEqual(second.message);
   const duplicate = await stage("collect-a", {
@@ -327,7 +366,7 @@ it("commits one collected message and retains exact source receipts across rewri
     inputId: first.inputId,
     message: first.message,
   });
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(() => promote(duplicate)).toThrow("already been consumed");
   await expect(
     stage("collect-a", { message: message("collect-a", "Changed input") }),
@@ -379,7 +418,7 @@ it("never replays a steer the worker committed when the Gateway restarts before 
   receipts.splice(receipts.indexOf(source), 1);
   await restart();
 
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(await listSessionPendingInputs(scope())).toEqual({ items: [], total: 0 });
   const replay = await stage("worker-steer", {
     message: { ...source.message, timestamp: 200 },
@@ -875,6 +914,95 @@ it("atomically retires legacy owed output without model context or duplicate dis
   expect(child("replay").status).not.toBe(0);
   expect(await readReports()).toHaveLength(1);
 });
+
+const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+const operatorSource = {
+  kind: "channel-owner" as const,
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+};
+const stageLimitedResult = async () => {
+  const id = "exec:owed-limit";
+  const text = "Exec stopped on shutdown";
+  await owe({
+    id,
+    to: chatRef(scope()),
+    kind: "exec",
+    text,
+    restartTraceparent,
+    originFacts: {
+      operatorSource,
+      sourceRunId: "launch",
+      sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
+    },
+  });
+  return stage("owed-limit", {
+    message: {
+      ...message("owed-limit", text),
+      idempotencyKey: id,
+      provenance: { kind: "internal_system", sourceTool: "exec" },
+    },
+  });
+};
+
+it("leaves a result's private recovery fields out of the chat history", async () => {
+  const receipt = await stageLimitedResult();
+  const stored = JSON.stringify(pendingRows("message_json"));
+  expect(stored).toContain("Anna");
+  expect(stored).not.toContain(restartTraceparent);
+  expect(JSON.stringify(pendingRows("origin_source_json"))).toContain(restartTraceparent);
+  expect(JSON.stringify(await listSessionPendingInputs(scope()))).not.toContain(restartTraceparent);
+  expect(await promote(receipt)).toMatchObject({ appended: true });
+  expect(await promote(receipt)).toMatchObject({ appended: false });
+  const history = JSON.stringify(await loadTranscriptEvents(scope()));
+  expect(history).toContain("launch");
+  expect(history).not.toMatch(/sourcePolicy|Anna/);
+  expect(history).not.toContain(restartTraceparent);
+  expect(pendingRows("message_json")).toEqual([]);
+});
+
+it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
+  "keeps a result's private recovery fields only while it can still run: %s",
+  async (ending) => {
+    const receipt = await stageLimitedResult();
+    if (ending === "withdrawn") {
+      expect(await discardSessionPendingInput(scope(), "owed-limit", () => {})).toBe(true);
+    } else if (ending === "reset") {
+      runOpenClawAgentWriteTransaction(
+        (current) => cancelWaitingResultsForReset(current, scope().sessionKey),
+        options(),
+      );
+    } else {
+      receipt.finish(ending === "ended" ? "cancelled" : "interrupted", "failed");
+      await receipt.settled?.();
+    }
+    const [row] = pendingRows("state, message_json, origin_source_json");
+    expect(row?.origin_source_json).toBeNull();
+    const { originFacts } = JSON.parse(String(row?.message_json));
+    expect([row?.state, originFacts]).toEqual([
+      ending === "interrupted" ? "interrupted" : "cancelled",
+      {
+        operatorSource,
+        sourceRunId: "launch",
+        ...(ending === "interrupted" && {
+          sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
+        }),
+      },
+    ]);
+  },
+);
+
+it.each(["{broken", '{"originFacts":{"sourcePolicy":'])(
+  "cancels a waiting message whose saved text is unreadable: %s",
+  async (saved) => {
+    const receipt = await stage("unreadable");
+    database().db.prepare("UPDATE session_pending_inputs SET message_json = ?").run(saved);
+    receipt.finish("cancelled", "failed");
+    await receipt.settled?.();
+    expect(pendingRows("state, message_json")).toEqual([
+      { state: "cancelled", message_json: saved },
+    ]);
+  },
+);
 
 it("publishes a legacy output retirement through ordinary transcript notifications", async () => {
   await stage("legacy-notification", {

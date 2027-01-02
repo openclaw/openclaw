@@ -40,6 +40,7 @@ import {
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
 import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
+import { isReplaySafeToolCall } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -90,7 +91,7 @@ export async function runBeforeToolCallHookForRun(
 ): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
   const params = args.params;
-  if (args.ctx?.awaitSessionDiffBaseline) {
+  if (args.ctx?.awaitSessionDiffBaseline && !isReplaySafeToolCall(toolName, params)) {
     await args.ctx.awaitSessionDiffBaseline();
     args.signal?.throwIfAborted();
   }

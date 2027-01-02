@@ -15,7 +15,7 @@ For support, visit [community.openclaw.ai](https://community.openclaw.ai/). See 
 Run these commands in order:
 
 ```bash
-openclaw triage
+openclaw triage --non-interactive
 openclaw status
 openclaw status --all
 openclaw gateway probe
@@ -27,7 +27,7 @@ openclaw logs --follow
 
 What a healthy result looks like:
 
-- `openclaw triage` writes a sanitized diagnosis that you can give to an agent. If the Gateway is reachable, it also writes a support archive. See [Triage](/cli/triage).
+- [Triage](/cli/triage) saves sanitized diagnostics. In an interactive terminal, omitting the flag can start a repair agent using your account.
 - `openclaw status` shows configured channels, no auth errors.
 - `openclaw status --all` produces a full, shareable report.
 - `openclaw gateway probe` shows `Reachable: yes`. A missing `operator.read` scope limits diagnostics; it does not mean the connection failed.
@@ -42,15 +42,14 @@ The AI provider ended the reply. If tools ran before that, check what they chang
 
 ## Assistant feels limited or missing tools
 
-Check the tool profile:
+Check the global tool profile, then run Doctor to look for conflicts.
 
 ```bash
-openclaw status
-openclaw status --all
+openclaw config get tools.profile
 openclaw doctor
 ```
 
-Set by `tools.profile`:
+The profile determines which tools the agent starts with.
 
 - `minimal` allows `session_status` and Gateway maintenance (`update.run`, `restart`, and `update.cleanup`), but not configuration reads.
 - `messaging` is for agents that only chat.
@@ -60,7 +59,7 @@ Set by `tools.profile`:
 
 `agents.entries.*.tools` can change this for one agent.
 
-Change the profile, then recheck with `openclaw status --all`. No restart is needed. The chat **Permissions** menu is separate: the full profile does not grant **Full access**. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
+After changing the global profile, run `openclaw config get tools.profile` again and retry in chat. No restart is needed. The `full` profile doesn't grant **Full access** in the chat **Permissions** menu. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
 
 ## Anthropic long context 429
 
@@ -120,11 +119,13 @@ Recovery:
 
 ```bash
 openclaw doctor --deep
+openclaw gateway stop
 openclaw plugins update --all
+openclaw gateway start
 openclaw status --all
 ```
 
-If your policy is strict on purpose, relax it, run `openclaw plugins update --all`, then restore it. If a failed update disabled a plugin, inspect it before you enable it again:
+`plugins update` is offline-only, so stop the Gateway before it and start the Gateway again after, even if the update fails. If your policy is strict on purpose, relax it, run `openclaw plugins update --all` with the Gateway stopped, then restore it. If a failed update disabled a plugin, inspect it before you enable it again:
 
 ```bash
 openclaw plugins inspect <plugin-id> --runtime --json
@@ -159,6 +160,25 @@ openclaw doctor --fix
 ```
 
 Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-ownership), [Docker: Permissions and EACCES](/install/docker#permissions-and-eacces)
+
+## Directory is writable by group or others
+
+If `openclaw gateway status` reports that a directory “is writable by group or others and has no sticky bit,” ask the owner to fix each directory named in the error:
+
+- For a private directory, run `chmod go-w <path>`.
+- For a shared temp directory that others need to write to, run `chmod +t <path>`.
+
+The error lists every parent directory that needs a fix. Retry the original command after fixing all of them.
+
+If you already have saved settings or data, keep your current state directory. Changing it would point OpenClaw at a different database. If Doctor reported the error, rerun Doctor after the repair so it checks the same database. To install the managed Gateway service, use the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity).
+
+### First-run workaround
+
+If you have no saved OpenClaw settings or data and only want to check Gateway status, choose a private directory outside the affected path. Its parent directories must also pass the permission check. Set `OPENCLAW_STATE_DIR` for that command only:
+
+```sh
+OPENCLAW_STATE_DIR=/path/to/private/state openclaw gateway status
+```
 
 ## Decision tree
 
@@ -198,7 +218,7 @@ Each branch has a section below.
 
     Log signatures:
 
-    - `drop guild message (mention required` → Discord mention gating blocked the message.
+    - `discord: skipping guild message` → Discord mention gating blocked the message.
     - `pairing request` → sender unapproved, waiting on DM pairing approval.
     - `blocked` / `allowlist` in channel logs → sender, room, or group filtered.
 
@@ -336,32 +356,36 @@ Each branch has a section below.
   </Accordion>
 
   <Accordion title="Exec suddenly asks for approval">
+    Check the configured host and [permission mode](/tools/permission-modes).
+
     ```bash
     openclaw config get tools.exec.host
-    openclaw config get tools.exec.security
-    openclaw config get tools.exec.ask
+    openclaw config get tools.exec.mode
     ```
 
-    By default, exec does not ask: `tools.exec.security` is `full` and
-    `tools.exec.ask` is `off`. If you see approvals, a setting on this host or
-    session is stricter.
+    The default host setting (`auto`) uses the sandbox when one is active and the Gateway otherwise.
+    On the Gateway and nodes, the default mode is `full`, but host or session
+    settings can still require approval.
 
-    `tools.exec.host` defaults to `auto`: the sandbox if one is active,
-    otherwise the Gateway.
+    Run `openclaw approvals get --gateway` to see the effective Gateway policy.
+    For a node, use `openclaw approvals get --node <id>`. Check session overrides
+    with `/exec` in chat.
 
-    To restore exec without approvals:
+    Use `ask` to request approval for commands the policy doesn't already
+    allow, or `allowlist` to block them.
+
+    If `mode` is unset, check `openclaw config get tools.exec` for legacy
+    `security` or `ask` fields. If present, run `openclaw doctor --fix` to
+    migrate supported pairs. If either remains, you can keep the old policy.
+    To switch modes, replace the legacy fields with `mode` in the same
+    `exec` block in one edit. Leave the other settings unchanged.
+
+    Once the legacy fields are gone, restore `full` only if you trust the
+    agent to run commands on the host without routine approval.
 
     ```bash
-    openclaw config set tools.exec.host gateway
-    openclaw config set tools.exec.security full
-    openclaw config set tools.exec.ask off
+    openclaw config set tools.exec.mode full
     ```
-
-    Safer alternatives:
-
-    - Set only `tools.exec.host=gateway`.
-    - Use `security=allowlist` with `ask=on-miss` to approve only commands that are not on the allowlist.
-    - Use a sandbox.
 
     Log signatures:
 

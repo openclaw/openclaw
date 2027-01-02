@@ -113,6 +113,11 @@ final class ScreenSnapshotService {
         }.value
     }
 
+    private static var capturesInProgress = 0
+    static var isCapturingFrame: Bool {
+        self.capturesInProgress > 0
+    }
+
     private static func captureFrame(screenIndex: Int?, maxWidth: Int) async throws -> CapturedFrame {
         try await ScreenCaptureSupport.requirePermission()
         let display = try await ScreenCaptureSupport.display(
@@ -124,16 +129,25 @@ final class ScreenSnapshotService {
             referenceWidth: maxWidth)
 
         // ScreenCaptureKit needs explicit exclusions as well as NSWindow's sharing policy.
+        self.capturesInProgress += 1
+        defer { self.capturesInProgress -= 1 }
         let content = try await SCShareableContent.current
         let excludedApplications = ApprovalPromptState.shared.isPending ? content.applications.filter {
             $0.processID == ProcessInfo.processInfo.processIdentifier
         } : []
         let excludesApplication = !excludedApplications.isEmpty
         try ApprovalPromptState.shared.checkScreenCapture(excludesApplication: excludesApplication)
-        let filter = SCContentFilter(
-            display: display,
-            excludingApplications: excludedApplications,
-            exceptingWindows: [])
+        let filter: SCContentFilter
+        if excludesApplication {
+            filter = SCContentFilter(
+                display: display,
+                excludingApplications: excludedApplications,
+                exceptingWindows: [])
+        } else {
+            let cursorNumber = ComputerAgentCursor.windowNumber
+            let cursor = content.windows.filter { Int($0.windowID) == cursorNumber }
+            filter = SCContentFilter(display: display, excludingWindows: cursor)
+        }
         let config = SCStreamConfiguration()
         let targetSize = Self.targetSize(
             width: display.width,

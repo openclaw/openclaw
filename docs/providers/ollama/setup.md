@@ -73,11 +73,21 @@ sidebarTitle: "Setup"
 
     `--custom-base-url` and `--custom-model-id` are optional. The defaults are the
     local host and an installed model with tool support and at least 16K of context.
+    Without `--reset`, setup excludes models below the 4,000-token chat minimum
+    from that automatic ranking, including when a saved model limit is lower.
+    If this leaves no ranked model, setup keeps your current Ollama model when it
+    is installed and meets the chat minimum, rather than replacing it or downloading
+    another model.
 
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
       qualifies. If the installed models cannot chat, setup stops instead. Pull a
       chat model or sign in, then retry.
     - If the model you name is missing, setup downloads it.
+    - Without `--reset`, if a download fails or an automatically selected installed model
+      is below the 4,000-token chat minimum, setup prefers installed fallbacks meeting
+      that minimum. Unknown context windows use the usual default. If none
+      qualify, setup keeps the first chat model and warns you to pull a larger one before
+      chatting. Reset keeps its existing download and fallback behavior.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
@@ -105,13 +115,15 @@ sidebarTitle: "Setup"
         export OLLAMA_API_KEY="ollama-local"
         ```
 
+        Or in config, for a server on this machine that needs no key: `openclaw config set models.providers.ollama.apiKey "ollama-local"`.
+
         For `https://ollama.com`, use the real key instead:
 
         ```bash
         export OLLAMA_API_KEY="your-real-key"
         ```
 
-        Or in config: `openclaw config set models.providers.ollama.apiKey "OLLAMA_API_KEY"`.
+        In config, the `apiKey` value `OLLAMA_API_KEY` means "read this environment variable", so the variable must be set.
       </Step>
       <Step title="Select the model">
         ```bash

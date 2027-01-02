@@ -26,6 +26,7 @@ import {
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
 import {
+  allowsNativeToolReplay,
   resolveCompletionsReasoningField,
   type ResolvedOpenAICompletionsCompat,
 } from "./transports/openai-completions-compat.js";
@@ -56,6 +57,7 @@ export function convertMessages(
   options: {
     cacheOptOutIndexes?: Set<number>;
     replayMistralThinking?: boolean;
+    includeToolReasoningDetails?: boolean;
     googleEndpoint?: boolean;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
@@ -64,7 +66,10 @@ export function convertMessages(
   } = {},
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
-  const nativeToolProtocol = options.supportsTools !== false && !options.strictMessageKeys;
+  const nativeToolProtocol = allowsNativeToolReplay(
+    options.supportsTools,
+    options.strictMessageKeys,
+  );
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
@@ -282,22 +287,22 @@ export function convertMessages(
         assistantMsg.tool_calls = toolCalls.map((toolCall) =>
           replayCompletionsToolCall(toolCall, model, google, sameRoute),
         );
-        const reasoningDetails = toolCalls.flatMap((toolCall) => {
-          const signature = toolCall.thoughtSignature;
-          if (!signature || toolCall.thoughtSignatureFormat) {
-            return [];
+        if (options.includeToolReasoningDetails !== false) {
+          const reasoningDetails = toolCalls.flatMap((toolCall) => {
+            const signature = toolCall.thoughtSignature;
+            if (!signature || toolCall.thoughtSignatureFormat) {
+              return [];
+            }
+            try {
+              const parsed: unknown = JSON.parse(signature);
+              return parsed ? [parsed] : [];
+            } catch {
+              return [];
+            }
+          });
+          if (reasoningDetails.length > 0) {
+            Object.assign(assistantMsg, { reasoning_details: reasoningDetails });
           }
-          try {
-            const parsed: unknown = JSON.parse(signature);
-            return parsed ? [parsed] : [];
-          } catch {
-            return [];
-          }
-        });
-        if (reasoningDetails.length > 0) {
-          (
-            assistantMsg as typeof assistantMsg & { reasoning_details?: unknown }
-          ).reasoning_details = reasoningDetails;
         }
       }
       if (

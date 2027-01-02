@@ -130,7 +130,10 @@ Example with fnm:
 ```bash
 fnm install 26
 fnm use 26
+node -v
 ```
+
+On minimal Rocky Linux 9 installations, if `node -v` reports that `libatomic.so.1` is missing, run `sudo dnf install libatomic` and retry `node -v`.
 
   <Warning>
   Initialize your version manager in your shell startup file (`${ZDOTDIR:-$HOME}/.zshrc` for zsh or `~/.bashrc` for Bash). If you skip this, `openclaw` may not be found in new terminal sessions because PATH won't include Node's bin directory.

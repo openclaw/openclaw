@@ -1,6 +1,5 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { CronStreamSandboxTarget } from "../../cron/stream-sandbox-target.js";
-import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { getSandboxPersistentExecCapability } from "./persistent-exec.types.js";
 import type { SandboxContext } from "./types.js";
@@ -45,10 +44,6 @@ export function captureCronStreamSandboxTarget(params: {
   if (context.agentId !== params.agentId || sandbox.sessionKey !== params.sessionKey) {
     throw new Error("The stream's creator session does not own this sandbox context.");
   }
-  const operatorSource = captureQueuedOperatorRecoverySource(context.operatorAuthority);
-  if (!operatorSource || operatorSource.kind === "unavailable") {
-    throw new Error("This sandbox's original access cannot be resumed for a persistent stream.");
-  }
   return {
     version: 1,
     backendId: "docker",
@@ -63,6 +58,5 @@ export function captureCronStreamSandboxTarget(params: {
     containerWorkdir: sandbox.containerWorkdir,
     ...(sandbox.workspaceSource ? { workspaceSource: sandbox.workspaceSource } : {}),
     configLabel: context.configLabel,
-    operatorSource,
   };
 }

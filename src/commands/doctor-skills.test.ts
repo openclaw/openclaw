@@ -9,6 +9,12 @@ const mocks = vi.hoisted(() => ({
   buildWorkspaceSkillStatus: vi.fn(),
   fileExists: vi.fn<(_path: string) => boolean>(() => false),
   note: vi.fn(),
+  getSelectedCliProfile: vi.fn<() => string | undefined>(),
+}));
+
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: mocks.getSelectedCliProfile,
 }));
 
 vi.mock("../skills/discovery/status.js", async (importActual) => ({
@@ -82,6 +88,7 @@ describe("doctor skills", () => {
   const originalPlatform = process.platform;
   afterEach(() => {
     vi.unstubAllEnvs();
+    mocks.getSelectedCliProfile.mockReset();
     Object.defineProperty(process, "platform", { value: originalPlatform });
     mocks.fileExists.mockReset().mockReturnValue(false);
   });
@@ -150,6 +157,22 @@ describe("doctor skills", () => {
       "Disable unused skills: openclaw doctor --fix",
       "Inspect details: openclaw skills check --agent <id> or openclaw skills info <name> --agent <id>",
     ]);
+  });
+
+  it("repeats only an explicitly selected profile in the disable unused skills hint", async () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    for (const [selected, inherited, expected] of [
+      ["default", "work", "openclaw --profile default doctor --fix"],
+      ["work", "default", "openclaw --profile work doctor --fix"],
+      [undefined, "work", "openclaw doctor --fix"],
+      [undefined, "default", "openclaw doctor --fix"],
+    ] as const) {
+      vi.stubEnv("OPENCLAW_PROFILE", inherited);
+      mocks.getSelectedCliProfile.mockReturnValue(selected);
+      const calls = await runSkillDoctor([unavailable("weather", { env: ["WEATHER_API_KEY"] })]);
+      const body = calls.find((call) => call[1] === "Skills")?.[0];
+      expect(body?.split("\n")).toContain(`Disable unused skills: ${expected}`);
+    }
   });
 
   const processHome = "/agent/home";

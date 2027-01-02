@@ -17,7 +17,13 @@ type SessionRecord = Parameters<
 >[0];
 type DispatchResult = Pick<
   Awaited<ReturnType<DispatchReplyWithBufferedBlockDispatcher>>,
-  "queuedFinal" | "counts" | "failedCounts" | "settledReceipt"
+  | "queuedFinal"
+  | "counts"
+  | "failedCounts"
+  | "settledReceipt"
+  | "deferredToActiveRun"
+  | "sendPolicyDenied"
+  | "sourceReplyDeliveryMode"
 >;
 
 const runtimeEnvMocks = vi.hoisted(() => ({
@@ -203,8 +209,10 @@ const createDiscordRestClientSpy = vi.hoisted(() =>
     account: { accountId: "default", config: {} },
   })),
 );
+export const createDiscordRestClientForTest = createDiscordRestClientSpy;
 export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
+export const logVerboseForTest = runtimeEnvMocks.logVerbose;
 export const typingMocksForTest = typingMocks;
 export const dispatchInboundMessageForTest = dispatchInboundMessage;
 export const readAgentRunTerminalOutcomeForTest = readAgentRunTerminalOutcome;

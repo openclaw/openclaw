@@ -42,6 +42,7 @@ export type ChannelsProps = {
   saveFeedback: ChannelSaveFeedback | null;
   mutationBusy?: Readonly<Partial<Record<"config" | "pairing" | "whatsapp" | "wizard", boolean>>>;
   channels: ChannelsState;
+  connecting?: boolean;
   config: RuntimeConfigState;
   presentation: {
     readonly pluginCatalog: PluginListResult | null;
@@ -52,6 +53,7 @@ export type ChannelsProps = {
   pairingChannelFilter: string | null;
   pairingAccountFilter: string | null;
   pairingPrompt: ChannelPairingPrompt | null;
+  checkingPairing?: boolean;
   pairingNotice: string | null;
   canManagePairing: boolean;
   canAdmin: boolean;

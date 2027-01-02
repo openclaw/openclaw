@@ -10,6 +10,13 @@ import {
 describe("doctor session sqlite explicit store owner", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it.each(["", "   "])("rejects a blank explicit store %j before target discovery", (store) => {
+    const options = { store, agent: "main", cfg: {}, env: {} };
+    expect(() => resolveDoctorSessionSqliteTargets({ ...options, mode: "dry-run" })).toThrow(
+      "--session-sqlite-store must not be empty",
+    );
+  });
+
   it("uses the requested agent when an explicit store path is supplied", () => {
     const root = tempDirs.make("openclaw-doctor-agent-");
     const store = path.join(root, "sessions.json");

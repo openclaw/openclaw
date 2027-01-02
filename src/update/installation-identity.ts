@@ -3,7 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { mayConfigureLocalGateway } from "../config/io.factory.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -15,7 +16,10 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import {
+  resolveServingGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -35,32 +39,25 @@ import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/upd
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { inspectUpdateRepairDriverAdmission } from "../infra/update-repair-driver-admission.js";
-import {
-  formatUpdateRunOwnership,
-  recordedUpdateRunDrivers,
-  updateRunLastActivity,
-} from "../infra/update-run-activity.js";
+import { recordedUpdateRunDrivers, updateRunLastActivity } from "../infra/update-run-activity.js";
 import { getUpdateRun } from "../infra/update-run-reader.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { finishUpdateRun } from "../infra/update-run-write.js";
+import { loadNodeHostConfig } from "../node-host/config.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { usesProfileLauncher } from "./attach-launcher.js";
+import { readGitCommonDir, shellQuote } from "./git-wrapper.js";
 import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
 async function resolveUpdateGitCommonDir(root: string) {
-  if ((await resolveUpdateInstallKind(root)) !== "git") {
-    return undefined;
-  }
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch(ignoreMissingPath);
-  return git?.code === 0 ? git.stdout.trim() : undefined;
+  return (await resolveUpdateInstallKind(root)) === "git"
+    ? await readGitCommonDir(root, 10_000).catch(ignoreMissingPath)
+    : undefined;
 }
 
 export async function detectUpdateInstall(
@@ -78,7 +75,7 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
 
   constructor(pid: number) {
     super(
-      `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`openclaw update\`), or stop the Gateway through its owner and rerun this command.`,
+      `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`${formatRecoveryCommand("openclaw update")}\`), or stop the Gateway through its owner and rerun this command.`,
     );
   }
 }
@@ -106,40 +103,33 @@ export async function updateInstallationMismatch(
   installedRoot: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
-  const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
-  if (isDeepStrictEqual(checkout, installed)) {
+  if (isDeepStrictEqual(checkout, await resolveUpdateInstallationIdentity(installedRoot, env))) {
     return undefined;
   }
-  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
-  const entry = installedRoot.startsWith(releases + path.sep)
-    ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
-    : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry]
-    .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
-    .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
+  const prefix = await realpathOrResolve(resolvePrefix(env));
+  const marker = await readPackageForwardingLauncher(installedRoot);
+  const owner = marker ? path.dirname(marker) : resolveServingGitReleasePrefix(installedRoot);
+  const own = installedRoot.startsWith(path.join(prefix, "releases", path.sep));
+  const entry = path.join(own ? prefix : installedRoot, `openclaw${own ? "-launcher" : ""}.mjs`);
+  const command = `${shellQuote(process.execPath)} ${shellQuote(entry)}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatRecoveryCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
+
+const readGatewayOwner = (env: NodeJS.ProcessEnv) =>
+  readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 });
 
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  const gateway = resolveGatewayService();
-  if (
-    (await gateway.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError)) !== false
-  ) {
+  const ig = ignoreNonCleanupCommandError;
+  if ((await resolveGatewayService().hasInstalledDefinition?.({ env }).catch(ig)) !== false) {
     return false;
   }
-  if (
-    (await resolveNodeService()
-      .hasInstalledDefinition?.({ env })
-      .catch(ignoreNonCleanupCommandError)) !== true
-  ) {
-    return false;
-  }
+  const savedNode = await loadNodeHostConfig(env).catch(ig);
   return (
-    (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
-      .then((owner) => !owner)
-      .catch(ignoreNonCleanupCommandError)) === true
+    ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
+      (Boolean(savedNode?.gateway) && !(await mayConfigureLocalGateway(env)))) &&
+    (await readGatewayOwner(env).catch(ig)) === undefined
   );
 }
 
@@ -173,18 +163,19 @@ export function admitNodeOnlyTrialRetirement(
   env: NodeJS.ProcessEnv = process.env,
 ): Trial | undefined {
   const run = trial && getUpdateRun(trial.runId, { env });
-  if (
-    run?.status !== "running" ||
-    inspectUpdateRepairDriverAdmission([run], undefined).kind !== "conflict"
-  ) {
+  if (run?.status !== "running") {
+    return trial;
+  }
+  const admission = inspectUpdateRepairDriverAdmission([run], undefined);
+  if (admission.kind !== "conflict") {
     return trial;
   }
   const retryAt = new Date(updateRunLastActivity(run) + ABANDONED_UPDATE_RUN_MS).toISOString();
   throw new UpdatePreMutationError(
     "update-running",
     recordedUpdateRunDrivers(run).length
-      ? formatUpdateRunOwnership(run)
-      : `Earlier unstarted Gateway update ${run.runId} was active too recently for OpenClaw to treat it as abandoned. If no update is running, run ${formatCliCommand("openclaw update", env)} again after ${retryAt}.`,
+      ? admission.message
+      : `Earlier unstarted Gateway update ${run.runId} was active too recently for OpenClaw to treat it as abandoned. If no update is running, run ${formatRecoveryCommand("openclaw update", env)} again after ${retryAt}.`,
   );
 }
 
@@ -217,7 +208,7 @@ export async function retireNodeOnlyPendingTrial(
     }
   } catch (error) {
     defaultRuntime.error(
-      `OpenClaw was updated, but its earlier unstarted Gateway update ${trial.runId} is still recorded: ${formatErrorMessage(error)}. If OpenClaw still runs from the same package path, run ${formatCliCommand("openclaw update", env)} again with a release that includes this fix to retire it. Otherwise, check ${formatCliCommand("openclaw update status", env)} before starting a Gateway.`,
+      `OpenClaw was updated, but its earlier unstarted Gateway update ${trial.runId} is still recorded: ${formatErrorMessage(error)}. If OpenClaw still runs from the same package path, run ${formatRecoveryCommand("openclaw update", env)} again with a release that includes this fix to retire it. Otherwise, check ${formatRecoveryCommand("openclaw update status", env)} before starting a Gateway.`,
     );
   }
 }
@@ -281,14 +272,10 @@ export async function checkUpdateInstallationSlot(
 
 async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, forPin = false) {
   const prefix = resolvePrefix(env);
-  const target = await fs
-    .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
-    .catch(ignoreMissingPath);
-  const installedRoots: string[] = [];
-  let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
-  if (target) {
-    installedRoots.push(target);
-  } else {
+  const slot = forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw");
+  const target = await fs.realpath(slot).catch(ignoreMissingPath);
+  const installedRoots = target ? [target] : [];
+  if (!target) {
     const command = await resolveGatewayService()
       .readCommand(env, { requireEffective: true })
       .catch(ignoreNonCleanupCommandError);
@@ -301,26 +288,24 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
       installedRoots.push(layout.packageRootReal);
     }
   }
-  if (!target || forPin) {
-    owner = await readActiveGatewayLockIdentity({
-      env,
-      requireInspection: true,
-      timeoutMs: 10_000,
-    });
-    if (owner) {
-      const argv =
-        owner.pid === process.pid
-          ? process.argv
-          : readGatewayLockProcessCmdline(owner.pid, process.platform, 10_000, undefined, env);
-      const entry = classifyOpenClawArgv(argv ?? [], {
-        requirePackageIdentity: true,
-        pid: owner.pid,
-      });
-      if (entry.kind === "openclaw" && entry.packageIdentity?.root) {
-        installedRoots.push(entry.packageIdentity.root);
-      } else if (installedRoots.length === 0) {
-        throw new UnverifiedForegroundUpdateOwnerError(owner.pid);
+  const owner = !target || forPin ? await readGatewayOwner(env) : undefined;
+  if (owner) {
+    const { pid } = owner;
+    const self = pid === process.pid;
+    const argv = self
+      ? process.argv
+      : readGatewayLockProcessCmdline(pid, process.platform, 10_000, undefined, env);
+    const entry = classifyOpenClawArgv(argv ?? [], { requirePackageIdentity: true, pid });
+    if (entry.kind === "openclaw" && entry.packageIdentity?.root) {
+      installedRoots.push(entry.packageIdentity.root);
+    } else if (installedRoots.length === 0) {
+      if (self && env.OPENCLAW_LAUNCHER_IPC === "1") {
+        throw new UpdatePreMutationError(
+          "installation-unclassified",
+          `OpenClaw couldn’t identify the running installation. Check that ${slot} points to the running version. Restore the original link if it’s missing, then retry.`,
+        );
       }
+      throw new UnverifiedForegroundUpdateOwnerError(pid);
     }
   }
   const servingRoot = installedRoots.at(-1);
@@ -358,11 +343,11 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
     return { root: installation.root, version: VERSION };
   }
   const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
-  const hello = owner.port
-    ? await confirmGatewayReachable({ port: owner.port, env, allowHttpVerification: false }).catch(
-        ignoreNonCleanupCommandError,
-      )
-    : undefined;
+  const hello = await confirmGatewayReachable({
+    port: owner.port,
+    env,
+    allowHttpVerification: false,
+  }).catch(ignoreNonCleanupCommandError);
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 

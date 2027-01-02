@@ -6,7 +6,7 @@ import { unlinkIfExists } from "openclaw/plugin-sdk/media-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { getDiscordRuntime } from "../runtime.js";
+import { getOptionalDiscordRuntime } from "../runtime.js";
 import { maybeControlDiscordVoiceAgentRun } from "./agent-control.js";
 import { type DiscordVoiceIngressContext, runDiscordVoiceAgentTurn } from "./ingress.js";
 import { formatVoiceIngressPrompt } from "./prompt.js";
@@ -78,7 +78,10 @@ export async function processDiscordVoiceSegment(
   }
   const cfg = params.cfg;
   const agentId = entry.route.agentId;
-  const result = await getDiscordRuntime().mediaUnderstanding.transcribeAudioFile({
+  const media =
+    getOptionalDiscordRuntime()?.mediaUnderstanding ??
+    (await import("openclaw/plugin-sdk/media-understanding-runtime"));
+  const result = await media.transcribeAudioFile({
     filePath: wavPath,
     cfg,
     agentDir: resolveAgentDir(cfg, agentId),

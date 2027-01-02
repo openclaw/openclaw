@@ -339,7 +339,11 @@ suite.define(() => {
     await activity.waitFor({ state: "visible" });
     expect(
       await activity.evaluate((element) => {
-        const preceding = element.previousElementSibling!;
+        const preceding =
+          element.previousElementSibling ??
+          element
+            .closest(".chat-virtual-row")!
+            .previousElementSibling!.querySelector(".chat-agent-run-body")!.lastElementChild!;
         return element.getBoundingClientRect().top - preceding.getBoundingClientRect().bottom;
       }),
     ).toBeCloseTo(8, 1);

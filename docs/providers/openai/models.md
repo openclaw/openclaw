@@ -1,5 +1,5 @@
 ---
-summary: "Pick an OpenAI model ref, including GPT-6.1 Sol, GPT-6 Astra, Sol, Luna, and the GPT-5.6 tiers"
+summary: "Pick an OpenAI model ref, including GPT-6.3 Astra, GPT-6.1 Sol, GPT-6 Astra, Sol, Luna, and the GPT-5.6 tiers"
 read_when:
   - You are choosing which OpenAI model ref to run
   - You want to select GPT-6.1 Sol, GPT-6 Sol, or Luna
@@ -8,6 +8,13 @@ read_when:
 title: "OpenAI models"
 sidebarTitle: "Models"
 ---
+
+## GPT-6.3 Astra
+
+Select `openai/gpt-6.3-astra` if your OpenAI API key or ChatGPT subscription
+has access to the model. The Codex harness requires Codex `0.177.0` or later.
+If the model is missing, see [Codex model discovery](/plugins/codex-harness/model-discovery#a-model-fails-or-is-missing).
+The OpenClaw harness has no Codex version requirement.
 
 ## GPT-6.2 Astra and Sol
 
@@ -90,6 +97,10 @@ the `openai/gpt-daybreak-blue-latest` and `openai/gpt-daybreak-red-latest` alias
 OpenClaw does not replace them for you. Follow
 [Daybreak alias migration](/cli/doctor/running#daybreak-alias-migration) to choose a
 specific model and program.
+
+`openai/gpt-6.2-cyber` needs an API key from a project with Daybreak Red and OpenAI's
+approval for the model. A ChatGPT sign-in cannot run it. Turn on Daybreak in the chat, or
+set `params.accessPrograms.cyber` to `daybreak_red` for the model.
 
 If you have not chosen an access level and OpenAI refuses a request for cyber reasons,
 OpenClaw can retry once with Blue access, if your account has it. An explicit choice,

@@ -188,6 +188,7 @@ it.each([
   "session.metadata.append",
   "trajectory.runtime.append",
   "session context snapshot read",
+  "sessions.history.read",
   "cold transcript selection",
   "sessions.transcript-maintenance",
   "sessions.transcript-hydration.cron-model",
