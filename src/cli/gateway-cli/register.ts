@@ -430,20 +430,29 @@ export function registerGatewayCli(program: Command) {
             defaultRuntime.writeJson(result);
             return;
           }
-          const [{ formatHealthChannelLines }, { styleHealthChannelLine }] = await Promise.all([
-            import("../../commands/health.js"),
+          const [
+            { formatHealthChannelLines, formatDeliveryQueueHealthLine },
+            { styleHealthChannelLine },
+          ] = await Promise.all([
+            import("../../commands/health-format.js"),
             import("../../../packages/terminal-core/src/health-style.js"),
           ]);
           const rich = isRich();
           const obj: Record<string, unknown> =
             result && typeof result === "object" ? (result as Record<string, unknown>) : {};
           const durationMs = typeof obj.durationMs === "number" ? obj.durationMs : null;
+          const summary = obj as HealthSummary;
+          const queueHealthLine = formatDeliveryQueueHealthLine(summary);
+          const status = queueHealthLine
+            ? colorize(rich, theme.warn, "WARN")
+            : colorize(rich, theme.success, "OK");
           defaultRuntime.log(colorize(rich, theme.heading, "Gateway Health"));
-          defaultRuntime.log(
-            `${colorize(rich, theme.success, "OK")}${durationMs != null ? ` (${durationMs}ms)` : ""}`,
-          );
+          defaultRuntime.log(durationMs === null ? status : `${status} (${durationMs}ms)`);
+          if (queueHealthLine) {
+            defaultRuntime.log(styleHealthChannelLine(queueHealthLine, rich));
+          }
           if (obj.channels && typeof obj.channels === "object") {
-            for (const line of formatHealthChannelLines(obj as HealthSummary)) {
+            for (const line of formatHealthChannelLines(summary)) {
               defaultRuntime.log(styleHealthChannelLine(line, rich));
             }
           }
