@@ -746,6 +746,68 @@ it.each(["sessionId", "model", "provider"] as const)(
   },
 );
 
+it.each([
+  {
+    provider: "fireworks",
+    model: "accounts/fireworks/routers/example-router",
+    activeProvider: "fireworks",
+    activeModel: "example-router",
+  },
+  {
+    provider: "anthropic",
+    model: "example-model",
+    activeProvider: "claude-cli",
+    activeModel: "example-model",
+  },
+])(
+  "keeps the configured $provider report while the runtime exposes a different identity",
+  async (identity) => {
+    const { store, request } = setup();
+    const selected = { ...target, ...identity };
+    const current = { ...report, model: identity.model, provider: identity.provider };
+    request.mockResolvedValue(response(current));
+    const owner = {};
+    onTestFinished(() => store.unwatch(owner));
+    store.watch(owner, selected);
+    await store.refresh(selected);
+    expect(store.get(selected).report).toEqual(current);
+  },
+);
+
+it.each([
+  { route: "active", model: "fallback-model", provider: "fallback", accepted: true },
+  { route: "mixed", model: "fallback-model", provider: target.provider, accepted: false },
+  { route: "partial", model: "fallback-model", provider: undefined, accepted: false },
+  {
+    route: "configured but inactive",
+    model: target.model,
+    provider: target.provider,
+    accepted: false,
+  },
+  {
+    route: "retired",
+    model: "fallback-model",
+    provider: "fallback",
+    sessionId: "older-instance",
+    accepted: false,
+  },
+])("checks the $route report against live route and incarnation", async (fixture) => {
+  const { store, request } = setup();
+  const selected = { ...target, activeModel: "fallback-model", activeProvider: "fallback" };
+  const value = {
+    ...report,
+    model: fixture.model,
+    provider: fixture.provider,
+    sessionId: fixture.sessionId ?? report.sessionId,
+  };
+  request.mockResolvedValue(response(value));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, selected);
+  await store.refresh(selected);
+  expect(store.get(selected).report).toEqual(fixture.accepted ? value : null);
+});
+
 it("recovers once for two consumers and preserves server backoff while demand is paused", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   const { store, request } = setup();

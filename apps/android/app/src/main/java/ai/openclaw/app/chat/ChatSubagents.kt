@@ -75,7 +75,7 @@ internal fun parseChatSubagentCompletions(message: JsonObject): List<ChatSubagen
 
 internal fun chatSubagents(rows: List<ChatSessionEntry>): List<ChatSubagent> =
   rows
-    .filter { it.archived != true && it.swarmGroupId == null && ":subagent:" in it.key }
+    .filter { it.archived != true && it.swarmGroupId == null && ":subagent:" in it.key && it.createdVia != "operator" }
     .sortedWith(compareBy<ChatSessionEntry> { it.startedAt ?: Long.MAX_VALUE }.thenBy { it.key })
     .map { row ->
       val state = row.subagentState()

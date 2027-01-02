@@ -148,9 +148,15 @@ A canceled or expired queued message never ends the active turn.
 
 ## Input durability
 
-Messages sent with `chat.send` to an existing session are saved before the Gateway
-acknowledges them. This covers the Control UI, TUI, CLI, native apps, and RPC
-clients. An accepted turn continues if your client disconnects, but it loses any access
+The Gateway saves messages sent with `chat.send` to an existing session before
+acknowledging them. This covers the Control UI, TUI, CLI, native apps, and RPC
+clients. During [compaction](/concepts/compaction), messages are saved in order
+and wait to run until compaction finishes.
+
+If the Control UI is still waiting for confirmation, leave the message in place.
+It retries automatically with the same ID. Sending a new copy can create a second turn.
+
+An accepted turn continues if your client disconnects, but it loses any access
 that is revoked. Channels with durable intake keep their own record of messages until a turn
 takes them.
 

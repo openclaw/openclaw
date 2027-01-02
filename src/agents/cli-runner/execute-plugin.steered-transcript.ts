@@ -193,7 +193,7 @@ export function createSteeredCliMessageInjection(params: {
       }
       const errorMessage = `steered CLI user turn was not settled: ${formatErrorMessage(failure)}`;
       cliBackendLog.warn(errorMessage);
-      return { transcriptCommit: "unconfirmed", errorMessage };
+      return { transcriptCommit: "unconfirmed", errorMessage, cause: failure };
     }
     return result;
   };

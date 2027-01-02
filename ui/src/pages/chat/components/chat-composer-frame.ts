@@ -495,6 +495,7 @@ export function createChatComposerContext(
     state.emojiMenu.close();
     // SAFETY: The identity check above requires the current composer textarea.
     const target = event.target as HTMLTextAreaElement;
+    state.skillMenu.handleBlur(target);
     state.composerComposing = false;
     interaction.setComposition(null);
     if (!state.dictation?.locksComposer) {
