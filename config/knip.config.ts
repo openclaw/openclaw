@@ -1479,6 +1479,8 @@ const config = {
         "openssl",
         // Native checkpoint measurements run their synthetic guest through the host engine.
         "podman",
+        // native-ci-budget.mts reads the macOS uptime clock with the host Ruby.
+        "ruby",
         "sleep",
         // usage-refresh-stats-measure.ts inspects benchmark fixtures with the host SQLite CLI.
         "sqlite3",

@@ -209,6 +209,21 @@ it.each([
     "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.",
   ],
   [
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+  ],
+  [
+    "request timed out",
+    expect.any(String),
+    "The model didn't answer before this request's time limit. Nothing was lost. Send your message again to retry.",
+  ],
+  [
+    "request timed out",
+    expect.any(String),
+    "The model didn't answer before this request's time limit. The steps it had already finished are saved in this chat. Ask it to continue.",
+  ],
+  [
     "managed worktree was removed: /synthetic/workspace-main",
     expect.any(String),
     "The managed worktree was removed before this run could start. Select an available worktree or create a new one.",
@@ -236,7 +251,7 @@ it.each([
         details: { runId: "failed-run", error: diagnostic },
       });
       expect(report.selectReport(undefined)).toMatchObject({
-        details: content.startsWith("No answer was returned.")
+        details: /^(No answer was returned|The model didn't answer)/.test(content)
           ? { summaryAsTitle: true }
           : expect.not.objectContaining({ summaryAsTitle: true }),
       });
@@ -252,6 +267,7 @@ it.each([
       },
       runId: "failed-run",
       error,
+      ...(error === "request timed out" ? { notice: content } : {}),
     });
   },
 );

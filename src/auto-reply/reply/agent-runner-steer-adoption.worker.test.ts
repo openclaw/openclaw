@@ -8,6 +8,7 @@ import { withImageCompletionSteering } from "../../agents/image-completion-steer
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
 import * as controllerState from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
@@ -596,6 +597,48 @@ it.for([
           signal,
         ),
       ).toBe(outcome);
+    });
+  },
+);
+
+it.for([{ mayJoin: true as const }, { mayJoin: undefined }])(
+  "joins another session's one-way task only with the web chat mark: $mayJoin",
+  async ({ mayJoin }, { signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const key = "agent:main:peer-task-steering";
+      const runId = "peer-task";
+      const run = createQueueTestRun({
+        prompt: "wrong file",
+        messageId: "correction",
+        originatingChannel: "webchat",
+      });
+      Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+      const { operation, fingerprint } = await prepareOperation(run);
+      registerAgentRunContext(runId, { replyOwnedByPeerSession: true, peerRunJoinable: true });
+      const injected: string[] = [];
+      attachSteerBackend(operation, fingerprint, {
+        runId,
+        supportsUserReplyPromotion: true,
+        ...preparedDelivery(injected),
+      });
+      const followed = createDeferred();
+      try {
+        await runActiveReplySteer(
+          createSteerParams(key, run, operation, {
+            runFollowup: async () => followed.resolve(),
+            sessionCtx: { Provider: "webchat", SessionKey: key, MayJoinPeerRun: mayJoin },
+          }),
+        );
+        expect(injected).toEqual(mayJoin ? [run.prompt] : []);
+        operation.complete();
+        if (!mayJoin) {
+          await withinTest(followed.promise, signal);
+        }
+      } finally {
+        clearAgentRunContext(runId);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+        operation.complete();
+      }
     });
   },
 );
