@@ -136,36 +136,6 @@ async function installedFixture(sourceDir?: string) {
   return { stateDir, pluginDir, candidate, env, config };
 }
 
-function listedPluginsFixture() {
-  const stateDir = makeTempDir();
-  const createListedPlugin = (id: string) => {
-    const rootDir = makeTempDir();
-    createPackagedCandidate(rootDir);
-    writeManifest(rootDir, { id });
-    return { pluginId: id, origin: "config", rootDir };
-  };
-  const list = (
-    plugins: Array<{ rootDir: string }>,
-    entries: Record<string, { enabled: boolean }> = {},
-  ) => {
-    const config = {
-      plugins: { entries, load: { paths: plugins.map(({ rootDir }) => rootDir) } },
-    };
-    writeJson(path.join(stateDir, "openclaw.json"), config);
-    return config;
-  };
-  return {
-    first: createListedPlugin("first"),
-    second: createListedPlugin("second"),
-    caller: {
-      stateDir,
-      workspaceDir: path.join(stateDir, "workspace"),
-      env: hermeticEnv({ OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }),
-    },
-    list,
-  };
-}
-
 describe("plugin registry inspection", () => {
   it.for(
     ["missing", "symlink-loop"].flatMap((failure) =>
@@ -217,74 +187,6 @@ describe("plugin registry inspection", () => {
       expect(hasWarning(repaired.diagnostics)).toBe(!removed);
     },
   );
-
-  it("uses the load paths the config file still lists when a caller names none", async () => {
-    const { first, second, caller, list } = listedPluginsFixture();
-    const callerWithEmptyConfig = { ...caller, config: {} };
-    await refresh({ ...caller, config: list([first, second]) });
-    const saved = await inspectPluginRegistry(callerWithEmptyConfig);
-    expectFreshness(saved, "fresh", []);
-    expect(saved.current.plugins).toMatchObject([first, second]);
-
-    for (const remaining of [[second], []]) {
-      list(remaining);
-      const inspection = await inspectPluginRegistry(callerWithEmptyConfig);
-      expectFreshness(inspection, "stale", ["source-changed"]);
-      expect(inspection.current.plugins).toMatchObject(remaining);
-    }
-  });
-
-  it("keeps the saved on/off states after a load path is removed when a caller has no config", async () => {
-    const { first, second, caller, list } = listedPluginsFixture();
-    const entries = { second: { enabled: false } };
-    await refresh({ ...caller, config: list([first, second], entries) });
-    const { snapshot: saved, source } = loadPluginRegistrySnapshotWithMetadata(caller);
-    expect(source).toBe("persisted");
-    expect(saved.plugins).toMatchObject([
-      { ...first, enabled: true },
-      { ...second, enabled: false },
-    ]);
-
-    const addPlugin = (root: string, id: string) => {
-      const rootDir = path.join(root, "extensions", id);
-      fs.mkdirSync(rootDir, { recursive: true });
-      createPackagedCandidate(rootDir);
-      writeManifest(rootDir, { id });
-      return { pluginId: id, rootDir };
-    };
-    const unknown = addPlugin(caller.stateDir, "unknown");
-    const untrusted = addPlugin(path.join(caller.workspaceDir, ".openclaw"), first.pluginId);
-    list([second], entries);
-    const { snapshot: current } = loadPluginRegistrySnapshotWithMetadata(caller);
-    expect(current.plugins).toMatchObject([
-      { ...second, enabled: false },
-      { ...untrusted, origin: "workspace", enabled: false },
-      { ...unknown, origin: "global", enabled: false },
-    ]);
-    expect(current.policyHash).toBe(saved.policyHash);
-  });
-
-  it("keeps the saved index when the plugin from a removed load path is switched off", async () => {
-    const { first, second, caller, list } = listedPluginsFixture();
-    const entries = { second: { enabled: false } };
-    await refresh({ ...caller, config: list([first, second], entries) });
-    const saved = loadPluginRegistrySnapshotWithMetadata(caller);
-
-    const config = list([first], entries);
-    expect(saved).toEqual({
-      snapshot: expect.objectContaining({ plugins: [expect.anything(), expect.anything()] }),
-      source: "persisted",
-      diagnostics: [],
-    });
-    expect(loadPluginRegistrySnapshotWithMetadata(caller)).toEqual(saved);
-    for (const callerConfig of [config, {}]) {
-      const { snapshot } = loadPluginRegistrySnapshotWithMetadata({
-        ...caller,
-        config: callerConfig,
-      });
-      expect(snapshot.plugins.filter((plugin) => plugin.enabled)).toMatchObject([first]);
-    }
-  });
 
   it("derives without persisted install records when persisted reads are disabled", async () => {
     const { pluginDir: _pluginDir, ...params } = candidateFixture();

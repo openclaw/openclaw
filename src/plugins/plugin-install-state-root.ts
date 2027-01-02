@@ -30,6 +30,7 @@ import type {
   InstalledPluginIndex,
   InstalledPluginIndexRecord,
 } from "./installed-plugin-index-types.js";
+import { configReferencesNpmInstallPath } from "./installs.js";
 import { safeRealpathSync } from "./path-safety.js";
 
 type ManagedInstallLocation = {
@@ -53,7 +54,7 @@ export function resolvePluginInstallStateRoot(
   };
 }
 
-function isAnotherStateDir(stateDir: string, databasePath: string): boolean {
+export function isAnotherStateDir(stateDir: string, databasePath: string): boolean {
   const recordedDatabasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
   if (!existsSync(recordedDatabasePath)) {
     return false;
@@ -158,17 +159,7 @@ export function resolveStateInstallRecord(
   return installPath === recordedPath ? record : { ...record, installPath };
 }
 
-function isLoadedFromPath(installPath: string, loadPath: string, env: NodeJS.ProcessEnv): boolean {
-  const install = canonicalizeContainmentRootSync(resolveUserPath(installPath, env));
-  const loaded = canonicalizeContainmentRootSync(resolveUserPath(loadPath, env));
-  return isPathInside(install, loaded) || path.relative(install, loaded) === "..";
-}
-
-/**
- * Lists the config file's `plugins.load.paths`, or nothing while that file cannot be read. Only the
- * file tells which plugins are still listed: many callers pass a config without these paths.
- */
-export function readConfiguredLoadPaths(root: PluginInstallStateRoot): string[] | undefined {
+function readConfiguredLoadPaths(root: PluginInstallStateRoot): string[] | undefined {
   try {
     return readPluginLoadPathsFromConfig(root.installRoots.configPath, root.env);
   } catch {
@@ -177,10 +168,10 @@ export function readConfiguredLoadPaths(root: PluginInstallStateRoot): string[] 
 }
 
 /**
- * Points copied install records at this state directory's own files. An npm install that
- * `plugins.load.paths` also loads, by its folder, a file in it or the folder around it, keeps its
- * recorded folder: updating or uninstalling it changes that entry too, and finds the entry by the
- * folder in the record. While the config cannot be read, any npm install may be listed there.
+ * Points copied install records at this state directory's own files. An npm install whose exact
+ * folder `plugins.load.paths` lists keeps its recorded folder: updating or uninstalling it changes
+ * that entry too, and finds the entry by the folder in the record. Any other entry is the user's
+ * own. While the config cannot be read, any npm install may be listed there.
  */
 export function resolveStateInstallRecords(
   records: Record<string, PluginInstallRecord>,
@@ -188,21 +179,16 @@ export function resolveStateInstallRecords(
   readLoadPaths = () => readConfiguredLoadPaths(root),
 ): Record<string, PluginInstallRecord> {
   let configured: { loadPaths: string[] | undefined } | undefined;
-  const isLoadedByConfig = (installPath: string) => {
+  const isListedByConfig = (install: PluginInstallRecord) => {
     configured ??= { loadPaths: readLoadPaths() };
-    return (
-      !configured.loadPaths ||
-      configured.loadPaths.some((loadPath) => isLoadedFromPath(installPath, loadPath, root.env))
-    );
+    const paths = configured.loadPaths;
+    const config = { plugins: { load: { paths } } };
+    return !paths || configReferencesNpmInstallPath({ config, install, env: root.env });
   };
   const resolved = createPluginInstallRecordMap<PluginInstallRecord>();
   for (const [pluginId, record] of Object.entries(records)) {
     const own = resolveStateInstallRecord(record, root);
-    const keepsRecordedPath =
-      own !== record &&
-      record.source === "npm" &&
-      record.installPath !== undefined &&
-      isLoadedByConfig(record.installPath);
+    const keepsRecordedPath = own !== record && record.source === "npm" && isListedByConfig(record);
     setPluginInstallRecordMapEntry(resolved, pluginId, keepsRecordedPath ? record : own);
   }
   return resolved;

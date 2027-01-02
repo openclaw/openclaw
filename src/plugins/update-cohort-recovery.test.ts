@@ -276,9 +276,10 @@ function beginEarlierVersionRecovery(
   state: OpenClawTestState,
   record: PluginInstallRecord & { installPath: string },
   artifacts: PluginCohortRecovery["artifacts"] = [],
+  installation?: Parameters<typeof recoveryReservation>[3],
 ): string {
   const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-  const reservation = recoveryReservation(state, runId, updateVersions(state));
+  const reservation = recoveryReservation(state, runId, updateVersions(state), installation);
   recoveryStore.beginPluginCohortRecovery(
     reservation,
     {
@@ -433,21 +434,30 @@ it.each([
   },
 );
 
-it.each(["its index cannot be parsed", "another update is pending"])(
+const unparsedIndex = "its index cannot be parsed";
+const sameDatabase = "a pending update names its database by another path";
+it.each([unparsedIndex, "another update is pending", sameDatabase])(
   "journals a copied state's records as saved when %s",
   async (reason) => {
     await withOpenClawTestState(
       { label: "cohort-copied-metadata", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
         const { stored } = await copiedStateFixture(state);
-        if (reason === "another update is pending") {
-          beginEarlierVersionRecovery(state, stored.fixture);
-        } else {
+        if (reason === unparsedIndex) {
           writeConfigMachineState(
             INSTALLED_PLUGIN_INDEX_STATE_KEY,
             { revision: 1, index: { version: 999, installRecords: stored } },
             { env: state.env },
           );
+        } else {
+          const stateDir =
+            reason === sameDatabase ? path.join(state.root, "mount") : state.stateDir;
+          fs.mkdirSync(path.join(stateDir, "state"), { recursive: true });
+          if (reason === sameDatabase) {
+            const database = path.join("state", "openclaw.sqlite");
+            fs.linkSync(state.statePath(database), path.join(stateDir, database));
+          }
+          beginEarlierVersionRecovery(state, stored.fixture, [], { ...state, stateDir });
         }
         const readRow = () =>
           readPersistedInstalledPluginIndexRowSync({ env: state.env })!.value_json;
@@ -462,6 +472,31 @@ it.each(["its index cannot be parsed", "another update is pending"])(
     );
   },
 );
+
+it("saves a copied state's own paths when the original was being updated", async () => {
+  await withOpenClawTestState(
+    { label: "cohort-copied-journal", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+    async (state) => {
+      const { stored, current, stateConfig } = await copiedStateFixture(state);
+      const stateDir = path.join(state.root, "original");
+      const configPath = path.join(stateDir, "openclaw.json");
+      beginEarlierVersionRecovery(state, stored.fixture, [], { stateDir, configPath });
+
+      await refreshPersistedInstalledPluginIndexWithReceipt({
+        reason: "source-changed",
+        env: state.env,
+        config: stateConfig,
+      });
+      const row = readPersistedInstalledPluginIndexRowSync({ env: state.env });
+      expect(JSON.parse(row!.value_json).index.installRecords).toEqual(current);
+
+      const { pair } = await beginPayloadRecovery(state);
+      expect(pair.cohort.priorArtifacts).toMatchObject([
+        { packageDir: current.fixture.installPath, record: current.fixture },
+      ]);
+    },
+  );
+});
 
 it("collects unpublished snapshots without retiring an unrelated saved cohort", async () => {
   await withOpenClawTestState(

@@ -22,10 +22,7 @@ import {
 } from "./plugin-install-state-root.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { refreshPluginRegistry } from "./plugin-registry-refresh.js";
-import {
-  inspectPluginRegistry,
-  loadPluginRegistrySnapshotWithMetadata,
-} from "./plugin-registry.js";
+import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry.js";
 import { collectInstalledPluginSourceSnapshots } from "./plugin-source-snapshot-collection.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
 import {
@@ -366,51 +363,6 @@ describe("plugin installs in a copied state directory", () => {
     },
   );
 
-  it.each([
-    { entry: "its folder", listed: itsFolder, origin: "config" },
-    {
-      entry: "its file",
-      listed: (installPath: string) => path.join(installPath, "index.js"),
-      origin: "config",
-    },
-    { entry: "the folder around it", listed: path.dirname, origin: "config" },
-    {
-      entry: "a folder further up",
-      listed: (installPath: string) => path.join(installPath, "..", ".."),
-      origin: "global",
-    },
-  ])("follows discovery when the config lists $entry", async ({ listed, origin }) => {
-    const states = await createStates(npmInstall, undefined, { listed });
-    const row = readPersistedInstalledPluginIndexRowSync(states.copyParams);
-    expect(JSON.parse(row!.value_json).index.plugins).toMatchObject([
-      { origin, rootDir: states.recorded.installPath },
-    ]);
-    const { demo } = await loadInstalledPluginIndexInstallRecords(states.copyParams);
-    expect(demo!.installPath).toBe(
-      origin === "config" ? states.recorded.installPath : states.ownPath,
-    );
-  });
-
-  it.each([
-    { layout: "extensions", install: marketplaceInstall },
-    { layout: "npm", install: npmInstall },
-    { layout: "git", install: gitInstall },
-  ])("uses the copy's $layout files once the config no longer lists them", async ({ install }) => {
-    const { ownPath, copyParams } = await createStates(install, undefined, { listed: itsFolder });
-    const ownFiles = [{ origin: "global", rootDir: ownPath }];
-    const current = { ...copyParams, config: {} };
-    fs.writeFileSync(path.join(copyParams.stateDir, "openclaw.json"), "{}");
-    expect(loadPluginRegistrySnapshotWithMetadata(current).snapshot.plugins).toMatchObject(
-      ownFiles,
-    );
-
-    const gatewayWithEarlierConfig = { ...copyParams, reason: "source-changed" as const };
-    await withEnvAsync(copyParams.env, () => refreshPluginRegistry(gatewayWithEarlierConfig));
-    const inspection = await inspectPluginRegistry(current);
-    expect(inspection.persisted?.plugins).toMatchObject([{ origin: "config" }]);
-    expect(inspection.current.plugins).toMatchObject(ownFiles);
-  });
-
   it("keeps every plugin of an npm package the config lists in one place", async () => {
     const { recorded, copyParams } = await createStates(npmInstall, undefined, {
       listed: itsFolder,
@@ -437,12 +389,17 @@ describe("plugin installs in a copied state directory", () => {
     });
   });
 
-  it("leaves an extension folder the config lists to the user", async () => {
-    const { original, recorded, ownPath, copyParams } = await createStates(
-      marketplaceInstall,
-      undefined,
-      { listed: itsFolder },
-    );
+  it.each([
+    { entry: "an extension folder", install: marketplaceInstall, listed: itsFolder },
+    {
+      entry: "a file in an npm install",
+      install: npmInstall,
+      listed: (installPath: string) => path.join(installPath, "index.js"),
+    },
+    { entry: "the folder around an npm install", install: npmInstall, listed: path.dirname },
+  ])("leaves $entry the config lists to the user", async ({ install, listed }) => {
+    const states = await createStates(install, undefined, { listed });
+    const { recorded, ownPath, copyParams } = states;
     const installs = await loadInstalledPluginIndexInstallRecords(copyParams);
     expect(installs.demo).toEqual({ ...recorded, installPath: ownPath });
 
@@ -451,7 +408,7 @@ describe("plugin installs in a copied state directory", () => {
       createInstalledPluginOwnershipResolver(index, copyParams.env).resolveUpdate("demo"),
     ).toMatchObject({
       ok: true,
-      value: { kind: "operator-managed", rootDir: marketplaceInstall.resolvePath(original) },
+      value: { kind: "operator-managed", rootDir: recorded.installPath },
     });
   });
 

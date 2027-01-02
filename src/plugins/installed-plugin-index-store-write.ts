@@ -75,6 +75,7 @@ import {
 import { forgetPublishedPluginSnapshotCandidates } from "./installed-plugin-snapshot-candidates.kernel.js";
 import type { PluginSnapshotCandidateOperation } from "./installed-plugin-snapshot-candidates.types.js";
 import {
+  isAnotherStateDir,
   resolvePluginInstallStateRoot,
   resolveStateInstalledPluginIndex,
   retainStoredInstallPaths,
@@ -190,7 +191,9 @@ export function openInstalledPluginIndexForWrite(
   const row = readInstalledPluginIndexRow(database);
   const stored = parseInstalledPluginIndexRow(row);
   const recorded = stored ? parseInstalledPluginIndex(stored.index) : null;
-  const replacedRecords = readPendingPluginCohortRecords(database);
+  const replacedRecords = readPendingPluginCohortRecords(database, (stateDir) =>
+    isAnotherStateDir(stateDir, root.databasePath),
+  );
   return {
     row,
     stored,
