@@ -31,14 +31,14 @@ struct ChatModelFallback: Codable, Hashable, Sendable {
         if sameModel, let oldRoute = from.first, let newRoute = to.first, oldRoute != newRoute {
             let source = ChatModelPickerStore.providerDisplayName(String(oldRoute))
             let destination = ChatModelPickerStore.providerDisplayName(String(newRoute))
-            let model = ChatModelDisplayName.name(self.toModel, choices: choices)
+            let model = Self.modelName(to, choices: choices, includeMaker: false)
             return restored
                 ? String(format: String(localized: "Back to %@ via %@"), model, destination)
                 : String(format: String(localized: "Route: %@ → %@"), source, destination)
         }
         let needsMaker = from.last == to.last
-        let source = Self.modelName(self.fromModel, choices: choices, includeMaker: needsMaker)
-        let destination = Self.modelName(self.toModel, choices: choices, includeMaker: needsMaker)
+        let source = Self.modelName(from, choices: choices, includeMaker: needsMaker)
+        let destination = Self.modelName(to, choices: choices, includeMaker: needsMaker)
         if restored { return String(format: String(localized: "Back to %@"), destination) }
         let sameLabel = source == destination
         return String(
@@ -47,9 +47,14 @@ struct ChatModelFallback: Codable, Hashable, Sendable {
             sameLabel ? self.toModel : destination)
     }
 
-    private static func modelName(_ ref: String, choices: [OpenClawChatModelChoice], includeMaker: Bool) -> String {
-        let name = ChatModelDisplayName.name(ref, choices: choices)
-        guard includeMaker, let maker = ref.split(separator: "/").dropLast().last else { return name }
+    private static func modelName(
+        _ parts: [Substring],
+        choices: [OpenClawChatModelChoice],
+        includeMaker: Bool) -> String
+    {
+        let name = ChatModelDisplayName.name(
+            parts.dropFirst().joined(separator: "/"), provider: parts.first.map(String.init), choices: choices)
+        guard includeMaker, let maker = parts.dropLast().last else { return name }
         return ChatModelPickerStore.providerDisplayName(String(maker)) + " " + name
     }
 

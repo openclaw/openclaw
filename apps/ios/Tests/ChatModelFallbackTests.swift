@@ -39,6 +39,8 @@ final class ChatModelFallbackTests: XCTestCase {
         XCTAssertEqual(
             switchModel.modelFallback?.label(choices: choices),
             "Model: openai/gpt-4o → anthropic/claude-sonnet-4")
+        let routed = try self.notice(to: "router/anthropic/claude-sonnet-4")
+        XCTAssertEqual(routed.modelFallback?.label(choices: [choices[1]]), "Model: GPT-4o → Review")
         let restore = try self.notice(
             from: "anthropic/claude-sonnet-4", to: "openai/gpt-4o", reason: nil, phase: "restored", id: "back")
         let next = try self.notice(id: "next", run: "other")

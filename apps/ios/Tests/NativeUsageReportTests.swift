@@ -181,6 +181,8 @@ struct NativeUsageReportTests {
         #expect(names.model("other/beta", provider: "router") == "other/beta")
         #expect(names.model("team-a/models/review", provider: "router") == "team-a/models/review")
         #expect(names.model("beta", provider: "vendor") == "Vendor Beta")
+        #expect(names.model("team-a/models/gpt-4.1-mini", provider: "router") == "team-a/models/gpt-4.1-mini")
+        #expect(names.model("beta", provider: "studio") == "beta")
         #expect(names.model("alpha", provider: "custom") == "Research/alpha")
         #expect(names.model("foo", provider: "a") == "foo")
         #expect(names.model("plain", provider: "x") == "plain")

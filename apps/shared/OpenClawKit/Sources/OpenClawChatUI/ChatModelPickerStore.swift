@@ -18,6 +18,7 @@ public struct ChatModelPickerSections: Sendable, Equatable {
 /// order, so a pinned or recent model still appears under its provider.
 public struct ChatModelPickerCatalog: Sendable, Equatable {
     public static let maxRecents = 5
+    fileprivate let nameChoices: [OpenClawChatModelChoice]
 
     public let favorites: [OpenClawChatModelChoice]
     public let recents: [OpenClawChatModelChoice]
@@ -33,7 +34,7 @@ public struct ChatModelPickerCatalog: Sendable, Equatable {
     public func search(_ query: String) -> [OpenClawChatModelChoice] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
-        let choices = Dictionary(grouping: self.providers.flatMap(\.models)) {
+        let choices = Dictionary(grouping: self.nameChoices) {
             ChatModelDisplayName.bareID($0.modelID)
         }
         return self.providers.flatMap { provider in
@@ -166,6 +167,7 @@ public final class ChatModelPickerStore {
         current: String? = nil,
         defaultProvider: String? = nil) -> ChatModelPickerCatalog
     {
+        let nameChoices = choices
         let choices = choices.filter { $0.manualSelectionAllowed != false }
         let providers = self.providerSections(choices, defaultProvider: defaultProvider, groupRoutes: true)
         let recents: [String] = if let current {
@@ -177,6 +179,7 @@ public final class ChatModelPickerStore {
         let (pinned, recent) = self.pinnedAndRecent(
             choices: choices, favorites: favorites, recents: recents, included: &included)
         return ChatModelPickerCatalog(
+            nameChoices: nameChoices,
             favorites: pinned,
             recents: Array(recent
                 .filter { $0.selectionID == current || $0.available != false }

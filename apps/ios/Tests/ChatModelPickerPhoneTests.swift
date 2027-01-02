@@ -469,7 +469,8 @@ struct ChatModelPickerPhoneTests {
         #expect(model.composerInlineModelLabel == "unlisted")
 
         let routed = OpenClawChatModelChoice(
-            modelID: "anthropic/claude-opus-4-1", name: "My Review Model", provider: "router", contextWindow: nil)
+            modelID: "anthropic/claude-opus-4-1", name: "My Review Model", provider: "router",
+            manualSelectionAllowed: false, contextWindow: nil)
         model.modelChoices = [routed]
         unlisted.modelProvider = "claude-cli"
         for (id, name) in [
@@ -483,6 +484,9 @@ struct ChatModelPickerPhoneTests {
             model.syncSelectedModel()
             #expect(model.composerInlineModelLabel == name)
         }
+        model.modelChoices.append(.init(
+            modelID: "claude-opus-4-1", name: "claude-opus-4-1", provider: "anthropic", contextWindow: nil))
+        #expect(model.modelPickerCatalog().search("My Review").map(\.provider) == ["anthropic"])
     }
 
     @Test func `a new chat uses the picked catalog row when another provider has its ID`() async throws {
