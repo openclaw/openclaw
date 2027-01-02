@@ -29,6 +29,7 @@ import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
+import { toolPolicyNames } from "../../tool-operation-identity.js";
 import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
 import { replaceWithEffectiveToolAllowlist } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
@@ -79,6 +80,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     inheritedToolAllowlist,
     childToolPolicyCapture,
     additionalInheritedToolNamesRef,
+    sessionEventToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
     toolsEnabled,
@@ -346,6 +348,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
           )
         : filteredBundledTools
     ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
+    const bundledToolNames = new Set(normalizedBundledTools.map((tool) => tool.name));
     const projectTools = (
       coreTools: typeof toolsRaw,
       recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -360,6 +363,12 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
+      sessionEventToolNamesRef.push(
+        ...executable
+          .filter((tool) => bundledToolNames.has(tool.name))
+          .flatMap(toolPolicyNames)
+          .filter((name) => !sessionEventToolNamesRef.includes(name)),
+      );
       if (absentMobileUiRoute) {
         absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
       }

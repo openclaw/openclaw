@@ -265,6 +265,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const childToolPolicyCapture: NonNullable<OpenClawCodingToolsOptions["childToolPolicyCapture"]> =
     {};
   const additionalInheritedToolNamesRef: string[] = [];
+  const sessionEventToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
   let retiredCleanupFailed = false;
@@ -530,6 +531,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         inheritedToolAllowlistRef: inheritedToolAllowlist,
         childToolPolicyCapture,
         additionalInheritedToolNamesRef,
+        sessionEventToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
         authProfileStore: attempt.authProfileStore,
@@ -678,6 +680,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       inheritedToolAllowlist,
       childToolPolicyCapture,
       additionalInheritedToolNamesRef,
+      sessionEventToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,
       replaySafetyOptions,

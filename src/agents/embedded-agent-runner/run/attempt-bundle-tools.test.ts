@@ -103,6 +103,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         inheritedToolAllowlist,
         childToolPolicyCapture: {},
         additionalInheritedToolNamesRef: [],
+        sessionEventToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
         toolsEnabled: true,
