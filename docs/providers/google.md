@@ -477,19 +477,11 @@ Leave `temperature` unset unless you need it; `0` is ignored. Prefer `thinkingLe
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
 directly to Google. Frames do not pass through the Gateway.
 
-Direct Google Live WebSocket Talk calls enable resumption and context
-compression by default, like relays. Gemini Live Duplex 1 WebRTC calls use
-neither option. On a reconnect request or temporary service error, Talk tries
-to resume the same conversation; failed recovery ends the call. Recovery keeps
-the 30-minute authorization limit. Compression can discard the oldest turns.
-
-Google retains resumable conversation state, including text, audio, and video,
-for up to 24 hours ([Google retention guidance](https://aistudio.google.com/docs/zdr),
-checked January 2, 2027). For calls that must not retain this resumable state,
-set `talk.realtime.providers.google.sessionResumption` to `false` before starting
-a new call. Those calls cannot recover after a connection ends. Set
-`talk.realtime.providers.google.contextWindowCompression` to `false` to disable
-compression. Translation calls use neither option.
+Direct Google Live WebSocket Talk calls resume by default. Google may keep
+resumable context for up to 24 hours
+([retention guidance](https://aistudio.google.com/docs/zdr), checked January 2, 2027).
+To turn resumption off, set `talk.realtime.providers.google.sessionResumption`
+to `false` before starting a call.
 
 ### Gemini 4 Live: optional proactive video
 
