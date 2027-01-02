@@ -1,7 +1,11 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type {
+  OpenAsyncKeyedStoreOptions,
+  PluginStateOperationDefinitions,
+  PluginStateOperation,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
@@ -108,7 +112,6 @@ async function createDelayedStore(
   let loseReceipt = false;
   let failReceiptLookup = false;
   let failCompensation = false;
-  let skipPreparation = false;
   let readFault: "events" | "chunks" | undefined;
   let faultsRemaining = 0;
   setVoiceCallStateRuntime({
@@ -118,8 +121,40 @@ async function createDelayedStore(
         const store = createPluginStateKeyedStoreV2ForTests<T>("voice-call", options, {
           assertCurrent() {},
         });
-        return {
-          ...store,
+        const original = { ...store };
+        const intercept = async <R>(write: () => Promise<R>) => {
+          if (options.namespace !== "call-record-events") {
+            return write();
+          }
+          if (nextWrite) {
+            const hold = nextWrite;
+            nextWrite = undefined;
+            await hold();
+          }
+          if (failCompensation && !loseReceipt) {
+            failCompensation = false;
+            throw new Error("Synthetic compensation failure");
+          }
+          const result = await write();
+          if (loseReceipt) {
+            loseReceipt = false;
+            throw new Error("Synthetic lost event acknowledgement");
+          }
+          return result;
+        };
+        const createOperation = <Operations extends PluginStateOperationDefinitions>(
+          ...args: Parameters<typeof original.createOperation<Operations>>
+        ): PluginStateOperation<Operations> => {
+          const op = original.createOperation<Operations>(...args);
+          return {
+            execute: (command, params) =>
+              command.type === "withdraw"
+                ? op.execute(command, params)
+                : intercept(() => op.execute(command, params)),
+          };
+        };
+        return Object.assign(store, {
+          createOperation,
           async entries() {
             if (
               readFault === "events" &&
@@ -129,7 +164,7 @@ async function createDelayedStore(
               faultsRemaining--;
               throw new Error("Synthetic recovery read failure");
             }
-            return store.entries();
+            return original.entries();
           },
           async lookupMany(keys: readonly string[]) {
             if (
@@ -140,43 +175,26 @@ async function createDelayedStore(
               faultsRemaining--;
               throw new Error("Synthetic recovery read failure");
             }
-            return store.lookupMany(keys);
+            return original.lookupMany(keys);
           },
           async lookup(key: string) {
             if (options.namespace === "call-record-events" && failReceiptLookup && !loseReceipt) {
               failReceiptLookup = false;
               throw new Error("Synthetic unreadable receipt");
             }
-            return store.lookup(key);
+            return original.lookup(key);
           },
           async count() {
             if (failPrune && options.namespace === "call-record-events") {
               failPrune = false;
               throw new Error("Synthetic post-commit prune failure");
             }
-            return store.count();
+            return original.count();
           },
           async register(...args: Parameters<typeof store.register>) {
-            if (options.namespace === "call-record-events" && nextWrite) {
-              const hold = nextWrite;
-              nextWrite = undefined;
-              await hold();
-            }
-            if (options.namespace === "call-record-events" && failCompensation && !loseReceipt) {
-              failCompensation = false;
-              throw new Error("Synthetic compensation failure");
-            }
-            await store.register(...args);
-            if (options.namespace === "call-record-events" && loseReceipt) {
-              if (skipPreparation) {
-                skipPreparation = false;
-                return;
-              }
-              loseReceipt = false;
-              throw new Error("Synthetic lost event acknowledgement");
-            }
+            return intercept(() => original.register(...args));
           },
-        };
+        });
       },
       openChannelIngressQueue: () => {
         throw new Error("Unused ingress queue");
@@ -231,8 +249,7 @@ async function createDelayedStore(
       readFault = kind;
       faultsRemaining = count;
     },
-    loseNextReceipt(failRead = false, failTerminal = false, publish = false) {
-      skipPreparation = publish;
+    loseNextReceipt(failRead = false, failTerminal = false) {
       failCompensation = failTerminal;
       failReceiptLookup = failRead;
       loseReceipt = true;
@@ -453,13 +470,13 @@ it("releases only the matching leg and never grants callback admission retroacti
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
 
-it.each(["preparation", "compensation", "publication"] as const)(
+it.each(["publication", "compensation"] as const)(
   "does not restore an unsent dial after lost receipt and readback (%s)",
   async (stage) => {
-    const failTerminal = stage !== "preparation";
+    const failTerminal = stage === "compensation";
     const store = await createDelayedStore({ provider: new FakeProvider("twilio") });
     const dial = vi.spyOn(store.provider, "initiateCall");
-    store.loseNextReceipt(true, failTerminal, stage === "publication");
+    store.loseNextReceipt(false, failTerminal);
     await expect(
       store.manager.initiateCall("+15550000001", undefined, {
         mode: "conversation",

@@ -3,6 +3,7 @@ import type {
   PluginStateEntry,
   PluginStateKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
+import type { SnapshotOperations } from "../../snapshot-operation-api.js";
 import { getOptionalVoiceCallStateRuntime, type VoiceCallStateRuntime } from "../runtime-state.js";
 import { CallRecordSchema, TerminalStates, type CallId, type CallRecord } from "../types.js";
 import {
@@ -29,7 +30,6 @@ type CallRecordEventMeta = {
   persistedAt?: number;
   sequence?: number;
   requesterCallId?: string;
-  preparing?: true;
   settled?: boolean;
 };
 
@@ -282,8 +282,7 @@ async function readCallRecordEvents(
 ): Promise<CallRecord[]> {
   const rows = (await stores.events.entries()).filter(
     (entry) =>
-      !entry.value?.preparing &&
-      (!heldIds || (entry.value?.requesterCallId && heldIds.has(entry.value.requesterCallId))),
+      !heldIds || (entry.value?.requesterCallId && heldIds.has(entry.value.requesterCallId)),
   );
   const latest = new Map<string, CallRecordEventRow>();
   if (requireRecovery) {
@@ -394,67 +393,64 @@ export async function persistCallRecord(
           }
         : call,
     );
-    const prePrune = options?.assertCurrent && !encoded.meta.requesterCallId;
-    try {
-      for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
+    const requesterCallId = encoded.meta.requesterCallId;
+    const prePrune = options?.assertCurrent && !requesterCallId;
+    if (requesterCallId) {
+      const op = stores.events.createOperation?.<SnapshotOperations>(
+        [stores.events, stores.chunks],
+        { moduleName: "snapshot-operation-api.js", exportName: "applySnapshot" },
+        options?.assertCurrent ? { assertCurrent: options.assertCurrent } : undefined,
+      );
+      if (!op) {
+        throw new Error("Requester calls require worker-owned snapshot transactions.");
+      }
+      const chunks = Array.from({ length: encoded.meta.chunkCount }, (_, index) => ({
+        key: buildChunkKey(eventKey, index),
+        value: encoded.chunk(index),
+      }));
+      const metadata = {
+        ...encoded.meta,
+        ...order,
+        requesterCallId,
+        settled: encoded.meta.settled === true,
+      };
+      try {
+        await op.execute(
+          { type: "publish", input: { key: eventKey, metadata, chunks } },
+          { writeStores: [0, 1] },
+        );
+      } catch (error) {
+        if (options?.prepareRequester) {
+          await op.execute(
+            {
+              type: "withdraw",
+              input: { key: eventKey, chunkKeys: chunks.map((chunk) => chunk.key) },
+            },
+            { writeStores: [0, 1] },
+          );
+          throw error;
+        }
+        const saved = await stores.events.lookup(eventKey).catch(() => undefined);
+        if (
+          !saved ||
+          saved.requesterCallId !== requesterCallId ||
+          saved.sequence !== order.sequence ||
+          saved.persistedAt !== order.persistedAt ||
+          saved.settled !== metadata.settled ||
+          saved.chunkCount !== metadata.chunkCount ||
+          saved.byteLength !== metadata.byteLength
+        ) {
+          throw error;
+        }
+      }
+    } else {
+      for (let index = 0; index < encoded.meta.chunkCount; index++) {
         await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index), options);
       }
       if (prePrune) {
         await pruneCallRecordEvents(stores, 1);
       }
-      if (options?.prepareRequester && encoded.meta.requesterCallId) {
-        await stores.events.register(
-          eventKey,
-          { ...encoded.meta, ...order, preparing: true, settled: true },
-          options,
-        );
-      }
       await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
-    } catch (error) {
-      if (!encoded.meta.requesterCallId) {
-        throw error;
-      }
-      let committed = false;
-      try {
-        const saved = await stores.events.lookup(eventKey);
-        if (!saved) {
-          for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
-            await stores.chunks.delete(buildChunkKey(eventKey, index));
-          }
-        } else if (
-          !saved.preparing &&
-          saved.requesterCallId === encoded.meta.requesterCallId &&
-          saved.sequence === order.sequence &&
-          saved.persistedAt === order.persistedAt &&
-          saved.settled === encoded.meta.settled &&
-          saved.chunkCount === encoded.meta.chunkCount &&
-          saved.byteLength === encoded.meta.byteLength
-        ) {
-          const keys = Array.from({ length: saved.chunkCount }, (_, index) =>
-            buildChunkKey(eventKey, index),
-          );
-          const chunks = await stores.chunks.lookupMany(keys);
-          committed =
-            chunks.length === keys.length &&
-            chunks.every(
-              (result, index) =>
-                result.ok &&
-                result.value?.index === index &&
-                result.value.dataBase64 === encoded.chunk(index).dataBase64,
-            );
-        }
-      } catch {
-        console.warn("[voice-call] Could not verify requester snapshot after a write error.");
-      }
-      if (!committed) {
-        if (options?.prepareRequester) {
-          await stores.events.delete(eventKey);
-          for (let index = 0; index < encoded.meta.chunkCount; index++) {
-            await stores.chunks.delete(buildChunkKey(eventKey, index));
-          }
-        }
-        throw error;
-      }
     }
     if (!prePrune) {
       try {
