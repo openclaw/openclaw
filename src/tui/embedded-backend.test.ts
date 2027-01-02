@@ -1,11 +1,14 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
+import type * as AgentScope from "../agents/agent-scope.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   clearEmbeddedPluginApprovalBroker,
@@ -19,6 +22,8 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { notifyListeners } from "../shared/listeners.js";
+import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
+import { writeSkill } from "../skills/test-support/e2e-test-helpers.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -196,13 +201,19 @@ vi.mock("../config/sessions/session-accessor.js", () => ({
   applySessionPatchProjection: (...args: unknown[]) => applySessionPatchProjectionMock(...args),
 }));
 
-vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/agent-scope.js")>()),
-  resolveAgentDir: (_cfg: unknown, agentId: string) => `/tmp/openclaw-agent-${agentId}/agent`,
-  resolveAgentWorkspaceDir: (_cfg: unknown, agentId: string) => `/tmp/openclaw-agent-${agentId}`,
-  resolveSessionAgentId: (params: { sessionKey?: string; agentId?: string }) =>
-    params.agentId ?? /^agent:([^:]+):/.exec(params.sessionKey ?? "")?.[1] ?? "main",
-}));
+vi.mock("../agents/agent-scope.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof AgentScope>();
+  return {
+    ...actual,
+    resolveAgentDir: (_cfg: unknown, agentId: string) => `/tmp/openclaw-agent-${agentId}/agent`,
+    resolveAgentWorkspaceDir: (cfg: OpenClawConfig, agentId: string) =>
+      cfg.agents?.entries?.[agentId]?.workspace
+        ? actual.resolveAgentWorkspaceDir(cfg, agentId)
+        : `/tmp/openclaw-agent-${agentId}`,
+    resolveSessionAgentId: (params: { sessionKey?: string; agentId?: string }) =>
+      params.agentId ?? /^agent:([^:]+):/.exec(params.sessionKey ?? "")?.[1] ?? "main",
+  };
+});
 
 vi.mock("../agents/runtime-plugins.js", () => ({
   loadAgentRuntimePluginRegistryHandle: (...args: unknown[]) =>
@@ -531,6 +542,103 @@ describe("EmbeddedTuiBackend", () => {
     setEmbeddedMode(false);
     defaultRuntime.log = originalRuntimeLog;
     defaultRuntime.error = originalRuntimeError;
+  });
+
+  it("lists text commands from the selected local workspace and applies session skill permissions", async () => {
+    vi.useRealTimers();
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const work = state.path("work");
+      const bundle = state.statePath("bundle");
+      const bundledSkills = state.path("bundled-skills");
+      await writeSkill({
+        dir: state.path("work", "skills", "review"),
+        name: "review",
+        description: "Review changes",
+        frontmatterExtra: "disable-model-invocation: true",
+      });
+      await writeSkill({
+        dir: state.path("work", "skills", "restricted"),
+        name: "restricted",
+        description: "Restricted by session policy",
+      });
+      await writeSkill({
+        dir: path.join(state.workspaceDir, "skills", "other"),
+        name: "other",
+        description: "Another agent's skill",
+      });
+      await state.writeJson("bundle/.claude-plugin/plugin.json", { name: "review-bundle" });
+      await state.writeText("bundle/commands/triage.md", "Triage $ARGUMENTS");
+      await fs.mkdir(bundledSkills);
+      getRuntimeConfigMock.mockReturnValue({
+        agents: { entries: { main: { workspace: state.workspaceDir }, work: { workspace: work } } },
+        skills: { allowBundled: [], load: { watch: false } },
+        plugins: {
+          allow: ["review-bundle"],
+          load: { paths: [bundle] },
+          entries: { "review-bundle": { enabled: true } },
+        },
+      });
+      const opts = {
+        agentId: "work",
+        sessionKey: "agent:work:main",
+        scope: "text",
+        includeArgs: false,
+      } as const;
+      loadSessionEntryMock.mockReturnValueOnce(
+        localSessionEntry(opts.sessionKey, opts, {
+          entry: { toolOverrides: { skills: { restricted: false } } },
+        }),
+      );
+
+      await withEnvAsync(
+        {
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          OPENCLAW_BUNDLED_SKILLS_DIR: bundledSkills,
+        },
+        async () => {
+          try {
+            const backend = new EmbeddedTuiBackend();
+            const commands = await backend.listCommands(opts);
+            expect(commands.filter((command) => command.source === "skill")).toEqual([
+              expect.objectContaining({
+                name: "review",
+                description: "Review changes",
+                skillModelVisible: false,
+                skillReferenceable: true,
+              }),
+              expect.objectContaining({ name: "triage", skillReferenceable: false }),
+            ]);
+            expect(commands.find((command) => command.name === "model")).toMatchObject({
+              source: "native",
+              acceptsArgs: true,
+            });
+            expect(
+              commands.filter((command) => command.scope === "native" || command.args),
+            ).toEqual([]);
+
+            loadSessionEntryMock.mockReturnValueOnce(
+              localSessionEntry("agent:work:uncreated", opts, { entry: undefined }),
+            );
+            const draft = await backend.listCommands({
+              ...opts,
+              sessionKey: "agent:work:uncreated",
+            });
+            expect(draft.map((command) => command.name)).toContain("restricted");
+          } finally {
+            await closeSkillsWatchers(true);
+          }
+        },
+      );
+    });
+  });
+
+  it.each([
+    [{ agentId: "main", sessionKey: "agent:work:main" }, /does not match session key agent/],
+    [{ agentId: "missing" }, /Unknown agent id "missing"/],
+    [{ sessionKey: "agent:missing:main" }, /Unknown agent id "missing"/],
+  ] as const)("rejects out-of-scope command discovery for %j", async (opts, error) => {
+    getRuntimeConfigMock.mockReturnValue({ agents: { entries: { main: {}, work: {} } } });
+    await expect(new EmbeddedTuiBackend().listCommands(opts)).rejects.toThrow(error);
   });
 
   it.each([

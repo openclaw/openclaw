@@ -55,6 +55,10 @@ openclaw tui --local
 - Footer: agent, session, model, [goal](/tools/goal) state, thinking and output settings, token counts, and delivery.
 - Input: text editor with autocomplete. Type an emoji shortcode such as `:heart:`, or `:hea` for suggestions (`Tab` or `Enter` inserts, `Esc` dismisses).
 
+Type `$` to find a skill by name or description, or `@` to find an agent by name or ID alongside file suggestions. Use the arrow keys and Tab or Enter to insert the reference. Esc closes the menu. For a file, you can also type `@./` or a quoted path.
+
+The editor, queue, and your messages highlight known `$skills`, `@agents`, and leading `/commands`. Formatting stays in the terminal. An `@agent` reference doesn't switch sessions or forward your message. Use `/agent` to change the active agent.
+
 ## Agents and sessions
 
 Each session belongs to an agent. `/session main` opens the current agent's `main` session. `/session agent:other:main` switches to another agent's session.

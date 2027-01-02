@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { isTuiEmojiCompletion } from "../tui-autocomplete.js";
 import { createTuiEmojiResolver, resolveTuiClosingEmojiShortcode } from "../tui-emoji.js";
+import { isReferenceCompletion, type TuiReferences } from "../tui-references.js";
 
 const BRACKETED_PASTE_START = "\u001b[200~";
 const BRACKETED_PASTE_END = "\u001b[201~";
@@ -149,6 +150,7 @@ export class CustomEditor extends Editor {
   onOpenSideAnswer?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
+  references?: TuiReferences;
 
   private pendingCtrlX?: "editor" | "side-answer-only";
   private readonly emojiResolver = createTuiEmojiResolver();
@@ -157,10 +159,10 @@ export class CustomEditor extends Editor {
     return isEditorRuntimeInternals(this) ? this : undefined;
   }
 
-  renderedEmojiSuggestionRows(): number {
+  renderedInlineSuggestionRows(): number {
     const internals = this.editorInternals();
     const selected = internals?.autocompleteList?.getSelectedItem();
-    return selected && isTuiEmojiCompletion(selected)
+    return selected && (isTuiEmojiCompletion(selected) || isReferenceCompletion(selected))
       ? (internals?.renderedAutocompleteHeight ?? 0)
       : 0;
   }
@@ -237,11 +239,12 @@ export class CustomEditor extends Editor {
 
   override render(width: number): string[] {
     const lines = super.render(width);
-    if (!this.screenReader) {
-      return lines;
-    }
     const suggestionCount = this.editorInternals()?.renderedAutocompleteHeight ?? 0;
     const bottomBorder = lines.length - suggestionCount - 1;
+    if (!this.screenReader) {
+      this.references?.decorateInput(lines, this.getText(), bottomBorder);
+      return lines;
+    }
     const rows = lines.flatMap((line, index) => {
       if (index !== 0 && index !== bottomBorder) {
         return [index === 1 && width >= 5 ? `$ ${line.slice(2)}` : line];
