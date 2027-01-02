@@ -545,10 +545,11 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   app.once("error", reject);
   app.once("exit", (code, signal) => finish(signal ? -osConstants.signals[signal] : code));
   const timer = setTimeout(() => finish(null), duration);
-  let interrupted;
+  let interruptedBy;
+  const interruption = () => new Error(`${label} interrupted by ${interruptedBy}`);
   const interrupt = (signal) => {
-    interrupted ??= new Error(`${label} interrupted by ${signal}`);
-    reject(interrupted);
+    interruptedBy ??= signal;
+    reject(interruption());
   };
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"];
   for (const signal of signals) {
@@ -573,8 +574,9 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
       }
     }
   }
-  if (interrupted instanceof Error) {
-    throw interrupted;
+  // A signal can arrive after the sample resolves, while the launcher group is stopping.
+  if (interruptedBy) {
+    throw interruption();
   }
   return status;
 }
