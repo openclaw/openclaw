@@ -10952,7 +10952,7 @@
 ["newSession.nodeCommandUndeclared","Make the required command available on this device, then reconnect, or pick another device.","Gör det nödvändiga kommandot tillgängligt på den här enheten och anslut sedan på nytt, eller välj en annan enhet.","2026-11-04T17:00:23.007Z"]
 ["newSession.nodeUnavailable","Device unavailable. Choose where to start.","Enheten är inte tillgänglig. Välj var du vill starta.","2026-12-09T15:11:09.948Z"]
 ["newSession.nodeUpdateRequired","Update this device: stop its node, run {updateCommand}, then start the node again.","Uppdatera den här enheten: stoppa dess nod, kör {updateCommand} och starta sedan noden igen.","2026-12-25T04:37:23.899Z"]
-["newSession.offlineFor","Offline for {duration}","Frånkopplad sedan {duration}","2026-10-19T23:20:12.792Z"]
+["newSession.offlineFor","Offline for {duration}","Frånkopplad i {duration}","2026-10-19T23:20:12.792Z"]
 ["newSession.openClawWorker","Cloud device","Molnenhet","2026-11-03T21:12:59.765Z","sessionsView.cloudDevice","systems.worker","cloudWorkersPage.environments.machine"]
 ["newSession.operatingSystem","Operating system","Operativsystem","2026-10-19T23:20:04.174Z","skillsPage.operatingSystem","cloudWorkersPage.fields.operatingSystem"]
 ["newSession.persistentEnvironmentHint","Reusable device","Återanvändbar enhet","2026-11-04T17:00:29.847Z"]
