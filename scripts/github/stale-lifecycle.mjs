@@ -1225,7 +1225,12 @@ function pendingHandoff(snapshot, witnesses) {
 
 export function verifiedMaintainerWait(snapshot, now) {
   const { pr } = snapshot;
-  if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
+  if (
+    snapshot.unstable ||
+    snapshot.historyProtection ||
+    snapshot.activityProtection ||
+    snapshot.unknownReviewer
+  ) {
     return { state: "unknown" };
   }
   if (pr.state !== "open" || pr.merged || pr.draft || securityProtection(snapshot.comments, pr)) {
@@ -1243,8 +1248,9 @@ export function verifiedMaintainerWait(snapshot, now) {
   if (!task) {
     return { state: handoff.protection ? "unknown" : "not-ready" };
   }
-  const labels = labelsOf(pr);
-  if (snapshot.changeRequestedAt || labels.some((label) => AUTHOR_STATUSES.includes(label))) {
+  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
+  const activeAuthor = labelsOf(pr).some((label) => AUTHOR_STATUSES.includes(label));
+  if (snapshot.changeRequestedAt || (activeAuthor && !(authorAt && reviewStart > authorAt))) {
     return { state: "not-ready" };
   }
   if (ci.task || since < handoff.since) {
@@ -1252,8 +1258,7 @@ export function verifiedMaintainerWait(snapshot, now) {
     if (current?.state === "needs-changes") {
       return { state: "not-ready" };
     }
-    const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
-    const cleared = labelTime(snapshot, AUTHOR_STATUSES, "unlabeled");
+    const cleared = activeAuthor ? reviewStart : labelTime(snapshot, AUTHOR_STATUSES, "unlabeled");
     if (
       !Number.isFinite(authorAt) ||
       !Number.isFinite(cleared) ||

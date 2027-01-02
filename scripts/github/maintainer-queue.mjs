@@ -81,6 +81,7 @@ const queueDetails = `query($ids:[ID!]!) {
   rateLimit { cost remaining resetAt }
   nodes(ids:$ids) { ...on PullRequest {
     id number state createdAt updatedAt headRefOid isDraft
+    commits(last:1) { nodes { commit { oid checkSuites(first:50) { nodes { workflowRun { event runAttempt } } pageInfo { hasNextPage } } } } }
     assignees(first:50) { nodes { login } pageInfo { hasNextPage } }
     reviewRequests(first:50) { nodes { requestedReviewer { ...on User { login } ...on Bot { login } ...on Team { slug } } } pageInfo { hasNextPage } }
     reviews(first:100) { nodes { state submittedAt commit { oid } author { __typename ...on User { id:databaseId login } } } pageInfo { hasNextPage } }
@@ -191,9 +192,17 @@ async function reviewBatch(io, items, approvals) {
       continue;
     }
     const { assignees, reviewRequests, reviews, timelineItems } = details;
+    const head = details.commits?.nodes?.[0]?.commit;
+    if (head?.oid !== details.headRefOid) {
+      batch.set(id, "changed");
+      continue;
+    }
     if (
-      [assignees, reviewRequests, reviews, timelineItems].some(
+      [assignees, reviewRequests, reviews, timelineItems, head.checkSuites].some(
         (list) => list?.pageInfo?.hasNextPage !== false,
+      ) ||
+      head.checkSuites.nodes.some(
+        ({ workflowRun }) => workflowRun?.event === "pull_request" && workflowRun.runAttempt > 1,
       ) ||
       timelineItems.nodes.some((event) => !events.has(event?.__typename)) ||
       history.activityProtection
@@ -233,16 +242,14 @@ async function reviewSnapshot(io, item, { details, comments, edits }) {
     submittedAt: review.submittedAt,
     commit_id: review.commit?.oid,
   }));
-  const changeRequests = await outstandingChangeRequests(io, pr, reviews, timeline);
   return {
     pr,
     comments,
     edits,
     reviews,
     timeline,
-    changeRequests,
     ci: {},
-    changeRequestedAt: Math.max(0, ...changeRequests.filter((r) => !r.until).map((r) => r.at)),
+    ...(await outstandingChangeRequests(io, pr, reviews, timeline)),
   };
 }
 
@@ -251,8 +258,8 @@ async function inspect(io, item, repo, now, batch) {
   if (item.isDraft || projected === null) {
     return null;
   }
-  if (projected === "read") {
-    return "read";
+  if (typeof projected === "string") {
+    return projected;
   }
   const snapshot = projected
     ? await reviewSnapshot(io, item, projected)

@@ -170,6 +170,7 @@ function hasReviewHandoff(pr, timeline) {
 }
 
 export async function outstandingChangeRequests(io, pr, reviews, timeline) {
+  let unknownReviewer = false;
   const dismissals = new Map();
   for (const event of timeline) {
     const dismissed = event.dismissed_review;
@@ -217,11 +218,15 @@ export async function outstandingChangeRequests(io, pr, reviews, timeline) {
         Number(b.state === "CHANGES_REQUESTED") - Number(a.state === "CHANGES_REQUESTED"),
     );
     const login = ordered.at(-1).author.login;
-    if (!login || !ordered.some((review) => review.state === "CHANGES_REQUESTED")) {
+    if (!ordered.some((review) => review.state === "CHANGES_REQUESTED")) {
       continue;
     }
-    const permission = await repositoryPermission(io, login);
-    if (!permission?.writer || permission.id !== id) {
+    const permission = login && (await repositoryPermission(io, login));
+    if (!permission || permission.id !== id) {
+      unknownReviewer = true;
+      continue;
+    }
+    if (!permission.writer) {
       continue;
     }
     for (const [index, review] of ordered.entries()) {
@@ -239,7 +244,14 @@ export async function outstandingChangeRequests(io, pr, reviews, timeline) {
       });
     }
   }
-  return requested;
+  return {
+    changeRequests: requested,
+    changeRequestedAt: Math.max(
+      0,
+      ...requested.filter((request) => !request.until).map((request) => request.at),
+    ),
+    unknownReviewer,
+  };
 }
 
 export async function ownershipProtection(io, item) {
@@ -1081,8 +1093,10 @@ export async function snapshotOf(
   const ci = inspectChecks
     ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
     : {};
-  const changeRequests =
-    checkReview || ci.task ? await outstandingChangeRequests(io, pr, reviews, timeline) : [];
+  const changes =
+    checkReview || ci.task
+      ? await outstandingChangeRequests(io, pr, reviews, timeline)
+      : { changeRequests: [], changeRequestedAt: 0 };
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -1094,11 +1108,7 @@ export async function snapshotOf(
     comments,
     reviewComments,
     reviews,
-    changeRequests,
-    changeRequestedAt: Math.max(
-      0,
-      ...changeRequests.filter((request) => !request.until).map((request) => request.at),
-    ),
+    ...changes,
     timeline,
     runs,
     workflowRuns,

@@ -280,6 +280,18 @@ function harness(count, ready = 0, candidate = count, action = "opened") {
           updatedAt: pr.updated_at,
           headRefOid: pr.head.sha,
           isDraft: pr.draft,
+          commits: connection([
+            {
+              commit: {
+                oid: pr.head.sha,
+                checkSuites: connection(
+                  row.workflows.map((run) => ({
+                    workflowRun: { event: run.event, runAttempt: run.run_attempt ?? 1 },
+                  })),
+                ),
+              },
+            },
+          ]),
           assignees: connection(pr.assignees),
           reviewRequests: connection([]),
           reviews: connection(row.reviews),
@@ -450,6 +462,41 @@ describe("read-only maintainer queue", () => {
     assert.equal((await single.read()).protected, 0);
   });
 
+  it("keeps the verified CI start through a rerun that starts after the review handoff", async () => {
+    const h = harness(1, 1);
+    const item = h.rows.get(1);
+    blockCi(item, "2026-12-10T00:00:00Z");
+    const [run] = item.workflows;
+    assert.equal((await scan(h))[0].rows[0].task, "authorize CI");
+    const actions = h.github.rest.actions;
+    const started = "2026-12-12T00:00:00Z";
+    actions.getWorkflowRunAttempt = async () => ({
+      data: { ...run, run_attempt: 1, conclusion: "action_required" },
+    });
+    actions.listJobsForWorkflowRunAttempt = async ({ attempt_number }) => ({
+      data: {
+        total_count: 1,
+        jobs: [
+          {
+            run_id: run.id,
+            head_sha: run.head_sha,
+            started_at: started,
+            steps:
+              attempt_number === 1
+                ? []
+                : [{ status: "completed", conclusion: "success", started_at: started }],
+          },
+        ],
+      },
+    });
+    run.run_attempt = 2;
+    run.conclusion = "success";
+    assert.partialDeepStrictEqual((await scan(h))[0].rows[0], {
+      task: "review",
+      since: "2026-12-10T00:00:00.000Z",
+    });
+  });
+
   it("checks later approval pages and rejects changing counts before claiming coverage", async () => {
     const h = harness(1);
     blockCi(h.rows.get(1), now);
@@ -547,7 +594,6 @@ describe("read-only maintainer queue", () => {
     blockCi(proof, "2026-12-15T00:00:00Z");
     const old = { actor: sweeper, label: { name: "status: ⏳ waiting on author" } };
     proof.timeline.unshift({ ...old, event: "labeled", created_at: "2026-12-10T00:00:00Z" });
-    proof.timeline.push({ ...old, event: "unlabeled", created_at: "2026-12-31T00:00:00Z" });
     const approval = async () => (await scan(h, now, first.next))[0].rows[1];
     const expected = {
       task: "authorize CI",
@@ -557,6 +603,10 @@ describe("read-only maintainer queue", () => {
         "https://github.com/openclaw/openclaw/pull/102#issuecomment-10200",
       ],
     };
+    proof.pr.labels.push(old.label);
+    assert.partialDeepStrictEqual(await approval(), expected);
+    proof.pr.labels.pop();
+    proof.timeline.push({ ...old, event: "unlabeled", created_at: "2026-12-31T00:00:00Z" });
     assert.partialDeepStrictEqual(await approval(), expected);
     const marker = proof.comments[0];
     const typed = marker.body;
@@ -661,6 +711,22 @@ describe("read-only maintainer queue", () => {
       });
     }
     assert.deepEqual((await scan(h))[0].rows, []);
+    const repos = h.github.rest.repos;
+    const lookup = repos.getCollaboratorPermissionLevel;
+    repos.getCollaboratorPermissionLevel = async ({ username }) => {
+      if (username === "reviewer") {
+        throw Object.assign(new Error("forbidden"), { status: 403 });
+      }
+      return lookup({ username });
+    };
+    const [partial] = await scan(h);
+    assert.equal(partial.complete, false);
+    assert.deepEqual(partial.rows, []);
+    assert.deepEqual(
+      partial.gaps.map((gap) => gap.reason),
+      ["unverified", "unverified"],
+    );
+    repos.getCollaboratorPermissionLevel = lookup;
     const handback = { actor: sweeper, label: { name: "status: ⏳ waiting on author" } };
     h.rows
       .get(2)
