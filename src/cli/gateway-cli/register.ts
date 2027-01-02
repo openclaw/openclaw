@@ -1,5 +1,6 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import type { Command } from "commander";
+import { z } from "zod";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
@@ -10,8 +11,10 @@ import type { DiagnosticStabilitySnapshot } from "../../logging/diagnostic-stabi
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
+import { safeParseWithSchema } from "../../utils/zod-parse.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { addGatewayServiceCommands } from "../daemon-cli/register-service-commands.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import {
   addGatewayClientOptions,
   callGatewayFromCliWithTransport,
@@ -32,6 +35,7 @@ import { addGatewayRunCommand } from "./run-command.js";
 import { normalizeStabilityBundleTarget } from "./stability-bundle-target.js";
 import { formatStabilityBytes, formatStabilityEvent } from "./stability-format.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
+import { readCostUsageSummary } from "./usage-cost-deadline.js";
 
 type GatewayRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1] & { admin?: boolean };
 
@@ -111,6 +115,47 @@ async function printGatewayResult(
   for (const line of await render(isRich())) {
     defaultRuntime.log(line);
   }
+}
+
+const diagnosticStabilitySnapshotSchema = z.looseObject({
+  generatedAt: z.string().optional(),
+  capacity: z.number(),
+  count: z.number(),
+  dropped: z.number(),
+  firstSeq: z.number().optional(),
+  lastSeq: z.number().optional(),
+  events: z.array(z.looseObject({ seq: z.number(), ts: z.string(), type: z.string() })),
+  summary: z.looseObject({
+    byType: z.record(z.string(), z.number()),
+    memory: z
+      .looseObject({
+        latest: z
+          .looseObject({
+            rssBytes: z.number().optional(),
+            heapUsedBytes: z.number().optional(),
+          })
+          .optional(),
+        maxRssBytes: z.number().optional(),
+        maxHeapUsedBytes: z.number().optional(),
+        pressureCount: z.number(),
+      })
+      .optional(),
+    payloadLarge: z
+      .looseObject({
+        count: z.number(),
+        rejected: z.number(),
+        truncated: z.number(),
+        chunked: z.number(),
+        bySurface: z.record(z.string(), z.number()),
+      })
+      .optional(),
+  }),
+});
+
+function readDiagnosticStabilitySnapshot(value: unknown): DiagnosticStabilitySnapshot | undefined {
+  return safeParseWithSchema(diagnosticStabilitySnapshotSchema, value) as
+    | DiagnosticStabilitySnapshot
+    | undefined;
 }
 
 function renderStabilitySummary(snapshot: DiagnosticStabilitySnapshot, rich: boolean): string[] {
@@ -382,7 +427,13 @@ export function registerGatewayCli(program: Command) {
           if (!reply) {
             return;
           }
-          await printSummary(reply.result as CostUsageSummary);
+          const summary = readCostUsageSummary(reply.result);
+          if (!summary) {
+            throwExpectedCliError(
+              "Gateway returned an invalid usage.cost response. Retry, and if it persists, report the issue with the Gateway version.",
+            );
+          }
+          await printSummary(summary);
         }, "Gateway usage cost failed"),
       ),
   );
@@ -600,8 +651,14 @@ export function registerGatewayCli(program: Command) {
           if (!reply) {
             return;
           }
+          const snapshot = readDiagnosticStabilitySnapshot(reply.result);
+          if (!snapshot) {
+            throwExpectedCliError(
+              "Gateway returned an invalid diagnostics.stability response. Retry, and if it persists, report the issue with the Gateway version.",
+            );
+          }
           await printGatewayResult(rpcOpts.json, reply.result, (rich) =>
-            renderStabilitySummary(reply.result as DiagnosticStabilitySnapshot, rich),
+            renderStabilitySummary(snapshot, rich),
           );
         }, "Gateway stability failed"),
       ),
