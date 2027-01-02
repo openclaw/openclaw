@@ -29,17 +29,15 @@ export async function prepareReplySubagentContinuation(
     provenance?.kind === "internal_system" &&
     (provenance.sourceTool === "tool_handoff" || provenance.sourceTool === "exec");
   const restart = provenance?.kind === "internal_system" && provenance.sourceTool === "restart";
-  const resentRunId =
+  const resent =
     provenance?.kind === "inter_session" &&
     provenance.sourceTool === "sessions_send" &&
-    turn.sessionCtx.MessageSid !== runId
-      ? turn.sessionCtx.MessageSid
-      : undefined;
+    provenance.runId !== undefined;
   if (
     !turn.sessionKey ||
-    (provenance && provenance.kind !== "external_user" && !handoff && !restart && !resentRunId) ||
+    (provenance && provenance.kind !== "external_user" && !handoff && !restart && !resent) ||
     !(
-      resentRunId ||
+      resent ||
       entry?.spawnedBy ||
       entry?.subagentRole ||
       (entry?.spawnDepth ?? 0) > 0 ||
@@ -57,7 +55,7 @@ export async function prepareReplySubagentContinuation(
   const gatewayContextResolver =
     readChannelContextGatewayContextResolver(turn.sessionCtx) ??
     getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-  if (restart || resentRunId) {
+  if (restart || resent) {
     const registry = await import("../../agents/subagents/registry/subagent-registry.js");
     const childSessionKey = turn.sessionKey;
     try {
@@ -72,8 +70,7 @@ export async function prepareReplySubagentContinuation(
           registry.adoptRestartRetainedSubagentRun({
             childSessionKey,
             runId,
-            interruptedRunId: resentRunId ?? provenance?.runId,
-            resentRunId,
+            interruptedRunId: provenance.runId,
             sessionEntry: entry && {
               sessionId: entry.sessionId,
               lifecycleRevision: entry.lifecycleRevision,
@@ -89,7 +86,7 @@ export async function prepareReplySubagentContinuation(
         };
       }
     } catch (error) {
-      await registry.settleRestartRetainedSubagentRun(childSessionKey, resentRunId);
+      await registry.settleRestartRetainedSubagentRun(childSessionKey, provenance.runId);
       throw error;
     }
     return;

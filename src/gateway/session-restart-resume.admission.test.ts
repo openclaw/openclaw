@@ -484,7 +484,7 @@ it.each([
     }),
 );
 
-it("keeps each waiting message's own result owner when it is sent again after a restart", () =>
+it("keeps the result owner of an interrupted task and of each message waiting behind it", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();
     setRuntimeConfigSnapshot(cfg);
@@ -496,7 +496,7 @@ it("keeps each waiting message's own result owner when it is sent again after a 
       $sidebarParentKey: supervisor,
       $reportsToParent: true,
     });
-    const waiting = ["send-first", "send-second"];
+    const waiting = ["working", "send-first", "send-second"];
     for (const [index, runId] of waiting.entries()) {
       subagentRuns.set(
         runId,
@@ -508,16 +508,18 @@ it("keeps each waiting message's own result owner when it is sent again after a 
           childSessionIdentity: { sessionId: "handed-over" },
           controllerSessionKey: worker.sessionKey,
           requesterSessionKey: supervisor,
+          requesterTurnRunId: `turn-${runId}`,
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
       );
     }
-    const resend = async (messageSid: string, runId: string) => {
+    const resume = async (interrupted: string, runId: string, sourceTool = "sessions_send") => {
       const inputProvenance = {
-        kind: "inter_session" as const,
-        sourceTool: "sessions_send",
+        kind: sourceTool === "restart" ? ("internal_system" as const) : ("inter_session" as const),
+        sourceTool,
         sourceSessionKey: supervisor,
+        runId: interrupted,
       };
       await prepareReplySubagentContinuation(
         {
@@ -527,7 +529,10 @@ it("keeps each waiting message's own result owner when it is sent again after a 
             sessionId: "handed-over",
             inputProvenance,
           }),
-          sessionCtx: { MessageSid: messageSid, InputProvenance: inputProvenance },
+          sessionCtx: {
+            MessageSid: `${interrupted}:readmission-1`,
+            InputProvenance: inputProvenance,
+          },
           sessionKey: worker.sessionKey,
           getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
         },
@@ -547,17 +552,25 @@ it("keeps each waiting message's own result owner when it is sent again after a 
     const owners = () =>
       [...subagentRuns.values()]
         .filter((run) => run.childSessionKey === worker.sessionKey)
-        .map((run) => run.runId)
+        .map((run) => `${run.requesterTurnRunId}: ${run.runId}`)
         .toSorted();
     try {
-      await resend("send-unknown", "rerun-unknown");
-      expect(owners()).toEqual(["send-first", "send-second"]);
-      await resend("send-first", "rerun-first");
-      expect(owners()).toEqual(["rerun-first", "send-second"]);
-      await resend("send-second", "rerun-second");
-      expect(owners()).toEqual(["rerun-first", "rerun-second"]);
+      await resume("unknown", "rerun-unknown");
+      await resume("working", "rerun-working", "restart");
+      expect(owners()).toEqual([
+        "turn-send-first: send-first",
+        "turn-send-second: send-second",
+        "turn-working: rerun-working",
+      ]);
+      await resume("send-first", "rerun-first");
+      await resume("send-second", "rerun-second");
+      expect(owners()).toEqual([
+        "turn-send-first: rerun-first",
+        "turn-send-second: rerun-second",
+        "turn-working: rerun-working",
+      ]);
     } finally {
-      for (const runId of [...waiting, "rerun-first", "rerun-second"]) {
+      for (const runId of [...waiting, "rerun-working", "rerun-first", "rerun-second"]) {
         subagentRuns.delete(runId);
       }
     }
