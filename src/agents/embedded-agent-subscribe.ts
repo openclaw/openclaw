@@ -114,6 +114,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     }
     for (const history of [
       state.currentSourceMessagingToolSentTexts,
+      state.currentSourceSentMedia,
       messagingToolSentTargets,
       messagingToolSentMediaUrls,
       messagingToolSourceReplyPayloads,
@@ -285,6 +286,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     }
     messagingToolSentTexts.length = 0;
     state.currentSourceMessagingToolSentTexts.length = 0;
+    state.currentSourceSentMedia.length = 0;
     messagingToolSentTargets.length = 0;
     messagingToolSentMediaUrls.length = 0;
     state.pendingToolMediaUrls = [];
@@ -292,6 +294,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     state.pendingToolMediaTrustByUrl.clear();
     state.toolAutoDeliveryMediaUrls.clear();
     state.pendingToolAudioAsVoice = false;
+    state.pendingToolVoiceUrls?.clear();
     state.pendingToolMediaDeliveryFailed = false;
     state.visibleBlockReplyCount = 0;
     state.deferBlockReplyDelivery =
@@ -370,6 +373,10 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     sourceReplyCapableToolNames: params.sourceReplyCapableToolNames,
     idempotencyScope: params.runId,
     onSourceReplies: (payloads) => {
+      const sends = state.answerSegments.at(-1)?.followingInputSends;
+      if (sends) {
+        sends.sourceReplies += payloads.length;
+      }
       state.messagingToolSourceReplyPayloads.push(...payloads);
     },
   });

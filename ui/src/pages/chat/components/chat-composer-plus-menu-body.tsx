@@ -3,6 +3,7 @@ import PluginArtwork from "../../../components/plugin-artwork.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
 import { registerChatComposerMenuEnglish } from "../../../i18n/locales/en-chat-composer-menu.ts";
+import { registerChatComposerOptionalEnglish } from "../../../i18n/locales/en-chat-composer-optional.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   countSessionToolOverrides,
@@ -31,6 +32,8 @@ import type {
   ChatComposerPlusMenuResolvedProps,
 } from "./chat-composer-plus-menu.types.ts";
 import { createComposerResourceMenu } from "./chat-composer-resource-menu.tsx";
+
+registerEnglishCatalog(registerChatComposerOptionalEnglish);
 
 registerEnglishCatalog(registerChatComposerMenuEnglish);
 
@@ -102,6 +105,7 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   if (menu.showCapabilities) {
     inputs.push(
       menu.basePath,
+      menu.skillsRestricted,
       menu.mutationBlockedReason,
       menu.webSearchBaseEnabled,
       menu.toolOverrides?.webSearch,
@@ -165,6 +169,9 @@ function rootItems(
     return finish();
   }
   for (const view of ["skills", "connectors"] as const) {
+    if (view === "skills" && menu.skillsRestricted) {
+      continue;
+    }
     entries.push({
       id: `open-${view}`,
       label: t(`chat.composer.menu.${view}`),

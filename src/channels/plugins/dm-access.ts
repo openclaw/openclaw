@@ -155,6 +155,17 @@ export function resolveChannelDmAllowFrom(params: {
   return Array.isArray(value) ? (value as Array<string | number>) : undefined;
 }
 
+export function readTextDmAllowFrom(params: {
+  account?: DmAccessRecord | null;
+  parent?: DmAccessRecord | null;
+  mode: ChannelDmAllowFromMode;
+}): string | undefined {
+  const value =
+    readCanonicalOrLegacy(params.account, params.mode, "allowFrom") ??
+    readCanonicalOrLegacy(params.parent, params.mode, "allowFrom");
+  return typeof value === "string" || typeof value === "number" ? String(value).trim() : undefined;
+}
+
 export function resolveChannelDmAccess(params: {
   account?: DmAccessRecord | null;
   parent?: DmAccessRecord | null;

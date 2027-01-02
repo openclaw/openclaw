@@ -46,6 +46,7 @@ import {
 import type { GatewayContextResolver } from "../../server-methods/types.js";
 import {
   browserSessionQueueEffect,
+  isSessionStopTarget,
   sessionMutationPatch,
   sessionQueueTargetPolicy,
 } from "../../session-method-policy.js";
@@ -230,8 +231,10 @@ function classifyRequestStart(
       (params?.includeApprovals === true || params?.initialHistory !== undefined));
   const interrupt =
     frameBytes <= MAX_CONTROL_FRAME_BYTES && (request.method === "sessions.abort" || browserStop);
+  const healthPing = frameBytes <= MAX_CONTROL_FRAME_BYTES && request.method === "health.ping";
   const priority =
     interrupt ||
+    healthPing ||
     (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
       (request.method === "gateway.suspend.prepare" ||
         request.method === "gateway.suspend.status" ||
@@ -241,6 +244,7 @@ function classifyRequestStart(
         request.method === "update.status" ||
         request.method === "update.run"));
   const independentRead =
+    healthPing ||
     (request.method === "health" && params?.probe !== true) ||
     request.method === "models.list" ||
     request.method === "chat.history" ||
@@ -277,10 +281,14 @@ function selectStartBudget(
   policy: ReturnType<typeof classifyRequestStart>,
   request: Pick<RequestFrame, "method" | "params">,
   available: (kind: BudgetKind) => boolean,
+  nativeChatStop = false,
 ): BudgetKind | undefined {
   const preferred = policy.control ? "control" : "work";
   if (available(preferred)) {
     return preferred;
+  }
+  if (nativeChatStop && available("control")) {
+    return "control";
   }
   if (!policy.interrupt || !available("stop")) {
     return undefined;
@@ -913,18 +921,33 @@ export function scheduleGatewayRequestStart(
   }
   return runOutsideGatewayRootWorkAdmission(() => {
     const policy = browserStart?.policy ?? classifyRequestStart(frameBytes, request, false);
-    const kind = selectStartBudget(policy, request, (candidate) => {
-      const budget = budgets[candidate];
-      return (
-        budget.count < budget.maxCount &&
-        budget.bytes + frameBytes <= budget.maxBytes &&
-        (budget.connections.get(connId)?.count ?? 0) < budget.maxConnectionCount
-      );
-    });
+    const nativeChatStop =
+      !browserStart &&
+      frameBytes <= MAX_CONTROL_FRAME_BYTES &&
+      request.method === "chat.abort" &&
+      validateChatAbortParams(request.params) &&
+      isSessionStopTarget(request.method, request.params);
+    const kind = selectStartBudget(
+      policy,
+      request,
+      (candidate) => {
+        const budget = budgets[candidate];
+        return (
+          budget.count < budget.maxCount &&
+          budget.bytes + frameBytes <= budget.maxBytes &&
+          (budget.connections.get(connId)?.count ?? 0) < budget.maxConnectionCount
+        );
+      },
+      nativeChatStop,
+    );
     if (!kind) {
       return null;
     }
-    const { preparation, interrupt, priority, independentRead } = policy;
+    const { preparation, interrupt, priority } = policy;
+    const independentRead =
+      policy.independentRead ||
+      (!browserStart &&
+        browserSessionQueueEffect(request.method, asOptionalRecord(request.params)) === "read");
     const budget = budgets[kind];
     const connection = budget.connections.get(connId);
     const { promise, resolve: grant, reject } = createDeferredCore();
@@ -950,7 +973,7 @@ export function scheduleGatewayRequestStart(
       preparation,
       independentRead,
       priority,
-      interrupt,
+      interrupt: interrupt || nativeChatStop,
       browserStart,
       settled,
       signal,

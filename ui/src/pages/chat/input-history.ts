@@ -3,7 +3,7 @@ import {
   readSessionMessageIdentity,
   sameTranscriptIdentity,
 } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
-import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatInputDraft, ChatReplyTarget, HumanMention } from "../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
 import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -29,6 +29,7 @@ export type ChatInputRecall = {
   items: Array<string | { messageId: string | null }>;
   index: number;
   draft: ChatInputDraft;
+  replyTarget?: ChatReplyTarget | null;
   pending?: { controller: AbortController; result: Promise<boolean>; current(): boolean };
 };
 
@@ -53,6 +54,7 @@ export type ChatDraftWithRecall = ChatInputDraft & {
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
+  chatReplyTarget?: ChatReplyTarget | null;
   connected: boolean;
   connectionEpoch?: number;
   currentSessionId?: string | null;
@@ -225,6 +227,7 @@ export function handleChatInputHistoryKey(
     items: collectChatInputHistory(state),
     index: -1,
     draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
+    replyTarget: state.chatReplyTarget,
   };
   let index = round.index + (up ? 1 : -1);
   if (!up || !state.connected) {

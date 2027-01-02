@@ -292,8 +292,12 @@ export function resolveToolBlockId(
   return resolveToolUseId(block) ?? resolveMessageToolUseId(message);
 }
 
-export function readPendingSendStatus(message: unknown): {
-  awaitingInjection?: true;
+export function readPendingSendStatus(
+  message: unknown,
+  presentation?: "footer",
+): {
+  reconciling?: true | "admission";
+  savedRecording?: ChatQueueItem["savedRecording"];
   error?: string;
   id: string;
   state:
@@ -324,7 +328,14 @@ export function readPendingSendStatus(message: unknown): {
   return {
     id,
     state,
-    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
+    ...(presentation === "footer" &&
+    (metadata.reconciling === true || metadata.reconciling === "admission")
+      ? { reconciling: metadata.reconciling }
+      : {}),
+    ...(state === "failed" &&
+    (metadata.savedRecording === "send" || metadata.savedRecording === "local")
+      ? { savedRecording: metadata.savedRecording }
+      : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -354,6 +365,8 @@ export function sanitizeStreamText(text: string): string {
 }
 
 export function queuedSendThreadMessage(item: ChatQueueItem) {
+  const state =
+    item.admissionPending && item.sendState === "sending" ? "submitting" : item.sendState;
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -362,14 +375,18 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
-    displayTargetRunId: item.displayTargetRunId,
     waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {
       id: item.id,
-      state: item.sendState,
+      state,
       error: item.sendError,
+      savedRecording: item.savedRecording,
+      reconciling:
+        (item.sendAttempts ?? 0) > 0 &&
+        (state === "waiting-reconnect" || state === "submitting") &&
+        (item.admissionPending ? "admission" : true),
     },
   });
 }

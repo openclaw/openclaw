@@ -235,6 +235,14 @@ export function listMappedModelThinkingLevels(model: {
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));
 }
 
+export function listMappedAdvancedThinkingLevels(
+  model: Parameters<typeof listMappedModelThinkingLevels>[0],
+) {
+  return listMappedModelThinkingLevels(model).filter(
+    (level) => level === "xhigh" || level === "max",
+  );
+}
+
 export type ModelCatalogDiscovery = "static" | "refreshable" | "runtime";
 export const MODEL_CATALOG_STATUSES = ["available", "preview", "deprecated", "disabled"] as const;
 export type ModelCatalogStatus = (typeof MODEL_CATALOG_STATUSES)[number];

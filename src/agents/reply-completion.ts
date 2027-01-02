@@ -22,17 +22,21 @@ import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
   ReplyCompletion,
   ReplyCompletionEvidence,
+  ReplyDeliveryState,
   ReplyExpectation,
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
 
-export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
+export type {
+  ReplyCompletion,
+  ReplyDeliveryState,
+  ReplyExpectation,
+} from "./reply-completion.types.js";
 
 export function isRequiredReplyExpectation(expectation: ReplyExpectation | undefined): boolean {
   return expectation === "required" || expectation === "result-required";
 }
-export type ReplyDeliveryState = "delivered" | "pending" | "missing";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
   refusedAssistantMessageIndex?: number,
@@ -49,6 +53,11 @@ export const CUT_OFF_SUMMARY_NOTICE_TEXT =
   "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+
+const SILENT_MODEL_TEXT = "The model didn't answer before this request's time limit.";
+export const silentModelNotice = (toolsRan: boolean, chatDeleted = false) =>
+  `${SILENT_MODEL_TEXT} ${toolsRan ? (chatDeleted ? "Steps it had already finished are not undone and may run again if you repeat the request." : "The steps it had already finished are saved in this chat. Ask it to continue.") : "Nothing was lost. Send your message again to retry."}`;
+export const isSilentModelNotice = (text: string) => text.startsWith(SILENT_MODEL_TEXT);
 
 export function isHostMissingReplyNoticeText(text: string | undefined): boolean {
   return text === MISSING_REPLY_NOTICE_TEXT || text === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;

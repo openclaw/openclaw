@@ -4,11 +4,14 @@ import SwiftUI
 extension OpenClawBrand {
     /// Grouped rows on a page. Light keeps the system's white row. Dark lifts it to the raised surface,
     /// because the system's dark row is the same tone as the chat background and would disappear on it.
-    static let pageRow = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? OpenClawIOSBrand.raisedSurface.resolvedColor(with: traits)
-            : UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-    })
+    static var pageRow: Color {
+        let raised = OpenClawIOSBrand.raisedSurface
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? raised.resolvedColor(with: traits)
+                : UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+        })
+    }
 }
 
 /// The grouped list of a page opened from the sidebar: the chat's background behind rows that keep

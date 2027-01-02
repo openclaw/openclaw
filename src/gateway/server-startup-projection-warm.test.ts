@@ -240,7 +240,8 @@ it("warms the recent page without gating startup and joins it before projection 
     const unauthorized = await fetch(`http://127.0.0.1:${port}${entryPath}`, {
       signal: requestSignal,
     });
-    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.status).toBe(200);
+    expect(unauthorized.headers.get("X-OpenClaw-Session-Entry-Auth")).toBe("client");
     await unauthorized.arrayBuffer();
     closing = server.close();
     await waitFor(firstPageClosing.promise, closing);

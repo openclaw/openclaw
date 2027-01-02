@@ -1,16 +1,20 @@
 import { getRuntimeConfig } from "../../../config/config.js";
+import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../../sessions/session-controller.contracts.js";
+import { waitForSessionControllerSettlement } from "../../../sessions/session-controller.lifecycle-observation.js";
 import {
   abortSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   sessionControllerMailboxes,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
+import { hasReplyOperationExecutionStarted } from "../../../sessions/session-controller.state.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
 } from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { getHeldSubagentReply, joinHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { prepareRequesterSettleWakeBatchKey } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
@@ -107,6 +111,19 @@ function* subagentControllerInputs(
 
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
+
+export function getCarriedSubagentReply(entry: SubagentRunRecord): string {
+  const question = entry.requesterSettleWake?.pauseNotice?.acknowledgment;
+  const undelivered =
+    question &&
+    isSubagentPausedByYield(entry) &&
+    !entry.waitForMessage &&
+    ![...subagentControllerInputs(entry)].some(
+      ({ claim, injection }) =>
+        injection || (claim?.operation && hasReplyOperationExecutionStarted(claim.operation)),
+    );
+  return joinHeldSubagentReply(getHeldSubagentReply(entry), undelivered ? question : undefined);
+}
 
 export function settleRetiredSubagentControllerInput(input: SessionControllerInput): void {
   const isCurrent = () =>
@@ -226,6 +243,19 @@ export function captureSubagentControllerInputRetirement(entry: SubagentRunRecor
       }
     }
   };
+}
+
+export async function cancelClaimedSubagentControllerInputs(
+  entries: readonly SubagentRunRecord[],
+): Promise<void> {
+  const claimed = entries.flatMap((entry) => [...subagentControllerInputs(entry)]);
+  for (const input of claimed) {
+    abortSessionControllerInput(input, new Error("Subagent obligation retired"));
+  }
+  await waitForSessionControllerSettlement(
+    Promise.allSettled(claimed.map((input) => input.settlement.promise)).then(() => undefined),
+    SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+  );
 }
 
 export function retireSubagentCompletionControllerInput(entry: SubagentRunRecord): void {

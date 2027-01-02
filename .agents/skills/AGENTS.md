@@ -50,16 +50,29 @@ Maintainers check the private catalog during review.
 
 ## Maintainer setup
 
-For maintainer operations, install and read the required skills. From a reviewed
-`openclaw/agent-skills` checkout:
+For maintainer operations, install and read the required skills. For the Python
+autoreview skill, use a current, reviewed `openclaw/agent-skills` checkout. If
+`scripts/install-skills.cjs` is missing, update the checkout or use a fresh checkout.
 
 ```sh
-python3 scripts/install-skills autoreview crabbox
+node scripts/install-skills.cjs autoreview
 ```
+
+For a pinned release, follow the
+[pinned-source installation guide](https://github.com/openclaw/agent-skills/blob/main/docs/RELEASING.md#installing-a-pinned-source).
+
+For a first Crabbox install, choose an operator-owned skills directory that
+resolves outside any shared catalog checkout and has no `crabbox` entry. Use the
+[Crabbox agents guide](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md)
+to install the skill from the current Crabbox source.
+
+If you installed Crabbox from the shared catalog, keep that install working
+until you have staged and verified the replacement in a separate, empty
+directory outside your agent's skill paths. Follow the same guide to migrate.
 
 For an explicitly requested transcript, install and read the shared
 [`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
-with `python3 scripts/install-skills agent-transcript`. A preview request never
+with `node scripts/install-skills.cjs agent-transcript`. A preview request never
 authorizes publication.
 
 Install the required private workflow from `openclaw/maintainers` using its

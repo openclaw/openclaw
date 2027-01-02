@@ -8,11 +8,11 @@ const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
 const HTTP_STATUS_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
+  `^(?:http(?:/\\d(?:\\.\\d)?\\s+|\\s*))?(\\d{3})${HTTP_STATUS_DELIMITER_RE.source}(.+)$`,
   "i",
 );
 const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
-  `^(?:http\\s*)?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
+  `^(?:http(?:/\\d(?:\\.\\d)?\\s+|\\s*))?(\\d{3})(?:${HTTP_STATUS_DELIMITER_RE.source}([\\s\\S]+))?$`,
   "i",
 );
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
@@ -79,13 +79,22 @@ export function extractProviderWrappedHttpStatus(
   return extractHttpStatusMatch(raw.match(PROVIDER_WRAPPED_HTTP_STATUS_RE));
 }
 
-export function extractErrorHttpStatus(raw: string): { code: number; rest: string } | null {
+export function extractErrorHttpStatus(
+  raw: string,
+  purpose: ErrorDetailPurpose = "display",
+): { code: number; rest: string } | null {
   const candidate = raw.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
-  return (
+  const outer =
     extractLeadingHttpStatus(candidate) ??
     extractProviderWrappedHttpStatus(candidate) ??
-    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE))
-  );
+    extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE));
+  if (purpose !== "rejection" || !outer) {
+    return outer;
+  }
+  const inner = extractErrorHttpStatus(outer.rest);
+  return inner && isErrorStatus(inner.code)
+    ? { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest }
+    : outer;
 }
 
 // The transport appends timing after a complete body. Leave the original
@@ -103,7 +112,9 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
   }
 
   const httpPrefix =
-    purpose === "rejection" ? extractErrorHttpStatus(trimmed) : extractLeadingHttpStatus(trimmed);
+    purpose === "rejection"
+      ? extractErrorHttpStatus(trimmed, purpose)
+      : extractLeadingHttpStatus(trimmed);
   const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.
@@ -236,6 +247,7 @@ export type ApiRejection = {
   errorType?: string;
   rejection?: {
     message: string;
+    codePrefixed?: boolean;
     param?: string;
     code?: string;
     type?: string;
@@ -247,33 +259,123 @@ export type ApiRejection = {
 // Transport and runner can be separate bundles. Spreads carry this symbol
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
+const selectedRequestCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
 
-function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
+type SelectedProviderFailure = ApiRejection & { [selectedRequestCredential]?: true };
+
+export function recordSelectedProviderRequestCredential(headers: Headers): void {
+  Object.assign(headers, { [selectedRequestCredential]: true });
+}
+
+function readFailureData(source: unknown, key: PropertyKey): unknown {
+  if (typeof source !== "object" || source === null) {
+    return undefined;
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key);
+    return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function providerFailureUsesSelectedCredential(rejection: unknown): boolean {
+  return readFailureData(rejection, selectedRequestCredential) === true;
+}
+
+function isNativeError(error: unknown): error is Error {
+  return "isError" in Error && typeof Error.isError === "function" && Error.isError(error) === true;
+}
+
+function responseUsesSelectedCredential(error: unknown): error is Error {
+  return (
+    isNativeError(error) && providerFailureUsesSelectedCredential(readFailureData(error, "headers"))
+  );
+}
+
+function readProviderFailure(value: unknown, message: string): SelectedProviderFailure | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
-  const source = value as { [selectedFailure]?: ApiRejection } | undefined;
+  const source = value as { [selectedFailure]?: SelectedProviderFailure } | undefined;
   const failure = source?.[selectedFailure];
   return failure?.message === message ? failure : undefined;
 }
 
-// Only the transport can vouch for a redacted projection. Index it by the
-// immutable decision and by any replay error created from that decision.
-// A clipped JSON preview cannot safely be parsed or redacted a second time.
-const projections = new WeakMap<object, ProviderErrorProjection>();
+type ProviderFailureState = {
+  projections: WeakMap<object, ProviderErrorProjection>;
+  credentialSources: WeakMap<SelectedProviderFailure, WeakRef<object>>;
+};
+
+const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
+
+function resolveProviderFailureState(): ProviderFailureState {
+  // SAFETY: Both builds populate this versioned slot with the same pair of weak maps.
+  const scope = globalThis as typeof globalThis & {
+    [providerFailureStateKey]?: ProviderFailureState;
+  };
+  return (scope[providerFailureStateKey] ??= {
+    projections: new WeakMap(),
+    credentialSources: new WeakMap(),
+  });
+}
+
+function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: unknown): boolean {
+  if (typeof source !== "object" || source === null) {
+    return false;
+  }
+  const { projections, credentialSources } = resolveProviderFailureState();
+  const replayed = projections.get(source);
+  return (
+    credentialSources.get(selected)?.deref() === source ||
+    (replayed !== undefined && replayed === projections.get(selected))
+  );
+}
 
 export function replayedProviderFailure(error: unknown) {
-  return typeof error === "object" && error !== null ? projections.get(error) : undefined;
+  return typeof error === "object" && error !== null
+    ? resolveProviderFailureState().projections.get(error)
+    : undefined;
 }
 
 export function linkProviderFailure(error: Error, failure: object) {
   const selected = readProviderFailure(failure, error.message);
-  const projection = selected && projections.get(selected);
+  if (!selected) {
+    return error;
+  }
+  const { projections } = resolveProviderFailureState();
+  const projection = projections.get(selected);
   if (projection) {
     projections.set(error, projection);
   }
   return error;
 }
 
+// The host's reading of a message that redaction later altered. Like the
+// selected failure, it lasts for the current turn and never holds raw text.
+const messageVerdict = Symbol.for("openclaw.ai.providerMessageVerdict");
+
+export function readProviderMessageVerdict(source: { errorMessage?: string }): unknown {
+  // SAFETY: Only recordProviderMessageVerdict installs this frozen record.
+  const record = (source as { [messageVerdict]?: { message: string; verdict: object } })[
+    messageVerdict
+  ];
+  return record && record.message === source.errorMessage ? record.verdict : undefined;
+}
+
+export function recordProviderMessageVerdict(target: { errorMessage?: string }, verdict: unknown) {
+  if (verdict) {
+    Object.assign(target, {
+      [messageVerdict]: Object.freeze({ message: target.errorMessage, verdict }),
+    });
+  }
+}
+
 export function copyProviderFailure(target: { errorMessage?: string }, source: object) {
+  if (target.errorMessage) {
+    recordProviderMessageVerdict(
+      target,
+      readProviderMessageVerdict({ ...source, errorMessage: target.errorMessage }),
+    );
+  }
   const failure = target.errorMessage && readProviderFailure(source, target.errorMessage);
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });
@@ -283,10 +385,13 @@ export function copyProviderFailure(target: { errorMessage?: string }, source: o
 export function rememberProviderFailure(
   target: ProviderErrorProjection,
   failure: ApiRejection,
+  error: unknown,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
+  const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;
   // Plain connection errors have no response facts to carry across copies.
   if (
+    !credentialSource &&
     !detail &&
     failure.status === undefined &&
     target.retryAfterMs === undefined &&
@@ -299,6 +404,7 @@ export function rememberProviderFailure(
     detail &&
     Object.freeze({
       message: truncateUtf16Safe(detail.message, 4096),
+      ...(detail.codePrefixed && { codePrefixed: true }),
       ...(detail.param ? { param: label(detail.param) } : {}),
       ...(detail.code ? { code: label(detail.code) } : {}),
       ...(detail.type ? { type: label(detail.type) } : {}),
@@ -312,13 +418,18 @@ export function rememberProviderFailure(
   const status = failure.status;
   // Plain-text failures can have a retry delay without a structured field.
   // Tie replay to the whole failure so it preserves those headers too.
-  const selected = Object.freeze({
+  const selected: SelectedProviderFailure = Object.freeze({
     message: target.errorMessage,
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
+    ...(credentialSource ? { [selectedRequestCredential]: true as const } : {}),
   });
   Object.assign(target, { [selectedFailure]: selected });
+  const { projections, credentialSources } = resolveProviderFailureState();
   projections.set(selected, Object.freeze({ ...target }));
+  if (credentialSource) {
+    credentialSources.set(selected, new WeakRef(credentialSource));
+  }
   return target;
 }
 
@@ -358,8 +469,23 @@ export function captureApiRejection(
     }
   }
   if (saved) {
+    if (
+      projection &&
+      providerFailureUsesSelectedCredential(saved) &&
+      !isCredentialProjectionFrom(saved, details)
+    ) {
+      const { [selectedRequestCredential]: _receipt, ...unverified } = saved;
+      return { ...unverified, ...result };
+    }
     // Keep the caller's original text. The status belongs in its own field.
     return Object.assign({ ...saved, ...result }, { [selectedFailure]: saved });
+  }
+  if (
+    !projection &&
+    readFailureData(details, "message") === message &&
+    responseUsesSelectedCredential(details)
+  ) {
+    Object.assign(result, { [selectedRequestCredential]: true });
   }
   const detached =
     asOptionalRecord(fields?.errorBody) ??
@@ -372,8 +498,12 @@ export function captureApiRejection(
     result.status = status;
   }
   const text = (value: string) =>
-    stripRetryTiming(extractErrorHttpStatus(value)?.rest ?? value.trim());
+    stripRetryTiming(extractErrorHttpStatus(value, "rejection")?.rest ?? value.trim());
   const actual = text(message);
+  // The transport may prepend one status to an already wrapped SDK message.
+  // Match that exact remainder before normalizing both sides independently,
+  // or the extra prefix can detach the field or the final proxy attempt.
+  const unwrapped = extractErrorHttpStatus(stripRetryTiming(message.trim()))?.rest;
   // A proxy attempt is self-contained. Prefer the complete SDK attempt
   // when available since a bounded preview may contain only its labels.
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
@@ -388,6 +518,7 @@ export function captureApiRejection(
   const rendered = readDiagnostic(actual);
   const statuses: unknown[] = [];
   let selectedProxy = false;
+  let directField: { param: string; message: string } | undefined;
   for (const body of [rendered, ...sources]) {
     if (!body) {
       continue;
@@ -401,12 +532,21 @@ export function captureApiRejection(
     // Responses adds the provider code to error and response.failed events.
     // Match only that diagnostic's code so a different error cannot supply the field.
     const detail = info.message && text(info.message);
-    const tagged = detail && info.code && `${info.code}: ${detail}`;
+    const matchesDetail = detail && (detail === actual || info.message === unwrapped);
+    // A status inside the provider message follows the Responses code.
+    // Compare the intact explanation before stripping those inner statuses.
+    const matchesCode =
+      info.code &&
+      info.message &&
+      [stripRetryTiming(info.message), detail].some((value) => {
+        const tagged = `${info.code}: ${value}`;
+        return tagged === actual || `Error Code ${tagged}` === actual;
+      });
     const matched =
       body === rendered ||
-      (detail && detail === actual) ||
-      (tagged && (tagged === actual || `Error Code ${tagged}` === actual)) ||
-      (wrapped && text(wrapped) === actual);
+      matchesDetail ||
+      matchesCode ||
+      (wrapped && (wrapped === unwrapped || text(wrapped) === actual));
     if (!matched) {
       continue;
     }
@@ -438,11 +578,25 @@ export function captureApiRejection(
     ) {
       continue;
     }
-    const param = prior?.param ?? info.param;
+    // The SDK can print a second JSON error as the entire message of a
+    // named field. Keep the outer field and message together so a quoted
+    // effort offer cannot override it. A proxy still owns its final attempt.
+    if (rendered && body !== rendered && !proxy && info.param && info.message && matchesDetail) {
+      directField ??= { param: info.param, message: info.message };
+    }
+    const selected = proxy ? prior : (directField ?? prior);
+    const selectedMessage = selected?.message ?? info.message ?? "";
+    // Only the message that matched the displayed Responses code is public.
+    // Do not transfer that match to a different attempt or a quoted child.
+    const codePrefixed =
+      (matchesCode && selectedMessage === info.message) ||
+      (prior?.codePrefixed && selectedMessage === prior.message);
+    const param = selected?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
     result.rejection = {
-      message: prior?.message ?? info.message ?? "",
+      message: selectedMessage,
+      ...(codePrefixed ? { codePrefixed: true } : {}),
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),

@@ -7,14 +7,12 @@ import path from "node:path";
 import timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as commandRunner from "../../process/exec-runner.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import * as checkoutGitOwner from "./checkout-git-config.js";
 import * as checkoutInspection from "./checkout-inspection.js";
@@ -484,13 +482,7 @@ describe("managed exact-state retirement", () => {
   const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
   const initializeRepository = useManagedWorktreeTestRepository();
-  const temps = useAutoCleanupTempDirTracker((cleanup) =>
-    afterEach(() => {
-      vi.restoreAllMocks();
-      closeOpenClawStateDatabaseForTest();
-      cleanup();
-    }),
-  );
+  const temps = useStateDatabaseTempDirs();
   let repo: string;
   let stateDir: string;
   let env: NodeJS.ProcessEnv;

@@ -248,6 +248,7 @@ export type ChannelOutboundSessionRoute = {
   sessionKey: string;
   baseSessionKey: string;
   recipientSessionExact?: boolean | "direct-alias" | "delivery-identity";
+  sessionKeySource?: "conversation-binding";
   peer: {
     kind: ChatType;
     id: string;
@@ -260,6 +261,7 @@ export type ChannelOutboundSessionRoute = {
 
 export type ChannelThreadingAdapter = {
   threadAddressing?: "address" | "message";
+  directReplyToPreservesRecipient?: true;
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {
     target: string;

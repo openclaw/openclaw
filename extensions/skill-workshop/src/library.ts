@@ -62,7 +62,11 @@ const ARCHIVE_DIR = ".archive";
 export const NEW_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const EXISTING_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,254}$/;
 
-function resolveSkillPaths(config: OpenClawConfig, agentId: string, name: string): SkillPaths {
+export function resolveSkillPaths(
+  config: OpenClawConfig,
+  agentId: string,
+  name: string,
+): SkillPaths {
   if (!EXISTING_SKILL_NAME_PATTERN.test(name)) {
     throw new WorkshopWriteError(
       `Invalid skill name "${name}": use lowercase letters, digits, or hyphens, starting with a letter or digit (e.g. "deploy-staging").`,
@@ -122,12 +126,27 @@ function workshopFileByteLimit(config: OpenClawConfig, filePath: string): number
     : MAX_SKILL_SUPPORT_FILE_BYTES;
 }
 
+type SkillBundle = Map<string, { buffer: Buffer; mode: number }>;
+
+async function readBundleFile(
+  directory: Awaited<ReturnType<typeof root>>,
+  config: OpenClawConfig,
+  file: string,
+) {
+  const { buffer, stat } = await directory.read(file, {
+    hardlinks: "reject",
+    maxBytes: workshopFileByteLimit(config, file),
+    symlinks: "reject",
+  });
+  return { buffer, mode: process.platform === "win32" ? 0o666 : stat.mode & 0o777 };
+}
+
 async function readRestorableVersion(
   config: OpenClawConfig,
   name: string,
   versionId: string,
   versionDir: string,
-): Promise<Array<[string, Buffer]>> {
+): Promise<SkillBundle> {
   const refuse = (problem: string) =>
     new WorkshopWriteError(
       `Cannot restore "${name}" version ${versionId}: ${problem} The live skill is unchanged; restore a different version instead.`,
@@ -136,7 +155,7 @@ async function readRestorableVersion(
     throw refuse("the saved version is not a directory.");
   }
   const versionRoot = await root(versionDir);
-  const files: Array<[string, Buffer]> = [];
+  const files: SkillBundle = new Map();
   const entries = await listDirectoryTreeStrict(versionDir, {
     skipDirectory: ({ dirent }) => dirent.name === "node_modules",
   });
@@ -159,26 +178,20 @@ async function readRestorableVersion(
         throw refuse(`${filePath} is not a valid skill file path.`);
       }
     }
-    let content: Buffer;
+    let file;
     try {
-      content = (
-        await versionRoot.read(filePath, {
-          hardlinks: "reject",
-          maxBytes: workshopFileByteLimit(config, filePath),
-          symlinks: "reject",
-        })
-      ).buffer;
+      file = await readBundleFile(versionRoot, config, filePath);
     } catch (error) {
       throw refuse(`${filePath} could not be read safely (${formatErrorMessage(error)}).`);
     }
     try {
-      validateWorkshopSkillFile(config, name, filePath, content.toString("utf8"));
+      validateWorkshopSkillFile(config, name, filePath, file.buffer.toString("utf8"));
     } catch (error) {
       throw refuse(formatErrorMessage(error));
     }
-    files.push([filePath, content]);
+    files.set(filePath, file);
   }
-  if (!files.some(([filePath]) => filePath === SKILL_FILE)) {
+  if (!files.has(SKILL_FILE)) {
     throw refuse("SKILL.md is missing.");
   }
   return files;
@@ -335,6 +348,7 @@ export async function createWorkshopSkill(
       await fs.rm(paths.skillDir, { recursive: true, force: true });
       throw error;
     }
+    ctx.onInstructions?.(params.content);
     return { summary: params.summary ?? `created: ${description}` };
   });
 }
@@ -380,6 +394,9 @@ export async function patchWorkshopSkill(
     validateWorkshopSkillFile(ctx.config, params.name, file, next);
     const versionId = await snapshotSkill(paths, "patch");
     await writeWorkshopFile(paths, file, next);
+    if (file === SKILL_FILE) {
+      ctx.onInstructions?.(next);
+    }
     return { summary: params.summary ?? `patched ${file}`, versionId };
   });
 }
@@ -402,6 +419,9 @@ export async function writeWorkshopSkillFile(
     validateWorkshopSkillFile(ctx.config, params.name, file, params.content);
     const versionId = await snapshotSkill(paths, "write_file");
     await writeWorkshopFile(paths, file, params.content);
+    if (file === SKILL_FILE) {
+      ctx.onInstructions?.(params.content);
+    }
     return {
       summary: params.summary ?? (file === SKILL_FILE ? "rewrote SKILL.md" : `wrote ${file}`),
       versionId,
@@ -448,11 +468,11 @@ async function readRestoreUndoBundle(
   config: OpenClawConfig,
   directory: string,
   name: string,
-): Promise<Map<string, Buffer>> {
+): Promise<SkillBundle> {
   const entries = await listDirectoryTreeStrict(directory);
   const nonemptyDirs = new Set(entries.map(({ relativePath }) => path.dirname(relativePath)));
   const liveRoot = await root(directory);
-  const live = new Map<string, Buffer>();
+  const live: SkillBundle = new Map();
   for (const { relativePath, dirent } of entries) {
     if (dirent.isDirectory() && nonemptyDirs.has(relativePath)) {
       continue;
@@ -462,12 +482,7 @@ async function readRestoreUndoBundle(
     }
     const file = relativePath.split(path.sep).join("/");
     try {
-      const { buffer } = await liveRoot.read(file, {
-        symlinks: "reject",
-        hardlinks: "reject",
-        maxBytes: workshopFileByteLimit(config, file),
-      });
-      live.set(file, buffer);
+      live.set(file, await readBundleFile(liveRoot, config, file));
     } catch (cause) {
       throw new WorkshopWriteError(
         `Cannot verify "${name}/${file}" for undo. Check the file before trying again.`,
@@ -478,10 +493,17 @@ async function readRestoreUndoBundle(
   return live;
 }
 
-function matchesUndoBundle(files: Array<[string, Buffer]>, live: Map<string, Buffer>) {
-  return (
-    files.length === live.size && files.every(([file, bytes]) => live.get(file)?.equals(bytes))
-  );
+function matchesUndoBundle(files: SkillBundle, live: SkillBundle, checkModes = true) {
+  if (files.size !== live.size) {
+    return false;
+  }
+  for (const [file, { buffer, mode }] of files) {
+    const current = live.get(file);
+    if (!current?.buffer.equals(buffer) || (checkModes && current.mode !== mode)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function archivedRestoreUndoVersion(
@@ -498,8 +520,12 @@ async function archivedRestoreUndoVersion(
     );
   }
   const live = await readRestoreUndoBundle(ctx.config, paths.skillDir, name);
+  const [, sourceId] = latest.id.split(":");
   for (const { id } of await listVersions(paths.versionsDir)) {
-    let files: Array<[string, Buffer]>;
+    if (sourceId && id !== sourceId) {
+      continue;
+    }
+    let files: SkillBundle;
     try {
       files = await readRestorableVersion(ctx.config, name, id, path.join(paths.versionsDir, id));
     } catch (error) {
@@ -508,8 +534,8 @@ async function archivedRestoreUndoVersion(
       }
       throw error;
     }
-    if (matchesUndoBundle(files, live)) {
-      return { id, files };
+    if (matchesUndoBundle(files, live, Boolean(sourceId))) {
+      return { id, live };
     }
   }
   throw restoreUndoMismatch(name);
@@ -554,7 +580,7 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
       if (undo) {
         try {
           const claimed = await readRestoreUndoBundle(ctx.config, detached, params.name);
-          if (!matchesUndoBundle(undo.files, claimed)) {
+          if (!matchesUndoBundle(undo.live, claimed)) {
             throw restoreUndoMismatch(params.name);
           }
           if (await fs.lstat(paths.skillDir).catch(ignoreMissingPath)) {
@@ -569,6 +595,7 @@ function prepareArchive(ctx: WorkshopMutationContext, params: WorkshopArchivePar
         }
       }
       await fs.rm(detached, { recursive: true, force: true });
+      ctx.onInstructions?.(null);
       const detail = [
         params.absorbedInto ? `merged into ${params.absorbedInto}` : undefined,
         params.reason?.trim() || undefined,
@@ -620,8 +647,9 @@ export async function restoreWorkshopSkill(
       path.join(paths.versionsDir, target.id),
     );
     const versionId = await publishSkillBundle(paths, "restore", async (staging) => {
-      for (const [filePath, content] of files) {
-        await writeStagedFile(staging, filePath, content);
+      const staged = await root(staging, { durable: false });
+      for (const [file, { buffer, mode }] of files) {
+        await staged.write(file, buffer, { mode });
       }
     });
     const summary =
@@ -631,7 +659,12 @@ export async function restoreWorkshopSkill(
         : params.versionId
           ? `restored version ${target.id}`
           : `undid ${target.action.replace("_", " ")}`);
-    return { summary, versionId };
+    const instructions = files.get(SKILL_FILE);
+    if (instructions) {
+      ctx.onInstructions?.(instructions.buffer);
+    }
+    const changeId = versionId ? undefined : `${randomUUID()}:${target.id}`;
+    return { summary, versionId, changeId };
   });
 }
 
@@ -647,16 +680,17 @@ export async function publishSkillOverlay(
         filter: async (source) => !(await fs.lstat(source)).isSymbolicLink(),
       });
     }
+    const staged = await root(staging, { durable: false });
     for (const [file, content] of files) {
-      await writeStagedFile(staging, file, content);
+      if (live && (await staged.exists(file))) {
+        await staged.write(file, content);
+      } else {
+        const destination = path.join(staging, ...file.split("/"));
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        await fs.writeFile(destination, content);
+      }
     }
   });
-}
-
-async function writeStagedFile(staging: string, filePath: string, content: string | Buffer) {
-  const destination = path.join(staging, ...filePath.split("/"));
-  await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.writeFile(destination, content);
 }
 
 async function publishSkillBundle(

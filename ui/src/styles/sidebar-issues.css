@@ -416,6 +416,7 @@ footer.sidebar-issues-panel__mentions-note {
 }
 
 .sidebar-issues-panel__icon {
+  position: relative;
   display: inline-grid;
   width: var(--sidebar-issues-marker-size);
   height: var(--sidebar-issues-marker-size);
@@ -747,4 +748,20 @@ footer.sidebar-issues-panel__mentions-note {
 
 .sidebar-approval-row__message--error {
   color: var(--danger);
+}
+
+[data-inbox-new] {
+  position: relative;
+}
+
+[data-inbox-new] .sidebar-issues-panel__icon::after {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--popover);
+  content: "";
 }

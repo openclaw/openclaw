@@ -33,6 +33,39 @@ const pending = () =>
 const first = "agent:main:main:thread:$Ab";
 const second = "agent:main:main:thread:$ab";
 
+function setQueuePane(
+  coordinator: ReturnType<typeof createConnectionBootstrapCoordinator>,
+  host: ReturnType<typeof makeChatHost>,
+  client: object,
+  replyRunId = () => reconnectChatRunId(host),
+) {
+  coordinator.setForegroundPane(host, {
+    sessionKey: host.sessionKey,
+    client,
+    ready: true,
+    replyRunId,
+  });
+}
+
+function reconnectForHistory(host: ReturnType<typeof makeChatHost>, sessionKey?: string) {
+  admitAndSubscribe(host);
+  const client = host.client!;
+  const coordinator = prioritizeChatReconnect(host, client, {
+    ...(sessionKey === undefined ? {} : { sessionKey }),
+    replyRunId: () => reconnectChatRunId(host),
+  });
+  host.connected = true;
+  host.connectionEpoch += 1;
+  coordinator.synchronize({ client, connected: true });
+  const reconcile = () => {
+    reconcileRetainedReconnectReply(host);
+    coordinator.reconcileReply(host);
+  };
+  host.transcriptLoadingChanged = reconcile;
+  onTestFinished(subscribeChatOutboxQueue(host, reconcile));
+  return coordinator;
+}
+
 it("holds optional reconnect reads until the recovered answer is painted", async () => {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
@@ -60,20 +93,7 @@ it("holds optional reconnect reads until the recovered answer is painted", async
       "chat.send": { runId: "run-next", status: "ok" },
     },
   });
-  admitAndSubscribe(host);
-  const client = host.client!;
-  const coordinator = prioritizeChatReconnect(host, client, {
-    replyRunId: () => reconnectChatRunId(host),
-  });
-  host.connected = true;
-  host.connectionEpoch += 1;
-  coordinator.synchronize({ client, connected: true });
-  const reconcile = () => {
-    reconcileRetainedReconnectReply(host);
-    coordinator.reconcileReply(host);
-  };
-  host.transcriptLoadingChanged = reconcile;
-  onTestFinished(subscribeChatOutboxQueue(host, reconcile));
+  const coordinator = reconnectForHistory(host);
   const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
   const reading = loadChatHistory(host, { startup: true });
   await resumeStoredChatOutboxes(host);
@@ -189,21 +209,7 @@ it("keeps the reply hold when a recovered in-flight run consumes the sending row
       "chat.send": () => ack.promise,
     },
   });
-  admitAndSubscribe(host);
-  const client = host.client!;
-  const coordinator = prioritizeChatReconnect(host, client, {
-    sessionKey,
-    replyRunId: () => reconnectChatRunId(host),
-  });
-  host.connected = true;
-  host.connectionEpoch += 1;
-  coordinator.synchronize({ client, connected: true });
-  const reconcile = () => {
-    reconcileRetainedReconnectReply(host);
-    coordinator.reconcileReply(host);
-  };
-  host.transcriptLoadingChanged = reconcile;
-  onTestFinished(subscribeChatOutboxQueue(host, reconcile));
+  const coordinator = reconnectForHistory(host, sessionKey);
   const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
   const reading = loadChatHistory(host, { startup: true });
   const replay = resumeStoredChatOutboxes(host);
@@ -264,12 +270,7 @@ it.each(["resume", "account change", "navigation", "discard"] as const)(
     const coordinator = createConnectionBootstrapCoordinator();
     onTestFinished(() => coordinator.reset());
     coordinator.setForegroundRoute(host.sessionKey);
-    coordinator.setForegroundPane(host, {
-      sessionKey: host.sessionKey,
-      client,
-      ready: true,
-      replyRunId: () => reconnectChatRunId(host),
-    });
+    setQueuePane(coordinator, host, client);
     onTestFinished(subscribeChatOutboxQueue(host, () => coordinator.reconcileReply(host)));
     const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
     coordinator.prioritizeReconnect(client);
@@ -441,12 +442,7 @@ it("keeps background reads behind an acknowledged outbox send without blocking S
   onTestFinished(() => coordinator.reset());
   const client = host.client!;
   coordinator.setForegroundRoute(host.sessionKey);
-  coordinator.setForegroundPane(host, {
-    sessionKey: host.sessionKey,
-    client,
-    ready: true,
-    replyRunId: () => reconnectChatRunId(host),
-  });
+  setQueuePane(coordinator, host, client);
   coordinator.prioritizeReconnect(client);
   host.connected = true;
   host.connectionEpoch += 1;
@@ -506,12 +502,7 @@ it.each(["pause", "edit"] as const)(
     const reconnect = () => {
       host.connected = false;
       coordinator.synchronize({ client, connected: false });
-      coordinator.setForegroundPane(host, {
-        sessionKey: host.sessionKey,
-        client,
-        ready: true,
-        replyRunId: () => reconnectChatRunId(host),
-      });
+      setQueuePane(coordinator, host, client);
       coordinator.prioritizeReconnect(client);
       host.connected = true;
       host.connectionEpoch += 1;
@@ -597,12 +588,7 @@ it.each(["waiting-idle", "waiting-reconnect"] as const)(
     const coordinator = createConnectionBootstrapCoordinator();
     onTestFinished(() => coordinator.reset());
     coordinator.setForegroundRoute(host.sessionKey);
-    coordinator.setForegroundPane(host, {
-      sessionKey: host.sessionKey,
-      client,
-      ready: true,
-      replyRunId: () => reconnectChatRunId(host, row),
-    });
+    setQueuePane(coordinator, host, client, () => reconnectChatRunId(host, row));
     coordinator.prioritizeReconnect(client);
     coordinator.synchronize({ client, connected: true });
     const { read, background: refresh } = queueBackgroundRead(coordinator, "roster");

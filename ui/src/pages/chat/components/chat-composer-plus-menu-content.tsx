@@ -35,6 +35,7 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
           : undefined,
       showCapabilities: capabilityMenu !== undefined,
       basePath: capabilityMenu?.basePath ?? "",
+      skillsRestricted: capabilityMenu?.skillsRestricted ?? false,
       skills: capabilityMenu?.skills ?? null,
       skillsRead: capabilityMenu?.skillsRead ?? null,
       mcpServers: capabilityMenu?.mcpServers ?? [],

@@ -1,5 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
+import { matchesCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -216,7 +217,7 @@ function getResumedCliSessionBinding(
   resultBinding: CliSessionBinding | undefined,
 ): CliSessionBinding | undefined {
   const stored = getCliSessionBinding(entry, provider);
-  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+  return stored && matchesCliSessionBinding(stored, resultBinding?.sessionId) ? stored : undefined;
 }
 
 export async function persistCliCompactionCheckpoint(
@@ -343,11 +344,16 @@ export async function persistCliSessionBindingResult(
 export async function persistStoppedFirstCliSessionInStore(
   params: CliSessionStoreTarget & {
     binding: CliSessionBinding;
+    replacesInvalidatedSessionId?: string;
     expectedSession?: InternalSessionEntry;
     assertSettlementCurrent: SessionSourceAssertion;
   },
 ): Promise<void> {
-  if (!params.expectedSession || getCliSessionBinding(params.expectedSession, params.provider)) {
+  const mayReplace = (entry: InternalSessionEntry) => {
+    const current = getCliSessionBinding(entry, params.provider);
+    return !current || matchesCliSessionBinding(current, params.replacesInvalidatedSessionId);
+  };
+  if (!params.expectedSession || !mayReplace(params.expectedSession)) {
     return;
   }
   await patchCliSessionBindingInStore({
@@ -357,7 +363,7 @@ export async function persistStoppedFirstCliSessionInStore(
     skipMaintenance: true,
     assertCommitAllowed: params.assertSettlementCurrent,
     update: (entry) => {
-      if (getCliSessionBinding(entry, params.provider)) {
+      if (!mayReplace(entry)) {
         return false;
       }
       setCliSessionBinding(entry, params.provider, params.binding);

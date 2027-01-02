@@ -376,6 +376,12 @@ These keys are dropped:
 - `LD_*`, `DYLD_*`, and `NODE_OPTIONS`
 - proxy variables: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
 - TLS overrides such as `NODE_TLS_REJECT_UNAUTHORIZED` and `SSL_CERT_FILE`
+- On Gateway and node hosts only, `PYTHONPLATLIBDIR`. Move this setting from
+  the hook to [trusted startup settings](/tools/exec#python-environments-uv)
+  or select a Python interpreter packaged for the required library layout.
+  Review the next affected Gateway automation run. Moving the selector out of
+  the hook changes the requested environment, so an existing standing grant
+  may no longer match. Reapprove the updated request only if it is expected.
 
 For Gateway and node commands, OpenClaw also drops `DOCKER_CONFIG` from hook
 results. Set it in the execution host's launcher environment instead. Sandbox
@@ -401,6 +407,9 @@ deprecated `appendCustomMessageEntry` return an empty string instead of the new 
 These hooks operate on OpenClaw-owned transcript writes. They do not rewrite
 Codex-native tool records; see
 [Codex transcript boundaries](/plugins/codex-harness/compaction#compaction-and-transcript-mirror).
+They also do not run on agent replies or tool results in
+[ACP](/tools/acp-agents), [Agents API](/plugins/agentsapi), and Muse chats, so do
+not rely on them to redact those.
 
 Tool results can include structured `details` for the UI, diagnostics, or your own
 metadata. The model does not see `details`, so put text it needs in `content`. Keep

@@ -105,6 +105,10 @@ it.skipIf(process.platform === "win32")(
           nativeWorkerDeviceId: identity.deviceId,
           mutateConfig: (gatewayConfig) => ({
             ...gatewayConfig,
+            plugins: {
+              ...gatewayConfig.plugins,
+              slots: { ...gatewayConfig.plugins?.slots, memory: "none" },
+            },
             models: {
               ...gatewayConfig.models,
               providers: { ...gatewayConfig.models?.providers, ...config.models?.providers },

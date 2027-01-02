@@ -26,6 +26,7 @@ import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { dropReadableDatabases } from "../state/openclaw-database-preflight.messages.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -85,12 +86,11 @@ export async function checkGatewayReleasePin(prefix: string, env: NodeJS.Process
   if (location?.kind !== "command") {
     return undefined;
   }
-  const { command } = location;
-  const pinned = await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases"));
-  return pinned
+  const pin = await findPinnedGatewayReleaseEntry(location.command, path.join(prefix, "releases"));
+  return pin
     ? {
         reason: "service-pins-release",
-        message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+        message: `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pin} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
       }
     : undefined;
 }
@@ -160,7 +160,6 @@ export async function preflight(params: {
         );
       }
     }
-    const engine = params.target.engines?.node;
     reason = bun ? "bun-runtime-unsupported" : "node-engine-mismatch";
     if (bun) {
       const runtime = await resolveBunRuntimeInfo(node, env);
@@ -174,7 +173,7 @@ export async function preflight(params: {
         );
       }
     } else {
-      const mismatch = await checkNodeEngine(node, engine, { env }, 10_000);
+      const mismatch = await checkNodeEngine(node, params.target.engines?.node, { env }, 10_000);
       if (mismatch) {
         return refuse(reason, mismatch);
       }
@@ -196,9 +195,10 @@ export async function preflight(params: {
         }),
       );
       const schemas = await checkTargetDatabaseSchemasForContexts(versions, [context], progress);
+      const oldest = dropReadableDatabases(schemas);
       if (hasSchemaRefusal(schemas)) {
         await params.onStep?.("failed");
-        return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
+        return refuse(reason, formatSchemaRefusalLines(schemas).join("\n") + oldest);
       }
       await params.onStep?.("completed", checked ? `${checked} checked` : undefined);
     }
@@ -207,7 +207,7 @@ export async function preflight(params: {
     if (BigInt(stat.bavail) * BigInt(stat.bsize) < 2n * 700n * 1024n * 1024n) {
       return refuse(
         "insufficient-install-space",
-        "The update needs at least 1.4 GB free on the installation filesystem.",
+        "The update needs at least 1.5 GB free on the installation filesystem.",
       );
     }
     return { ok: true };
@@ -223,24 +223,16 @@ export async function preflight(params: {
         if (hasErrnoCode(error, "EROFS")) {
           message = `'${ancestor}' is on a read-only filesystem.`;
         } else if (process.platform !== "win32") {
-          const owner = await fs.stat(ancestor);
+          const { uid } = await fs.stat(ancestor);
           const user = os.userInfo();
-          if (owner.uid === user.uid) {
-            message = `'${ancestor}' is owned by you but not writable; check its permissions or read-only filesystem.`;
-          } else if (user.uid !== 0 && owner.uid !== 0) {
-            const account = await resolveServiceAccountName(String(owner.uid)).catch(
-              () => `uid ${owner.uid}`,
-            );
-            message = `'${ancestor}' is owned by ${account}; update as that user, or run sudo openclaw update.`;
-          } else if (user.uid !== 0) {
+          if (user.uid !== 0 && uid !== user.uid) {
             const home = await fs.realpath(user.homedir).catch(() => null);
-            const relative =
-              home && home !== path.parse(home).root && path.relative(home, ancestor);
-            const outsideHome =
-              !relative || relative === ".." || relative.startsWith(`..${path.sep}`);
-            message = outsideHome
-              ? `The installation at '${ancestor}' is owned by root. Run: sudo openclaw update`
-              : `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+            if (uid === 0 && ancestor.startsWith(`${home}${path.sep}`)) {
+              message = `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+            } else {
+              const owner = await resolveServiceAccountName(String(uid)).catch(() => `uid ${uid}`);
+              message = `'${ancestor}' is owned by ${owner}. Retry the same update from the account that runs OpenClaw, or ask an administrator to give ${user.username} write access.`;
+            }
           }
         }
         return refuse("prefix-not-writable", message);
