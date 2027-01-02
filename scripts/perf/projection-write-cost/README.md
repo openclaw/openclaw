@@ -71,6 +71,8 @@ campaign "$@" summarize
 ```
 
 Use a fresh root for each campaign and distinct labels for each sample.
+Run `summarize` again after adding samples. It reads all rows in `results.jsonl`
+and atomically replaces `summary.json` once the new report is complete.
 The tools keep failed stage logs and metrics for inspection. If a stage
 fails, inspect its log and remove the owned fixture before starting over.
 

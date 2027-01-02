@@ -7,8 +7,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -98,19 +100,34 @@ function summarize(rows) {
 
 function campaign() {
   const { root, node, pnpm, tools, mount, store, env, actions, owner, run } = settings(true);
-  const results = join(root, "results.jsonl");
-  if (lstatSync(results, { throwIfNoEntry: false })) {
-    assert(lstatSync(results).isFile() && lstatSync(results).nlink === 1);
+  function reportFile(name) {
+    const file = join(root, name);
+    const previous = lstatSync(file, { throwIfNoEntry: false });
+    if (previous) {
+      assert(
+        previous.isFile() && previous.nlink === 1 && previous.uid === process.geteuid?.(),
+        "Expected an owned report file at " + name,
+      );
+    }
+    return file;
   }
+  const results = reportFile("results.jsonl");
   if (actions[0] === "summarize") {
     assert.equal(actions.length, 1);
     const rows = text(results)
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    writeFileSync(join(root, "summary.json"), JSON.stringify(summarize(rows), null, 2), {
-      flag: "wx",
-    });
+    const output = reportFile("summary.json");
+    const body = JSON.stringify(summarize(rows), null, 2);
+    const stage = mkdtempSync(join(root, ".summary-"));
+    try {
+      const next = join(stage, "summary.json");
+      writeFileSync(next, body, { flag: "wx", mode: 0o600 });
+      renameSync(next, output);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
     return;
   }
   const waiter = join(tools, "wait-for-deletions");

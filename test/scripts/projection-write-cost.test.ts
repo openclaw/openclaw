@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { Header } from "tar/raw";
@@ -146,30 +155,63 @@ describe.runIf(process.platform === "linux")("projection campaign", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(json("metrics/cold-create.json").exit).toBe(-signal);
   });
-  it("keeps A/A controls separate and preserves stage medians and maximum p95", () => {
+  it("refreshes the summary after more samples and retains the last complete report on error", () => {
     const { root, run, json } = fixture();
+    const results = join(root, "results.jsonl");
     const lines = [1000, 1, 7, 4, 2].map((n, index) => {
-      const total = { wallMs: n, cpuMs: n, maxRssKiB: n, writeBytes: n };
+      const total = { wallMs: n * 10, cpuMs: n * 20, maxRssKiB: n * 30, writeBytes: n * 100 };
       const stages = Object.fromEntries(
-        ["clone", "fetch", "checkout", "install", "test", "build", "diff"].map((stage) => [
+        ["clone", "fetch", "checkout", "install", "test", "build", "diff"].map((stage, i) => [
           stage,
-          total,
+          { wallMs: n + i * 10, cpuMs: n + i, maxRssKiB: n * 2, writeBytes: n * 3 },
         ]),
       );
-      return JSON.stringify({
-        kind: "owner",
-        label: index === 0 ? "aaowner" : "owner" + index,
-        total,
-        stages,
-      });
+      return (
+        JSON.stringify({
+          kind: "owner",
+          label: index === 0 ? "aaowner" : "owner" + index,
+          total,
+          stages,
+        }) + "\n"
+      );
     });
-    writeFileSync(join(root, "results.jsonl"), lines.join("\n") + "\n");
-    const result = run("summarize");
-    expect(result.status, result.stderr).toBe(0);
-    const summary = json("summary.json");
-    expect(summary.AA).toHaveLength(1);
+    const summarize = () => {
+      const result = run("summarize");
+      expect(result.status, result.stderr).toBe(0);
+      return json("summary.json");
+    };
+    writeFileSync(results, lines.slice(0, 3).join(""));
+    const initial = summarize();
+    expect(initial.AA).toHaveLength(1);
+    expect(initial.owner.samples).toBe(2);
+    expect(initial.owner.stages.install.wallMs.median).toBe(34);
+    appendFileSync(results, lines.slice(3).join(""));
+    const summary = summarize();
+    expect(summary.AA).toEqual(initial.AA);
     expect(summary.owner.samples).toBe(4);
-    expect(summary.owner.stages.install.wallMs).toEqual({ min: 1, median: 3, max: 7, p95: 7 });
-    expect(summary.owner.stages.total.writeBytes).toEqual(summary.owner.stages.install.wallMs);
+    expect(summary.owner.stages.install.wallMs).toEqual({ min: 31, median: 33, max: 37, p95: 37 });
+    expect(summary.owner.stages.total.writeBytes).toEqual({
+      min: 100,
+      median: 300,
+      max: 700,
+      p95: 700,
+    });
+    appendFileSync(results, "{");
+    expect(run("summarize").status).toBe(1);
+    expect(json("summary.json")).toEqual(summary);
+    expect(readdirSync(root).filter((entry) => entry.startsWith(".summary-"))).toEqual([]);
+  });
+  it.each(["symbolic", "hard"])("refuses a %s link in place of the summary", (kind) => {
+    const { root, run } = fixture();
+    const target = join(root, "sentinel");
+    const output = join(root, "summary.json");
+    writeFileSync(join(root, "results.jsonl"), '{"kind":"owner","label":"aa1","total":{}}\n');
+    writeFileSync(target, "keep");
+    (kind === "symbolic" ? symlinkSync : linkSync)(target, output);
+    const result = run("summarize");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Expected an owned report file at summary.json");
+    expect(readFileSync(target, "utf8")).toBe("keep");
+    expect(readFileSync(output, "utf8")).toBe("keep");
   });
 });
