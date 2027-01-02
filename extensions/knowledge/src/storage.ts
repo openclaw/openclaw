@@ -185,7 +185,7 @@ export class KnowledgeStorage extends StorageConversations {
             files.push({
               path: row.path,
               startLine: row.start_line || (cited.start_line ?? 1),
-              endLine: row.end_line || (cited.end_line ?? Number.MAX_SAFE_INTEGER),
+              endLine: row.end_line || cited.end_line,
               quote,
             });
           }

@@ -217,8 +217,7 @@ it("checks each cited passage when a claim has two attached files", async () => 
     return whole ? upload.evidence : { ...upload.evidence, start_line: 1, end_line: 1 };
   };
   const expectedOntologyFingerprint = (await tool("knowledge_status")).ontologyFingerprint;
-  const quote = "Rehearsals in Room 12.";
-  const room = { ...(await cite("rooms.md", quote)), quote };
+  const room = await cite("rooms.md", "Rehearsals in Room 12.", true);
   const claim = async (title: string, other: Evidence) => {
     const { id } = await write("knowledge_create_claim", {
       expectedOntologyFingerprint,
@@ -245,7 +244,10 @@ it("checks each cited passage when a claim has two attached files", async () => 
     "Rehearsals in Room 12 are on Fridays.",
     await attach("Rehearsals are on Fridays.", "Facilities team"),
   );
-  expect(await check()).toMatchObject({ status: "verified" });
+  expect.soft(await check()).toMatchObject({
+    status: "verified",
+    note: "Checked now: rooms.md still has this quote.",
+  });
   expect.soft(await mixed()).toMatchObject({ status: "unavailable" });
   writeFileSync(path.join(workspace, "hours.md"), `${schedule}Rehearsals start at two.`);
   expect(await check()).toMatchObject({

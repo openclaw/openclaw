@@ -9,12 +9,19 @@ export type SavedQuote = {
   id: string;
   day?: string;
   unmapped?: boolean;
-  files: { path: string; startLine: number; endLine: number; quote?: string }[];
+  files: { path: string; startLine: number; endLine?: number; quote?: string }[];
 };
 
 const DOCUMENT = "Document: ";
 const flat = (value: string) => value.replace(/\s+/gu, " ").trim();
 const displayPath = (file: string) => truncateUtf16Safe(file, 200);
+
+function lineLabel({ startLine, endLine }: SavedQuote["files"][number]): string {
+  if (endLine === undefined) {
+    return "";
+  }
+  return startLine === endLine ? ` on line ${startLine}` : ` on lines ${startLine}-${endLine}`;
+}
 
 function joinsWord(left: string, right: string): boolean {
   return (
@@ -94,7 +101,7 @@ export async function checkSavedSources(
     }
     let missing: string | undefined;
     let unreadable = entry.unmapped ?? false;
-    let shown: { path: string; startLine: number; endLine: number } | undefined;
+    let shown: SavedQuote["files"][number] | undefined;
     for (const file of entry.files) {
       if (!file.quote) {
         unreadable = true;
@@ -131,7 +138,7 @@ export async function checkSavedSources(
           ? unavailable("its workspace file could not be read in this chat")
           : {
               status: "verified",
-              note: `Checked now: ${displayPath(shown.path)} still has this quote on line ${shown.startLine === shown.endLine ? shown.startLine : `${shown.startLine}-${shown.endLine}`}.`,
+              note: `Checked now: ${displayPath(shown.path)} still has this quote${lineLabel(shown)}.`,
             },
     );
   }
