@@ -96,19 +96,23 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   }
   const model = params.model;
 
-  const sessionState = await initFastReplySessionState(params);
+  let sessionState = await initFastReplySessionState(params);
   if (params.commandAuthorized) {
-    const creatingSession = sessionState.initialSessionEntry === undefined;
-    const initializationEntry = sessionState.initialSessionEntry ?? sessionState.sessionEntry;
-    const persistence = await persistReplySessionEntry({
-      agentId: params.agentId,
-      storePath: sessionState.storePath,
-      sessionKey: sessionState.sessionKey,
-      allowCreate: creatingSession,
-      initialEntry: initializationEntry,
-      entry: sessionState.sessionEntry,
-      skipMaintenance: !creatingSession,
-    });
+    const persistSession = () =>
+      persistReplySessionEntry({
+        agentId: params.agentId,
+        storePath: sessionState.storePath,
+        sessionKey: sessionState.sessionKey,
+        allowCreate: sessionState.initialSessionEntry === undefined,
+        initialEntry: sessionState.initialSessionEntry ?? sessionState.sessionEntry,
+        entry: sessionState.sessionEntry,
+        skipMaintenance: sessionState.initialSessionEntry !== undefined,
+      });
+    let persistence = await persistSession();
+    if (persistence.status === "lifecycle-invalidated") {
+      sessionState = await initFastReplySessionState(params);
+      persistence = await persistSession();
+    }
     if (persistence.status === "lifecycle-invalidated") {
       params.typing.cleanup();
       return {
@@ -119,7 +123,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       };
     }
     const persistedInitialEntry = persistence.entry;
-    if (creatingSession) {
+    if (!sessionState.initialSessionEntry) {
       await recordSessionCreated(params.cfg, {
         sessionKey: sessionState.sessionKey,
         agentId: params.agentId,
