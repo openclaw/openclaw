@@ -321,8 +321,24 @@ function appendCommandArgument(
   parsed.argv.push(value.value);
 }
 
+function isZeroDescriptor(word: ArgumentNode, source: string, redirected: boolean): boolean {
+  if (word.type !== "number" || word.text !== "0") {
+    return false;
+  }
+  const next = word.nextSibling;
+  if (next ? next.type !== "herestring_redirect" : !redirected) {
+    return false;
+  }
+  let offset = word.endIndex;
+  while (source.startsWith("\\\n", offset)) {
+    offset += 2;
+  }
+  return source[offset] === "<" || source[offset] === ">";
+}
+
 function argvFromCommand(
   node: TreeSitterNode,
+  source: string,
   nameNode: TreeSitterNode | null,
   state: WalkState,
   output: MutableExplanation,
@@ -353,13 +369,26 @@ function argvFromCommand(
   const parsed: CommandArgv = { argv: [executable], arguments: [], dynamicArguments: [] };
   if (node.type === "command") {
     const children: ArgumentNode[] = node.childrenForFieldName("argument");
-    if (state.redirected?.command === node.id) {
-      children.push(...state.redirected.arguments);
+    const redirected = state.redirected?.command === node.id ? state.redirected : undefined;
+    if (redirected) {
+      children.push(...redirected.arguments);
     }
     let previous: ArgumentNode | null = nameNode;
     for (const child of children) {
-      const touching = previous?.endIndex === child.startIndex && !/^[ \t\r\n]/u.test(child.text);
+      const gap = redirected && previous ? source.slice(previous.endIndex, child.startIndex) : "";
+      const continued = gap.length > 0 && /^(?:\\\n)+$/u.test(gap);
+      if (state.posixSource && !continued && isZeroDescriptor(child, source, Boolean(redirected))) {
+        if (redirected || state.inspectRedirects) {
+          continue;
+        }
+        output.unclaimedRedirect = true;
+      }
+      const touching =
+        (continued || previous?.endIndex === child.startIndex) && !/^[ \t\r\n]/u.test(child.text);
       const adjacent = touching ? parsed.arguments.at(-1) : undefined;
+      if (adjacent && continued) {
+        adjacent.text += gap;
+      }
       const simplePattern = child.type === "regex" && /^[\w.-]+$/u.test(child.text);
       if (
         (!COMMAND_ARGUMENT_NODE_TYPES.has(child.type) && !simplePattern) ||
@@ -1550,7 +1579,7 @@ function visitNode(
 
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
-    const parsed = argvFromCommand(node, nameNode, state, output);
+    const parsed = argvFromCommand(node, source, nameNode, state, output);
     const redirected = state.redirected?.command === node.id ? state.redirected : undefined;
     const header = redirected?.headerEnd;
     const last =

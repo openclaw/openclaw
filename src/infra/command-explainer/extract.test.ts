@@ -296,6 +296,31 @@ printf "%s" '\''part*'\'''`;
     ]);
   });
 
+  it.each([
+    ["0<&-", []],
+    ["2>&- 0<other last", ["last"]],
+    ["0\\\n<other", []],
+    ["0<<<data", []],
+    ["0\\\n0 <other", ["00"]],
+    ["0&>sink", ["0"]],
+    ["0 <&-", ["0"]],
+    ["'0'<other", ["0"]],
+  ] as const)(
+    "distinguishes input descriptors from arguments before a recovered pipeline in %s",
+    async (tail, args) => {
+      const left = `./report other ${tail}`;
+      const source = `${left} && bash -c 'echo one | cat | head\ncat - <<END && echo ok\nbody\nEND'`;
+      const result = await explainShellCommand(source);
+      const first = result.topLevelCommands[0]!;
+      expect(first.argv).toEqual(["./report", "other", ...args]);
+      expect(first.argvSpans?.map((span) => source.slice(span.startIndex, span.endIndex))).toEqual(
+        first.argvSource,
+      );
+      expect(source.slice(first.span.startIndex, first.span.endIndex)).toBe(left);
+      expect(result.operators?.[0]?.kind).toBe("and");
+    },
+  );
+
   it("separates a continued comment from the following command", async () => {
     const explanation = await explainShellCommand(
       "echo one | cat | head \\\n# note\ntrue && echo ok",
