@@ -7,6 +7,10 @@ import type {
   ControlUiSettingsView,
   MemorySearchResponse,
 } from "openclaw/plugin-sdk/control-ui";
+import type {
+  ActiveMemoryProviderResult,
+  MemorySearchHit,
+} from "openclaw/plugin-sdk/memory-host-search";
 import { asNullableRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createMemo,
@@ -22,19 +26,26 @@ import { createTranslator } from "./i18n/index.ts";
 import { loadMessages } from "./i18n/locales.ts";
 import "./memories.css";
 
-type SearchResult = MemorySearchResponse["results"][number];
-type SearchResultPage = MemorySearchResponse & { query: string };
+type FileResult = MemorySearchResponse["results"][number];
+type SearchResult = FileResult | MemorySearchHit;
+type Provider = NonNullable<ActiveMemoryProviderResult["provider"]>;
+type ProviderRecord = Awaited<ReturnType<Provider["get"]>>;
+type ProviderPage = Awaited<ReturnType<Provider["search"]>> & { providerId: string };
+type SearchResultPage = {
+  query: string;
+  results: SearchResult[];
+  searchMode?: MemorySearchResponse["searchMode"];
+  providerId?: string;
+  warning?: string;
+  action?: string;
+};
 
 type MemoryMemoriesProps = {
   context: ControlUiSettingsContext;
   snapshot: ControlUiSettingsSnapshot;
 };
 
-function resultKey(result: SearchResult, index: number): string {
-  return `${index}:${result.path}:${result.startLine}:${result.endLine}`;
-}
-
-function isExpandableWorkspaceResult(result: SearchResult): boolean {
+function isExpandableWorkspaceResult(result: FileResult): boolean {
   const normalizedPath = result.path.replaceAll("\\", "/");
   const safeRelativePath =
     !normalizedPath.startsWith("/") &&
@@ -56,7 +67,7 @@ function Empty(props: { children: string; status?: boolean }) {
   );
 }
 
-function FileContent(props: { content: string; result: SearchResult }) {
+function FileContent(props: { content: string; result: FileResult }) {
   let file!: HTMLPreElement;
   let match!: HTMLElement;
   onSettled(() => {
@@ -86,10 +97,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   const [query, setQuery] = createSignal("");
   const [searchRead, setSearchRead] = createSignal<{
     query: string;
-    result: Promise<SearchResultPage | undefined>;
+    result: Promise<SearchResultPage | "denied" | undefined>;
   }>();
   const searchResult = createMemo(() => searchRead()?.result);
-  const [openResultKey, setOpenResultKey] = createSignal<string | null>(null);
+  const [openResult, setOpenResult] = createSignal<SearchResult | null>(null);
   let searchRequest: object | null = null;
   const detailRequests = new Map<string, string | Promise<string | null | undefined>>();
 
@@ -97,6 +108,14 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     searchRequest = null;
     detailRequests.clear();
   });
+
+  function requiresAdmin(error: unknown) {
+    return (
+      error instanceof Error &&
+      error.message ===
+        "On a shared Gateway, reading an agent's private memory requires an administrator."
+    );
+  }
 
   function search(value: string) {
     const normalizedQuery = value.trim();
@@ -114,21 +133,37 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     searchRequest = request;
     detailRequests.clear();
     setQuery(normalizedQuery);
-    setOpenResultKey(null);
+    setOpenResult(null);
+    const params = { query: normalizedQuery, agentId };
     const result = props.context
-      .request<MemorySearchResponse>("memory.search", {
-        query: normalizedQuery,
-        agentId,
-      })
-      .then((response) => {
+      .request<MemorySearchResponse>("memory.search", { ...params, version: 1 })
+      .catch((error: unknown) => {
         if (searchRequest !== request || props.context.signal.aborted) {
           return undefined;
         }
-        return { ...response, query: normalizedQuery };
+        if (
+          asNullableRecord(error)?.code !== "INVALID_REQUEST" ||
+          !(error instanceof Error) ||
+          !error.message.endsWith("uses the provider runtime; retry memory.search with version: 2")
+        ) {
+          throw error;
+        }
+        return props.context.request<ProviderPage>("memory.search", { ...params, version: 2 });
+      })
+      .then((response) => {
+        if (!response || searchRequest !== request || props.context.signal.aborted) {
+          return undefined;
+        }
+        return "hits" in response
+          ? { ...response, results: response.hits, query: normalizedQuery }
+          : { ...response, query: normalizedQuery };
       })
       .catch((error: unknown) => {
         if (searchRequest !== request || props.context.signal.aborted) {
           return undefined;
+        }
+        if (requiresAdmin(error)) {
+          return "denied" as const;
         }
         throw error;
       });
@@ -136,11 +171,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     void result.catch(() => undefined);
   }
 
-  function toggleResult(result: SearchResult, index: number) {
-    const key = resultKey(result, index);
-    const opening = openResultKey() !== key;
-    setOpenResultKey(opening ? key : null);
-    if (opening && !detailRequests.has(result.path)) {
+  function toggleResult(result: SearchResult) {
+    const opening = openResult() !== result;
+    setOpenResult(opening ? result : null);
+    if (opening && "path" in result && !detailRequests.has(result.path)) {
       loadDetail(result.path);
     }
   }
@@ -179,7 +213,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     void request.catch(() => undefined);
   }
 
-  function Detail(detailProps: { result: SearchResult; panelId: string }) {
+  function Detail(detailProps: { result: FileResult; panelId: string }) {
     const detail = createMemo(() => detailRequests.get(detailProps.result.path));
     const loading = () => <p role="status">{t("memoryPage.memories.fileLoading")}</p>;
     return (
@@ -219,33 +253,115 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     );
   }
 
-  function ResultRow(rowProps: { result: SearchResult; index: number }) {
-    const key = () => resultKey(rowProps.result, rowProps.index);
-    const expandable = () => isExpandableWorkspaceResult(rowProps.result);
-    const panelId = () => `memory-detail-${rowProps.index}`;
+  function renderRow(result: SearchResult, index: () => number) {
+    const native = "reference" in result;
+    const expandable = () =>
+      native
+        ? props.snapshot.advertisedMethods?.includes("memory.get")
+        : isExpandableWorkspaceResult(result);
+    const label = native ? (result.citations?.[0]?.label ?? result.reference.id) : result.path;
+    const panelId = () => `memory-detail-${index()}`;
+    const [read, setRead] = createSignal<Promise<ProviderRecord | "denied" | null>>();
+    let currentFrom: number | undefined;
+    function readRecord(from?: number) {
+      const { connected, agentId } = props.snapshot;
+      if (!native || !connected || !agentId || props.context.signal.aborted) {
+        return;
+      }
+      currentFrom = from;
+      setRead(
+        props.context
+          .request<ProviderRecord>("memory.get", {
+            agentId,
+            reference: result.reference,
+            from,
+          })
+          .catch((error: unknown) => (requiresAdmin(error) ? ("denied" as const) : null)),
+      );
+    }
+    function ProviderDetail() {
+      const record = createMemo(() => read());
+      function content() {
+        const value = record();
+        if (value === "denied") {
+          return <p role="alert">{t("memoryPage.memories.adminRequired")}</p>;
+        }
+        if (!value) {
+          return (
+            <div role="alert">
+              {t("memoryPage.memories.readFailed")}{" "}
+              <button
+                class="btn btn--sm"
+                disabled={!props.snapshot.connected}
+                onClick={() => readRecord(currentFrom)}
+              >
+                {t("memoryPage.memories.retry")}
+              </button>
+            </div>
+          );
+        }
+        if (value.status === "not_found") {
+          return <p role="alert">{t("memoryPage.memories.gone")}</p>;
+        }
+        return (
+          <>
+            <pre class="memory-memories__file" tabindex={0}>
+              {value.text}
+            </pre>
+            {value.truncated &&
+              (value.nextFrom ? (
+                <button
+                  class="btn btn--sm"
+                  disabled={!props.snapshot.connected}
+                  onClick={() => {
+                    const page = record();
+                    if (page && page !== "denied" && page.status === "ok") {
+                      readRecord(page.nextFrom);
+                    }
+                  }}
+                >
+                  {t("memoryPage.memories.nextPage")}
+                </button>
+              ) : (
+                <p>{t("memoryPage.memories.partial")}</p>
+              ))}
+          </>
+        );
+      }
+      return (
+        <div id={panelId()} class="memory-memories__detail">
+          <Loading on={read()} fallback={<p role="status">{t("common.loading")}</p>}>
+            {content()}
+          </Loading>
+        </div>
+      );
+    }
     const details = () =>
       [
-        t("memoryPage.memories.lineRange", {
-          start: String(rowProps.result.startLine),
-          end: String(rowProps.result.endLine),
-        }),
+        !native &&
+          t("memoryPage.memories.lineRange", {
+            start: String(result.startLine),
+            end: String(result.endLine),
+          }),
         t(
-          rowProps.result.source === "sessions"
+          result.source === "sessions"
             ? "memoryPage.memories.sourceSessions"
             : "memoryPage.memories.sourceMemory",
         ),
-        t("memoryPage.memories.score", { score: rowProps.result.score.toFixed(2) }),
+        result.score !== undefined &&
+          t("memoryPage.memories.score", { score: result.score.toFixed(2) }),
       ]
+        .filter((part) => part !== false)
         .map((part) => part.replaceAll(" ", "\u00a0"))
         .join(" · ");
     function Summary() {
       return (
         <>
           <span class="settings-row__text">
-            <span class="memory-memories__snippet">{rowProps.result.snippet}</span>
+            <span class="memory-memories__snippet">{native ? result.excerpt : result.snippet}</span>
             <span class="settings-row__desc memory-memories__meta">
-              <code title={rowProps.result.path}>
-                <bdi>{rowProps.result.path}</bdi>
+              <code title={label}>
+                <bdi>{label}</bdi>
               </code>
               <span>{details()}</span>
             </span>
@@ -277,9 +393,19 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             type="button"
             class="settings-row settings-row--nav"
             data-settings-info
-            aria-expanded={openResultKey() === key() ? "true" : "false"}
+            aria-expanded={openResult() === result ? "true" : "false"}
             aria-controls={panelId()}
-            onClick={() => toggleResult(rowProps.result, rowProps.index)}
+            disabled={
+              !props.snapshot.connected &&
+              openResult() !== result &&
+              (native || typeof detailRequests.get(result.path) !== "string")
+            }
+            onClick={() => {
+              if (native && openResult() !== result) {
+                readRecord();
+              }
+              toggleResult(result);
+            }}
           >
             <Summary />
           </button>
@@ -288,9 +414,9 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             <Summary />
           </div>
         )}
-        {expandable() && openResultKey() === key() && (
-          <Detail result={rowProps.result} panelId={panelId()} />
-        )}
+        {expandable() &&
+          openResult() === result &&
+          (native ? <ProviderDetail /> : <Detail result={result} panelId={panelId()} />)}
       </article>
     );
   }
@@ -298,7 +424,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   function Results(resultsProps: { ready: SearchResultPage }) {
     return (
       <>
-        {resultsProps.ready.stale && (
+        {(resultsProps.ready.warning || resultsProps.ready.action) && (
           <div class="callout warn" role="status">
             {resultsProps.ready.warning && <p>{resultsProps.ready.warning}</p>}
             {resultsProps.ready.action && <p>{resultsProps.ready.action}</p>}
@@ -316,16 +442,15 @@ function MemoryMemories(props: MemoryMemoriesProps) {
                 { count: String(resultsProps.ready.results.length) },
               )}{" "}
               ·{" "}
-              {t(
-                resultsProps.ready.searchMode === "hybrid"
-                  ? "memoryPage.memories.hybridSearch"
-                  : "memoryPage.memories.keywordSearch",
-              )}
+              {resultsProps.ready.providerId ??
+                t(
+                  resultsProps.ready.searchMode === "hybrid"
+                    ? "memoryPage.memories.hybridSearch"
+                    : "memoryPage.memories.keywordSearch",
+                )}
             </p>
             <div class="settings-group memory-memories__results">
-              <For each={resultsProps.ready.results} keyed={(result) => result}>
-                {(result, index) => <ResultRow result={result()} index={index()} />}
-              </For>
+              <For each={resultsProps.ready.results}>{renderRow}</For>
             </div>
           </section>
         )}
@@ -363,7 +488,13 @@ function MemoryMemories(props: MemoryMemoriesProps) {
             fallback={<Empty>{t("memoryPage.memories.idle")}</Empty>}
             keyed
           >
-            {(result) => <Results ready={result} />}
+            {(result) =>
+              result === "denied" ? (
+                <p role="alert">{t("memoryPage.memories.adminRequired")}</p>
+              ) : (
+                <Results ready={result} />
+              )
+            }
           </Show>
         </Errored>
       </Loading>
@@ -411,6 +542,9 @@ function MemoryMemories(props: MemoryMemoriesProps) {
                 </button>
               </Loading>
             </form>
+            {!props.snapshot.connected && (
+              <Empty status>{t("memoryPage.memories.reconnect")}</Empty>
+            )}
             <SearchStatus />
           </>
         )}
