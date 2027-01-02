@@ -8,22 +8,27 @@ public enum ChatModelDisplayName {
     {
         let id = self.bareID(reference)
         let key = provider.map { reference.hasPrefix("\($0)/") ? reference : "\($0)/\(reference)" } ?? reference
-        var direct = Set<String>()
+        var hasExactRow = false
+        var sameModel = Set<String>()
         var alternate = Set<String>()
-        let qualified = reference.split(separator: "/").suffix(2).joined(separator: "/")
         let suffix = "/" + id
         for choice in choices where choice.modelID == id || choice.modelID.hasSuffix(suffix) {
-            let name = self.catalogName(choice.name, id: choice.modelID)
-            let selection = choice.selectionID
-            if selection == key { return name ?? self.formattedID(reference) }
-            guard qualified == id || selection == qualified || selection.hasSuffix("/" + qualified) else { continue }
-            if provider == nil, choice.modelID == reference {
-                direct.insert(name ?? self.formattedID(reference))
-            } else if let name {
+            let name = self.catalogName(choice.name, id: choice.modelID, provider: choice.provider)
+            if choice.selectionID == key {
+                if let name { return name }
+                hasExactRow = true
+                continue
+            }
+            guard let name else { continue }
+            if choice.modelID == key || choice.selectionID == reference ||
+                (choice.modelID == reference && (provider == nil || reference != id))
+            {
+                sameModel.insert(name)
+            } else if reference == id, choice.modelID.split(separator: "/").count <= 2 {
                 alternate.insert(name)
             }
         }
-        let matches = direct.isEmpty ? alternate : direct
+        let matches = hasExactRow || !sameModel.isEmpty ? sameModel : alternate
         if matches.count == 1, let name = matches.first { return name }
         return self.formattedID(reference)
     }
@@ -32,9 +37,10 @@ public enum ChatModelDisplayName {
         reference.split(separator: "/").last.map(String.init) ?? reference
     }
 
-    static func catalogName(_ name: String?, id: String) -> String? {
+    static func catalogName(_ name: String?, id: String, provider: String) -> String? {
         guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-              self.bareID(name) != self.bareID(id) else { return nil }
+              name != id, name != self.bareID(id), name != "\(provider)/\(id)",
+              name != "\(provider)/\(self.bareID(id))" else { return nil }
         return name
     }
 

@@ -549,7 +549,8 @@ extension OpenClawChatViewModel {
             return ChatModelDisplayName.bareID(resolvedID)
             #endif
         }
-        return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
+        return Self.shortModelLabel(
+            name: choice.name, provider: choice.provider, modelID: choice.modelID, choices: self.modelChoices)
     }
 
     #if os(iOS)
@@ -568,10 +569,15 @@ extension OpenClawChatViewModel {
     }
     #endif
 
-    nonisolated static func shortModelLabel(name: String, provider: String, modelID: String) -> String {
-        guard let trimmed = ChatModelDisplayName.catalogName(name, id: modelID) else {
+    nonisolated static func shortModelLabel(
+        name: String,
+        provider: String,
+        modelID: String,
+        choices: [OpenClawChatModelChoice]) -> String
+    {
+        guard let trimmed = ChatModelDisplayName.catalogName(name, id: modelID, provider: provider) else {
             #if os(iOS)
-            return ChatModelDisplayName.formattedID(modelID)
+            return ChatModelDisplayName.name(modelID, provider: provider, choices: choices)
             #else
             return ChatModelDisplayName.bareID(modelID)
             #endif

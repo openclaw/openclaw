@@ -33,6 +33,9 @@ public struct ChatModelPickerCatalog: Sendable, Equatable {
     public func search(_ query: String) -> [OpenClawChatModelChoice] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
+        let choices = Dictionary(grouping: self.providers.flatMap(\.models)) {
+            ChatModelDisplayName.bareID($0.modelID)
+        }
         return self.providers.flatMap { provider in
             let providerMatches = provider.displayName.localizedStandardContains(query) ||
                 provider.id.localizedStandardContains(query)
@@ -41,7 +44,9 @@ public struct ChatModelPickerCatalog: Sendable, Equatable {
                     OpenClawChatViewModel.shortModelLabel(
                         name: model.name,
                         provider: model.provider,
-                        modelID: model.modelID).localizedStandardContains(query)
+                        modelID: model.modelID,
+                        choices: choices[ChatModelDisplayName.bareID(model.modelID)] ?? [])
+                    .localizedStandardContains(query)
             }
         }
     }
