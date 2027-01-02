@@ -68,7 +68,6 @@ export function ChannelsPage() {
   const [savingChannel, setSavingChannel] = createSignal<string | null>(null);
   const [savedChannel, setSavedChannel] = createSignal<string | null>(null);
   const [saveFeedback, setSaveFeedback] = createSignal<ChannelSaveFeedback | null>(null);
-  let interruptedSave: { channelId: string; edits: readonly ChannelConfigEdit[] } | null = null;
   const [pairingChannelFilter, setPairingChannelFilter] = createSignal<string | null>(null);
   const [pairingAccountFilter, setPairingAccountFilter] = createSignal<string | null>(null);
   const [pairingNotice, setPairingNotice] = createSignal<string | null>(null);
@@ -231,7 +230,6 @@ export function ChannelsPage() {
       if (!initial) {
         ensureInitialData();
       }
-      void confirmInterruptedSave();
       if (!initial && (identityChanged || transportChanged)) {
         void channelCapability.refresh(false);
       }
@@ -244,6 +242,10 @@ export function ChannelsPage() {
       }
     } else {
       schemaLoadStarted = false;
+      const channelId = savingChannel();
+      if (channelId) {
+        setSaveFeedback({ channelId, kind: "interrupted" });
+      }
     }
   }
 
@@ -314,7 +316,6 @@ export function ChannelsPage() {
     const configEpoch = currentConfigConnectionEpoch(config);
     let conflicts: Array<Array<string | number>> = [];
     let sent = false;
-    interruptedSave = null;
     setSaveFeedback(null);
     setSavingChannel(channelId);
     const patched = await context.runtimeConfig
@@ -342,6 +343,7 @@ export function ChannelsPage() {
         };
       })
       .finally(() => setSavingChannel(null));
+    setSaveFeedback(null);
     if (patched) {
       finishChannelSave(channelId, edits, onSaved);
       return true;
@@ -351,13 +353,7 @@ export function ChannelsPage() {
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
-      if (sent) {
-        interruptedSave = { channelId, edits };
-        setSaveFeedback({ channelId, kind: "interrupted" });
-        void confirmInterruptedSave();
-      } else {
-        setSaveFeedback({ channelId, kind: "notSaved" });
-      }
+      setSaveFeedback({ channelId, kind: "notSaved" });
       return false;
     }
     if (retry && config.configAutoSaveStatus === "conflict" && !config.configFormDirty) {
@@ -381,37 +377,6 @@ export function ChannelsPage() {
       onSaved?.();
     }
     channelCapability.invalidateStatus();
-  }
-
-  async function confirmInterruptedSave() {
-    const pending = interruptedSave;
-    if (!pending || !active || context.gateway.snapshot.phase !== "connected") {
-      return;
-    }
-    interruptedSave = null;
-    const { channelId, edits } = pending;
-    const config = context.runtimeConfig.state;
-    const previous = config.configSnapshot;
-    await context.runtimeConfig.refresh();
-    if (config.configSnapshot === previous || !config.connected) {
-      interruptedSave ??= pending;
-      return;
-    }
-    const saved = resolveEditableSnapshotConfig(config.configSnapshot);
-    if (!active || !saved || channelCapability.state.configEdits[channelId] !== edits) {
-      return;
-    }
-    const landed =
-      buildChannelConfigPatch({
-        base: resolveChannelConfigValue(saved, channelId),
-        channelId,
-        edits: keptChannelEdits(config, channelId, saved, edits),
-        schema: config.configSchema,
-      }) === null;
-    setSaveFeedback(landed ? null : { channelId, kind: "notSaved" });
-    if (landed) {
-      finishChannelSave(channelId, edits);
-    }
   }
 
   function resolveConfigConflict(channelId: string, choice: "keep" | "latest") {
@@ -444,9 +409,6 @@ export function ChannelsPage() {
   async function discardChannelConfig(channelId: string, onDiscarded?: () => void) {
     channelCapability.discardConfigEdits(channelId);
     pluginPresentation.details.reset(channelId);
-    if (interruptedSave?.channelId === channelId) {
-      interruptedSave = null;
-    }
     setSavedChannel(null);
     setSaveFeedback(null);
     onDiscarded?.();
