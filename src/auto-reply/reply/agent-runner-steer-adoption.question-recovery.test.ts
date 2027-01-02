@@ -17,7 +17,11 @@ import {
   withQuestionGateway,
 } from "../../agents/harness/gateway-question.test-support.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
-import { owesJoinedChannelReply } from "../../sessions/reply-operation-steered-input.js";
+import {
+  noteReplyOperationSourceReply,
+  owesJoinedChannelReply,
+} from "../../sessions/reply-operation-steered-input.js";
+import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.backend-contracts.js";
 import type { ReplyBackendQueueMessageResult } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionControllerSourceSettlement } from "../../sessions/session-controller.mailbox.js";
@@ -119,6 +123,44 @@ describe("question response custody through reply adoption", () => {
       },
     );
   });
+  it.for([
+    { label: "the job's report was still being sent", withdrawn: false },
+    { label: "the message was taken back before the agent read it", withdrawn: true },
+  ])(
+    "counts a message as joined only once the agent has it: $label",
+    async ({ label, withdrawn }) => {
+      const key = `agent:main:${label}`;
+      const message = createQueueTestRun({
+        prompt: "check in",
+        messageId: label,
+        originatingChannel: "telegram",
+        originatingTo: "1001",
+      });
+      await withQuestionCreator(key, message, async (operation, fingerprint) => {
+        let owedWhileQueued: boolean | undefined;
+        const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
+          async (_text, options) => {
+            options?.onQueueAccepted?.(true);
+            owedWhileQueued = owesJoinedChannelReply(operation);
+            if (withdrawn) {
+              throw new MessageInjectionWithdrawnError("taken back");
+            }
+            noteReplyOperationSourceReply(operation);
+          },
+        );
+        const release = attachScheduledClaim(operation, chat);
+        try {
+          attachSteerBackend(operation, fingerprint, { runId: "scheduled-work", queueMessage });
+          await startSteer(key, message, operation, vi.fn(), {});
+        } finally {
+          release();
+        }
+        expect(queueMessage).toHaveBeenCalledOnce();
+        expect(owedWhileQueued).toBe(false);
+        expect(owesJoinedChannelReply(operation)).toBe(!withdrawn);
+      });
+    },
+  );
   const owners = ["hidden", "silent", "checking", "no_change"];
   it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
     const key = `agent:main:${mode}-followup`;

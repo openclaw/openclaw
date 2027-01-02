@@ -1270,6 +1270,12 @@ it.for<{
         const saved = JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId }));
         expect(saved.includes("Joined answer")).toBe(sent.includes("Joined answer"));
         expect(saved).not.toContain("Nothing new here");
+        if (late) {
+          expect(outcome).toMatchObject({
+            delivered: false,
+            deliveryError: expect.stringContaining("started 240m late"),
+          });
+        }
         if (rejected || noId) {
           const delivery =
             outcome.deliveryState ??

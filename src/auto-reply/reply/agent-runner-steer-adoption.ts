@@ -470,12 +470,7 @@ export async function runActiveReplySteer(
           )
         : resolveFollowupAbortSignal(followupRun),
       onInputSubmitted: () => parked.submitted(),
-      onQueueAccepted: (accepted) => {
-        if (accepted && isInboundUserMessage) {
-          noteReplyOperationJoinedChannelInput(activeReplyOperation);
-        }
-        parked.accepted(accepted, steerNow);
-      },
+      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
@@ -496,6 +491,9 @@ export async function runActiveReplySteer(
       inboundAudio: followupRun.currentInboundAudio === true,
       onOutcome: (outcome) => {
         replayForbidden = true;
+        if (isInboundUserMessage && outcome !== "indeterminate") {
+          noteReplyOperationJoinedChannelInput(activeReplyOperation);
+        }
         if (replyOperationRunState) {
           replyOperationRunState.admission =
             outcome === "indeterminate"
