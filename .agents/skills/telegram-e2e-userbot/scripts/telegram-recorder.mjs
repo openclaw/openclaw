@@ -101,7 +101,8 @@ export class TelegramRecorder {
   #client;
   #updates = [];
   #startup = new Map();
-  #pending = 0;
+  #extraUpdates = 0;
+  #untrackedChats = false;
   #changed;
   #closed;
   #signal;
@@ -141,7 +142,7 @@ export class TelegramRecorder {
       throw new Error("Telegram returned a different recording chat");
     }
     const pending = this.#startup.get(chatId);
-    if (pending === null) {
+    if (pending === null || (pending === undefined && this.#untrackedChats)) {
       throw new Error("Too many Telegram updates during chat selection. Retry recording.");
     }
     this.#updates = pending ?? [];
@@ -153,34 +154,31 @@ export class TelegramRecorder {
     this.#fd = openSync(recordPath, "w", 0o600);
   }
 
-  // Until a username or invite resolves, keep one shared budget. Retire a busy
-  // chat's whole queue on overflow so we never report a partial history as complete.
+  // Give each chat one slot, then share the remaining burst capacity. When a
+  // queue is dropped, keep its identity so selection cannot claim full coverage.
   #queueStartup(chatId, entry) {
     const queue = this.#startup.get(chatId);
     if (queue === null) {
       return;
     }
     if (!queue && this.#startup.size >= startupLimit) {
-      this.#closed = {
-        at: this.#clock(),
-        error: new Error("Too many active Telegram chats during startup. Retry recording."),
-      };
+      this.#untrackedChats = true;
       return;
     }
-    const pending = queue ?? [];
     if (!queue) {
-      this.#startup.set(chatId, pending);
+      this.#startup.set(chatId, [entry]);
+      return;
     }
-    pending.push(entry);
-    this.#pending++;
-    if (this.#pending > startupLimit) {
+    queue.push(entry);
+    this.#extraUpdates++;
+    if (this.#extraUpdates >= startupLimit) {
       let busiest = chatId;
       for (const [id, events] of this.#startup) {
         if (events && events.length > this.#startup.get(busiest).length) {
           busiest = id;
         }
       }
-      this.#pending -= this.#startup.get(busiest).length;
+      this.#extraUpdates -= this.#startup.get(busiest).length - 1;
       this.#startup.set(busiest, null);
     }
   }

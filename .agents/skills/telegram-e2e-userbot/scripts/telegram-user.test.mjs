@@ -1240,16 +1240,24 @@ test("record preserves selected-chat updates across authorization, chat resoluti
   assert.doesNotMatch(JSON.stringify(rows), /foreign|stale/u);
 });
 
-for (const selector of ["42", "@target"]) {
-  test(`record keeps a quiet target during another chat's startup backlog (${selector})`, async (t) => {
+for (const [selector, distinct] of [
+  ["42", false],
+  ["@target", false],
+  ["@target", true],
+]) {
+  test(`record keeps a quiet target during startup backlog (${selector}, distinct chats ${distinct})`, async (t) => {
     const { run, client, root, emit } = deliveryFixture(t, () => assert.fail("unexpected send"));
     const record = join(root, "record");
     const invoke = client.invoke.bind(client);
     client.invoke = async (q) => {
       if (q._ === "getMe") {
         emit({ _: "updateNewMessage", message: delivered(11, "first") });
-        for (let id = 1; id <= 1025; id++)
-          emit({ _: "updateNewMessage", message: { ...delivered(id, "unrelated"), chat_id: -55 } });
+        for (let id = 1; id <= 1025; id++) {
+          emit({
+            _: "updateNewMessage",
+            message: { ...delivered(id, "unrelated"), chat_id: distinct ? -id : -55 },
+          });
+        }
         emit({ _: "updateNewMessage", message: delivered(12, "last") });
       }
       return invoke(q);
@@ -1270,16 +1278,25 @@ for (const selector of ["42", "@target"]) {
 }
 
 test("record fails before readiness or publication on a startup backlog or a wrong tester", async (t) => {
-  for (const overflow of [true, false]) {
+  for (const mode of ["selected", "unknown", "tester"]) {
     const { run, client, emit, root, output, save } = deliveryFixture(t, () =>
       assert.fail("unexpected dispatch"),
     );
-    if (!overflow) save({ testerUserId: 99, defaultChatId: "42" });
+    if (mode === "tester") {
+      save({ testerUserId: 99, defaultChatId: "42" });
+    }
     const invoke = client.invoke.bind(client);
     client.invoke = async (q) => {
       if (q._ === "getMe") {
-        for (let id = 0; id < (overflow ? 1025 : 1); id++)
-          emit({ _: "updateNewMessage", message: delivered(id + 1, "queued") });
+        for (let id = 0; id < (mode === "tester" ? 1 : 1025); id++) {
+          emit({
+            _: "updateNewMessage",
+            message: {
+              ...delivered(id + 1, "queued"),
+              chat_id: mode === "unknown" && id < 1024 ? -id - 1 : 42,
+            },
+          });
+        }
       }
       return invoke(q);
     };
@@ -1288,6 +1305,8 @@ test("record fails before readiness or publication on a startup backlog or a wro
     await assert.rejects(
       run(
         "record",
+        "--chat",
+        mode === "unknown" ? "@target" : "42",
         "--record",
         record,
         "--output",
@@ -1297,9 +1316,11 @@ test("record fails before readiness or publication on a startup backlog or a wro
         "--seconds",
         "0.02",
       ),
-      overflow ? /too many.*updates/iu : /saved identity/u,
+      mode === "tester" ? /saved identity/u : /too many.*updates/iu,
     );
-    for (const p of [ready, record, output]) assert.equal(existsSync(p), false);
+    for (const p of [ready, record, output]) {
+      assert.equal(existsSync(p), false);
+    }
   }
 });
 
