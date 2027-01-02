@@ -94,3 +94,40 @@ it.each([
     expect(output).toContain(`${domain} `);
   }
 });
+
+it.each(["", "help"])("prints help for infer %s", async (subcommand) => {
+  const { registerCapabilityCli } = await import("./capability-cli.js");
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command()
+    .name("openclaw")
+    .exitOverride()
+    .configureOutput({
+      writeOut: (text) => stdout.push(text),
+      writeErr: (text) => stderr.push(text),
+    });
+  await registerCapabilityCli(program, [
+    "node",
+    "openclaw",
+    "infer",
+    ...(subcommand ? [subcommand] : []),
+  ]);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(subcommand ? ["infer", subcommand] : ["infer"], {
+      from: "user",
+    });
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+    } else {
+      await parsed;
+      expect(process.exitCode).toBe(0);
+    }
+    expect(stdout.join("")).toContain("Usage: openclaw infer|capability [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});

@@ -33,7 +33,7 @@ const bindings = Object.fromEntries(
   ["A", "B"].map((arm, i) => [
     arm,
     {
-      source: i ? sha : "fc981cc0f42879be35507bc4474d27814926e847",
+      source: i ? sha : "a501f05e8c6c23ba203480d085673049c1fcdfe2",
       t: digest(i ? 3 : 1),
       next: digest(5 + i),
     },
@@ -215,7 +215,7 @@ bind={'repository':'openclaw/openclaw','source':m.BASE,'runId':'11','artifactId'
 s['binding']=json.dumps(bind)
 h='e'*40
 a={'source':m.BASE,'repository':'openclaw/openclaw','harness':h,'producerRun':'11','artifactId':'12','producerHarness':bind['harnessSha'],'producerJob':'13','producerAttempt':'1','producerArtifactDigest':bind['artifactDigest'],'tSha256':s['package'],'manifestSha256':s['manifest'],'packageCommit':None,'buildId':'old'}
-p={'artifactId':'12','producerRun':'11','builds':{'sourceCommit':m.BASE,'previous':{'commit':None,'buildId':'old','schema':42,'agentSchema':48},'next':{'commit':m.BASE,'buildId':'new','schema':43,'agentSchema':48}}}
+p={'artifactId':'12','producerRun':'11','builds':{'sourceCommit':m.BASE,'previous':{'commit':None,'buildId':'old','schema':42,'announcedSchema':42,'agentSchema':48},'next':{'commit':m.BASE,'buildId':'new','schema':43,'agentSchema':48}}}
 `;
 it.each([
   ["", 0],
@@ -225,6 +225,13 @@ it.each([
   ["p['builds']['next']['commit']=h", 1],
   ["p['builds']['next']['agentSchema']=49", 1],
   ["p['builds']['next']['buildId']='old'", 1],
+  ["p['builds']['previous']['announcedSchema']=43; p['builds']['next']['schema']=44", 0],
+  ["p['builds']['previous']['announcedSchema']=43", 1],
+  [
+    "p['builds']['previous']['announcedSchema']=43; p['builds']['previous']['schema']=43; p['builds']['next']['schema']=44",
+    1,
+  ],
+  ["p['builds']['next']['schema']=42", 1],
 ] as const)("independently verifies both-arm provenance: %s", (mutation, status) => {
   expect(hostCheck(authInput + "\n" + mutation + "\nm.verify_pair('A',s,a,p,h)")).toBe(status);
 });
@@ -447,7 +454,7 @@ from pathlib import Path
 import subprocess
 raw=Path('.github/workflows/install-smoke-reusable.yml').read_bytes()
 version=m.producer_node(raw)
-assert version=='24.22.1'
+assert version=='24.24.0'
 bad=b"jobs: {installer_smoke_candidate_payload: {steps: []}}"
 try: m.producer_node(bad)
 except subprocess.CalledProcessError: pass

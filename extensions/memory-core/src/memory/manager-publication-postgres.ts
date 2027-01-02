@@ -50,7 +50,7 @@ import {
   type MemorySourceIndexHeader,
   type MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
-import { refreshMemorySessionSourceState } from "./manager-source-state.js";
+import { refreshMemorySourceState, restoreMemoryFileProvenance } from "./manager-source-state.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 type StagingState = {
@@ -299,6 +299,7 @@ export function bindPostgresMemoryPublication(
         );
     rebuilding!.hasIndexedChunks ||= hasRows;
     rebuilding!.hasSemanticChunks ||= hasRows && source.model !== "fts-only";
+    rebuilding!.hasIndexedSessions ||= hasRows && source.source === "sessions";
   };
   const execute: Parameters<
     typeof bindSqliteWorkerDatabase<MemoryPublicationOperations>
@@ -393,6 +394,7 @@ export function bindPostgresMemoryPublication(
             serialized: null,
             hasIndexedChunks: false,
             hasSemanticChunks: false,
+            hasIndexedSessions: false,
             invalidatedSources: [],
             vectorState: { state: "empty" },
           };
@@ -411,7 +413,10 @@ export function bindPostgresMemoryPublication(
               "Memory index changed while full reindex was building; retry the full reindex.",
             );
           }
-          db.exec("DELETE FROM memory_index_chunks; DELETE FROM memory_index_sources");
+          const filter = command.input.preserveSessions ? " WHERE source = 'memory'" : "";
+          db.exec(
+            `DELETE FROM memory_index_chunks${filter}; DELETE FROM memory_index_sources${filter}`,
+          );
           if (rebuilding.hasVectorTable && metadata.vectorDims) {
             admitSearch(
               { "memory.vector": memoryVectorSearchSchema(metadata.vectorDims) },
@@ -530,13 +535,21 @@ export function bindPostgresMemoryPublication(
         { publishFacts: true },
       );
     }
-    if (command.type === "source.refresh" || command.type === "source.delete") {
+    if (
+      command.type === "source.refresh" ||
+      command.type === "source.restoreFileProvenance" ||
+      command.type === "source.delete"
+    ) {
       return rebuilding
         ? { ok: true, value: false }
         : writeChangedIndex(() =>
             command.type === "source.refresh"
-              ? refreshMemorySessionSourceState(db, command.input)
-              : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(command.input),
+              ? refreshMemorySourceState(db, command.input)
+              : command.type === "source.restoreFileProvenance"
+                ? restoreMemoryFileProvenance(db, command.input)
+                : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(
+                    command.input,
+                  ),
           );
     }
     if (command.type === "cache.clear") {

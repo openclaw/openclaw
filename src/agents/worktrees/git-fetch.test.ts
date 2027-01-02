@@ -14,6 +14,7 @@ import {
   ensureProjectCheckoutCommit,
   refreshProjectCheckout,
 } from "../../projects/project-clone-runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { runGit } from "./git.js";
@@ -95,10 +96,7 @@ beforeEach(async () => {
   }
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["missing tip", "present tip", "unreferenced object"])(
   "checks the local inventory before repairing an older Git diagnostic for a %s",

@@ -64,7 +64,6 @@ function grammar(ns, table) {
       names +
       " FROM sized WHERE __port_size <= @4194304@ OR __port_row = @1@" +
       order;
-    // WHERE placeholders are exact key bindings; only worker literal positions may be normalized.
     return new RegExp("^" + esc(template).replace(/@(\d+)@/g, bounded) + "$");
   }
   return {
@@ -168,7 +167,6 @@ function inventory(ns, dbrows) {
         add(r, table, side, "pagedNext");
         break;
       }
-      // A near miss in the worker family is not another authorized grammar. Never echo its SQL.
       if (
         q.startsWith(g.ordered + " LIMIT ") ||
         (q.startsWith("WITH page AS (SELECT ") && q.includes("__port_size")) ||
@@ -274,7 +272,6 @@ function reduce({ arm, ns, seededRows, runId }, statements) {
       agree(requests > 0 && (select > 0 || c.declare > 0), "missing verifier operations " + at);
       const metrics = {
         logicalVerificationPasses: c.pagedFirst + c.shortSelect + c.unpagedSelect + c.declare,
-        // Count query-level ordered table reads, NOT physical PostgreSQL plan scans.
         orderedReadStarts: paged + c.shortSelect + c.unpagedSelect + c.declare,
         repeatedReadStarts: c.pagedNext,
         pagedSelectRequests: paged,

@@ -33,10 +33,12 @@ def section(source, start, end, replacement=""):
 
 
 def package_fixture(repo):
-    source = stock(repo, "release-fixture.mjs", "322460faf3b63ebb6c3d796332e27b36933ae89c6d28982d7f13c7385e39bf74")
+    source = stock(repo, "release-fixture.mjs", "f3cd1aa4852b63294aa91b59711777ba8d4f624e399dd671226dd58d6bffdf85")
+    source = replace(source, '"../../../lib/release-changelog.mjs"', '"./release-changelog.mjs"')
     header, main = split(source, "const [repo, sourceTarball, directory]")
     archive, tail = split(main, "const sourceManifest =")
     transform, build = split(tail, "const env = {")
+    archive = replace(archive, "const previous = {", "const previous = {\n  announcedSchema: manifest.openclaw.schemaVersions.state,")
     archive = section(archive, "assert(previous.buildId && previous.commit,", "const tree =", r"""
 const admission = JSON.parse(fs.readFileSync(path.join(path.dirname(sourceTarball), "admission.json"), "utf8"));
 const sourceCommit = admission.source;
@@ -100,7 +102,7 @@ return {schema, agentSchema};
 
 
 def driver(repo):
-    source = stock(repo, "published-driver.mjs", "4a1e64a87e8e4d345b9c3af80948eef73f4564c330db500b20356a24cd1d8eee")
+    source = stock(repo, "published-driver.mjs", "8cd906652d57ed382c66759a5a1b17604d02fab1c631fade8ef980c6b7ab5af8")
     source = section(source, "const requestedDriver = parseReleaseVersion(driverTag);", "const candidate = fs.realpathSync(candidateArg);")
     source = replace(source, "const env = {", """const env = {
   OPENCLAW_DATABASE_DSN: process.env.OPENCLAW_UPGRADE_TEST_POSTGRES_DSN,""")
@@ -172,7 +174,7 @@ function markPhase(name) {""")
     source = replace(source, "const gateway = async (name, method, params) =>", "const gateway = async (name, method, params, onStdout) =>")
     source = replace(source, "JSON.stringify(params),\n      ]);\n      return output(name);",
                      "JSON.stringify(params),\n      ], false, env, root, onStdout);\n      return output(name);")
-    source = replace(source, "    const config = {", """    const config = {
+    source = replace(source, "    let config = {", """    let config = {
       database: {engine: "postgres", postgres: {connection: {source:"env", provider:"default", id:"OPENCLAW_DATABASE_DSN"},
         schemaPrefix:"cutover_"+randomUUID().replaceAll("-","").slice(0,8)}},
       update: {checkOnStart:false},""")
@@ -212,7 +214,7 @@ def public_builds(admission_path, schemas_json, fixture_path, ddl):
     if not all(type(v) is int and 0 < v < 2**53 - 1 for v in (state, agent)):
         raise ValueError()
     previous = {"version": version, "buildId": build_id, "commit": admission["packageCommit"],
-                "schema": state, "agentSchema": agent}
+                "schema": 42 if state == 43 else state, "announcedSchema": state, "agentSchema": agent}
     major, minor, patch = match.groups()
     next_build = {"version": f"{major}.{minor}.{int(patch) + 1}-beta.1",
                   "buildId": f"{build_id}-schema-{state + 1}"[:96], "commit": source,
@@ -573,3 +575,8 @@ else:
     out.mkdir(exist_ok=False)
     (out / "release-fixture.mjs").write_text(fixture)
     (out / "published-driver.mjs").write_text(published)
+    for name, source in (
+        ("release-changelog.mjs", "scripts/lib/release-changelog.mjs"),
+        ("written-schemas.mjs", "scripts/e2e/lib/upgrade-survivor/written-schemas.mjs"),
+    ):
+        (out / name).write_bytes((repo / source).read_bytes())

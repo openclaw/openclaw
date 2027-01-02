@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
@@ -14,6 +13,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
+import { SESSION_ROW_DELTA_MAX_ENTRIES } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import type { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import {
@@ -25,14 +25,17 @@ import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import type { SessionRowProjection } from "../../src/gateway/session-row-projection.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
 const { values } = parseArgs({
   options: {
     compression: { type: "boolean", default: false },
+    "skip-viewers": { type: "boolean", default: false },
     "fragmented-histories": { type: "boolean", default: false },
     "mixed-events": { type: "boolean", default: false },
+    "roster-overflow": { type: "boolean", default: false },
+    "roster-layout": { type: "string", default: "standard" },
     port: { type: "string", default: "41872" },
     "cpu-profile": { type: "string" },
     "start-at": { type: "string" },
@@ -44,6 +47,7 @@ const { values } = parseArgs({
     events: { type: "string", default: "3000" },
     clients: { type: "string", default: "65" },
     audiences: { type: "string", default: "2" },
+    "distinct-profiles": { type: "boolean", default: false },
     "distinct-viewers": { type: "boolean", default: false },
     sessions: { type: "string", default: "1" },
     allocations: { type: "boolean", default: false },
@@ -66,6 +70,20 @@ assert(Number.isSafeInteger(events) && events > 0);
 assert(Number.isSafeInteger(clients) && clients > 0);
 assert(Number.isSafeInteger(sessions) && sessions > 0);
 assert(Number.isSafeInteger(audiences) && audiences > 0 && audiences <= clients);
+const overflow = values["roster-overflow"];
+const rosterLayout = values["roster-layout"];
+const independent = rosterLayout === "independent";
+const deep = rosterLayout === "ordered-deep";
+assert(
+  rosterLayout === "standard" ||
+    (overflow && (rosterLayout === "cold-siblings" || independent) && sessions === 2) ||
+    (overflow && (rosterLayout === "oldest-reference" || deep) && sessions === 1),
+);
+const coldEvents = 8;
+if (overflow) {
+  assert(values["mixed-events"] && values["reuse-envelope"] && values.compression);
+  assert(clients === 2 && audiences === 2 && sessions <= 2 && events > coldEvents);
+}
 const owner = path.resolve(values.owner);
 const ownerSha256 = createHash("sha256").update(readFileSync(owner)).digest("hex");
 const fieldsOwner = path.resolve(values["fields-owner"]);
@@ -83,7 +101,8 @@ let row: GatewaySessionRow;
 let audienceRows: GatewaySessionRow[];
 let includeAncestors = false;
 const presentationCounts = { presenters: 0, rows: 0, ancestors: 0 };
-const ancestors = ["root", "parent"].map((name) => {
+const ancestorNames = deep ? ["parent", "grandparent", "root"] : ["root", "parent"];
+const ancestors = ancestorNames.map((name, position) => {
   const ancestorKey = `agent:main:stream-envelope-${name}`;
   return {
     key: ancestorKey,
@@ -92,14 +111,28 @@ const ancestors = ["root", "parent"].map((name) => {
     row: freezeTrustedJsonSnapshot({
       key: ancestorKey,
       agentId: "main",
-      kind: "direct",
+      kind: "direct" as const,
       label: `Synthetic ${name}`,
+      ...(overflow && (position === 0 || independent)
+        ? {
+            childSessions: Array.from(
+              { length: 5200 },
+              (_, index) =>
+                `agent:main:dashboard:${createHash("sha256")
+                  .update(String(index + position * 5200))
+                  .digest("hex")
+                  .slice(0, 36)}`,
+            ),
+          }
+        : {}),
       sessionId: name,
       updatedAt: 1,
       snapshotAt: 1,
     }),
   };
 });
+const families = independent ? ancestors.map((ancestor) => [ancestor]) : [ancestors];
+let family = families[0]!;
 function audienceFor(client: GatewayClient): number {
   assert(client.connId);
   return Number(client.connId.slice("synthetic-".length)) % audiences;
@@ -180,8 +213,10 @@ const { createGatewayBroadcaster }: typeof import("../../src/gateway/server-broa
   await import(loadedBroadcastUrl);
 const { GatewayClientRegistry } = await import("../../src/gateway/server/client-registry.js");
 ownerHook.deregister();
-const { ConnectionSessionRows }: typeof import("../../src/gateway/session-ancestor-references.js") =
-  await import(deliveryUrl);
+const {
+  ConnectionSessionRows,
+  prepareSessionAncestor,
+}: typeof import("../../src/gateway/session-ancestor-references.js") = await import(deliveryUrl);
 fieldsHook.deregister();
 const fields = Object.fromEntries(
   `createdActor owner participants participantCount visibility channel subject groupChannel space
@@ -284,7 +319,7 @@ const projection = {
   state: { revision: {} },
   describe: () => record,
   isCurrent: () => true,
-  ancestorRows: () => (includeAncestors ? ancestors : []),
+  ancestorRows: () => (includeAncestors ? family : []),
 } as unknown as SessionRowProjection;
 const transports = new Map<number, ReturnType<typeof createGatewayWebSocketTransport>>();
 let receiver: ChildProcess | undefined;
@@ -294,9 +329,18 @@ let failBroadcast: ((error: Error) => void) | undefined;
 const sockets: WebSocket[] = [];
 let measuredBroadcastCpuUs = 0;
 let measuredBroadcastMs: number[] = [];
+const overflowSamples: Array<{
+  raw: number[];
+  wire: number[];
+  cpuUs: number;
+  elapsedMs: number;
+  rss: number;
+}> = [];
+let sample: (typeof overflowSamples)[number] | undefined;
 const peers = Array.from({ length: clients }, (_, index) => ({
   client: {
     connId: `synthetic-${index}`,
+    preparedRecipientProfileId: values["distinct-profiles"] ? `profile-${index}` : undefined,
     usesSharedGatewayAuth: false,
     socket: Object.assign(new EventEmitter(), {
       readyState: 1,
@@ -318,6 +362,10 @@ const peers = Array.from({ length: clients }, (_, index) => ({
           if (typeof frame === "string" || Buffer.isBuffer(frame)) {
             activeWireDigest.update(frame);
           } else {
+            if (!frames.has(frame)) {
+              frames.add(frame);
+              distinctFrames++;
+            }
             for (const segment of frame.segments) {
               activeWireDigest.update(segment);
             }
@@ -325,11 +373,17 @@ const peers = Array.from({ length: clients }, (_, index) => ({
         }
         const transport = transports.get(index);
         if (transport) {
-          transport.send(
+          const wire = transport.send(
             typeof frame === "string" ? Buffer.from(frame) : frame,
             { binary: false },
             typeof options === "function" ? options : done,
           );
+          if (sample) {
+            assert(wire !== undefined);
+            sample.raw[index] =
+              typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
+            sample.wire[index] = wire;
+          }
         } else {
           (typeof options === "function" ? options : done)?.();
         }
@@ -376,6 +430,8 @@ const prepare = prepareSessionEventProjection(
     : undefined,
 );
 
+const frames = new WeakSet<SerializedGatewayFrame>();
+let distinctFrames = 0;
 let envelopeEncodings = 0;
 let deliveries = 0;
 let activeWireDigest: ReturnType<typeof createHash> | undefined;
@@ -407,6 +463,10 @@ const broadcaster = createGatewayBroadcaster({
     );
   },
 });
+function skipsViewer(index: number, position: number) {
+  return index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2);
+}
+const skipViewers = !values.compression || values["skip-viewers"];
 async function publish(
   index: number,
   digest?: ReturnType<typeof createHash>,
@@ -417,6 +477,7 @@ async function publish(
   key = `agent:main:stream-envelope-${rowIndex}`;
   record.entry.sessionId = `synthetic-session-${rowIndex}`;
   const source = materializedRows[rowIndex]!;
+  family = families[independent ? rowIndex : 0]!;
   record.materialized.publicationIdentity = source;
   record.materialized.row = values["source-revisions"]
     ? freezeTrustedJsonSnapshot({
@@ -456,8 +517,8 @@ async function publish(
   audienceRows = Array.from({ length: audiences }, (_, audience) =>
     freezeTrustedJsonSnapshot({ ...row, sharingRole: audience === 0 ? "owner" : "viewer" }),
   );
-  const event = mixed && index % 10 < 6 ? "session.message" : "sessions.changed";
-  includeAncestors = mixed && index % 3 === 0;
+  const event = overflow || (mixed && index % 10 < 6) ? "session.message" : "sessions.changed";
+  includeAncestors = overflow || (mixed && index % 3 === 0);
   const payload = {
     ...fields,
     ...row,
@@ -489,9 +550,7 @@ async function publish(
       payload,
       new Set(
         peers.flatMap((peer, position) =>
-          !values.compression && index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)
-            ? []
-            : [peer.client.connId],
+          skipViewers && skipsViewer(index, position) ? [] : [peer.client.connId],
         ),
       ),
     );
@@ -520,7 +579,7 @@ async function publish(
     const project = prepare(event, payload, { sessionKeys: [key], agentId: "main" }, context);
     assert(project);
     for (const [position, peer] of peers.entries()) {
-      if (index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)) {
+      if (skipsViewer(index, position)) {
         continue;
       }
       const result = project(peer.client);
@@ -541,9 +600,16 @@ try {
       perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
     });
     await once(server, "listening");
+    const batchSizes = skipViewers
+      ? Array.from(
+          { length: 17 },
+          (_, index) => peers.filter((_peer, position) => !skipsViewer(index, position)).length,
+        )
+      : undefined;
+    assert(!batchSizes?.includes(0), "Skipping viewers needs at least five clients");
     receiver = fork(
       fileURLToPath(new URL("./ws-compression-peers.ts", import.meta.url)),
-      [JSON.stringify({ port, clients, windows: [15] })],
+      [JSON.stringify({ port, clients, windows: [15], batchSizes, events })],
       {
         execArgv: ["--import", fileURLToPath(new URL("../tsx.mjs", import.meta.url))],
         stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -585,6 +651,45 @@ try {
       references.set(peer.client, peer.rows);
     }
   }
+  const fillRoster = async () => {
+    if (!overflow) {
+      return;
+    }
+    const { createSessionRowDeltaDiffer } =
+      await import("../../src/gateway/session-row-delta-fields.ts");
+    const diff = createSessionRowDeltaDiffer();
+    const roster = peers[1]!.rows;
+    let occupied = 0;
+    if (rosterLayout === "oldest-reference" || deep) {
+      const child = materializedRows[0]!;
+      const primedAncestors = ancestors
+        .slice(1)
+        .toReversed()
+        .map((ancestor) => prepareSessionAncestor(ancestor.row));
+      const revision = "00000000-0000-4000-8000-000000000001";
+      roster.deliver(roster.prepareDelivery(child, primedAncestors, revision, diff));
+      roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
+      occupied = 1 + primedAncestors.length;
+    } else if (independent) {
+      for (const child of materializedRows) {
+        roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
+      }
+      occupied = materializedRows.length;
+    }
+    for (let index = occupied; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
+      const slot =
+        index === 0 && sessions === 2 && rosterLayout === "standard"
+          ? materializedRows[1]!
+          : {
+              key: "agent:main:slot-" + index,
+              agentId: "main",
+              kind: "direct" as const,
+              updatedAt: 1,
+            };
+      roster.deliver(roster.prepareDelivery(slot, undefined, undefined, diff));
+    }
+  };
+  await fillRoster();
   envelopeEncodings = 0;
   deliveries = 0;
   if (receiver) {
@@ -615,9 +720,20 @@ try {
   const cpuStart = process.threadCpuUsage();
   const start = performance.now();
   for (let index = 0; index < events; index++) {
+    const cpuBefore = measuredBroadcastCpuUs;
+    if (overflow) {
+      sample = { raw: [], wire: [], cpuUs: 0, elapsedMs: 0, rss: 0 };
+    }
     const publicationStart = performance.now();
     await publish(index);
     publicationMs.push(performance.now() - publicationStart);
+    if (sample) {
+      sample.cpuUs = measuredBroadcastCpuUs - cpuBefore;
+      sample.elapsedMs = publicationMs.at(-1)!;
+      sample.rss = process.memoryUsage.rss();
+      overflowSamples.push(sample);
+      sample = undefined;
+    }
     if (values["yield-events"]) {
       await setImmediate();
     }
@@ -625,6 +741,7 @@ try {
   const elapsedMs = performance.now() - start;
   const cpu = process.threadCpuUsage(cpuStart);
   const memoryAfter = process.memoryUsage();
+  const sortedEndToEndMs = publicationMs.toSorted((a, b) => a - b);
   const sortedPublicationMs = (values.compression ? measuredBroadcastMs : publicationMs).toSorted(
     (a, b) => a - b,
   );
@@ -644,9 +761,7 @@ try {
     if (values.profile) {
       writeFileSync(values.profile, JSON.stringify(profile));
     }
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   let memoryAfterGc: NodeJS.MemoryUsage | undefined;
@@ -662,6 +777,7 @@ try {
       references.set(peer.client, peer.rows);
     }
   }
+  await fillRoster();
   const digest = createHash("sha256");
   const wireDigest = createHash("sha256");
   const utf8 = { encodings: 0, bytes: 0, sessionEncodings: 0, sessionBytes: 0 };
@@ -737,7 +853,16 @@ try {
     const report = once(receiver, "message", { signal: AbortSignal.timeout(30_000) });
     receiver.send("finish");
     [received] = (await report) as [CompressionPeerReport];
-    assert(received.received.every((count) => count === 200 + events * 2));
+    const expected = peers.map((_, position) => {
+      let count = 0;
+      for (let index = 0; index < Math.max(200, events); index++) {
+        if (!skipViewers || !skipsViewer(index, position)) {
+          count += Number(index < 200) + 2 * Number(index < events);
+        }
+      }
+      return count;
+    });
+    assert.deepEqual(received.received, expected);
   }
   console.log(
     JSON.stringify({
@@ -750,8 +875,10 @@ try {
       sessionKiB,
       compression: values.compression,
       fragmentedHistories: values["fragmented-histories"],
+      skipViewers,
       received,
       broadcastCpuMs,
+      ...(overflow ? { rosterLayout, coldEvents, overflowSamples } : {}),
       utf8,
       ownedCopies,
       patchEncoding,
@@ -759,6 +886,8 @@ try {
       clients,
       audiences,
       distinctViewers: values["distinct-viewers"],
+      distinctProfiles: values["distinct-profiles"],
+      distinctFrames,
       sessions,
       freshFields: values["fresh-fields"],
       sourceRevisions: values["source-revisions"],
@@ -770,6 +899,8 @@ try {
       elapsedMs,
       threadCpuMs: (cpu.user + cpu.system) / 1000,
       publicationSamples: publicationMs.length,
+      endToEndP95Ms: sortedEndToEndMs[Math.floor(events * 0.95)],
+      endToEndP99Ms: sortedEndToEndMs[Math.floor(events * 0.99)],
       publicationP99Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.99)],
       publicationP50Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.5)],
       publicationP95Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.95)],

@@ -21,11 +21,19 @@ export function getInternalToolRepeatArguments(tool: object): ToolRepeatArgument
   ];
 }
 
-/** Runtime adapters reconstruct tool objects; keep this slot off data-only projections. */
-export function copyInternalToolRepeatArguments(source: object, target: object): void {
-  const project = getInternalToolRepeatArguments(source);
-  if (project) {
-    Object.assign(target, { [internalToolRepeatArguments]: project });
+export const internalRunsAfterOtherCalls = Symbol("runsAfterOtherCalls");
+
+export function runsAfterOtherCalls(tool: object): boolean {
+  return Reflect.get(tool, internalRunsAfterOtherCalls) === true;
+}
+
+/** Runtime adapters reconstruct tool objects; keep these slots off data-only projections. */
+export function copyInternalToolSlots(source: object, target: object): void {
+  for (const slot of [internalToolRepeatArguments, internalRunsAfterOtherCalls]) {
+    const value: unknown = Reflect.get(source, slot);
+    if (value !== undefined) {
+      Object.assign(target, { [slot]: value });
+    }
   }
 }
 
@@ -47,6 +55,8 @@ export function hasEffectiveBeforeToolCall(hook: BeforeToolCall | undefined): bo
 
 type InternalToolRepeatPolicy = {
   enabled: boolean;
+  recoveryAttempts?: number;
+  recoveryBudget?: NonNullable<AgentLoopConfig["toolRepeatRecovery"]>["budget"];
   onVerdict?: NonNullable<AgentLoopConfig["onToolRepeat"]>;
 };
 const toolRepeatPolicyByAgent = new WeakMap<object, InternalToolRepeatPolicy>();
@@ -106,6 +116,7 @@ type SteeringPreparation = (
   signal: AbortSignal,
   batchStartedAt: number,
 ) => Promise<((accepted: boolean) => void) | undefined>;
+export const separateRequestInputs = new WeakSet<AgentMessage>();
 const steeringPreparations = new WeakMap<AgentMessage, SteeringPreparation>();
 
 export function setInternalSteeringPreparation(
@@ -143,8 +154,9 @@ const syncSteeringGetterByCallback = new WeakMap<
 export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
   hasPendingInput?: () => boolean;
+  interruptsStep?: () => boolean;
   drainContext?: () => AgentMessage[];
-  reserve: (messages: readonly AgentMessage[]) => () => void;
+  reserve: (messages: readonly AgentMessage[], claimed?: boolean) => () => void;
   onChange?: () => void;
   subscribe?: (listener: () => void) => () => void;
 };
@@ -182,10 +194,7 @@ const toolExecutionPreparerByTool = new WeakMap<object, InternalToolExecutionPre
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();
-const toolResultContentSourceByValue = new WeakMap<
-  object,
-  ObservedToolResultContentSource | "clean"
->();
+const toolResultContentSourceByValue = new WeakMap<object, ObservedToolResultContentSource>();
 
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
   const value = slots.get(source);
@@ -287,7 +296,7 @@ export function getInternalToolResultProvenance(value: object): object | undefin
 
 export function attachInternalToolResultContentSource<T extends object>(
   value: T,
-  source: ObservedToolResultContentSource | "clean",
+  source: ObservedToolResultContentSource,
 ): T {
   toolResultContentSourceByValue.set(value, source);
   return value;
@@ -296,15 +305,9 @@ export function attachInternalToolResultContentSource<T extends object>(
 export function getInternalToolResultContentSource(
   value: unknown,
 ): ObservedToolResultContentSource | undefined {
-  const source =
-    typeof value === "object" && value !== null
-      ? toolResultContentSourceByValue.get(value)
-      : undefined;
-  return source === "clean" ? undefined : source;
-}
-
-export function isKnownCleanToolResult(message: object): boolean {
-  return toolResultContentSourceByValue.get(message) === "clean";
+  return typeof value === "object" && value !== null
+    ? toolResultContentSourceByValue.get(value)
+    : undefined;
 }
 
 export function copyInternalToolResultState<T extends object>(source: object, target: T): T {
@@ -321,4 +324,16 @@ export function acknowledgeInternalToolResult(value: object): void {
   }
   toolResultAcknowledgementByValue.delete(value);
   acknowledge();
+}
+
+const beforeNextModelByOwner = new WeakMap<object, () => boolean>();
+export function setInternalBeforeNextModel(owner: object, hook: (() => boolean) | undefined): void {
+  if (hook) {
+    beforeNextModelByOwner.set(owner, hook);
+  } else {
+    beforeNextModelByOwner.delete(owner);
+  }
+}
+export function getInternalBeforeNextModel(owner: object): (() => boolean) | undefined {
+  return beforeNextModelByOwner.get(owner);
 }

@@ -176,7 +176,7 @@ class SecurePrefsTest {
     val legacyOrder = listOf("threads", "home", "skills", "work")
     val storedOrder = prefs.sidebarPageOrder.value
     assertEquals(legacyOrder, storedOrder.take(legacyOrder.size))
-    assertTrue("New workspace pages follow the saved order", "dreaming" in storedOrder.drop(legacyOrder.size))
+    assertTrue("New workspace pages follow the saved order", "usage" in storedOrder.drop(legacyOrder.size))
     assertEquals(storedOrder.size, storedOrder.distinct().size)
     assertEquals(storedOrder, testPrefs(context).sidebarPageOrder.value)
     assertEquals(
@@ -197,9 +197,9 @@ class SecurePrefsTest {
 
     assertEquals(defaultSidebarVisiblePages, prefs.sidebarVisiblePages.value)
 
-    prefs.setSidebarVisiblePages(listOf("settings", "threads", "dreaming", "home", "threads", "unknown"))
+    prefs.setSidebarVisiblePages(listOf("settings", "threads", "usage", "home", "threads", "unknown"))
 
-    val expected = listOf("threads", "dreaming", "home")
+    val expected = listOf("threads", "usage", "home")
     assertEquals(expected, prefs.sidebarVisiblePages.value)
     assertEquals(expected, testPrefs(context).sidebarVisiblePages.value)
     assertEquals(defaultSidebarVisiblePages, sanitizeSidebarVisiblePages(listOf("unknown")))
@@ -529,7 +529,11 @@ class SecurePrefsTest {
 
     val restored = SecurePrefs(context, securePrefs)
     assertEquals(mapOf("ui.theme" to "rose"), restored.pendingAppearancePreferenceEntries(profileScope))
+    val waiting = appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = false)
+    assertTrue(waiting.pending)
+    assertEquals("Other devices keep the theme from before the first offline edit", mapOf("ui.theme" to "claw"), waiting.shared)
     assertTrue(restored.completePendingAppearancePreferenceWrite("ui.theme", "rose", profileScope))
+    assertFalse(appearanceSyncState(restored.appearanceSyncRecord.value, "gateway-a", connected = true).pending)
     assertEquals(AppearanceThemeFamily.Rose, SecurePrefs(context, securePrefs).appearanceThemeFamily.value)
   }
 

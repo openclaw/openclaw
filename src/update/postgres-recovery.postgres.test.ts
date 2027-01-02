@@ -39,6 +39,7 @@ import { inspectStateSqlite, stateEngineSchema } from "../state/openclaw-state-d
 import * as upgradeInventory from "../state/state-upgrade-databases.js";
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { checkRelease } from "./check-release.js";
 import {
   discardPreparedPostgresRecovery,
@@ -797,7 +798,15 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       metadataRows: [],
       registeredAgents: [],
     });
-    const candidate = await checkRelease({ env: f.env, configPath });
+    const candidate = await withEnvAsync(
+      {
+        OPENCLAW_HOME: f.env.OPENCLAW_HOME,
+        OPENCLAW_STATE_DIR: f.env.OPENCLAW_STATE_DIR,
+        OPENCLAW_CONFIG_PATH: configPath,
+        CUTOVER_TEST_DSN: f.env.CUTOVER_TEST_DSN,
+      },
+      checkRelease,
+    );
     expect(candidate).toMatchObject({ ok: true, postgresRecoverySources: [f.sourcePath] });
     expect(inventory).toHaveBeenCalledOnce();
     const clone = vi.spyOn(backup, "clonePostgresUpgrade");

@@ -43,7 +43,9 @@ export function formatExternalSupervisorUpdateRequired(): string {
   ].join(" ");
 }
 
-export class SystemdProfileConflictError extends Error {
+export class GatewayServiceMutationRefusalError extends Error {}
+
+export class SystemdProfileConflictError extends GatewayServiceMutationRefusalError {
   constructor(
     readonly problem: string,
     readonly nextAction: string,
@@ -75,17 +77,17 @@ export function assertGatewayServiceMutationAllowed(
   systemdUserUnit?: SystemdUserUnitIdentity,
 ): void {
   if (isGatewayExternallySupervised(env)) {
-    throw new Error(formatExternalSupervisorActionRequired(action));
+    throw new GatewayServiceMutationRefusalError(formatExternalSupervisorActionRequired(action));
   }
   const conflictingProfile = resolveNativeServiceProfileConflict(env);
   if (conflictingProfile) {
     if (conflictingProfile !== conflictingProfile.toLowerCase()) {
       const platformName = process.platform === "win32" ? "Windows" : "macOS";
-      throw new Error(
+      throw new GatewayServiceMutationRefusalError(
         `service management skipped: ${platformName} profile "${conflictingProfile}" is not lowercase-safe for case-insensitive state and native-service paths. Use a lowercase profile name to ${action}, or keep this profile runtime-only without a native service.`,
       );
     }
-    throw new Error(
+    throw new GatewayServiceMutationRefusalError(
       `service management skipped: macOS profile "${conflictingProfile}" conflicts with a reserved LaunchAgent identity. Choose a different profile name to ${action}.`,
     );
   }
@@ -96,7 +98,7 @@ export function assertGatewayServiceMutationAllowed(
     const selected = env.OPENCLAW_SYSTEMD_UNIT?.trim();
     const saved = savedUnit?.trim();
     if (saved && saved !== name && saved !== unitName) {
-      throw new Error(
+      throw new GatewayServiceMutationRefusalError(
         "The saved service name doesn't match the installed service. Correct OPENCLAW_SYSTEMD_UNIT in the service file and try again.",
       );
     }
@@ -115,12 +117,12 @@ export function assertGatewayServiceMutationAllowed(
   if (serviceIdentityConflict) {
     const platformName =
       process.platform === "darwin" ? "macOS" : process.platform === "win32" ? "Windows" : "Linux";
-    throw new Error(
+    throw new GatewayServiceMutationRefusalError(
       `service management skipped: named profiles cannot override ${serviceIdentityConflict.envKey} for ${platformName} service management. Unset ${serviceIdentityConflict.envKey} so OpenClaw derives the native service identity from OPENCLAW_PROFILE to ${action}, or keep this profile runtime-only without a native service.`,
     );
   }
   if (!isDefaultInstallIdentity(identityEnv, undefined, undefined, checkDeadline)) {
-    throw new Error(
+    throw new GatewayServiceMutationRefusalError(
       `${NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON}. Rerun with HOME set to the OS account home, OPENCLAW_HOME either unset or pointing at that same home, and OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH either unset or pointing at the canonical paths for that account home and profile to ${action}.`,
     );
   }

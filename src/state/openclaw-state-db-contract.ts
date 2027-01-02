@@ -49,6 +49,7 @@ export const FIRST_USE_STATE_TABLES = [
   "operator_approval_standing_grants",
   "operator_approval_standing_grant_generations",
   "web_push_approval_deliveries",
+  "web_push_subscription_openclaw_id_grants",
   "execution_decision_facts",
   "execution_owner_lifecycle_bindings",
   "outbound_message_execution_bindings",
@@ -110,6 +111,8 @@ export const LAZY_ADDITIVE_STATE_INDEXES = [
   "idx_session_inbox_open",
 ] as const;
 export const OPENCLAW_SQLITE_BUSY_TIMEOUT_MS = 5_000;
+export const NEWER_DATABASE_SCHEMA_DOCS_URL =
+  "https://docs.openclaw.ai/reference/database-schemas/integrity-and-recovery#the-gateway-refuses-to-start-with-a-newer-schema-version-error";
 export const OPENCLAW_DATABASE_SCHEMA_DOCS_URL =
   "https://docs.openclaw.ai/reference/database-schemas";
 

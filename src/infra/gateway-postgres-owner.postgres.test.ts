@@ -115,8 +115,10 @@ it("bounds connection startup and closes the failed attempt", async () => {
 });
 
 describe.skipIf(!connection)("Gateway ownership with ownership installation", () => {
-  it("refuses a second Gateway on another host and names the holder", async () => {
-    const schemaPrefix = install({ connection: connection!, ownership: "installation" });
+  it("refuses a second Gateway and names the holder even with a DSN label", async () => {
+    const dsn = new URL(connection!);
+    dsn.searchParams.set("application_name", "gw-east");
+    const schemaPrefix = install({ connection: dsn.href, ownership: "installation" });
     const first = await acquireOnHost();
 
     const refused = acquireOnHost();

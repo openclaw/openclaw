@@ -6,7 +6,6 @@ import {
   discardPostgresNamespace,
   fingerprintPostgresDatabase,
   fingerprintPostgresUpdateDatabase,
-  pruneOrphanedPostgresCaptures,
 } from "./database-backup-core.worker.js";
 import { PostgresRecoveryDatabaseMismatchError } from "./database-backup-errors.js";
 import {
@@ -79,20 +78,10 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
       }),
     );
   }
-  if (
-    task.operation === "fingerprint" ||
-    task.operation === "family" ||
-    task.operation === "prune"
-  ) {
+  if (task.operation === "fingerprint" || task.operation === "family") {
     const anchor = readBackupEngine(task.params.sourcePath);
     if (anchor.engine !== "postgres") {
       throw new Error("PostgreSQL anchor disappeared.");
-    }
-    if (task.operation === "prune") {
-      const { directoryPrefix } = task.params;
-      return withDatabasePortConnection(task.params.config, (client) =>
-        pruneOrphanedPostgresCaptures(client, { storeId: anchor.storeId, directoryPrefix }),
-      );
     }
     if (task.operation === "fingerprint") {
       return withDatabasePortConnection(task.params.config, (client) =>

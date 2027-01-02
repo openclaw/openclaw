@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { workloadSql, sqlMetricKeys } from "./postgres-recovery-series-sql.mjs";
 import { phaseCounts } from "./postgres-recovery-update-witness.mjs";
 
-const A = "fc981cc0f42879be35507bc4474d27814926e847";
+const A = "a501f05e8c6c23ba203480d085673049c1fcdfe2";
 const sha = /^[a-f0-9]{40}$/u,
   hash = /^[a-f0-9]{64}$/u,
   uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -281,7 +281,6 @@ async function collect() {
       storeId: s.recovery.storeId,
       payload: s.payloadBefore.sha256,
       checks: {
-        // The successful workload verified both readbacks and the exact state publication line.
         historyAckReadBack: Boolean(s.session.messageId),
         workspaceAckReadBack: Boolean(s.lateWorkspaceAck.hash),
         activation: trial.phase,

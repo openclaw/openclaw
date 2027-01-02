@@ -360,15 +360,27 @@ export type ChannelCommandAdapter = {
   nativeCommandsAutoEnabled?: boolean;
   nativeSkillsAutoEnabled?: boolean;
   preferSenderE164ForCommands?: boolean;
+  resolveOwnerSenderIds?: (identity: string) => string[];
   resolveOwnerComparisonKey?: (identity: string) => string | undefined;
   resolveNativeCommandName?: (params: {
     commandKey: string;
     defaultName: string;
   }) => string | undefined;
   buildCommandsListChannelData?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    isGroup: boolean;
     currentPage: number;
     totalPages: number;
     agentId?: string;
+  }) => ReplyPayload["channelData"] | null;
+  buildSkillsListChannelData?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    isGroup: boolean;
+    skills: ReadonlyArray<{ name: string; label: string }>;
+    currentPage: number;
+    totalPages: number;
   }) => ReplyPayload["channelData"] | null;
   buildModelsMenuChannelData?: (params: {
     providers: Array<{ id: string; name?: string; count: number }>;
@@ -429,6 +441,8 @@ export type ChannelDoctorAdapter = {
     cfg: OpenClawConfig;
   }) => string[] | Promise<string[]>;
   repairConfig?: (params: {
+    /** Collect an operator-entered value during interactive repair only. */
+    requestText?: (message: string) => Promise<string | undefined>;
     cfg: OpenClawConfig;
     doctorFixCommand: string;
     env?: NodeJS.ProcessEnv;
@@ -447,6 +461,22 @@ export type ChannelDoctorAdapter = {
   shouldSkipDefaultEmptyGroupAllowlistWarning?: (
     params: ChannelDoctorEmptyAllowlistAccountContext,
   ) => boolean;
+};
+
+export type ChannelBotSettingChange = {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  setting: string;
+  enabled: boolean;
+};
+
+export type ChannelBotSettingsAdapter = {
+  describe: (
+    params: ChannelBotSettingChange,
+  ) => Promise<{ accountId: string; botId: string; description: string }>;
+  apply: (
+    params: ChannelBotSettingChange & { botId: string; assertCurrent: () => void },
+  ) => Promise<{ summary: string }>;
 };
 
 export type ChannelLifecycleAdapter = {

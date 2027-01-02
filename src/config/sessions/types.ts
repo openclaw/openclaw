@@ -39,6 +39,7 @@ import type {
 } from "./pending-final-delivery-types.js";
 import type {
   SessionCreatedActor,
+  SessionCreatorSource,
   SessionActor,
   SessionCreatedVia,
   SessionEntryProvenance,
@@ -149,6 +150,10 @@ export type SessionIdleSummary = {
   /** When the prompt cache it was made on expires; a return before then keeps the full history. */
   expiresAt: number;
   endedAt: number;
+  /** The returning turn still has to save the memory notes. */
+  notesOwed?: true;
+  /** The transcript holds this summary; it stays here until its notes are saved. */
+  applied?: true;
   result: { summary: string; firstKeptEntryId: string; tokensBefore: number; details?: unknown };
 };
 
@@ -268,6 +273,7 @@ type SessionEntryCore = SessionEntryProvenance &
     archiveReason?: SessionEntryArchiveReason;
     pinnedAt?: number;
     sidebarRoot?: boolean;
+    $sidebarParentKey?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;
@@ -298,6 +304,7 @@ type SessionEntryCore = SessionEntryProvenance &
     parentSessionLifecycleRevision?: string;
     createdVia?: SessionCreatedVia;
     createdIndependently?: true;
+    readonly $creatorSession?: Readonly<SessionCreatorSource>;
     createdSurface?: SessionRow["createdSurface"];
     createdActor?: SessionCreatedActor;
     sandbox?: "required";
@@ -314,6 +321,7 @@ type SessionEntryCore = SessionEntryProvenance &
     blindPrompt?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
+    inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     inheritedToolDeny?: string[];
     inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
@@ -342,6 +350,9 @@ type SessionEntryCore = SessionEntryProvenance &
     suppressErrorNotice?: boolean;
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
+    queuePausedAt?: number;
+    queuePausedFor?: Record<string, number>;
+    queueOrder?: string[];
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
@@ -416,6 +427,8 @@ type SessionEntryCore = SessionEntryProvenance &
     estimatedCostUsd?: number;
     cacheRead?: number;
     cacheWrite?: number;
+    /** Input and cache writes from calls without a cache read measurement. */
+    cacheUnmeasuredInput?: number;
     modelProvider?: string;
     model?: string;
     modelSelectionLocked?: boolean;
@@ -554,10 +567,15 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   resumeAfterRestart?: {
     sourceRunId?: string;
+    traceparent?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
-    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
+    memoryImport?: {
+      kind: "memory";
+      sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];
+    };
     operatorSource?: QueuedOperatorRecoverySource;
+    sourcePolicy?: unknown;
     scope?: string;
   };
   operatorSources?: Record<
@@ -698,6 +716,7 @@ function mergeSessionEntryWithPolicy(
   }
   next.createdSurface = existing.createdSurface;
   next.createdIndependently = existing.createdIndependently;
+  next.$creatorSession = existing.$creatorSession;
   if (existing.createdActor !== undefined) {
     next.createdActor = existing.createdActor;
   }

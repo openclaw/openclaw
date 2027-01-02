@@ -13,6 +13,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
+/** Progress of a setup check the person started after a Talk tap found no ready provider. */
+internal enum class TalkSetupCheck { Needed, Checking, Ready }
+
 /** Talk-button admission. Native covers device speech; it does not require a realtime provider. */
 enum class TalkLaunchRoute {
   Realtime,
@@ -27,6 +30,7 @@ data class GatewayTalkSetupReadiness(
    */
   val talkLaunchRoute: TalkLaunchRoute? = null,
   val talkRouteKnown: Boolean = false,
+  val webRtcCallConfigured: Boolean? = null,
 ) {
   /**
    * Admission for the Talk button. An unresolved route keeps the realtime gate so
@@ -121,11 +125,14 @@ private fun GatewayTalkSetupState.admittedWithoutSetup(): GatewayTalkSetupState 
 internal fun talkSetupReadinessFromGateway(
   catalog: JsonObject?,
   talkConfig: JsonObject?,
-): GatewayTalkSetupReadiness =
-  parseGatewayTalkSetupReadiness(catalog).copy(
-    talkLaunchRoute = talkConfig?.let { TalkModeGatewayConfigParser.parse(it).route.toLaunchRoute() },
+): GatewayTalkSetupReadiness {
+  val parsedConfig = talkConfig?.let(TalkModeGatewayConfigParser::parse)
+  return parseGatewayTalkSetupReadiness(catalog).copy(
+    talkLaunchRoute = parsedConfig?.route?.toLaunchRoute(),
     talkRouteKnown = true,
+    webRtcCallConfigured = parsedConfig?.webRtcCallConfigured,
   )
+}
 
 private fun TalkModeRoute.toLaunchRoute(): TalkLaunchRoute =
   when (this) {

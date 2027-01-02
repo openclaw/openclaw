@@ -2,6 +2,8 @@
 
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatDisplayOptions
+import ai.openclaw.app.chat.ChatEndPullDestination
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -44,11 +46,14 @@ data class AppearancePreferenceScope(
 }
 
 @Serializable
-private data class PendingAppearancePreference(
+internal data class PendingAppearancePreference(
   val gatewayStableId: String? = null,
   val profileId: String? = null,
   val key: String,
   val value: String? = null,
+  /** The synced value this edit replaces; unknown for edits queued by an earlier release. */
+  val previous: String? = null,
+  val previousKnown: Boolean = false,
 )
 
 @Serializable
@@ -69,7 +74,7 @@ data class GatewayCredentials(
 
 internal val defaultSidebarVisiblePages = listOf("home", "threads", "skills", "work")
 internal val defaultSidebarPageOrder =
-  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "dreaming", "terminal", "desktop")
+  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "terminal", "desktop")
 
 internal fun sanitizeSidebarPageOrder(pageIds: List<String>): List<String> {
   val knownIds = defaultSidebarPageOrder.toSet()
@@ -94,6 +99,7 @@ class SecurePrefs(
   private val gatewayCredentialRevisions = mutableMapOf<String, Long>()
 
   companion object {
+    private const val noBrowserProfilesKey = "gateway.noBrowserProfiles"
     private const val displayNameKey = "node.displayName"
     private const val locationModeKey = "location.enabledMode"
     private const val plainPrefsName = "openclaw.node"
@@ -124,6 +130,8 @@ class SecurePrefs(
     private const val appearanceThemeModeKey = "appearance.themeMode"
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
+    private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
+    private const val gatewayAccentOwnerKey = "appearance.gatewayAccentOwner"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -267,6 +275,24 @@ class SecurePrefs(
   val voiceWakeWords: StateFlow<List<String>> = _voiceWakeWords
 
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
+
+  private val mutableChatDisplayOptions =
+    MutableStateFlow(
+      ChatDisplayOptions(
+        showToolCalls = plainPrefs.getBoolean(chatDisplayKey(ChatDisplayPreference.ToolCalls), true),
+        keepCommentary = plainPrefs.getBoolean(chatDisplayKey(ChatDisplayPreference.Commentary), true),
+      ),
+    )
+  internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = mutableChatDisplayOptions
+
+  private val _chatWrapCodeLines = MutableStateFlow(plainPrefs.getBoolean("chat.wrapCodeLines", true))
+  val chatWrapCodeLines: StateFlow<Boolean> = _chatWrapCodeLines
+
+  private val _chatEndPullEnabled = MutableStateFlow(plainPrefs.getBoolean("chat.endPull.enabled", false))
+  val chatEndPullEnabled: StateFlow<Boolean> = _chatEndPullEnabled
+
+  private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
+  val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -299,6 +325,11 @@ class SecurePrefs(
 
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
+
+  private val _gatewayAccentArgb by lazy {
+    MutableStateFlow(if (plainPrefs.contains(gatewayAccentOwnerKey)) savedGatewayAccent(gatewayRegistry.activeStableId.value) else null)
+  }
+  val gatewayAccentArgb: StateFlow<Long?> get() = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -306,6 +337,9 @@ class SecurePrefs(
   init {
     migrateAppearancePreferenceSyncState()
   }
+
+  private val mutableAppearanceSyncRecord = MutableStateFlow(appearanceSyncRecord(fromGateway = false))
+  internal val appearanceSyncRecord: StateFlow<AppearanceSyncRecord> = mutableAppearanceSyncRecord
 
   private val _modelFavorites = MutableStateFlow(loadStringList(chatModelFavoritesKey))
   val modelFavorites: StateFlow<List<String>> = _modelFavorites
@@ -496,6 +530,97 @@ class SecurePrefs(
     setupTlsFingerprint: String? = null,
   ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
+  internal fun commitBrowserSession(
+    stableId: String,
+    profileName: String,
+    epoch: String,
+    replacement: GatewayCredentials? = null,
+    pendingCleanup: Boolean = false,
+  ): Boolean =
+    synchronized(gatewayProxyLock) {
+      if (hasStagedProxyEdit(stableId)) return false
+      val updates = mutableMapOf(browserEpochKey(profileName) to epoch, directGatewayKey(stableId) to null)
+      if (pendingCleanup) updates[browserCleanupKey(profileName)] = stableId
+      commitGatewayLogin(stableId, updates, replacement)
+    }
+
+  private fun commitGatewayLogin(
+    stableId: String,
+    updates: Map<String, String?>,
+    replacement: GatewayCredentials?,
+  ): Boolean {
+    if (replacement == null) return commitSecureStrings(updates)
+    return synchronized(gatewayCredentialLock) {
+      val key = gatewayCredentialsKey(stableId)
+      if (!commitSecureStrings(updates + (key to json.encodeToString(replacement.normalized())))) return false
+      gatewayCredentialRevisions[key] = (gatewayCredentialRevisions[key] ?: 0L) + 1L
+      true
+    }
+  }
+
+  internal fun loadBrowserSessionProfiles(): Map<String, String> =
+    plainPrefs.all.entries
+      .mapNotNull { (key, value) ->
+        if (key.startsWith("gateway.browserProfile.") && value is String) {
+          key.removePrefix("gateway.browserProfile.") to value
+        } else {
+          null
+        }
+      }.toMap()
+
+  internal fun mayHaveBrowserProfiles(): Boolean = !plainPrefs.contains(noBrowserProfilesKey)
+
+  internal fun recordNoBrowserProfiles() = plainPrefs.edit { putString(noBrowserProfilesKey, "checked") }
+
+  internal fun saveBrowserSessionProfile(
+    origin: String,
+    profileName: String?,
+    directGateways: Set<String> = emptySet(),
+    pendingSignOut: Boolean = false,
+  ): Boolean {
+    val key = "gateway.browserProfile.$origin"
+    val previous = plainPrefs.getString(key, null)
+    if (directGateways.isNotEmpty() && !commitSecureStrings(directGateways.associate { directGatewayKey(it) to "direct" })) return false
+    val updates = mutableMapOf(key to profileName)
+    if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
+    if (profileName != null) updates[noBrowserProfilesKey] = null
+    if (!commitStrings(plainPrefs, updates)) return false
+    if (!previous.isNullOrEmpty() && previous != profileName) removeSecureKeys(listOf(browserEpochKey(previous), browserCleanupKey(previous)))
+    return true
+  }
+
+  internal fun hasPendingBrowserSignOut(origin: String): Boolean = plainPrefs.contains("gateway.browserSignOut.$origin")
+
+  internal fun finishBrowserSignOut(origin: String): Boolean = commitStrings(plainPrefs, mapOf("gateway.browserSignOut.$origin" to null))
+
+  private fun browserEpochKey(profileName: String): String = "gateway.browserCredentialEpoch.$profileName"
+
+  internal fun loadBrowserCredentialEpoch(profileName: String): String? = securePrefs.getString(browserEpochKey(profileName), null)?.takeIf { it.isNotEmpty() }
+
+  private fun browserCleanupKey(profileName: String): String = "gateway.browserCleanup.$profileName"
+
+  internal fun pendingBrowserCleanup(profileName: String): String? = securePrefs.getString(browserCleanupKey(profileName), null)
+
+  internal fun finishBrowserCleanup(profileName: String) {
+    check(commitSecureStrings(mapOf(browserCleanupKey(profileName) to null))) { "Could not finish browser sign-in securely." }
+  }
+
+  private fun directGatewayKey(stableId: String): String = "gateway.browserDirect.${stableId.trim()}"
+
+  internal fun usesDirectGatewayLogin(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "direct"
+
+  internal fun usesBrowserIdentity(
+    stableId: String,
+    pending: Boolean = false,
+  ): Boolean = (pending || !usesDirectGatewayLogin(stableId)) && gatewayProxyPrincipal(stableId) == null
+
+  internal fun hasStagedProxyEdit(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "pending"
+
+  internal fun stagedProxyEdits(): List<String> =
+    securePrefs.all.mapNotNull { (key, value) ->
+      if (key.startsWith("gateway.browserDirect.") && value == "pending") key.removePrefix("gateway.browserDirect.") else null
+    }
+
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
       val key = gatewayCredentialsKey(stableId)
@@ -543,16 +668,18 @@ class SecurePrefs(
   private val gatewayProxyLock = Any()
   private val gatewayProxyRevisions = mutableMapOf<String, Long>()
 
+  private fun hasActiveProxyRecord(stableId: String): Boolean = securePrefs.contains(gatewayProxyKey(stableId)) && !hasStagedProxyEdit(stableId)
+
   fun hasGatewayProxyCredentials(stableId: String): Boolean =
     synchronized(gatewayProxyLock) {
       val record = gatewayProxyRecord(stableId)
       // An unreadable record still counts so connecting surfaces its re-entry error.
-      securePrefs.contains(gatewayProxyKey(stableId)) && (record == null || record.password != null)
+      hasActiveProxyRecord(stableId) && (record == null || record.password != null)
     }
 
   fun loadGatewayProxyCredentials(endpoint: GatewayEndpoint): GatewayProxyCredentials? =
     synchronized(gatewayProxyLock) {
-      if (!securePrefs.contains(gatewayProxyKey(endpoint.stableId))) return@synchronized null
+      if (!hasActiveProxyRecord(endpoint.stableId)) return@synchronized null
       val record = gatewayProxyRecord(endpoint.stableId) ?: throw IllegalStateException("Saved proxy login is unavailable. Forget this Gateway and add it again.")
       val password = record.password ?: return@synchronized null
       check(record.version == 1 && record.destination == gatewayProxyDestination(endpoint).toString()) {
@@ -563,7 +690,7 @@ class SecurePrefs(
 
   internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? =
     synchronized(gatewayProxyLock) {
-      if (!securePrefs.contains(gatewayProxyKey(stableId))) return@synchronized null
+      if (!hasActiveProxyRecord(stableId)) return@synchronized null
       val record = gatewayProxyRecord(stableId)
       // Unreadable and mid-Forget bindings fail closed. Otherwise the handshake commits device tokens
       // before markConnected persists asynchronously, so either fact establishes the Gateway.
@@ -575,24 +702,50 @@ class SecurePrefs(
       GatewayProxyPrincipal(record?.username, locked)
     }
 
+  private fun proxySaveDestination(endpoint: GatewayEndpoint): String {
+    check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
+      "Proxy login conflicts with an existing Authorization header."
+    }
+    return gatewayProxyDestination(endpoint).toString()
+  }
+
   internal fun saveGatewayProxyCredentials(
     endpoint: GatewayEndpoint,
     credentials: GatewayProxyCredentials?,
+    stageBrowserExit: Boolean = false,
+    replacement: GatewayCredentials? = null,
   ): GatewayProxySaveResult =
     synchronized(gatewayProxyLock) {
-      if (gatewayProxyPrincipal(endpoint.stableId)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      val id = endpoint.stableId
+      if (!stageBrowserExit && hasStagedProxyEdit(id)) return@synchronized GatewayProxySaveResult.FAILED
+      if (stageBrowserExit && (usesDirectGatewayLogin(id) || hasActiveProxyRecord(id))) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      if (gatewayProxyPrincipal(id)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       val record =
         if (credentials != null) {
-          check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
-            "Proxy login conflicts with an existing Authorization header."
-          }
-          val forgetPending = gatewayProxyRecord(endpoint.stableId)?.forgetPending == true
-          StoredGatewayProxyCredentials(gatewayProxyDestination(endpoint).toString(), credentials.username, credentials.password, forgetPending = forgetPending)
+          val forgetPending = gatewayProxyRecord(id)?.forgetPending == true
+          StoredGatewayProxyCredentials(proxySaveDestination(endpoint), credentials.username, credentials.password, forgetPending = forgetPending)
         } else {
           // Remove keeps the account binding so switching accounts still requires Forget Gateway.
-          gatewayProxyAccountBinding(endpoint.stableId)
+          if (stageBrowserExit) null else gatewayProxyAccountBinding(id)
         }
-      if (commitGatewayProxyRecord(endpoint.stableId, record)) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
+      val saved =
+        when {
+          stageBrowserExit -> commitGatewayProxyRecord(id, record, mapOf(directGatewayKey(id) to "pending"), replacement)
+          record == null && endpoint.tlsEnabled -> commitSecureStrings(mapOf(directGatewayKey(id) to "direct"))
+          else -> commitGatewayProxyRecord(id, record)
+        }
+      if (saved) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
+    }
+
+  internal fun finishBrowserProxyEdit(
+    stableId: String,
+    activate: Boolean,
+  ): Boolean =
+    synchronized(gatewayProxyLock) {
+      if (!hasStagedProxyEdit(stableId)) return@synchronized !activate
+      val basic = securePrefs.contains(gatewayProxyKey(stableId))
+      val selection = mapOf(directGatewayKey(stableId) to if (activate && !basic) "direct" else null)
+      if (!activate && basic) commitGatewayProxyRecord(stableId, null, selection) else commitSecureStrings(selection)
     }
 
   private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =
@@ -608,9 +761,11 @@ class SecurePrefs(
   private fun commitGatewayProxyRecord(
     stableId: String,
     record: StoredGatewayProxyCredentials?,
+    selection: Map<String, String?> = emptyMap(),
+    replacement: GatewayCredentials? = null,
   ): Boolean {
     val key = gatewayProxyKey(stableId)
-    if (!commitSecureStrings(mapOf(key to record?.let { json.encodeToString(it) }))) return false
+    if (!commitGatewayLogin(stableId, selection + (key to record?.let { json.encodeToString(it) }), replacement)) return false
     gatewayProxyRevisions[key] = (gatewayProxyRevisions[key] ?: 0L) + 1L
     return true
   }
@@ -625,7 +780,10 @@ class SecurePrefs(
       commitGatewayProxyRecord(stableId, binding)
     }
 
-  internal fun clearGatewayProxyCredentials(stableId: String): Boolean = synchronized(gatewayProxyLock) { commitGatewayProxyRecord(stableId, null) }
+  internal fun clearGatewayProxyCredentials(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      commitGatewayProxyRecord(stableId, null, mapOf(directGatewayKey(stableId) to null))
+    }
 
   internal fun gatewayProxyAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? =
     synchronized(gatewayProxyLock) {
@@ -706,16 +864,21 @@ class SecurePrefs(
     value: String,
   ): Boolean = securePrefs.edit().putString(key, value).commit()
 
-  internal fun commitSecureStrings(values: Map<String, String?>): Boolean =
-    synchronized(securePrefs) {
-      val previous = values.keys.associateWith { securePrefs.getString(it, null) }
-      val editor = securePrefs.edit()
+  internal fun commitSecureStrings(values: Map<String, String?>): Boolean = commitStrings(securePrefs, values)
+
+  private fun commitStrings(
+    store: SharedPreferences,
+    values: Map<String, String?>,
+  ): Boolean =
+    synchronized(store) {
+      val previous = values.keys.associateWith { store.getString(it, null) }
+      val editor = store.edit()
       values.forEach { (key, value) -> if (value == null) editor.remove(key) else editor.putString(key, value) }
       val committed = runCatching { editor.commit() }.getOrDefault(false)
       if (!committed) {
         // commit(false) can still publish its changes in memory. Keep failed handoffs
         // from looking complete to a later reconnect in this process.
-        securePrefs.edit {
+        store.edit {
           previous.forEach { (key, value) -> if (value == null) remove(key) else putString(key, value) }
         }
       }
@@ -809,6 +972,64 @@ class SecurePrefs(
 
   fun setVoiceWakeWords(words: List<String>) = _voiceWakeWords.persistStringList(voiceWakeWordsKey, VoiceWakePreferences.sanitizeTriggerWords(words))
 
+  fun setChatWrapCodeLines(value: Boolean) = _chatWrapCodeLines.persistBoolean("chat.wrapCodeLines", value)
+
+  fun setChatEndPullEnabled(value: Boolean) = _chatEndPullEnabled.persistBoolean("chat.endPull.enabled", value)
+
+  fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
+
+  private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
+
+  // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
+  private fun chatDisplayOwedKey(preference: ChatDisplayPreference) = "chat.display.owed.${preference.key}"
+
+  /** The Gateway that has not accepted this phone's choice yet, or null when the choice is a shared one. */
+  internal fun chatDisplayPreferenceOwedTo(preference: ChatDisplayPreference): String? = plainPrefs.getString(chatDisplayOwedKey(preference), null)
+
+  internal fun chatDisplayPreference(preference: ChatDisplayPreference): Boolean =
+    when (preference) {
+      ChatDisplayPreference.ToolCalls -> mutableChatDisplayOptions.value.showToolCalls
+      ChatDisplayPreference.Commentary -> mutableChatDisplayOptions.value.keepCommentary
+    }
+
+  @Synchronized
+  internal fun setChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) = saveChatDisplayPreference(preference, value, owedTo = gatewayRegistry.activeStableId.value.orEmpty())
+
+  @Synchronized
+  internal fun adoptChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    if (chatDisplayPreferenceOwedTo(preference) == null) saveChatDisplayPreference(preference, value, owedTo = null)
+  }
+
+  @Synchronized
+  internal fun markChatDisplayPreferenceShared(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+  ) {
+    if (chatDisplayPreference(preference) == value) saveChatDisplayPreference(preference, value, owedTo = null)
+  }
+
+  private fun saveChatDisplayPreference(
+    preference: ChatDisplayPreference,
+    value: Boolean,
+    owedTo: String?,
+  ) {
+    val next =
+      when (preference) {
+        ChatDisplayPreference.ToolCalls -> mutableChatDisplayOptions.value.copy(showToolCalls = value)
+        ChatDisplayPreference.Commentary -> mutableChatDisplayOptions.value.copy(keepCommentary = value)
+      }
+    mutableChatDisplayOptions.persist(next) {
+      putBoolean(chatDisplayKey(preference), value)
+      putString(chatDisplayOwedKey(preference), owedTo)
+    }
+  }
+
   fun setSpeakerEnabled(value: Boolean) = _speakerEnabled.persistBoolean("voice.speakerEnabled", value)
 
   fun setPreferredCameraFacing(value: String) = _preferredCameraFacing.persistString(preferredCameraFacingKey, value.takeIf { it == "back" } ?: "front")
@@ -842,6 +1063,38 @@ class SecurePrefs(
           !preference.profileId.isNullOrBlank()
       },
     )
+  }
+
+  private fun savedGatewayAccent(stableId: String?): Long? =
+    if (stableId != null && gatewayAccentOwner() == stableId && plainPrefs.contains(gatewayAccentArgbKey)) {
+      plainPrefs.getLong(gatewayAccentArgbKey, 0L)
+    } else {
+      null
+    }
+
+  internal fun selectGatewayAccent(stableId: String?) {
+    if (stableId == null) return clearGatewayAccent()
+    _gatewayAccentArgb.value = savedGatewayAccent(stableId)
+  }
+
+  internal fun gatewayAccentOwner(): String? = plainPrefs.getString(gatewayAccentOwnerKey, null)
+
+  internal fun clearGatewayAccent() =
+    _gatewayAccentArgb.persist(null) {
+      remove(gatewayAccentOwnerKey)
+      remove(gatewayAccentArgbKey)
+    }
+
+  internal fun setGatewayAccentArgb(
+    stableId: String,
+    argb: Long?,
+  ) {
+    if (stableId != gatewayRegistry.activeStableId.value) return
+    if (argb == null) return clearGatewayAccent()
+    _gatewayAccentArgb.persist(argb) {
+      putString(gatewayAccentOwnerKey, stableId)
+      putLong(gatewayAccentArgbKey, argb)
+    }
   }
 
   @Synchronized
@@ -914,8 +1167,23 @@ class SecurePrefs(
       pendingAppearancePreferences = nextPending
       localOnlyAppearancePreferenceKeys = nextLocalOnly
       incrementAppearancePreferenceRevision(key)
+      mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = false)
     }
   }
+
+  private fun appearanceSyncRecord(fromGateway: Boolean) =
+    AppearanceSyncRecord(
+      pendingByGateway = pendingAppearancePreferences.groupBy { it.gatewayStableId.orEmpty() },
+      localOnly = localOnlyAppearancePreferenceKeys,
+      fromGateway = fromGateway,
+    )
+
+  private fun currentAppearancePreferenceValue(key: String): String? =
+    when (key) {
+      "ui.theme" -> _appearanceThemeFamily.value.rawValue
+      "ui.themeMode" -> _appearanceThemeMode.value.rawValue
+      else -> appearanceAccentPreferenceValue(_appearanceAccentArgb.value)
+    }
 
   @Synchronized
   internal fun applyAppearanceThemeModeFromGateway(
@@ -923,6 +1191,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.themeMode", expectedRevision)) return false
+    noteAppearanceFromGateway(changed = mode != _appearanceThemeMode.value)
     setAppearanceThemeMode(mode)
     return true
   }
@@ -933,6 +1202,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.theme", expectedRevision)) return false
+    noteAppearanceFromGateway(changed = family != _appearanceThemeFamily.value)
     setAppearanceThemeFamily(family)
     return true
   }
@@ -943,8 +1213,13 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.accent", expectedRevision)) return false
+    noteAppearanceFromGateway(changed = argb != _appearanceAccentArgb.value)
     setAppearanceAccentArgb(argb)
     return true
+  }
+
+  private fun noteAppearanceFromGateway(changed: Boolean) {
+    if (changed) mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = true)
   }
 
   private fun gatewayAppearancePreferenceMayApply(
@@ -1034,6 +1309,7 @@ class SecurePrefs(
     }
     pendingAppearancePreferences = next
     incrementAppearancePreferenceRevision(key)
+    mutableAppearanceSyncRecord.value = appearanceSyncRecord(fromGateway = false)
     return true
   }
 
@@ -1046,6 +1322,7 @@ class SecurePrefs(
     scope: AppearancePreferenceScope?,
   ): List<PendingAppearancePreference> {
     require(scope?.profileId != null) { "Appearance sync requires a confirmed profile" }
+    val queued = pendingAppearancePreferences.lastOrNull { it.key == key && it.matches(scope) }
     return deduplicatePendingAppearancePreferences(
       pendingAppearancePreferences +
         PendingAppearancePreference(
@@ -1053,6 +1330,8 @@ class SecurePrefs(
           profileId = scope.profileId,
           key = key,
           value = value,
+          previous = if (queued == null) currentAppearancePreferenceValue(key) else queued.previous,
+          previousKnown = queued?.previousKnown ?: (key !in localOnlyAppearancePreferenceKeys),
         ),
     )
   }

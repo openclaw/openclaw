@@ -20,7 +20,7 @@ const suite = createControlUiE2eSuite({
     },
   },
 });
-const key = "agent:main:dashboard:619dfdde-5f1b-4f7f-be9c-68ab72f812f8";
+const key = "agent:main:dashboard:1a2b3c4d-1111-4222-8333-444455556666";
 
 suite.define(() => {
   it.each(["chromium", "webkit"] as const)(

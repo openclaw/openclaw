@@ -2,17 +2,21 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pipeline } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { resolveRootPath } from "../../infra/boundary-path.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { toErrorObject } from "../../infra/errors.js";
-import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
 import { isPlainCommandExitFailure, spawnCommand } from "../../process/exec.js";
 import { runWithSpawnBroker } from "../../process/spawn-broker/context.js";
-import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
+import type {
+  SandboxBackendCommandResult,
+  SandboxBackendExecSpec,
+} from "./backend-handle.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./constants.js";
 import {
   buildRemoteCommand,
+  remoteExecEnvironment,
   shellEscape,
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
@@ -44,9 +48,12 @@ type RemoteShellExecParams = {
 export type RemoteShellSandboxSession = {
   runCommand(params: RemoteShellRunParams): Promise<SandboxBackendCommandResult>;
   uploadDirectory(params: RemoteShellUploadParams): Promise<void>;
-  prepareExec(
-    params: RemoteShellExecParams,
-  ): Promise<RemoteShellCommandSpec & { cleanup: () => Promise<void> }>;
+  prepareExec(params: RemoteShellExecParams): Promise<
+    RemoteShellCommandSpec & {
+      cleanup: () => Promise<void>;
+      launch?: SandboxBackendExecSpec["launch"];
+    }
+  >;
   dispose(): Promise<void>;
 };
 export type RemoteShellSessionOptions = {
@@ -115,25 +122,13 @@ export function createRemoteShellSandboxSession(
         params.tty && params.env.TERM === undefined
           ? { TERM: "xterm-256color", ...params.env }
           : params.env;
-      for (const [key, value] of Object.entries(env)) {
-        if (normalizeEnvVarKey(key, { portable: true }) !== key) {
-          throw new Error(
-            `Invalid sandbox environment variable name ${JSON.stringify(key)}; use a POSIX variable name.`,
-          );
-        }
-        if (value.includes("\0")) {
-          throw new Error(
-            `Invalid sandbox environment variable ${JSON.stringify(key)}; values must not contain NUL bytes.`,
-          );
-        }
-      }
       const remoteDir = `/tmp/openclaw-sandbox-exec-${randomUUID()}`;
       const remoteScript = `${remoteDir}/exec.sh`;
       const script = [
         "#!/bin/sh",
         "set -e",
         `rm -rf -- ${shellEscape(remoteDir)}`,
-        ...Object.entries(env).map(([key, value]) => `export ${key}=${shellEscape(value)}`),
+        ...remoteExecEnvironment(env),
         `exec ${params.remoteCommand}`,
         "",
       ].join("\n");
@@ -229,7 +224,6 @@ async function uploadDirectoryToRemoteCommand(
     child.on("error", fail);
     child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
     child.stderr?.on("error", fail);
-    child.stdout?.on("error", fail);
     return new Promise<Error | undefined>((resolve) => {
       child.on("close", (code, signal) => {
         resolve(
@@ -245,17 +239,25 @@ async function uploadDirectoryToRemoteCommand(
       });
     });
   };
-  const pending = [completion(tar, "tar"), completion(remote, "remote")];
-  remote.stdout?.resume();
-  if (tar.stdout && remote.stdin) {
-    pipeline(tar.stdout, remote.stdin, (error) => {
-      if (error) {
-        fail(error);
-      }
-    });
-  }
-  const results = await Promise.all(pending);
-  const error = failure ?? results.find((result) => result !== undefined);
+  const tarDone = completion(tar, "tar");
+  const remoteDone = completion(remote, "remote");
+  remote.stdout?.on("error", fail).resume();
+  const pipeDone =
+    tar.stdout && remote.stdin
+      ? pipeline(tar.stdout, remote.stdin).catch((error: unknown) => {
+          if (
+            hasErrnoCode(error, "EPIPE") ||
+            (hasErrnoCode(error, "ERR_STREAM_PREMATURE_CLOSE") &&
+              (remote.exitCode !== null || remote.signalCode !== null))
+          ) {
+            return toErrorObject(error, "Non-Error rejection");
+          }
+          fail(error);
+          return undefined;
+        })
+      : undefined;
+  const [tarError, remoteError, pipeError] = await Promise.all([tarDone, remoteDone, pipeDone]);
+  const error = failure ?? (pipeError ? (remoteError ?? pipeError) : (tarError ?? remoteError));
   if (error) {
     throw error;
   }

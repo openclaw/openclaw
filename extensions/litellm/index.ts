@@ -13,15 +13,20 @@ import {
   buildApiKeyCredential,
   captureProviderApiKey,
 } from "openclaw/plugin-sdk/provider-auth-api-key";
-import { buildOpenAICompatibleProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildOpenAICompatibleLiveModels,
+  buildOpenAICompatibleProviderCatalog,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { buildLitellmImageGenerationProvider } from "./image-generation-provider.js";
 import {
   applyLitellmConfig,
   applyLitellmModelConfig,
   buildLitellmModelDefinition,
+  buildManualLitellmModel,
   LITELLM_BASE_URL,
   LITELLM_DEFAULT_MODEL_REF,
 } from "./onboard.js";
@@ -34,6 +39,12 @@ function buildLitellmProvider(): ModelProviderConfig {
     api: "openai-completions",
     models: [buildLitellmModelDefinition()],
   };
+}
+
+// The starter is a fallback, not a guarantee that a deployment with the
+// same name serves those limits. Setup and refresh must agree on that boundary.
+function projectLitellmModels(rows: readonly unknown[], fallback = buildLitellmProvider()) {
+  return buildOpenAICompatibleLiveModels(rows, fallback, undefined, undefined, "account");
 }
 
 function applyLitellmBaseUrl(cfg: OpenClawConfig, baseUrl: unknown): OpenClawConfig {
@@ -84,9 +95,12 @@ async function promptLitellmBaseUrl(ctx: ProviderAuthContext): Promise<string> {
   return (answer.trim() || configured || LITELLM_BASE_URL).replace(/\/+$/, "");
 }
 
-async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Promise<string> {
+async function promptLitellmModel(
+  ctx: ProviderAuthContext,
+  apiKey: string,
+): Promise<ModelDefinitionConfig> {
   const baseUrl = ctx.config.models?.providers?.litellm?.baseUrl ?? LITELLM_BASE_URL;
-  let modelIds: string[] = [];
+  const candidates = new Map<string, ModelDefinitionConfig>();
   let reason = "the proxy could not be reached or its request settings could not be resolved";
   try {
     const { discoverOpenAICompatibleLocalModels } =
@@ -103,7 +117,20 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
       discoverRuntimeContext: false,
     });
     if (result.kind === "success") {
-      modelIds = result.catalogRows.filter(({ chat }) => chat !== false).map(({ id }) => id);
+      // Projection sorts its result. Keep the picker's first eligible deployment
+      // in proxy order, and omit weak chat evidence before saving strict config.
+      const models = projectLitellmModels(result.catalogRows.map(({ model }) => model));
+      const byId = new Map(models.map((model) => [model.id, model]));
+      for (const { id } of result.catalogRows) {
+        const candidate = byId.get(id);
+        if (
+          candidate &&
+          candidate.inference?.chat !== false &&
+          candidate.inference?.chatEvidence !== "unlikely"
+        ) {
+          candidates.set(id, candidate);
+        }
+      }
       reason = result.rows.length
         ? "the proxy returned no eligible chat models"
         : "the proxy returned an empty model list";
@@ -115,6 +142,7 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
   } catch {}
   ctx.signal?.throwIfAborted();
   ctx.assertCurrent?.();
+  const modelIds = [...candidates.keys()];
   if (modelIds.length > 0) {
     const selected = await ctx.prompter.select({
       message: "LiteLLM model",
@@ -124,8 +152,9 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
         { value: "", label: "Enter model ID manually" },
       ],
     });
-    if (selected) {
-      return selected;
+    const model = candidates.get(selected);
+    if (model) {
+      return model;
     }
   } else {
     await ctx.prompter.note(
@@ -133,13 +162,14 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
       "LiteLLM models",
     );
   }
-  return (
+  const id = (
     await ctx.prompter.text({
       message: "LiteLLM model ID",
       placeholder: "Model ID served by your proxy",
       validate: (value) => (value.trim() ? undefined : "Model ID is required"),
     })
   ).trim();
+  return buildManualLitellmModel(id);
 }
 
 export default definePluginEntry({
@@ -197,7 +227,7 @@ export default definePluginEntry({
                 : normalizeOptionalSecretInput(ctx.opts?.tokenProvider),
               env: ctx.env,
             });
-            const modelId = ctx.credentialOnly
+            const model = ctx.credentialOnly
               ? undefined
               : await promptLitellmModel({ ...ctx, config }, apiKey);
             return {
@@ -212,8 +242,8 @@ export default definePluginEntry({
                   ),
                 },
               ],
-              configPatch: modelId ? await applyLitellmModelConfig(config, modelId) : config,
-              ...(modelId ? { defaultModel: `${PROVIDER_ID}/${modelId}` } : {}),
+              configPatch: model ? applyLitellmModelConfig(config, model) : config,
+              ...(model ? { defaultModel: `${PROVIDER_ID}/${model.id}` } : {}),
             };
           },
           runNonInteractive: async (ctx: ProviderAuthMethodNonInteractiveContext) => {
@@ -255,7 +285,10 @@ export default definePluginEntry({
             providerId: PROVIDER_ID,
             buildProvider: buildLitellmProvider,
             allowExplicitBaseUrl: true,
-            modelDiscovery: { endpointPath: versionedBaseUrl ? "models" : "v1/models" },
+            modelDiscovery: {
+              endpointPath: versionedBaseUrl ? "models" : "v1/models",
+              projectRows: projectLitellmModels,
+            },
           });
         },
       },

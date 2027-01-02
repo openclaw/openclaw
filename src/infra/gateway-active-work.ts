@@ -58,6 +58,14 @@ function normalizeCount(value: number): number {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+export function readGatewayRunWork(inspectors: Partial<GatewayActiveWorkInspectors>) {
+  return {
+    agentRuns: normalizeCount((inspectors.getAgentRuns ?? defaultInspectors.getAgentRuns)()),
+    chatRuns: normalizeCount((inspectors.getChatRuns ?? defaultInspectors.getChatRuns)()),
+    queuedTurns: normalizeCount((inspectors.getQueuedTurns ?? defaultInspectors.getQueuedTurns)()),
+  };
+}
+
 export function readGatewayMaintenanceWork(inspectors: Partial<GatewayActiveWorkInspectors> = {}) {
   const resolved = { ...defaultInspectors, ...inspectors };
   const writeCustody: GatewayWriteCustody = readLifecycleWriteCustody();

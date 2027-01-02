@@ -49,6 +49,7 @@ import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js"
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
   adoptPausedSubagentRunForFollowUp,
+  adoptRestartRetainedSubagentRun,
   registerSubagentRun,
   replaceSubagentRunAfterSteerCore,
 } from "./subagent-registry.js";
@@ -204,6 +205,39 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
   expect(replay()).toBeUndefined();
 });
 
+it("saves only the tool limit each run of a waiting helper was started with", async () => {
+  const childSessionKey = "agent:main:subagent:tool-limit";
+  const sessionId = "tool-limit-session";
+  const pause = (runId: string) =>
+    updateRun(runId, (row) => {
+      row.pauseReason = "sessions_yield";
+      row.execution = { ...row.execution, status: "terminal", endedAt: 1 };
+    });
+  await writeSession(childSessionKey, sessionId);
+  await register("started", childSessionKey, sessionId, { expectsCompletionMessage: true });
+  await pause("started");
+  await expect(
+    adoptPausedSubagentRunForFollowUp({
+      childSessionKey,
+      sessionEntry: { sessionId },
+      runId: "without-tools",
+      task: "summarize",
+      toolsAllow: [],
+    }),
+  ).resolves.toBe(true);
+  expect(subagentRuns.get("without-tools")?.toolsAllow).toEqual([]);
+
+  await pause("without-tools");
+  await expect(
+    adoptRestartRetainedSubagentRun({ childSessionKey, runId: "restarted" }),
+  ).resolves.toBe(true);
+  expect(subagentRuns.get("restarted")?.toolsAllow).toEqual([]);
+
+  await expect(replaceRun("restarted", "woken")).resolves.toBe(true);
+  expect(subagentRuns.get("woken")).toBeDefined();
+  expect(subagentRuns.get("woken")?.toolsAllow).toBeUndefined();
+});
+
 it("ignores an unregistered emitter instead of rewriting terminal tasks sharing its session", async () => {
   const childSessionKey = "agent:main:subagent:unregistered-completion";
   const sessionId = "unregistered-completion-session";
@@ -228,6 +262,9 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
       draft.cleanupHandled = true;
     });
   await freeze(previousRunId, "The predecessor answer.", 1);
+  await updateRun(previousRunId, (draft) => {
+    draft.recoveryReceipts = [["original-pause", 1, 1, "resume", "accepted"]];
+  });
   expect(
     await replaceRun(previousRunId, nextRunId, {
       expected: subagentRuns.get(previousRunId),
@@ -238,6 +275,10 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
   await freeze(nextRunId, "The successor answer.", 2);
   await fixture.settle();
   const before = loadSubagentRegistryFromSqlite();
+  expect(before.get(previousRunId)?.recoveryReceipts).toEqual([
+    ["original-pause", 1, 1, "resume", "accepted"],
+  ]);
+  expect(before.get(nextRunId)?.recoveryReceipts).toBeUndefined();
   const previousCompletion = structuredClone(before.get(previousRunId)?.completion);
   const nextCompletion = structuredClone(before.get(nextRunId)?.completion);
   expect(previousCompletion?.resultText).toBe("The predecessor answer.");
@@ -470,7 +511,10 @@ it.each(["end", "error"] as const)(
       sessionId,
       ownerEpoch: 1,
     });
-    let placement = await placementStore.startDispatch(placementIdentity);
+    let placement = await placementStore.startDispatch({
+      ...placementIdentity,
+      executionMode: "worker-turn",
+    });
     for (const transition of [
       { from: "requested", to: "provisioning", patch: { environmentId: "timeout-worker" } },
       { from: "provisioning", to: "syncing", patch: { workerBundleHash: "b".repeat(64) } },

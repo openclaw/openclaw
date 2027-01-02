@@ -621,7 +621,7 @@ suite.define(() => {
             expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
           }
           expect(
-            observed.queued.every((row) => row.text === (attachment ? "Image (1)" : followUpText)),
+            observed.queued.every((row) => row.text === (attachment ? fileName : followUpText)),
           ).toBe(true);
           expect(observed.bubbles.length + observed.queued.length).toBe(expectedTurns);
           expect(await gateway.getRequests("chat.send")).toHaveLength(sendsBefore + 1);

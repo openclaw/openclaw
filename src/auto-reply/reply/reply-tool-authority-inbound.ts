@@ -18,15 +18,20 @@ import {
   resolveRequesterPrincipalKey,
   type RequesterOrigin,
 } from "../../agents/requester-origin.js";
-import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
+import {
+  isOwnerWebChatTurn,
+  resolveRequesterConversationToolPolicy,
+} from "../../agents/requester-tool-policy.js";
 import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
 import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readCommandSenderAdmission } from "../../gateway/operator-admission.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -381,7 +386,10 @@ function applyReplyToolAuthorityCaller(
 
 export function resolveInboundReplyToolAuthorityOverlay(params: {
   ctx: RuntimeMsgContext;
-  sessionEntry?: Pick<SessionEntry, "permissionMode" | "spawnedBy" | "toolOverrides">;
+  sessionEntry?: Pick<
+    SessionEntry,
+    "$creatorSession" | "permissionMode" | "spawnedBy" | "toolOverrides"
+  >;
   senderIsOwner: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   toolsAllow?: ToolGrant;
@@ -407,11 +415,12 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     messageThreadId: ctx.MessageThreadId,
     groupId: resolveGroupSessionKey(ctx)?.id,
     groupParentId: normalizeOptionalString(ctx.ThreadParentId),
-    groupChannel:
-      normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
+    groupChannel: normalizeOptionalString(
+      ctx.GroupPolicyChannel ?? normalizeOptionalString(ctx.GroupChannel) ?? ctx.GroupSubject,
+    ),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
     memberRoleIds: normalizeArrayBackedTrimmedStringList(ctx.MemberRoleIds),
-    spawnedBy: normalizeOptionalString(params.sessionEntry?.spawnedBy),
+    spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
     senderId:
       senderId ??
       (!senderE164 && shouldUseFromAsSenderFallback({ from: ctx.From, chatType: ctx.ChatType })
@@ -467,8 +476,11 @@ export function resolveInboundConversationToolPolicy(params: {
   config: OpenClawConfig;
   sessionKey?: string;
 }) {
+  const requesterOrigin = captureInboundRequesterOrigin(params.ctx, params.sessionKey);
+  const senderIsOwner = readCommandSenderAdmission(params.ctx, [], []).grant.owner;
   return resolveRequesterConversationToolPolicy({
-    requesterOrigin: captureInboundRequesterOrigin(params.ctx, params.sessionKey),
+    requesterOrigin,
+    requesterIsOwner: isOwnerWebChatTurn({ requesterOrigin, senderIsOwner }),
     config: params.config,
     sessionKey: params.sessionKey ?? params.ctx.SessionKey,
     conversationPolicy: params.ctx.ConversationToolPolicy,

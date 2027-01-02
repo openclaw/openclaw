@@ -12,6 +12,7 @@ import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { formatBillingErrorMessage } from "../../failover/user-copy.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -36,6 +37,16 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
       expect(buildPayloads({ assistantTexts: ["NO_REPLY"], lastToolError })).toHaveLength(0);
     },
   );
+
+  it("does not append a bash warning when only the prepared terminal reply is silent", () => {
+    expect(
+      buildPayloads({
+        assistantTexts: [],
+        preparedTerminalReply: prepareAgentRunTerminalReply({ rawText: "NO_REPLY" }),
+        lastToolError: { toolName: "bash", error: "ls: No such file or directory" },
+      }),
+    ).toHaveLength(0);
+  });
 
   it("does not append a bash warning after the agent edits its Slack answer and finishes silently", () => {
     expect(
@@ -461,7 +472,7 @@ describe("buildEmbeddedRunPayloads", () => {
           },
         ],
       }),
-      text: "LLM request timed out.",
+      text: "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.",
       absent: ["Need answer concise", "[[reply_to_current]]"],
     },
     {
@@ -489,7 +500,7 @@ describe("buildEmbeddedRunPayloads", () => {
         ],
       }),
       reasoningLevel: "on",
-      text: "LLM request timed out.",
+      text: "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.",
       absent: ["partial hidden reasoning", "partial answer that should not leak"],
     },
   ])("$name", ({ name: _name, text, absent, ...params }) => {

@@ -47,7 +47,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Resolve release channel policy
@@ -109,6 +109,7 @@ jobs:
   promote:
     needs: [resolve, approve]
     runs-on: ubuntu-24.04
+    environment: docker-publish
     concurrency:
       group: docker-release-publish
       cancel-in-progress: false
@@ -172,7 +173,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Promote and verify channel aliases

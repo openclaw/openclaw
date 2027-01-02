@@ -12,6 +12,7 @@ import type {
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 
 export type SetupHandoff = {
+  recoveryGeneration?: string;
   record: DeviceBootstrapTokenRecord;
   completion?: DevicePairSetupCompletionRecord;
 };

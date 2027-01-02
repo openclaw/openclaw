@@ -207,6 +207,7 @@ function configureRouter(apiRoot: string, storePath: string, steps: string[] = [
     } as unknown as RegisterTelegramHandlerParams,
     message,
     authorization,
+    cancelPending: () => 0,
   });
   bot.on("callback_query", async (context) => {
     await router.route(context);
@@ -400,6 +401,23 @@ describe("Telegram model callback loopback", () => {
         });
         expect(requests.at(-1)?.payload.text).toContain(
           `Model changed to <b>${PROVIDER}/${MODEL}</b>`,
+        );
+
+        config.channels = {
+          ...config.channels,
+          modelByChannel: { telegram: { "*": `${PROVIDER}/${MODEL}` } },
+        };
+        await tap("mdl_prov");
+        await selectButton((button) => button.text === "Anthropic (1)");
+        await selectButton((button) => button.text.includes("Claude Opus"));
+        expect(
+          (await listSessionEntriesAsync({ agentId: "main", storePath }))[0]?.entry,
+        ).toMatchObject({
+          modelOverride: "claude-opus-4-6",
+          modelOverrideSource: "user",
+        });
+        expect(requests.at(-1)?.payload.text).toContain(
+          "Model changed to <b>anthropic/claude-opus-4-6</b>",
         );
       },
     );

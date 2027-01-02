@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -89,9 +89,6 @@ export async function seedFleetHistory(root: string, env: NodeJS.ProcessEnv) {
           }
         }, options);
         await agentDb.closeOpenClawAgentDatabaseByPathAsync(database.path, agentId);
-        if (["fleet-000", "fleet-001", "fleet-569"].includes(agentId)) {
-          rmSync(`${database.path}.seal`, { force: true });
-        }
       }
       const identity = generateStoredDeviceIdentity();
       const publicKey = publicKeyRawBase64UrlFromEd25519Pem(identity.publicKeyPem);

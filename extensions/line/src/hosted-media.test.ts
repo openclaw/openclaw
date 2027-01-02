@@ -9,7 +9,7 @@ import {
   createPluginStateSyncKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
+import { chunkText } from "openclaw/plugin-sdk/reply-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
   mockPinnedHostnameResolution,
@@ -99,7 +99,7 @@ it.each([
           };
         },
       },
-      channel: { text: { chunkMarkdownText, resolveTextChunkLimit: () => 5000 } },
+      channel: { text: { chunkText } },
     }),
   );
   mockPinnedHostnameResolution();
@@ -137,7 +137,6 @@ it.each([
     lineData: {},
     replyToken: "fixture-reply",
     replyTokenUsed: false,
-    textLimit: 5000,
     mediaAccess,
   });
   expect(requests.map(({ operation }) => operation)).toEqual([

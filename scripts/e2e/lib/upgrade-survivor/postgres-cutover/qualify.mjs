@@ -58,11 +58,18 @@ export async function inputs(directory, requestedVersion) {
     assert.equal(build.buildId, expected.buildId);
     assert.equal(build.commit, expected.commit);
     assert.deepEqual(manifest.openclaw.schemaVersions, {
-      state: expected.schema,
+      state: file === "t" ? expected.announcedSchema : expected.schema,
       agent: expected.agentSchema,
     });
   }
-  assert.equal(bound.next.schema, bound.previous.schema + 1);
+  assert(
+    Number.isSafeInteger(bound.previous.announcedSchema) && bound.previous.announcedSchema > 0,
+  );
+  assert.equal(
+    bound.previous.schema,
+    bound.previous.announcedSchema === 43 ? 42 : bound.previous.announcedSchema,
+  );
+  assert.equal(bound.next.schema, bound.previous.announcedSchema + 1);
   assert.equal(bound.next.agentSchema, bound.previous.agentSchema);
   assert.notEqual(bound.previous.buildId, bound.next.buildId);
   return bound;

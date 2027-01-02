@@ -8,6 +8,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as startupMigrations from "../commands/doctor-startup-migrations.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { localProvider } from "../config/utility-model-separation.test-support.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
@@ -25,6 +26,10 @@ import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
+import {
+  claimOpenClawAgentDatabaseLease,
+  releaseOpenClawAgentDatabaseLease,
+} from "./openclaw-agent-db-lease.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -271,7 +276,9 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     expect(fs.readdirSync(root).some((name) => name.startsWith(".upgrade-"))).toBe(false);
   }, 60_000);
 
-  it("protects a floor-raising PostgreSQL agent under actual startup custody", async () => {
+  async function exerciseAgentCustody(mode: "floor" | "migration" | "competing") {
+    const migrationOnly = mode !== "floor";
+    const sourceVersion = migrationOnly ? OPENCLAW_AGENT_SCHEMA_VERSION : 42;
     const root = directories.make("postgres-agent-custody-");
     const statePath = path.join(root, "state", "openclaw.sqlite");
     const agentPath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
@@ -311,7 +318,7 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     const agentNamespace = `custody_agent_${randomUUID().replaceAll("-", "")}`;
     namespaces.add(agentNamespace);
     const agentStoreId = randomUUID();
-    const agentDescriptor = await agentPortProvider.loadDescriptor(undefined, 42);
+    const agentDescriptor = await agentPortProvider.loadDescriptor(undefined, sourceVersion);
     const agentSeedPath = path.join(root, "agent-seed.sqlite");
     const sessionKey = "agent:main:main";
     const entryJson = JSON.stringify({ sessionId: "retained", updatedAt: 1 });
@@ -321,9 +328,9 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
       for (const fragment of agentDescriptor.fragments ?? []) {
         source.exec(fragment.sqlite);
       }
-      source.exec(`PRAGMA user_version = 42;
+      source.exec(`PRAGMA user_version = ${sourceVersion};
         INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
-          VALUES ('primary', 'agent', 42, 'main', 1, 1);`);
+          VALUES ('primary', 'agent', ${sourceVersion}, 'main', 1, 1);`);
       source
         .prepare(
           "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
@@ -391,13 +398,37 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
           FROM "${agentNamespace}".openclaw_schema_meta meta WHERE store = 'agent'`,
       )
     ).rows;
-    expect(originalAgentMetadata).toEqual([
-      { version: 42, has_min_reader: false, min_reader: null },
-    ]);
-    expect(originalAgentMetadata[0].min_reader ?? originalAgentMetadata[0].version).toBeLessThan(
-      43,
-    );
-
+    const apply = vi.fn(async () => {
+      await client.query(
+        `UPDATE "${agentNamespace}".session_nodes SET updated_at = 2 WHERE session_key = $1`,
+        [sessionKey],
+      );
+      return { changes: ["updated the migration-only agent"], warnings: [] };
+    });
+    using planner = migrationOnly
+      ? vi.spyOn(startupMigrations, "planDoctorStartupMigrations")
+      : undefined;
+    if (planner) {
+      expect(originalAgentMetadata).toHaveLength(1);
+      expect(originalAgentMetadata[0].version).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
+      planner.mockResolvedValue([
+        {
+          id: "retired-memory-state",
+          pending: "work",
+          databasePaths: [statePath, agentPath],
+          prepareBackup: async () => ({ changes: [], warnings: [] }),
+          apply,
+        },
+      ]);
+    } else {
+      expect(originalAgentMetadata).toEqual([
+        { version: 42, has_min_reader: false, min_reader: null },
+      ]);
+      expect(originalAgentMetadata[0].min_reader ?? originalAgentMetadata[0].version).toBeLessThan(
+        43,
+      );
+    }
+    const warn = vi.fn<(message: string) => void>();
     const env = { ...process.env, OPENCLAW_STATE_DIR: root, OPENCLAW_CONFIG_PATH: configPath };
     const prefix = resolvePrefix(env);
     const target = path.join(prefix, "releases", "candidate", "openclaw");
@@ -430,7 +461,17 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
                 database.close();
               }
             });
-            return upgradeStateDirectory({ env, log: { info() {}, warn() {} } });
+            const claim =
+              mode === "competing"
+                ? claimOpenClawAgentDatabaseLease({ agentId: "main", path: agentPath, env })
+                : undefined;
+            try {
+              return await upgradeStateDirectory({ env, log: { info() {}, warn } });
+            } finally {
+              if (claim) {
+                releaseOpenClawAgentDatabaseLease(claim, { env }, "postgres-closed");
+              }
+            }
           });
         } finally {
           await lock.release();
@@ -444,7 +485,27 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
         )
       ).rows,
     ).toEqual([{ value_json: '"original"' }]);
-    expect(result).toEqual({ status: "upgraded" });
+    if (mode === "competing") {
+      expect(
+        [...warn.mock.calls.flat(), ...(result.status === "refused" ? [result.reason] : [])].join(
+          "\n",
+        ),
+      ).toContain("database is still open");
+      expect(apply).not.toHaveBeenCalled();
+      expect(publishedOwner).toBeUndefined();
+      expect(fs.existsSync(path.join(path.dirname(target), ".restore"))).toBe(false);
+      expect(
+        (
+          await client.query(
+            `SELECT updated_at::int AS t FROM "${agentNamespace}".session_nodes WHERE session_key=$1`,
+            [sessionKey],
+          )
+        ).rows,
+      ).toEqual([{ t: 1 }]);
+      expect(await readAgentOwner()).toBeUndefined();
+      return;
+    }
+    expect(result, warn.mock.calls.flat().join("\n")).toEqual({ status: "upgraded" });
     expect(readBackupEngine(statePath)).toMatchObject({ namespace });
     expect(fs.readFileSync(statePath)).toEqual(originalAnchor);
     expect(fs.statSync(statePath).ino).toBe(originalInode);
@@ -462,7 +523,11 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
           FROM "${agentNamespace}".openclaw_schema_meta meta WHERE store = 'agent'`,
         )
       ).rows,
-    ).toEqual([{ version: OPENCLAW_AGENT_SCHEMA_VERSION, has_min_reader: true, min_reader: 43 }]);
+    ).toEqual(
+      migrationOnly
+        ? originalAgentMetadata
+        : [{ version: OPENCLAW_AGENT_SCHEMA_VERSION, has_min_reader: true, min_reader: 43 }],
+    );
     expect(
       (
         await client.query(
@@ -475,14 +540,17 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
       fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
     );
     expect(manifest).toMatchObject({ v: 1, runId: pending.runId });
-    expect(manifest.files).toEqual([
+    const agentFiles = migrationOnly
+      ? manifest.files.filter((file: { live: string }) => file.live.startsWith(agentPath))
+      : manifest.files;
+    expect(agentFiles).toEqual([
       { live: agentPath, preimage: expect.any(String) },
       ...["-wal", "-shm", "-journal", ".seal"].map((suffix) => ({
         live: `${agentPath}${suffix}`,
         preimage: null,
       })),
     ]);
-    const preimagePath = manifest.files[0].preimage;
+    const preimagePath = agentFiles[0].preimage;
     expect(path.dirname(preimagePath)).toBe(path.dirname(agentPath));
     expect(path.basename(preimagePath)).toMatch(/^openclaw-agent\.sqlite\.pre-/u);
     const preimage = readBackupEngine(preimagePath);
@@ -506,11 +574,44 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
         )
       ).rows,
     ).toEqual([{ current_session_id: "retained", entry_json: entryJson }]);
-    expect(
-      fs.readdirSync(path.dirname(statePath)).filter((name) => name.includes(".pre-")),
-    ).toEqual([]);
+    if (migrationOnly) {
+      expect(apply).toHaveBeenCalledOnce();
+      expect(
+        (
+          await client.query(
+            `SELECT updated_at::int AS t FROM "${agentNamespace}".session_nodes WHERE session_key=$1`,
+            [sessionKey],
+          )
+        ).rows,
+      ).toEqual([{ t: 2 }]);
+      expect(
+        (
+          await client.query(
+            `SELECT updated_at::int AS t FROM "${preimage.namespace}".session_nodes WHERE session_key=$1`,
+            [sessionKey],
+          )
+        ).rows,
+      ).toEqual([{ t: 1 }]);
+      expect(manifest.files).toContainEqual({ live: statePath, preimage: expect.any(String) });
+    } else {
+      expect(
+        fs.readdirSync(path.dirname(statePath)).filter((name) => name.includes(".pre-")),
+      ).toEqual([]);
+    }
     expect(fs.readdirSync(root).some((name) => name.startsWith(".upgrade-"))).toBe(false);
-  }, 60_000);
+  }
+
+  it(
+    "protects a floor-raising PostgreSQL agent under actual startup custody",
+    () => exerciseAgentCustody("floor"),
+    60_000,
+  );
+
+  it.each(["migration", "competing"] as const)(
+    "protects a migration-only PostgreSQL agent under actual startup custody: %s",
+    (mode) => exerciseAgentCustody(mode),
+    60_000,
+  );
 
   it("leaves a configured in-tree PostgreSQL agent in place while upgrading SQLite state", async () => {
     const root = directories.make("postgres-configured-agent-upgrade-");

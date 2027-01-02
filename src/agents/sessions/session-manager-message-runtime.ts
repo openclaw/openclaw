@@ -49,6 +49,7 @@ type TranscriptAppendMessage = Message | CustomMessage | BashExecutionMessage;
 type TranscriptAppendInput<TMessage> = {
   target: SessionTranscriptTargetBinding & SessionTranscriptWriteScope;
   candidate?: SessionStoreReadCandidate;
+  admissionScope?: { chatKeys: readonly string[] };
   message: TMessage;
   config?: OpenClawConfig;
   cwd: string;
@@ -202,7 +203,7 @@ async function appendUnboundSdkTranscriptMessage(
   prepared: PreparedTranscriptMessage,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
   const resolved = await prepareSqliteTranscriptReadScope(input.target);
-  const options = toDatabaseOptions(resolved);
+  const options = { ...toDatabaseOptions(resolved), admissionScope: input.admissionScope };
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();
@@ -240,8 +241,8 @@ async function appendUnboundSdkTranscriptMessage(
         observeAdmission: publication.observeAdmission,
       },
     );
-    await worker.run(async (scope) => {
-      const reply = await scope.execute({
+    const reply = await worker.execute(
+      {
         type: "session.transcript.appendMessage",
         input: {
           scope: { ...writeTarget, storePath: execution.path },
@@ -249,20 +250,21 @@ async function appendUnboundSdkTranscriptMessage(
           cwd: input.cwd,
           ...admission.control,
         },
+      },
+      assertCurrent,
+    );
+    if (!reply.ok) {
+      throw new SessionTranscriptWriterClaimReboundError(reply.refusal);
+    }
+    committed = readCommittedMessage(reply.value, prepared);
+    admission.publish(reply.value.pendingInputReceipt);
+    assertCurrent();
+    if (reply.value.projectionNeedsReconcile) {
+      startSessionTranscriptIndexReconcile({
+        ...options,
+        preferredSessionId: input.target.sessionId,
       });
-      if (!reply.ok) {
-        throw new SessionTranscriptWriterClaimReboundError(reply.refusal);
-      }
-      committed = readCommittedMessage(reply.value, prepared);
-      admission.publish(reply.value.pendingInputReceipt);
-      assertCurrent();
-      if (reply.value.projectionNeedsReconcile) {
-        startSessionTranscriptIndexReconcile({
-          ...options,
-          preferredSessionId: input.target.sessionId,
-        });
-      }
-    }, assertCurrent);
+    }
   } catch (error) {
     failures.push(error);
   } finally {

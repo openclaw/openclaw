@@ -114,7 +114,7 @@ export function createTabList(
         focus: ({ focused }) => {
           queueMicrotask(() => {
             const selected = nodes.get(active() ?? "");
-            if (!root().isConnected || !selected) {
+            if (!selected?.isConnected) {
               return;
             }
             revealTab(selected);

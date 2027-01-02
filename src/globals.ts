@@ -1,7 +1,7 @@
 import { theme } from "../packages/terminal-core/src/theme.js";
 import { isVerbose } from "./global-state.js";
 import { getLogger, isFileLogLevelEnabled } from "./logging/logger.js";
-export { isVerbose, isYes, setVerbose, setYes } from "./global-state.js";
+export { isVerbose, setVerbose } from "./global-state.js";
 
 export function shouldLogVerbose() {
   return isVerbose() || isFileLogLevelEnabled("debug");

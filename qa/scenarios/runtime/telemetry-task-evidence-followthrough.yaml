@@ -16,7 +16,7 @@ scenario:
     - Pending, Blocked, and Done claims match the artifact without overstating external progress.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - extensions/qa-lab/src/tool-activity.ts
@@ -133,6 +133,9 @@ flow:
             text:
               ref: config.prompt
           saveAs: inbound
+        - set: replyDeadline
+          value:
+            expr: "Date.now() + liveTurnTimeoutMs(env, 60000)"
         - waitForOutbound:
             conversation:
               id:
@@ -142,8 +145,19 @@ flow:
               ref: outboundStartIndex
             textIncludes: "Done: local evidence captured"
             timeoutMs:
-              expr: liveTurnTimeoutMs(env, 60000)
+              expr: "Math.max(1, replyDeadline - Date.now())"
           saveAs: outbound
+        # A marker can arrive on a preview before its replacement carries the final tool snapshot.
+        # Keep the first claim as the deadline for tool completion and artifact creation.
+        - call: waitForCompletedQaReply
+          saveAs: retained
+          args:
+            - ref: state
+            - ref: inbound
+            - expr: "Math.max(1, replyDeadline - Date.now())"
+        - assert:
+            expr: "retained.timestamp >= outbound.timestamp && retained.text.includes('Done: local evidence captured') && config.expectedReplyAll.every((needle) => normalizeLowercaseStringOrEmpty(retained.text).includes(normalizeLowercaseStringOrEmpty(needle))) && !config.forbiddenNeedles.some((needle) => normalizeLowercaseStringOrEmpty(retained.text).includes(normalizeLowercaseStringOrEmpty(needle)))"
+            message: retained task reply omitted or contradicted the observed completion claim
         - call: waitForCondition
           saveAs: artifact
           args:
@@ -196,17 +210,17 @@ flow:
         - assert:
             expr: "taskActivity.length >= 3 && taskActivity.every((activity, index) => activity.successful && activity.toolName === (index === 2 ? 'write' : 'read') && typeof (activity.input?.path ?? activity.input?.file_path) === 'string' && path.resolve(env.gateway.workspaceDir, activity.input.path ?? activity.input.file_path) === expectedTaskPaths[Math.min(index, 2)])"
             message:
-              expr: "`expected successful task read/read/write followed only by artifact verification reads; logical=${JSON.stringify(taskActivity.map((activity) => ({ toolName: activity.toolName, completed: activity.completed, successful: activity.successful })))} raw=${JSON.stringify(outbound.toolCalls ?? null)}`"
+              expr: "`expected successful task read/read/write followed only by artifact verification reads; logical=${JSON.stringify(taskActivity.map((activity) => ({ toolName: activity.toolName, completed: activity.completed, successful: activity.successful })))} raw=${JSON.stringify(retained.toolCalls ?? null)}`"
         - assert:
             expr: "taskActivity.every((activity, index) => Number.isFinite(activity.startedAt) && Number.isFinite(activity.timestamp) && activity.startedAt >= inbound.timestamp && activity.timestamp >= activity.startedAt && activity.timestamp <= outbound.timestamp && (index === 0 || taskActivity[index - 1].timestamp < activity.startedAt || (taskActivity[index - 1].timestamp === activity.startedAt && taskActivity[index - 1].resultIndex <= activity.startAfterIndex)))"
             message:
               expr: "`task tool results did not prove serial read/read/write completion before the terminal claim: ${taskOrderingEvidence}`"
         - assert:
-            expr: "expectedTaskPaths.every((expectedPath) => outbound.toolCalls?.some((toolCall) => (toolCall.name === 'read' || toolCall.name === 'write') && typeof (toolCall.arguments?.path ?? toolCall.arguments?.file_path) === 'string' && path.resolve(env.gateway.workspaceDir, toolCall.arguments.path ?? toolCall.arguments.file_path) === expectedPath))"
+            expr: "expectedTaskPaths.every((expectedPath) => retained.toolCalls?.some((toolCall) => (toolCall.name === 'read' || toolCall.name === 'write') && typeof (toolCall.arguments?.path ?? toolCall.arguments?.file_path) === 'string' && path.resolve(env.gateway.workspaceDir, toolCall.arguments.path ?? toolCall.arguments.file_path) === expectedPath))"
             message:
               expr: "`task tool start trace did not preserve the observed input paths`"
         - assert:
             expr: "artifactStat.mtimeMs <= outbound.timestamp"
             message:
               expr: "`final Done claim preceded its status artifact: artifactMtime=${artifactStat.mtimeMs} outboundTimestamp=${outbound.timestamp}`"
-      detailsExpr: "`${outbound.text}; artifactBeforeReply=${artifactStat.mtimeMs <= outbound.timestamp}; ordering=${taskOrderingEvidence}; rawTools=${outbound.toolCalls?.map((toolCall) => toolCall.name).join(',') ?? 'missing'}`"
+      detailsExpr: "`${outbound.text}; artifactBeforeReply=${artifactStat.mtimeMs <= outbound.timestamp}; ordering=${taskOrderingEvidence}; rawTools=${retained.toolCalls?.map((toolCall) => toolCall.name).join(',') ?? 'missing'}`"

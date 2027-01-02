@@ -274,7 +274,6 @@ it.each([
           schemaSnapshotCount: 0,
           statePreflightMs: expect.any(Number),
           agentPreflightMs: expect.any(Number),
-          stateSealCount: 0,
         });
       }
       expectFiles(

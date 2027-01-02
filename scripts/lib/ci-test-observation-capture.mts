@@ -28,8 +28,8 @@ function readBounded(file: string) {
   return readFileSync(file, "utf8");
 }
 
-function omitDependencyReason(key: string, value: unknown) {
-  return key === "dependencyReason" ? undefined : value;
+function omitDependencyMetadata(key: string, value: unknown) {
+  return key === "dependencyReason" || key === "dependencySource" ? undefined : value;
 }
 
 function dependencySize(observations: ReturnType<typeof collectTestObservations>) {
@@ -73,10 +73,10 @@ function serializeExport(exported: { observations: ReturnType<typeof collectTest
     const compact = { ...exported, observations: compactTestObservations(exported.observations) };
     output = JSON.stringify(compact);
     if (Buffer.byteLength(output) >= MAX_BYTES) {
-      output = JSON.stringify(compact, omitDependencyReason);
+      output = JSON.stringify(compact, omitDependencyMetadata);
     }
     if (!size.large && Buffer.byteLength(output) >= MAX_BYTES) {
-      output = JSON.stringify(exported, omitDependencyReason);
+      output = JSON.stringify(exported, omitDependencyMetadata);
     }
   }
   return Buffer.byteLength(output) < MAX_BYTES ? output : null;
@@ -330,6 +330,7 @@ export function createCiTestObservationCapture(options: {
                 file.dependencyReason = "export-limit";
               }
               file.dependencies = null;
+              delete file.dependencySource;
             }
           }
           output = serializeExport(exported);

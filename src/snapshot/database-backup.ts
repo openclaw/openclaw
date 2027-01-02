@@ -36,6 +36,11 @@ import {
   type RecoveryReceipt,
 } from "../update/postgres-clone-receipt.js";
 import {
+  PostgresRetirementDeferredError,
+  pruneOrphanedPostgresCaptures,
+  verifyPostgresCaptureOnConnection,
+} from "./database-backup-core.worker.js";
+import {
   PostgresRecoveryDatabaseMismatchError,
   type PostgresFamilyReply,
   type PostgresRetirementReply,
@@ -48,12 +53,16 @@ import type {
 } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
-export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
+export {
+  captureDatabaseArtifact,
+  assertDatabaseArtifact,
+  syncPostgresCaptureParent,
+} from "./database-backup-core.worker.js";
 export {
   inspectPostgresUpgrade,
   verifyMatchedPostgresBackup,
 } from "./database-backup.operations.js";
-export { readBackupEngine, readBackupEngineImage };
+export { PostgresRetirementDeferredError, readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
 const offlineBackup = new AsyncLocalStorage<{
@@ -317,14 +326,45 @@ export function preparePostgresRestore({ assertCurrent, ...params }: Restore) {
   >({ operation: "restore", params }, assertCurrent);
 }
 
-export function prunePostgresSchemaCaptures(
-  sourcePath: string,
+export async function verifyPostgresCaptureRows(
   config: OpenClawConfig,
-  directoryPrefix: string,
+  manifest: PostgresExportEnvelope,
+  signal?: AbortSignal,
 ) {
-  return runBackupTask<string[]>(
-    { operation: "prune", params: { sourcePath, config, directoryPrefix } },
-    () => {},
+  signal?.throwIfAborted();
+  const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
+  await withDatabasePortConnection(
+    config,
+    (db) => verifyPostgresCaptureOnConnection(db, manifest, config, signal),
+    undefined,
+    {
+      signal,
+      onSingleConnection() {
+        throw new PostgresRetirementDeferredError();
+      },
+    },
+  );
+}
+
+export async function prunePostgresSchemaCaptures(
+  config: OpenClawConfig,
+  params: Parameters<typeof pruneOrphanedPostgresCaptures>[1],
+) {
+  const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
+  const commitAbort = new AbortController();
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, commitAbort.signal])
+    : commitAbort.signal;
+  return withDatabasePortConnection(
+    config,
+    (client, reserveControl) =>
+      pruneOrphanedPostgresCaptures(
+        client,
+        { ...params, signal },
+        { config, reserveControl, commitAbort },
+      ),
+    undefined,
+    { signal, deferControl: true },
   );
 }
 

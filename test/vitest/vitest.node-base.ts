@@ -2,7 +2,7 @@ import "../helpers/postgres-pool-roots.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ViteUserConfig } from "vitest/config";
-import { resolveTsxImport } from "../../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../../scripts/lib/local-check-runtime.mts";
 import {
   isCiLikeEnv,
   resolveLocalVitestScheduling,
@@ -18,6 +18,7 @@ import { shouldPrintVitestThrottle } from "./vitest.system-load.ts";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest.timeouts.ts";
 
 if (process.versions.bun) {
+  await import("./vitest.bun-umask.ts");
   await import("./vitest.sqlite-preload.mts");
 }
 

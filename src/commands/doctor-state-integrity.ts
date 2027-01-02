@@ -152,16 +152,12 @@ function readGroupOrWorldAccessibleMode(targetPath: string): number | null {
   return !resolvedPath.startsWith("/nix/store/") && (stat.mode & 0o077) !== 0 ? stat.mode : null;
 }
 
-function countJsonlLines(filePath: string): number {
-  let fd: number;
+function countJsonlLines(filePath: string) {
+  let fd: number | undefined;
+  let count = 0;
   try {
     fd = fs.openSync(filePath, "r");
-  } catch {
-    return 0;
-  }
-  try {
     const chunk = Buffer.alloc(64 * 1024);
-    let count = 0;
     let endsWithNewline = true;
     for (;;) {
       const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
@@ -178,11 +174,13 @@ function countJsonlLines(filePath: string): number {
     if (!endsWithNewline) {
       count += 1;
     }
-    return count;
+    return { count, complete: true };
   } catch {
-    return 0;
+    return { count, complete: false };
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
   }
 }
 
@@ -781,8 +779,14 @@ export async function noteStateIntegrity(
             `- Main session transcript missing (${shortenHomePath(transcriptPath)}). History will appear to reset.`,
           );
         } else {
-          const lineCount = countJsonlLines(transcriptPath);
-          if (lineCount <= 1) {
+          const { count: lineCount, complete } = countJsonlLines(transcriptPath);
+          if (!complete) {
+            const detail =
+              lineCount > 0
+                ? `Read at least ${countLabel(lineCount, "line")}.`
+                : "Line count unknown.";
+            warnings.push(`- Could not read the main session transcript in full. ${detail}`);
+          } else if (lineCount <= 1) {
             warnings.push(
               `- Main session transcript has only ${lineCount} line. Session history may not be appending.`,
             );

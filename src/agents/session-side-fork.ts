@@ -4,15 +4,21 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
   assertOperatorModelAllowed,
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
+import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./cli-runner/history-boundary.js";
 import { resolveCliBackendForDispatch } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
+import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
+import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type { AgentHarnessPreparedModelProvider } from "./harness/selection-decision.js";
@@ -35,7 +41,12 @@ import { unwrapSecretSentinelsForProviderEgress } from "./provider-secret-egress
 import { scopeAuthProfileStoreToPreparedPlan } from "./runtime-plan/resolve-auth.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
-import { forkSessionLatestTurn, SessionForkNoContextError } from "./session-fork-run.js";
+import { SessionForkContextLimitError } from "./session-fork-result.js";
+import {
+  forkSessionLatestTurn,
+  resolveSessionForkExecutionWorkspace,
+  SessionForkNoContextError,
+} from "./session-fork-run.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { resolveSessionRuntimeOverrideForProvider } from "./session-runtime-compat.js";
@@ -65,44 +76,32 @@ type SessionSideForkResult = {
 
 const SIDE_FORK_EMPTY_ANSWER = "The side question produced no answer. Try asking again.";
 
-/** A /btw question this chat's runtime cannot answer; the message tells the user what to do. */
+/** A side question this chat cannot answer; the /btw message tells the user what to do. */
 export class SideQuestionUnavailableError extends Error {
   override name = "SideQuestionUnavailableError";
-}
-
-async function findUndeclaredCliBackend(
-  params: SessionSideForkParams & { agentId: string },
-): Promise<string | undefined> {
-  const authSelection = await resolveSessionAuthSelection({
-    cfg: params.cfg,
-    provider: params.provider,
-    modelId: params.model,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
-    sessionEntry: params.sessionEntry,
-    sessionKey: params.sessionKey,
-    isNewSession: params.isNewSession,
-  });
-  const backend = resolveCliBackendForDispatch({
-    provider: params.provider,
-    model: params.model,
-    agentId: params.agentId,
-    authProfileId: authSelection?.profileId,
-    config: params.cfg,
-  });
-  return backend && !backend.subscriptionAuthDispatch ? backend.id : undefined;
+  constructor(
+    readonly reason:
+      | "no-context"
+      | "context-limit"
+      | "tool-policy"
+      | "runtime-unsupported"
+      | "empty-answer",
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 const SIDE_QUESTION_NO_TASK =
   "Do not continue, resume, or complete any unfinished task from the conversation.";
 
-/** Appended to the refusal a /btw fork model reads when it calls a tool that changes state. */
-const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only /btw side question. ${SIDE_QUESTION_NO_TASK}`;
+/** Appended to the refusal a side-question fork model reads when it calls a tool that changes state. */
+const SIDE_QUESTION_TOOL_REFUSAL_NOTE = `This is a read-only side question. ${SIDE_QUESTION_NO_TASK}`;
 
 function buildSideQuestionForkPrompt(question: string, inProgressPrompt?: string): string {
   const inProgress = inProgressPrompt?.trim();
   return [
-    "Side question (/btw) from the user about this conversation. Answer it directly and briefly.",
+    "Side question from the user about this conversation. Answer it directly and briefly.",
     `${SIDE_QUESTION_NO_TASK} Only read-only tools run here; tools that change files or state are refused.`,
     ...(inProgress
       ? [
@@ -149,10 +148,10 @@ export async function runSessionSideFork(
     overrideSeconds: params.opts?.timeoutOverrideSeconds,
     overrideMs: params.opts?.timeoutOverrideMs,
   });
-  const fork = async (auth?: {
-    profileId?: string;
-    source?: "auto" | "user";
-  }): Promise<SessionSideForkResult> => {
+  const fork = async (
+    auth?: { profileId?: string; source?: "auto" | "user" },
+    cliBackend?: string,
+  ): Promise<SessionSideForkResult> => {
     const { sessionKey, storePath } = params;
     if (!sessionKey || !storePath) {
       throw new Error("No active session transcript.");
@@ -173,6 +172,7 @@ export async function runSessionSideFork(
       owner: params.owner,
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt,
+      sideForkHistory: params.sideForkHistory ?? (sideQuestion ? "full" : undefined),
       toolRefusalNote: sideQuestion ? SIDE_QUESTION_TOOL_REFUSAL_NOTE : undefined,
       images: params.images,
       ...blocks.runInput,
@@ -180,10 +180,12 @@ export async function runSessionSideFork(
       ...(params.forkModel === "latest-turn"
         ? {}
         : {
-            currentModel: { provider: params.provider, model: params.model, auth },
+            currentModel: { provider: params.provider, model: params.model, auth, cliBackend },
           }),
       optionalTools: params.optionalTools,
       concurrentOwner: params.concurrentOwner,
+      // Side chat answers about the selected session; its history tools read only that session.
+      ...(params.readOnly ? { readOnly: true, sourceReadsOnly: true } : {}),
       requester: params.requester,
       operatorAuthority: params.operatorAuthority,
       runId: params.authorityRunId,
@@ -200,7 +202,7 @@ export async function runSessionSideFork(
         }
         const text = outcome.text?.trim();
         if (!text) {
-          throw new SideQuestionUnavailableError(SIDE_FORK_EMPTY_ANSWER);
+          throw new SideQuestionUnavailableError("empty-answer", SIDE_FORK_EMPTY_ANSWER);
         }
         return {
           text,
@@ -209,14 +211,29 @@ export async function runSessionSideFork(
         };
       },
     }).catch((error: unknown) => {
+      if (sideQuestion && error instanceof Error && error.message === CLI_FORK_HISTORY_REFUSAL) {
+        throw new AgentHarnessPreflightError(error.message, {
+          cause: error,
+          userMessage:
+            "Your current Claude account cannot use this chat's earlier messages. Start a new chat and share the messages you need. Learn more: https://docs.openclaw.ai/gateway/cli-backends#history-account-boundaries",
+        });
+      }
+      if (sideQuestion && error instanceof SessionForkContextLimitError) {
+        throw new SideQuestionUnavailableError(
+          "context-limit",
+          "This chat is too large for the side question. Run /compact in the source chat, then ask again.",
+        );
+      }
       throw error instanceof SessionForkNoContextError
         ? new SideQuestionUnavailableError(
+            "no-context",
             "/btw can't answer yet: nothing in this chat is saved. Wait until your first message is saved, then ask again.",
           )
         : error;
     });
     if (forked.status !== "settled") {
       throw new SideQuestionUnavailableError(
+        "tool-policy",
         "/btw can't answer in this chat: its tool policy does not allow a session fork. Ask your question in the chat without /btw.",
       );
     }
@@ -262,12 +279,67 @@ export async function runSessionSideFork(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const undeclaredCliBackend =
+    let authSelection =
       typeof params.prompt === "string"
         ? undefined
-        : await findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
+        : await resolveSessionAuthSelection({
+            cfg: params.cfg,
+            provider: params.provider,
+            modelId: params.model,
+            agentId: sessionAgentId,
+            agentDir: params.agentDir,
+            sessionEntry: params.sessionEntry,
+            sessionKey: params.sessionKey,
+            isNewSession: params.isNewSession,
+          });
+    if (authSelection && authSelection.profileId === params.sessionEntry.authProfileOverride) {
+      const store = await ensureAuthProfileStoreAsync(params.agentDir, {
+        allowKeychainPrompt: false,
+        profileId: authSelection.profileId,
+      });
+      const profile =
+        store.profiles[authSelection.profileId] ??
+        params.cfg.auth?.profiles?.[authSelection.profileId];
+      if (
+        profile &&
+        !isStoredCredentialCompatibleWithAuthProvider({
+          cfg: params.cfg,
+          provider: params.provider,
+          credential: profile,
+        })
+      ) {
+        authSelection = undefined;
+      }
+    }
+    const sourceModel = params.explicitModel
+      ? resolveSessionModelRef(params.cfg, params.sessionEntry, sessionAgentId)
+      : undefined;
+    const followsSourceModel =
+      !params.explicitModel ||
+      (sourceModel?.provider === params.provider && sourceModel.model === params.model);
+    const cliRuntime = resolveRunEntryCliRuntime({
+      config: params.cfg,
+      provider: params.provider,
+      model: params.model,
+      agentId: sessionAgentId,
+      authProfileId: authSelection?.profileId,
+      sessionRuntimeOverride: followsSourceModel
+        ? resolveSessionRuntimeOverrideForProvider({
+            provider: params.provider,
+            entry: params.sessionEntry,
+            cfg: params.cfg,
+          })
+        : undefined,
+      pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
+    });
+    const cliBackend =
+      typeof params.prompt !== "string" && cliRuntime.useCliExecution
+        ? resolveCliBackendForDispatch({ provider: cliRuntime.cliExecutionProvider })
+        : undefined;
+    const undeclaredCliBackend = !cliBackend?.subscriptionAuthDispatch ? cliBackend?.id : undefined;
     if (undeclaredCliBackend) {
       throw new SideQuestionUnavailableError(
+        "runtime-unsupported",
         `/btw can't answer in this chat: its model runs on the ${undeclaredCliBackend} CLI backend, which doesn't declare support for forking a chat. Ask your question in the chat without /btw, or switch this chat to a model whose runtime supports /btw.`,
       );
     }
@@ -326,6 +398,15 @@ export async function runSessionSideFork(
       return harness;
     };
     const harness = await prepareHarness(params.provider, params.model);
+    if (cliBackend?.subscriptionAuthDispatch && !harness.runSideQuestion) {
+      return await fork(
+        {
+          profileId: authSelection?.profileId,
+          source: authSelection?.source,
+        },
+        cliBackend.provider,
+      );
+    }
     const runHarnessSideFork = async (
       selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,
@@ -411,15 +492,22 @@ export async function runSessionSideFork(
           ? resolvedAttempt.auth.apiKey?.trim()
           : undefined;
       const sideRunId = params.authorityRunId;
+      const sandboxSessionKey = params.sandboxSessionKey ?? params.sessionKey ?? sessionId;
+      const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+        config: params.cfg,
+        agentId: sessionAgentId,
+        sessionKey: params.sessionKey,
+        entry: sandboxSessionKey === params.sessionKey ? params.sessionEntry : undefined,
+        workspaceDir,
+      });
       using placement = await prepareSessionPlacementSandbox({
         agentId: sessionAgentId,
         config: params.cfg,
         sessionId,
         sessionKey: params.sessionKey,
-        workspaceDir,
+        workspaceDir: executionWorkspaceDir,
       });
       placement.assertCurrent();
-      const sandboxSessionKey = params.sandboxSessionKey ?? params.sessionKey ?? sessionId;
       const sandbox =
         placement.sandbox ??
         (await resolveSandboxContext({
@@ -429,7 +517,7 @@ export async function runSessionSideFork(
               ? sessionAgentId
               : undefined,
           sessionKey: sandboxSessionKey,
-          workspaceDir,
+          workspaceDir: executionWorkspaceDir,
           preparedRuntimeStatus: await resolveSandboxRuntimeStatusAsync({
             cfg: params.cfg,
             agentId: sessionAgentId,
@@ -462,22 +550,27 @@ export async function runSessionSideFork(
         params.assertCurrent,
         params.operatorAuthority,
       );
-      const admittedRunContext = await preparedRunAdmission.admit("plugin-harness");
       try {
+        const admittedRunContext = await preparedRunAdmission.admit("plugin-harness");
         const {
           model: _sideModel,
           authorityRunId: _authorityRunId,
           owner: _owner,
-          prompt: _prompt,
+          prompt,
           tools: _tools,
           optionalTools: _optionalTools,
           forkModel: _forkModel,
           concurrentOwner: _concurrentOwner,
           requester: _requester,
+          readOnly: _readOnly,
+          explicitModel: _explicitModel,
           ...hostAttempt
         } = params;
+        // Native tools cannot be narrowed to a limited policy, so such a chat gets a tool-free answer.
         const toolCalls =
-          params.tools.length === 0 && !params.optionalTools?.length
+          params.readOnly ||
+          toolsAllow?.length === 0 ||
+          (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({
@@ -514,6 +607,7 @@ export async function runSessionSideFork(
         let forkResultPromise: Promise<SessionSideForkResult> | undefined;
         const sideParams = {
           ...hostAttempt,
+          ...(typeof prompt === "string" ? {} : { question: prompt.sideQuestion }),
           ...(toolCalls ? { toolCalls } : {}),
           hostCapabilities: host.capabilities,
           sandbox,
@@ -589,7 +683,7 @@ export async function runSessionSideFork(
         }
         const text = result.text.trim();
         if (!text) {
-          throw new SideQuestionUnavailableError(SIDE_FORK_EMPTY_ANSWER);
+          throw new SideQuestionUnavailableError("empty-answer", SIDE_FORK_EMPTY_ANSWER);
         }
         return { text, ...(result.usage ? { usage: result.usage } : {}) };
       } finally {
@@ -604,6 +698,17 @@ export async function runSessionSideFork(
       harnessAuthBootstrap: harness.authBootstrap,
       preparedModelRuntime,
     });
+    const nativeModel = selection.nativeOwnership?.modelRef;
+    if (
+      params.explicitModel &&
+      nativeModel &&
+      (nativeModel.provider !== params.provider || nativeModel.model !== params.model)
+    ) {
+      throw new SideQuestionUnavailableError(
+        "runtime-unsupported",
+        "This chat's runtime keeps its own model, so a side question can't switch models. Choose Default in the model picker.",
+      );
+    }
     if (harness.runSideQuestion) {
       return await runHarnessSideFork(harness, selection);
     }

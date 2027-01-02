@@ -33,6 +33,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Provides channel-specific reset overrides keyed by provider/channel id for fine-grained behavior control. Use this only when one channel needs exceptional reset behavior beyond type-level policies.",
   "session.store":
     "Sets the session storage file path used to persist session records across restarts. Use an explicit path only when you need custom disk layout, backup routing, or mounted-volume storage.",
+  "session.transcriptStorage":
+    'Selects how transcripts are stored: "v1" (default) or experimental "v2", which lets forks share history. With v2 on, an existing transcript converts the first time a fork shares its history, and switching back to v1 does not convert it back. Once v2 is on, older OpenClaw versions can no longer open this agent\'s chats, even after switching back to v1, so make a backup first.',
   "session.mainKey":
     'Accepted but ignored: the per-agent main session suffix is always "main". Omit this field; global session scope uses "global" instead.',
   "session.sendPolicy":
@@ -154,6 +156,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Default announce destination for this person's automations that name no route. Wins over `cron.agents.<agentId>.delivery` and `cron.delivery`; replaces them whole.",
   "cron.creators.*.failureAlert":
     "Default failure-alert route (`mode`, `channel`, `to`, `threadId`, `accountId`) for this person's automations. Wins over the owner agent's route and replaces the `cron.failureAlert` route fields whole; `enabled`, `after`, `cooldownMs`, and `includeSkipped` stay Gateway-wide.",
+  "cron.retiredJobRetention":
+    "How long to keep a temporary automation after retirement (positive duration, default: `30d`). Does not remove paused or lasting automations or change run history retention.",
   "cron.sessionRetention":
     "Controls how long completed automation run sessions are kept before pruning (`24h`, `7d`, `1h30m`, or `false` to disable pruning; a zero duration such as `0h` also disables; default: `24h`). Use shorter retention to reduce storage growth on high-frequency schedules.",
   transcripts:
@@ -311,11 +315,13 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   "messages.groupChat.mentionPatterns":
     "Safe case-insensitive regex patterns used to detect explicit mentions/trigger phrases in group chats. Use precise patterns to reduce false positives in high-volume channels; invalid or unsafe nested-repetition patterns are ignored.",
   "messages.groupChat.historyLimit":
-    "Maximum number of prior group messages loaded as context per turn for group sessions. Use higher values for richer continuity, or lower values for faster and cheaper responses. Automatic prompt history is capped at 200 messages. The JSON integer maximum selects the channel default window (50 for shared group history), not an unlimited window.",
+    "Maximum number of prior group messages loaded as context per turn for group sessions. Use higher values for richer continuity, lower values for faster and cheaper responses, or 0 to disable group history context. Automatic prompt history is capped at 200 messages. The JSON integer maximum selects the channel default window (50 for shared group history), not an unlimited window.",
   "messages.groupChat.unmentionedInbound":
     'Controls how unmentioned always-on group chatter is submitted. "user_request" treats it as a user request; "room_event" submits it as quiet context where visible output requires the message tool.',
   "messages.groupChat.visibleReplies":
     'Overrides model-authored source replies for group/channel conversations. Defaults to "automatic" when no global visible reply policy is set. "message_tool" requires message(action=send) for normal assistant output and generic tool media; explicitly host-owned runtime output remains deliverable except for ambient room events. "automatic" posts normal replies as before.',
+  "messages.modelFallbackNotices":
+    'Controls fallback and Ultrafast status notices: "direct" (default) keeps the existing owner-only direct-chat audience, "all" includes groups, channels, and non-owner members, and "off" hides them.',
   "messages.providerErrorDetails":
     "Controls which audiences receive the provider error details line. Credentials and recognizable account identifiers are stripped; free-form provider text may still contain sensitive information.",
   "messages.providerErrorDetails.direct":

@@ -37,7 +37,8 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
-  pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "owners">;
+  pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "owners"> &
+    Partial<Pick<PluginMetadataSnapshot, "manifestRegistry" | "pluginIds">>;
   providerDiscoveryProviderIds?: readonly string[];
   explicitProviders?: Record<string, ModelProviderConfig> | null;
   customTargets?: Map<string, CustomCatalogTarget>;
@@ -71,6 +72,11 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   }
 
   const providerIdsByPluginId = new Map<string, string[]>();
+  // A projected registry may omit the owner. Preserve discovery outside its selection.
+  const manifestRegistry =
+    pluginMetadataSnapshot?.pluginIds === undefined
+      ? pluginMetadataSnapshot?.manifestRegistry
+      : undefined;
   const declared = normalizeProviderMapKeys(params.explicitProviders ?? config?.models?.providers);
   for (const id of new Set(providerIds)) {
     const metadataOwners = new Set<string>();
@@ -96,7 +102,13 @@ export function resolveImplicitProviderDiscoveryScope(params: {
     const owners =
       metadataOwners.size > 0
         ? [...metadataOwners].toSorted((left, right) => left.localeCompare(right))
-        : (resolveOwningPluginIdsForProviderRef({ provider: id, config, workspaceDir, env }) ?? []);
+        : (resolveOwningPluginIdsForProviderRef({
+            provider: id,
+            config,
+            workspaceDir,
+            env,
+            manifestRegistry,
+          }) ?? []);
     const provider = declared[id];
     if (owners.length === 0 && provider) {
       const models = customDiscoveryModels(provider);

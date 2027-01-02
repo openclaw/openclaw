@@ -110,7 +110,7 @@ async function catalogFixture() {
   };
   await service.start(serviceContext);
   let readDelayMs = 2;
-  const readList = async (query: CatalogQuery = {}) => {
+  const readList = async (query: CatalogQuery) => {
     const listing = catalog.list(query);
     void listing.catch(() => {});
     await advance(readDelayMs);
@@ -237,6 +237,19 @@ it("bounds admission and refresh concurrency without interrupting work", async (
 });
 
 it("evicts older relation snapshots of the same node instead of loading forever", async () => {
+  f.list.mockResolvedValue({
+    nodes: [
+      {
+        ...makeNode("alpha"),
+        commands: [
+          ...commands,
+          "openclaw.sessions.catalog.list.v1",
+          "openclaw.sessions.catalog.read.v1",
+        ],
+      },
+    ],
+  });
+  f.paginate([nativeSession]);
   for (let id = 1; id <= 33; id++) {
     const profileRelation = {
       relationship: "owned",

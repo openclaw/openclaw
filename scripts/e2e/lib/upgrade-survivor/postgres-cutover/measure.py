@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[5]
 SERIES = ROOT / "scripts/perf/postgres-recovery-series.mjs"
 WRAPPER = ROOT / "scripts/e2e/published-driver-postgres-cutover.sh"
-BASE = "fc981cc0f42879be35507bc4474d27814926e847"
+BASE = "a501f05e8c6c23ba203480d085673049c1fcdfe2"
 PG = "pgvector/pgvector:pg17@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d"
 ORDER = [f"{i}-{arm}" for i in range(1, 6) for arm in "AB"]
 GIB = 1024**3
@@ -117,7 +117,10 @@ def verify_pair(arm, selected, admission, provenance, harness):
     )
     need(
         builds["next"]["buildId"] != admission["buildId"]
-        and builds["next"]["schema"] == builds["previous"]["schema"] + 1
+        and type(builds["previous"]["announcedSchema"]) is int
+        and 0 < builds["previous"]["announcedSchema"] < 2**53 - 1
+        and builds["previous"]["schema"] == (42 if builds["previous"]["announcedSchema"] == 43 else builds["previous"]["announcedSchema"])
+        and builds["next"]["schema"] == builds["previous"]["announcedSchema"] + 1
         and builds["next"]["agentSchema"] == builds["previous"]["agentSchema"]
     )
     need(

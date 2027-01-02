@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
 import { providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand } from "./providers-command.js";
@@ -8,6 +9,7 @@ export function registerAudioCapabilityCommands(capability: Command): void {
     .command("audio")
     .description("Audio transcription")
     .option("--agent <id>", "Agent whose model and auth state should be used");
+  applyParentDefaultHelpAction(audio.helpCommand(true));
 
   registerMediaUnderstandingCommand(audio, "audio");
 

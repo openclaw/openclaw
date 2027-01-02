@@ -84,15 +84,18 @@ function value(file: string): string {
 
 it("removes obsolete SQLite images without inspecting bytes and keeps exact pending images", async () => {
   const f = await fixture();
-  const suffixes = ["old", "old.convergence", "old.tmp-123", "pending.convergence", "pinned"];
-  for (const suffix of suffixes) {
+  const old = "2026.12.10";
+  const build = "2026.12.18-beta.2-release-012a4574c4f1-2026-12-19T04-27-25.000Z";
+  const suffixes = [old, `${old}.convergence`, `${old}.tmp-123`, `${old}-wal`];
+  const kept = [`${build}.convergence`, "2026.12.16", "2026.12.16-shm"];
+  for (const suffix of [...suffixes, ...kept]) {
     fs.writeFileSync(`${f.file}.pre-${suffix}`, "unopened recovery bytes");
   }
-  const pending = `${f.file}.pre-pending.convergence`;
+  const pending = `${f.file}.pre-${build}.convergence`;
   const removed = await pruneGenerations(
     f.root,
     f.generation,
-    () => ["pinned", pending],
+    () => ["2026.12.16", pending],
     new Set([f.file]),
     {
       config: {},
@@ -103,26 +106,101 @@ it("removes obsolete SQLite images without inspecting bytes and keeps exact pend
     },
   );
   expect(removed.toSorted()).toEqual(
-    ["old", "old.convergence", "old.tmp-123"]
-      .map((suffix) => `live.sqlite.pre-${suffix}`)
-      .toSorted(),
+    suffixes.map((suffix) => `live.sqlite.pre-${suffix}`).toSorted(),
   );
-  expect(fs.existsSync(pending)).toBe(true);
-  expect(fs.existsSync(`${f.file}.pre-pinned`)).toBe(true);
+  for (const suffix of kept) {
+    expect(fs.existsSync(`${f.file}.pre-${suffix}`)).toBe(true);
+  }
 });
 
-it("does not inspect partial images even beside a PostgreSQL candidate", async () => {
+it("keeps operator backups that only share the recovery image prefix", async () => {
   const f = await fixture();
-  fs.writeFileSync(`${f.file}.pre-old.tmp-456`, "partial image");
-  expect(
-    await pruneGenerations(f.root, f.generation, () => [], new Set([f.file]), {
+  const config = path.join(f.root, "openclaw.json");
+  fs.writeFileSync(config, "{}");
+  const operator = [
+    "manual-wave1",
+    "upgrade",
+    "update",
+    "fts-rebuild-20261021-shm",
+    "2026.12.01",
+    "2026.13.1",
+    "2026.12.10-rc.1",
+  ].flatMap((suffix) => [`${f.file}.pre-${suffix}`, `${config}.pre-${suffix}`]);
+  for (const file of [...operator, `${f.file}.pre-2026.12.10`]) {
+    fs.writeFileSync(file, "operator bytes");
+  }
+  const removed = await pruneGenerations(
+    f.root,
+    f.generation,
+    () => [],
+    new Set([f.file, config]),
+    {
+      config: {},
+      activeAnchors: [],
+      warn: (message) => {
+        throw new Error(message);
+      },
+    },
+  );
+  expect(removed).toEqual(["live.sqlite.pre-2026.12.10"]);
+  for (const file of operator) {
+    expect(fs.readFileSync(file, "utf8")).toBe("operator bytes");
+  }
+});
+
+it("prunes only generated partial images without retiring PostgreSQL namespaces", async () => {
+  const f = await fixture();
+  const uuid = "12345678-abcd-4def-8123-123456789abc";
+  const liveNamespace = "state_fixture";
+  const retainedNamespace = "restore_12345678abcd4def8123123456789abc";
+  const pin = `${f.file}.pre-2026.12.16`;
+  for (const [file, namespace] of [
+    [f.file, liveNamespace],
+    [pin, retainedNamespace],
+  ] as const) {
+    using db = new DatabaseSync(file);
+    db.exec("CREATE TABLE openclaw_engine_anchor (store_id TEXT, engine TEXT, schema TEXT)");
+    db.prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)").run(uuid, namespace);
+  }
+  const partial = `${f.file}.pre-2026.12.10.tmp-456`;
+  const generated = `${partial}-${uuid}`;
+  const config = path.join(f.root, "openclaw.json");
+  const preserved = [
+    `${config}.pre-2026.12.10.tmp-456-${uuid}`,
+    `${f.file}.pre-2026.12.10.tmp-0456-${uuid}`,
+    `${partial}-${uuid.replace("-4def", "-5def")}`,
+    `${partial}-${uuid.replace("-8123", "-7123")}`,
+    `${partial}-${uuid}-notes`,
+    path.join(f.root, `operator.sqlite.pre-2026.12.10.tmp-456-${uuid}`),
+  ];
+  for (const file of [partial, generated, ...preserved]) {
+    fs.writeFileSync(file, "not a database anchor");
+  }
+  const retire = vi.spyOn(backup, "retirePostgresUpgrade");
+  const removed = await pruneGenerations(
+    f.root,
+    f.generation,
+    () => [pin],
+    new Set([f.file, config]),
+    {
       config: {},
       activeAnchors: [f.file],
       warn: (message) => {
         throw new Error(message);
       },
-    }),
-  ).toHaveLength(1);
+    },
+  );
+  expect(removed.toSorted()).toEqual(
+    [partial, generated].map((file) => path.basename(file)).toSorted(),
+  );
+  expect(retire).not.toHaveBeenCalled();
+  for (const file of preserved) {
+    expect(fs.readFileSync(file, "utf8")).toBe("not a database anchor");
+  }
+  using pinned = new DatabaseSync(pin, { readOnly: true });
+  expect(pinned.prepare("SELECT schema FROM openclaw_engine_anchor").get()?.schema).toBe(
+    retainedNamespace,
+  );
 });
 
 it.each(["pending", "committed", "rolled-back"] as const)(

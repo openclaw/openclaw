@@ -31,6 +31,7 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
+  phase?: "commentary";
   line?: number;
   sourceText?: string;
   messageId?: string;
@@ -38,9 +39,13 @@ export type CliNativeReply = {
   cliSessionId: string;
   externalId: string;
   timestamp: number;
+  tainted?: boolean;
 };
 
-export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
+export type CliPreToolText = Pick<
+  CliNativeReply,
+  "messageId" | "tainted" | "text" | "timestamp"
+> & {
   line: number;
   sourceText?: string;
   offset: number;
@@ -50,8 +55,11 @@ export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
   textParts?: string[];
+  streamedTextParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;
+  endsAtTool?: true;
+  coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
   sessionId?: string;
@@ -134,6 +142,7 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
   nativeCheckpoint?: { resultId: string; assistantId?: string };
+  webSearchResults?: Array<{ url: string; title: string }>;
   isError: boolean;
   result?: unknown;
 };
@@ -141,6 +150,13 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
 export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
+  onNativeReplyPhase?: (
+    externalIds: readonly string[],
+    phase: "commentary",
+    toolUses: readonly Record<string, unknown>[],
+  ) => void;
+  onNativeRepliesSettled?: (heldIds?: readonly string[]) => void;
+  saveUserMessage?: (persist: () => Promise<unknown>) => Promise<void>;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
@@ -148,9 +164,12 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  captureWebSearch?: boolean;
+  omitPreToolText?: boolean;
+  turnTaint?: { observed: boolean };
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
-  onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
+  onNativeReplyStreamed?: (id: string, cliSessionId: string, end: number, start: number) => void;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
   onThinkingProgress?: (progress: CliThinkingProgress) => void;

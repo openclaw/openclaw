@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 
 // mock-isolation: Control authentication outcomes while testing request-authority handoff.
 vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: vi.fn() }));
@@ -196,8 +196,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
   )(
     "keeps HTTP authorization pending on profile acquisition and revalidates before completion ($configSource policy, $outcome)",
     async ({ configSource, outcome }) => {
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const response = { destroyed: false };
       const originalConfig = getRuntimeConfig();
       let currentConfig =
@@ -231,8 +230,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
       });
       vi.mocked(profileWrites.ensureCanonicalUserProfileForEmail).mockImplementationOnce(
         async (_email, options) => {
-          started.resolve();
-          await release.promise;
+          await gate.hold();
           options?.assertCurrent?.();
           return guestProfile;
         },
@@ -254,7 +252,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
           return;
         }
         await Promise.race([
-          started.promise,
+          gate.entered,
           pending.then(() => {
             throw new Error("HTTP authorization completed before profile acquisition");
           }),
@@ -274,7 +272,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
         if (outcome === "identity-grants") {
           changeIdentityScopes("other@example.test");
         }
-        release.resolve();
+        gate.release();
         const result = await pending;
         if (outcome === "completed" || outcome === "identity-grants") {
           expect(result?.authenticatedUserProfile?.profileId).toBe("profile-guest");
@@ -288,7 +286,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
           expect(profileAuthority.prepareUserProfileRoleAuthority).not.toHaveBeenCalled();
         }
       } finally {
-        release.resolve();
+        gate.release();
         await pending;
       }
     },
