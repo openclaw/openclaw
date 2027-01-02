@@ -27,6 +27,7 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   operationsByUpstreamAbortSignal: new WeakMap<AbortSignal, ReplyOperation>(),
   producerCompletionByOperation: new WeakMap<ReplyOperation, Promise<unknown>>(),
   backendReadyByOperation: new WeakMap<ReplyOperation, Deferred>(),
+  deliveryStopByOperation: new WeakMap<ReplyOperation, AbortController>(),
   messageAdmissionsByAttachment: new WeakMap<object, Map<string, ReplyMessageInjectionAttempt>>(),
   afterClearByOperation: new WeakMap<ReplyOperation, ReplyOperationAfterClear>(),
   successorBarrierStartsByOperation: new WeakMap<ReplyOperation, Set<() => void>>(),
@@ -61,6 +62,11 @@ export function unindexProtocolInput(input: SessionControllerInput): void {
 export const rpcSourcesByRunId = controllerState.rpcSourcesByRunId;
 export const rpcSourcesByOwner = controllerState.rpcSourcesByOwner;
 export const rpcSourceRemovalByRef = controllerState.rpcSourceRemovalByRef;
+export function getReplyDeliveryStop(operation: ReplyOperation): AbortController {
+  const stop = controllerState.deliveryStopByOperation.get(operation) ?? new AbortController();
+  controllerState.deliveryStopByOperation.set(operation, stop);
+  return stop;
+}
 export const controllerEntryByOperation = controllerState.entryByOperation;
 export const lifecycleAdmissionByOperation = controllerState.lifecycleAdmissionByOperation;
 

@@ -260,6 +260,18 @@ you still do the work and call `ack()` or `nack(error)`.
 | `deliver`                           | OpenClaw runs the hook, then calls your adapter. Do not run `message_sending` again in the callback.                                                                           |
 | `deliverWithProviderMessageSending` | Only when your code must choose between the other two after it starts. It cannot be combined with them. Type the plan as `ChannelInboundTurnPlan<"provider_message_sending">`. |
 
+`deliver` may receive `info.abortSignal`. It aborts when the turn is stopped. If you wait during
+delivery, for example to load a file, check it right before each platform request. Once a request
+has started, let it settle and report the real result.
+
+- It is missing in group threads, where several agents answer one turn, when no run owns the reply,
+  and when you pass your own reply dispatcher. Deliver normally then.
+- While the run is active, anything that aborts the run also aborts the signal.
+- Once the run has finished and its final is being delivered, only an explicit stop, such as
+  `/stop` or `chat.abort`, or lost access aborts it. A reset, a newer message, and a Gateway restart
+  do not.
+- OpenClaw still owns the final. Aborting the signal does not change how your result is recorded.
+
 `preparePayload` may return `null` to suppress a payload. Hooks and native delivery then do not
 run for it.
 

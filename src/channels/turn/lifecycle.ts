@@ -41,6 +41,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { getReplyDeliveryStop } from "../../sessions/session-controller.storage.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
@@ -387,8 +388,19 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const pendingAttempts: PendingChannelDeliveryAttempt[] = [];
   const suppressedAttempts: PendingChannelDeliveryAttempt[] = [];
   let agentRun: [runId?: string, executionIdentityToken?: ExecutionToken] = [];
+  const baseReplyOptions: InternalGetReplyOptions | undefined = replyPipeline.replyOptions;
+  let turnSignal: AbortSignal | undefined;
   const replyOptions: InternalGetReplyOptions = {
-    ...replyPipeline.replyOptions,
+    ...baseReplyOptions,
+    ...(ownership === "routed-delivery" && {
+      onReplyOperationOwned: (operation) => {
+        turnSignal = AbortSignal.any([
+          operation.abortSignal,
+          getReplyDeliveryStop(operation).signal,
+        ]);
+        return baseReplyOptions?.onReplyOperationOwned?.(operation);
+      },
+    }),
     assertChannelAuthority: params.assertAuthority,
     pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
@@ -547,10 +559,10 @@ async function dispatchChannelTurnWithDeliveryOwner(
           const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
           releaseCustody = custody?.release;
           await custody?.onPlatformSendDispatch();
-          result = await operation.deliver(
-            effectiveValue,
-            toCoreManagedDeliveryInfo(info, effectivePayload),
-          );
+          result = await operation.deliver(effectiveValue, {
+            ...toCoreManagedDeliveryInfo(info, effectivePayload),
+            ...(turnSignal && !getGroupThreadDispatchContext() ? { abortSignal: turnSignal } : {}),
+          });
         }
       }
     } catch (error: unknown) {

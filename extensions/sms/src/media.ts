@@ -103,6 +103,8 @@ const SMS_OUTBOUND_MEDIA_MAX_CHUNK_ROWS =
 const hostedSmsMediaStores = new Map<string, HostedOutboundMediaStore>();
 let hostedSmsMediaRuntime: ReturnType<typeof getSmsRuntime> | undefined;
 
+const refuseMedia = (code: string, message: string) => Object.assign(new Error(message), { code });
+
 type PrepareHostedSmsMediaParams = {
   account: ResolvedSmsAccount;
   mediaUrl: string;
@@ -110,6 +112,7 @@ type PrepareHostedSmsMediaParams = {
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   captionByteLength?: number;
+  signal?: AbortSignal;
 };
 
 function normalizeBasePath(path: string): string {
@@ -136,14 +139,20 @@ export function resolveSmsHostedMediaRoute(params: {
   publicWebhookUrl: string;
 }) {
   if (!params.publicWebhookUrl.trim()) {
-    throw new Error("MMS send requires channels.sms.publicWebhookUrl.");
+    throw refuseMedia("no-public-url", "MMS send requires channels.sms.publicWebhookUrl.");
   }
-  const publicWebhookUrl = new URL(params.publicWebhookUrl);
-  if (publicWebhookUrl.protocol !== "https:" || !publicWebhookUrl.hostname) {
-    throw new Error("MMS send requires an HTTPS publicWebhookUrl with a hostname.");
+  const publicWebhookUrl = URL.parse(params.publicWebhookUrl);
+  if (publicWebhookUrl?.protocol !== "https:" || !publicWebhookUrl.hostname) {
+    throw refuseMedia(
+      "no-public-url",
+      "MMS send requires an HTTPS publicWebhookUrl with a hostname.",
+    );
   }
   if (publicWebhookUrl.username || publicWebhookUrl.password) {
-    throw new Error("MMS send requires a publicWebhookUrl without embedded HTTP authentication.");
+    throw refuseMedia(
+      "no-public-url",
+      "MMS send requires a publicWebhookUrl without embedded HTTP authentication.",
+    );
   }
   return {
     localRoutePath: toHostedStoreRoutePath(params.webhookPath),
@@ -213,10 +222,12 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
         aggregateMediaBudget,
       ),
       mediaAccess: resolveOutboundMediaAccess(params),
+      ...(params.signal ? { requestInit: { signal: params.signal } } : {}),
       validateBeforePersist: (media) => {
         const contentType = media.contentType?.split(";", 1)[0]?.trim().toLowerCase();
         if (!contentType || !Object.hasOwn(TWILIO_MMS_EXTENSION_BY_TYPE, contentType)) {
-          throw new Error(
+          throw refuseMedia(
+            "unsupported-media-type",
             `Twilio MMS does not support media type ${contentType || "unknown content type"}.`,
           );
         }
@@ -227,7 +238,8 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
           ? TWILIO_MMS_IMAGE_MAX_BYTES
           : TWILIO_MMS_OTHER_MAX_BYTES;
         if (media.buffer.byteLength > maxBytes) {
-          throw new Error(
+          throw refuseMedia(
+            "too-large",
             `Twilio MMS media exceeds the ${maxBytes.toLocaleString("en-US")} byte limit for ${contentType}.`,
           );
         }

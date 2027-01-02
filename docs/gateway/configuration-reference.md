@@ -138,6 +138,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `projects.project-checkout-wait`    | 30000 ms  | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out.                          |
 | `gateway.restart-reply-wait`        | 1000 ms   | How long a stopping or restarting Gateway lets a connection finish requests it already started before closing it.                          |
 | `sessions.transcript-rebuild-stall` | 180000 ms | How long a chat history rebuild can go without progress before it is stopped and tried again.                                              |
+| `sms.reply-attachment`              | 60000 ms  | How long an SMS reply waits for each attachment. Its text goes out first. `OPENCLAW_TIMEOUTS` doesn't change this one; use the config.     |
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 
