@@ -324,7 +324,7 @@ export async function readContributorCapacity(
         (item) =>
           !item.snapshot ||
           item.snapshot.historyProtection ||
-          item.snapshot.activityProtection ||
+          (item === current && item.snapshot.activityProtection) ||
           !episode(item.snapshot),
       )
     ) {
@@ -405,6 +405,8 @@ export function admissionBody(result) {
 export function openingRewrite({ pr, timeline }, openingAt) {
   const rewrite = timeline?.findLast((entry) => entry.event === "head_ref_force_pushed");
   return rewrite?.commit_id &&
+    Number.isSafeInteger(rewrite.actor?.id) &&
+    rewrite.actor.id === pr.user?.id &&
     rewrite.commit_id === pr.head?.sha &&
     time(rewrite.created_at) >= openingAt
     ? rewrite

@@ -563,6 +563,20 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(h.closed(), count === 22 && !freesSlot ? [22] : []);
     });
   }
+  for (const number of [1, 22]) {
+    it(`checks uncertain comment activity on PR ${number} before restricting PR 22`, async () => {
+      const h = harness(22, 1);
+      h.rows.get(number).comments.push({
+        id: 901,
+        user: null,
+        body: "Prior comment",
+        created_at: at(25),
+        updated_at: at(25),
+      });
+      await h.run();
+      assert.deepEqual(h.closed(), number === 1 ? [22] : []);
+    });
+  }
   it("admits from a verified upper bound but never from an incomplete inventory", async () => {
     const h = harness(22, 3);
     h.rows.get(3).readError = true;
@@ -774,6 +788,7 @@ describe("protected contributor capacity", () => {
     "after notice",
     "rebase",
     "rebase after notice",
+    "maintainer force-push after notice",
     "rebase with comment",
     "wrong force-push head",
     "old force-push",
@@ -787,7 +802,9 @@ describe("protected contributor capacity", () => {
             event: "head_ref_force_pushed",
             commit_id: phase === "wrong force-push head" ? "d".repeat(40) : "c".repeat(40),
             created_at: phase === "old force-push" ? at(1) : now,
-            actor: author,
+            actor: phase.startsWith("maintainer")
+              ? { id: 999, login: "reviewer", type: "User" }
+              : author,
           });
         } else {
           row.timeline.push({ event: "committed", sha: row.pr.head.sha });
@@ -796,7 +813,12 @@ describe("protected contributor capacity", () => {
         row.pr.updated_at = now;
         row.timeline.push({ event: "committed", sha: row.pr.head.sha });
       };
-      if (phase === "before start" || phase === "rebase" || phase.includes("force-push")) {
+      if (
+        phase === "before start" ||
+        phase === "rebase" ||
+        phase.startsWith("wrong") ||
+        phase.startsWith("old")
+      ) {
         push();
       } else if (phase.endsWith("after notice") || phase === "rebase with comment") {
         h.onComment = () => {
