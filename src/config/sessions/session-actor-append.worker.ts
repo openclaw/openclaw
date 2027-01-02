@@ -1,7 +1,4 @@
-import {
-  decodeMetadataAppendEvent,
-  sessionMetadataAppendNeedsReload,
-} from "../../agents/sessions/session-manager-append-codec.js";
+import { decodeMetadataAppendEvent } from "../../agents/sessions/session-manager-append-codec.js";
 import {
   applySessionDirectMessageInTransaction,
   applySessionMetadataAppendInTransaction,
@@ -10,12 +7,10 @@ import {
   runWithMetadataMessageAdmission,
   type MetadataWorkerAdmission,
 } from "../../agents/sessions/session-manager-message-admission.worker.js";
-import { readSessionManagerReload } from "../../agents/sessions/session-manager-reload.kernel.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { isUserMessage } from "../../sessions/user-turn-transcript.message.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { encodeOpenClawStateWorkerError } from "../../state/openclaw-state-worker-error.js";
 import { ensureSessionEntryInTransaction } from "./session-accessor.sqlite-initial-entry.js";
 import { readSessionPendingInputWorkerReceipt } from "./session-accessor.sqlite-pending-inputs.js";
 import {
@@ -35,7 +30,6 @@ import type {
 } from "./session-manager-write-contract.js";
 import { applySessionMessageRewrite } from "./session-message-rewrite.worker.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import {
   beginAgentToolUsageInDatabase,
@@ -211,26 +205,6 @@ export function applySessionActorAppend(
     );
     const value = result.value;
     finalizeProjection(value.snapshot);
-    if (input.view && sessionMetadataAppendNeedsReload(input, value)) {
-      try {
-        value.reload = {
-          ok: true,
-          value: runWithSessionTranscriptReadFence(input.view.admission, () =>
-            readSessionManagerReload(
-              scoped.scope,
-              input.view?.limits,
-              input.view?.admission !== undefined,
-              database,
-            ),
-          ),
-        };
-      } catch (error) {
-        value.reload = {
-          ok: false,
-          error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-        };
-      }
-    }
     return value;
   };
   let header: SessionActorAppendCommitted["header"];

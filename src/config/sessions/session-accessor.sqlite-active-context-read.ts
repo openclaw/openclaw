@@ -38,6 +38,7 @@ import {
 import {
   getActiveTranscriptKysely,
   withBorrowedProjectionSnapshot,
+  selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
   type ActiveTranscriptDatabase,
@@ -879,6 +880,43 @@ export function createSessionTranscriptActiveContextReader(
         ? -1
         : selection.omittedRow.active_position - Number(sizes.has(selection.omittedRow.event_seq)),
     );
+    const savedEntryId = "savedEntryId" in options ? options.savedEntryId : undefined;
+    const saved = savedEntryId
+      ? executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          selectActiveTranscriptIdentityRows(projection.database)
+            .select(["identity.seq", "active.active_position"])
+            .where("identity.session_id", "=", projection.resolved.sessionId)
+            .where("identity.event_id", "=", savedEntryId),
+        )
+      : undefined;
+    if (
+      savedEntryId &&
+      saved &&
+      !parents.has(savedEntryId) &&
+      !opaqueParents.has(savedEntryId) &&
+      saved.active_position > omittedPosition
+    ) {
+      const previous = asOptionalRecord(rows.findLast((row) => row.seq < saved.seq)?.event);
+      opaqueParents.set(savedEntryId, typeof previous?.id === "string" ? previous.id : null);
+    }
+    // A user turn that is outside the model context is not on the selected branch,
+    // so the caller cannot see from the view that another turn started after the save.
+    const newerUserAfterSaved =
+      saved !== undefined &&
+      executeSqliteQueryTakeFirstSync(
+        projection.database.db,
+        selectActiveTranscriptEventRows(projection.database, "metadata")
+          .select("active.active_position")
+          .where("active.session_id", "=", projection.resolved.sessionId)
+          .where("active.active_position", ">", saved.active_position)
+          .where(
+            transcriptPredicateSql(projection.database.db, "message_role", "event"),
+            "=",
+            "user",
+          )
+          .limit(1),
+      ) !== undefined;
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,
       rows,
@@ -918,6 +956,7 @@ export function createSessionTranscriptActiveContextReader(
       transcriptMutationAt: version.updatedAt,
       truncated,
       ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
+      ...(newerUserAfterSaved ? { newerUserAfterSaved: true as const } : {}),
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&

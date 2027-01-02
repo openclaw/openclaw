@@ -4,6 +4,7 @@ import {
   validatePreparedAssistantAppendSync,
   type TranscriptEntryAnchor,
 } from "../../config/sessions/session-accessor.js";
+import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
@@ -37,6 +38,7 @@ import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { getSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./session-manager-append-admission.js";
+import type { CommittedAppendSelection } from "./session-manager-core.js";
 import {
   prepareCurrentTurnReplaySelection,
   resolveCurrentTurnEntryId,
@@ -189,24 +191,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           if (committed.result?.appended === false) {
             throw cause;
           }
-          const error =
-            canonical.type === "message"
-              ? Object.assign(
-                  new Error(
-                    "Session entry committed, but its view could not be adopted; do not replay the append",
-                    { cause },
-                  ),
-                  { name: "SessionMessageCommittedError" },
-                )
-              : new SessionEntryCommittedError(
-                  canonical.id,
-                  target,
-                  committed.committedVersion,
-                  cause,
-                );
-          recordModelFallbackStop(error);
-          this.invalidateTranscriptView(error);
-          throw error;
+          return this.failCommittedAppend(canonical, target, committed.committedVersion, cause);
         };
         try {
           assertCurrent();
@@ -422,17 +407,42 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       };
       persistenceResult = this.persistRecord(canonicalEntry, retryOptions, preparedMessage);
     }
+    const committedVersion = this.transcriptVersion;
     return this.adoptPersistedEntry(canonicalEntry, persistenceResult, admittedUserId, (append) => {
-      if (append) {
-        this.reloadPersistedTranscriptAfterAppend(
-          append.expectedMutationAt,
-          append.expectedEntryId,
-          append.admittedUserId,
-        );
-      } else {
+      if (!append) {
         this.reloadPersistedTranscriptSync();
+        return;
+      }
+      try {
+        this.reloadPersistedTranscriptAfterAppend(append);
+      } catch (cause) {
+        if (!this.persistenceTarget || !committedVersion) {
+          throw cause;
+        }
+        this.failCommittedAppend(canonicalEntry, this.persistenceTarget, committedVersion, cause);
       }
     });
+  }
+
+  private failCommittedAppend(
+    entry: SessionEntry,
+    target: ConstructorParameters<typeof SessionEntryCommittedError>[1],
+    committedVersion: SessionTranscriptContextVersion,
+    cause: unknown,
+  ): never {
+    const error =
+      entry.type === "message"
+        ? Object.assign(
+            new Error(
+              "Session entry committed, but its view could not be adopted; do not replay the append",
+              { cause },
+            ),
+            { name: "SessionMessageCommittedError" },
+          )
+        : new SessionEntryCommittedError(entry.id, target, committedVersion, cause);
+    recordModelFallbackStop(error);
+    this.invalidateTranscriptView(error);
+    throw error;
   }
 
   protected async adoptWorkerCommittedEntry<T extends SessionEntry>(
@@ -482,11 +492,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     const priorVersion = this.transcriptVersion;
     this.transcriptVersion = committed.committedVersion;
     this.transcriptMutationAt = committed.committedVersion.updatedAt;
-    const adoptReload = (append?: {
-      expectedMutationAt: number | null;
-      expectedEntryId: string;
-      admittedUserId: string;
-    }) => {
+    const adoptReload = (append?: CommittedAppendSelection) => {
       if (!reload) {
         throw new Error("Committed session append did not supply its transcript reload");
       }
@@ -514,11 +520,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     canonicalEntry: T,
     persistenceResult: PersistRecordResult,
     admittedUserId: string | undefined,
-    reload: (append?: {
-      expectedMutationAt: number | null;
-      expectedEntryId: string;
-      admittedUserId: string;
-    }) => void,
+    reload: (append?: CommittedAppendSelection) => void,
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     if (persistenceResult?.adoptedMessageId) {
       canonicalEntry.id = persistenceResult.adoptedMessageId;
@@ -530,18 +532,23 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       (persistenceResult?.effectiveParentId !== undefined &&
         persistenceResult.effectiveParentId !== canonicalEntry.parentId)
     ) {
-      if (admittedUserId) {
+      if (
+        !persistenceResult.appended ||
+        (!admittedUserId && isSessionTranscriptSideAppendEntry(canonicalEntry))
+      ) {
+        reload();
+      } else {
         if (this.transcriptMutationAt === undefined) {
           throw new Error("Session transcript append mutation fence was not returned");
         }
         reload({
           expectedMutationAt: this.transcriptMutationAt,
-          expectedEntryId: canonicalEntry.id,
-          admittedUserId,
+          expectedEntryId: persistenceResult.adoptedMessageId ?? canonicalEntry.id,
+          admittedUserId: persistenceResult.adoptedMessageId ? undefined : admittedUserId,
+          excludedFromContext: transcriptEventContextEligibility(canonicalEntry) === 0,
         });
-      } else {
-        reload();
       }
+      canonicalEntry.id = persistenceResult.adoptedMessageId ?? canonicalEntry.id;
     } else if (
       this.boundedContextIncomplete &&
       transcriptEventContextEligibility(canonicalEntry) === 0 &&

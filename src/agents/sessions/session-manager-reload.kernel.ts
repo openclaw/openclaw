@@ -19,6 +19,7 @@ export function readSessionManagerReload(
   limits: SessionManagerBoundedContextLimits | undefined,
   ignoreReadFence: boolean,
   transaction?: OpenClawAgentDatabase,
+  savedEntryId?: string,
 ): PreparedSessionTranscriptReload {
   if (transaction && !transaction.db.isTransaction) {
     throw new Error("Session reload lost its borrowed transaction");
@@ -30,6 +31,7 @@ export function readSessionManagerReload(
         ...limits,
         ...(ignoreReadFence ? { ignoreReadFence: true } : {}),
         transaction,
+        savedEntryId,
       }),
     };
   }

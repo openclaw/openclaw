@@ -43,6 +43,8 @@ import type {
   SessionHistoryWorkerInput,
   SessionTranscriptHydrationWorkerResult,
 } from "./session-transcript-worker.types.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
+import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import {
   MAX_COMPRESSED_EVENT_BYTES,
   readTranscriptStorageEncoding,
@@ -109,6 +111,17 @@ export async function streamSessionTranscriptHydration(
       }
       snapshot = beginOwnedReadSnapshot(database.db);
       assertTranscriptV2Coverage(database.db, request.resolvedScope.sessionId);
+      const claim = request.limits ? undefined : request.transcript;
+      if (
+        claim?.replayValidation &&
+        !transcriptWriteScopeIsCurrent(
+          readSessionEntryRow(database, claim.sessionKey)?.entry,
+          request.resolvedScope.sessionId,
+          claim.replayValidation,
+        )
+      ) {
+        throw new SessionTranscriptWriterClaimReboundError();
+      }
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...request.resolvedScope });
       const { version, coldArchive } = readTranscriptContextStateInTransaction(
         database,

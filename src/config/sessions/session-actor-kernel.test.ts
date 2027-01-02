@@ -203,13 +203,6 @@ const messageEnvelope = (id: string, parentId: string, second: number) => ({
   timestamp: `2026-01-01T00:00:0${second}.000Z`,
 });
 
-function expectReload(result: ReturnType<typeof applySessionActorAppend>, snapshot: object) {
-  expect(result).toMatchObject({
-    kind: "metadata",
-    value: { reload: { ok: true, value: { kind: "bounded", snapshot } } },
-  });
-}
-
 it("hydrates once and commits, rejects, and rolls back against the exact actor preimage", () =>
   withKernel((f) => {
     const { database, target, write, inState, context, writeContext } = f;
@@ -462,6 +455,16 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
         }
       }
     });
+    const expectReload = (
+      result: ReturnType<typeof applySessionActorAppend>,
+      snapshot: object,
+      maxEvents = 20,
+    ) => {
+      expect(result).not.toHaveProperty("value.reload");
+      expect(
+        readSessionTranscriptBoundedActiveContextCore(scope, { maxBytes: 10_000, maxEvents }),
+      ).toMatchObject(snapshot);
+    };
     const append: Extract<SessionActorAppend, { kind: "metadata" }> = {
       kind: "metadata",
       input: {
@@ -624,10 +627,14 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
         view: { ...append.input.view!, limits: { maxBytes: 10_000, maxEvents: 1 } },
       },
     });
-    expectReload(reset, {
-      events: [{ id: scope.sessionId }, { id: "reset" }],
-      parents: new Map([["reset", "newer-user"]]),
-    });
+    expectReload(
+      reset,
+      {
+        events: [{ id: scope.sessionId }, { id: "reset" }],
+        parents: new Map([["reset", "newer-user"]]),
+      },
+      1,
+    );
   }));
 
 it("bounds completion residency while preserving old retries, committed writes, and rollback", () =>

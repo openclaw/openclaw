@@ -310,6 +310,25 @@ describe("SessionManager user idempotency", () => {
     },
   );
 
+  it.each(["async", "sync"] as const)(
+    "continues after the newest user when an older keyed user is replayed through the %s append",
+    async (api) => {
+      const { dir, scope, user, persist } = await userSession();
+      await persist("older-user", user);
+      const manager = await SessionManager.openBoundedAsync(scope, { cwd: dir, ...replayLimits });
+      await persist("answer", buildAssistantMessage("answer"));
+      await persist("newest-user", makeUserMessage("newest", 2));
+      expect(
+        api === "sync"
+          ? manager.appendMessageWithTranscriptAnchor(user)
+          : await manager.appendMessageWithTranscriptAnchorAsync(user),
+      ).toMatchObject({ entryId: "older-user", appended: false });
+      expect(manager.getAppendParentId()).toBe("newest-user");
+      const reply = await manager.appendMessageAsync(buildAssistantMessage("reply"));
+      expect(manager.getEntry(reply!)).toMatchObject({ parentId: "newest-user" });
+    },
+  );
+
   it("allows an explicitly caller-checked keyed user append", () => {
     const manager = SessionManager.inMemory();
     const message = {

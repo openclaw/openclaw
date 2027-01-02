@@ -339,7 +339,8 @@ it.each([
           assert(outcome?.kind === "committed", "Expected a committed append");
           const value = outcome.receipt.transcript.append?.value;
           assert(value && "snapshot" in value, "Expected a committed snapshot");
-          expect("reload" in value && value.reload !== undefined).toBe(change !== "none");
+          // The chat is read back after the write transaction, never inside it.
+          expect("reload" in value && value.reload !== undefined).toBe(false);
           expect(manager.getEntry(kept.id) === kept).toBe(change === "none");
           await manager.appendMessageAsync(assistantText("Synthetic reply"));
         },

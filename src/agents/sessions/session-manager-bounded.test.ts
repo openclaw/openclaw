@@ -1,4 +1,5 @@
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -43,6 +44,7 @@ import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import * as reloads from "./session-manager-reload.js";
+import * as reloadKernel from "./session-manager-reload.kernel.js";
 import type { SessionEntry } from "./session-manager-types.js";
 import { keepPendingResults } from "./session-manager-view-types.js";
 import {
@@ -290,22 +292,22 @@ it("adopts a fenced assistant when another append commits before its reload", as
         Object.getPrototypeOf(Object.getPrototypeOf(fenced)),
       ) as { reloadPersistedTranscriptAfterAppend: () => void };
       const originalReload = corePrototype.reloadPersistedTranscriptAfterAppend;
-      vi.spyOn(corePrototype, "reloadPersistedTranscriptAfterAppend").mockImplementation(function (
-        this: SessionManager,
-        ...args: unknown[]
-      ) {
-        expect(
-          appendTranscriptMessageSync(scope, {
-            appendIntent: "active-branch",
-            eventId: "post-commit-user",
-            message: { role: "user", content: "later", timestamp: 3 },
-            now: 3,
-          }).ok,
-        ).toBe(true);
-        return originalReload.apply(this, args as []);
-      });
+      using reload = vi
+        .spyOn(corePrototype, "reloadPersistedTranscriptAfterAppend")
+        .mockImplementation(function (this: SessionManager, ...args: unknown[]) {
+          expect(
+            appendTranscriptMessageSync(scope, {
+              appendIntent: "active-branch",
+              eventId: "post-commit-user",
+              message: { role: "user", content: "later", timestamp: 3 },
+              now: 3,
+            }).ok,
+          ).toBe(true);
+          return originalReload.apply(this, args as []);
+        });
 
       const replyId = fenced.appendMessage(buildAssistantMessage("reply"));
+      expect(reload).toHaveBeenCalledOnce();
 
       expect(fenced.getBranch().map((entry) => entry.id)).toEqual([admission.entryId, replyId]);
       expect(fenced.getBranch().some((entry) => entry.id === "post-commit-user")).toBe(false);
@@ -1182,6 +1184,363 @@ it.each(["worker", "actor"] as const)(
   },
 );
 
+function adoptRun(scope: ReturnType<typeof sessionScope>, runId: string) {
+  const authority = { assertCurrent() {}, authorize() {} };
+  return withSelectedTranscriptReader(
+    scope,
+    async (actor) => {
+      const entry = actor?.snapshot(authority)?.entry;
+      if (!actor || !entry) {
+        throw new Error("Expected a durable actor and session");
+      }
+      const result = await actor.adoptRun(
+        {
+          commandId: `adopt-${runId}`,
+          phaseId: "turn",
+          sessionId: scope.sessionId,
+          expectedState: buildSessionTranscriptTurnExpectedState(entry),
+          lifecycle: {},
+          runId,
+        },
+        authority,
+      );
+      expect(result.kind).toBe("committed");
+      return actor.snapshot(authority)?.entry?.lifecycleRevision;
+    },
+    true,
+  );
+}
+
+it("refreshes a stale view after its append commits without replaying a failed read", async () => {
+  const { dir, scope } = await createSessionScope("stale-view-append");
+  const databasePath = resolveSessionTranscriptDatabasePath(scope);
+  const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+    await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+  const first = await appendOther(makeUserMessage("first", 1));
+  await withSelectedTranscriptReader(
+    scope,
+    async () => {
+      const limits = { cwd: dir, maxBytes: 64 * 1024, maxEvents: 20 };
+      const manager = await SessionManager.openBoundedAsync(scope, limits);
+      const other = await appendOther(buildAssistantMessage("from another writer"));
+      const read = reloads.readCommittedSessionManagerReload;
+      let later: string | undefined;
+      using reload = vi
+        .spyOn(reloads, "readCommittedSessionManagerReload")
+        .mockImplementationOnce(async (...args) => {
+          const reader = new DatabaseSync(databasePath, { readOnly: true });
+          const stored = reader.prepare(
+            "SELECT count(*) AS count FROM transcript_events WHERE session_id = ? AND seq > 0",
+          );
+          try {
+            expect(stored.get(scope.sessionId)).toEqual({ count: 3 });
+          } finally {
+            reader.close();
+          }
+          later = await appendOther(buildAssistantMessage("after the commit"));
+          return read(...args);
+        });
+      const saved = await manager.appendMessageAsync(makeUserMessage("saved", 2));
+      expect(reload).toHaveBeenCalledOnce();
+      expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, saved, later]);
+      const next = await manager.appendMessageAsync(makeUserMessage("next", 3));
+      expect(reload).toHaveBeenCalledOnce();
+      expect(manager.getEntry(next!)).toMatchObject({ parentId: later });
+
+      await appendOther(buildAssistantMessage("from another writer"));
+      const cause = new Error("reader stopped");
+      reload.mockRejectedValueOnce(cause);
+      await expect(manager.appendMessageAsync(makeUserMessage("kept", 4))).rejects.toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause,
+      });
+      expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(7);
+    },
+    true,
+  );
+});
+
+it.each([
+  { label: "a newer user", newer: {} },
+  { label: "a newer user outside the context", newer: { excludeFromContext: true } },
+])("keeps the saving turn when the post-commit refresh sees $label", async ({ newer }) => {
+  const { dir, scope } = await createSessionScope("stale-view-newer-user");
+  const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+    await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+  const first = await appendOther(makeUserMessage("first", 1));
+  await withSelectedTranscriptReader(
+    scope,
+    async () => {
+      const manager = await SessionManager.openBoundedAsync(scope, {
+        cwd: dir,
+        maxBytes: 64 * 1024,
+        maxEvents: 20,
+      });
+      const other = await appendOther(buildAssistantMessage("from another writer"));
+      const read = reloads.readCommittedSessionManagerReload;
+      using reload = vi
+        .spyOn(reloads, "readCommittedSessionManagerReload")
+        .mockImplementationOnce(async (...args) => {
+          await appendOther({ ...makeUserMessage("newer", 2), ...newer });
+          return read(...args);
+        });
+      const saved = await manager.appendMessageAsync(buildAssistantMessage("tool call"));
+      expect(reload).toHaveBeenCalledOnce();
+      expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, saved]);
+      await expect(manager.appendMessageAsync(toolResult("result"))).rejects.toMatchObject({
+        name: "SqliteTranscriptMutationConflictError",
+      });
+    },
+    true,
+  );
+});
+
+it.each([
+  { api: "async", maxEvents: 1 },
+  { api: "sync", maxEvents: 20 },
+  { api: "sync", maxEvents: 1 },
+] as const)(
+  "never saves under a newer user after a $api refresh of $maxEvents events",
+  async ({ api, maxEvents }) => {
+    const { dir, scope } = await createSessionScope("stale-view-selection");
+    const first = SessionManager.open(scope).appendMessage(makeUserMessage("first", 1));
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = SessionManager.openBounded(scope, {
+          cwd: dir,
+          maxBytes: 64 * 1024,
+          maxEvents,
+        });
+        const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+          await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+        const other = await appendOther(buildAssistantMessage("from another writer"));
+        const readAsync = reloads.readCommittedSessionManagerReload;
+        const readSync = reloadKernel.readSessionManagerReload;
+        using asyncReload = vi
+          .spyOn(reloads, "readCommittedSessionManagerReload")
+          .mockImplementationOnce(async (...args) => {
+            await appendOther(makeUserMessage("newer", 2));
+            return readAsync(...args);
+          });
+        using syncReload = vi
+          .spyOn(reloadKernel, "readSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            SessionManager.open(scope).appendMessage(makeUserMessage("newer", 2));
+            return readSync(...args);
+          });
+        const append = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+          api === "sync"
+            ? manager.appendMessage(message)
+            : await manager.appendMessageAsync(message);
+        const save = append(buildAssistantMessage("tool call"));
+        if (maxEvents === 1) {
+          await expect(save).rejects.toMatchObject({
+            name: "SessionMessageCommittedError",
+            cause: { message: "SQLite transcript changed before adopting the committed append" },
+          });
+          await expect(append(toolResult("result"))).rejects.toMatchObject({
+            name: "SessionMessageCommittedError",
+          });
+        } else {
+          const saved = await save;
+          expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, saved]);
+          await expect(append(toolResult("result"))).rejects.toMatchObject({
+            name: "SqliteTranscriptMutationConflictError",
+          });
+        }
+        expect(api === "sync" ? syncReload : asyncReload).toHaveBeenCalledOnce();
+        expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+      },
+      true,
+    );
+  },
+);
+
+const excludedMessage = (text: string) =>
+  ({ ...buildAssistantMessage(text), excludeFromContext: true }) as Parameters<
+    SessionManager["appendMessageAsync"]
+  >[0];
+
+it.each(["async", "sync"] as const)(
+  "keeps the view when two saves outside the context follow each other through the %s append",
+  async (api) => {
+    const { dir, scope } = await createSessionScope("stale-view-two-excluded");
+    const appendBefore = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+    const first = await appendBefore(makeUserMessage("first", 1));
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = SessionManager.openBounded(scope, {
+          cwd: dir,
+          maxBytes: 64 * 1024,
+          maxEvents: 20,
+        });
+        const appendOther = (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+          SessionManager.open(scope).appendMessage(message);
+        const other = await appendBefore(buildAssistantMessage("from another writer"));
+        const readAsync = reloads.readCommittedSessionManagerReload;
+        const readSync = reloadKernel.readSessionManagerReload;
+        let later: string | undefined;
+        using asyncReload = vi
+          .spyOn(reloads, "readCommittedSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readAsync(...args);
+          });
+        using syncReload = vi
+          .spyOn(reloadKernel, "readSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readSync(...args);
+          });
+        const mirror = excludedMessage("mirror");
+        await (api === "sync" ? manager.appendMessage(mirror) : manager.appendMessageAsync(mirror));
+        expect(api === "sync" ? syncReload : asyncReload).toHaveBeenCalledOnce();
+        expect(manager.getAppendParentId()).toBe(later);
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other]);
+        const next = await manager.appendMessageAsync(buildAssistantMessage("next"));
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, next]);
+      },
+      true,
+    );
+  },
+);
+
+it.each(["async", "sync"] as const)(
+  "keeps a save outside the context when no earlier message fits the view through the %s append",
+  async (api) => {
+    const { dir, scope } = await createSessionScope("stale-view-empty-window");
+    const appendOther = (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      SessionManager.open(scope).appendMessage(message);
+    const appendBefore = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+    await appendBefore(makeUserMessage("x".repeat(8 * 1024), 1));
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = SessionManager.openBounded(scope, {
+          cwd: dir,
+          maxBytes: 4 * 1024,
+          maxEvents: 20,
+        });
+        await appendBefore(buildAssistantMessage("y".repeat(8 * 1024)));
+        const readAsync = reloads.readCommittedSessionManagerReload;
+        const readSync = reloadKernel.readSessionManagerReload;
+        let later: string | undefined;
+        using asyncReload = vi
+          .spyOn(reloads, "readCommittedSessionManagerReload")
+          .mockImplementationOnce(async (...args) => {
+            later = await appendBefore(excludedMessage("other mirror"));
+            return readAsync(...args);
+          });
+        using syncReload = vi
+          .spyOn(reloadKernel, "readSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readSync(...args);
+          });
+        const mirror = excludedMessage("mirror");
+        await (api === "sync" ? manager.appendMessage(mirror) : manager.appendMessageAsync(mirror));
+        expect(api === "sync" ? syncReload : asyncReload).toHaveBeenCalledOnce();
+        expect(manager.getAppendParentId()).toBe(later);
+        expect(manager.getBranch()).toEqual([]);
+        const next = await manager.appendMessageAsync(buildAssistantMessage("next"));
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([next]);
+      },
+      true,
+    );
+  },
+);
+
+it.each([
+  { excluded: false, role: "assistant" },
+  { excluded: false, role: "user" },
+  { excluded: true, role: "assistant" },
+  { excluded: true, role: "user" },
+] as const)(
+  "places a save outside the context before a later $role message (another excluded: $excluded)",
+  async ({ excluded, role }) => {
+    const { dir, scope } = await createSessionScope("stale-view-excluded");
+    const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+    const first = await appendOther(makeUserMessage("first", 1));
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = await SessionManager.openBoundedAsync(scope, {
+          cwd: dir,
+          maxBytes: 64 * 1024,
+          maxEvents: 20,
+        });
+        const other = await appendOther(buildAssistantMessage("from another writer"));
+        const read = reloads.readCommittedSessionManagerReload;
+        let later: string | undefined;
+        using reload = vi
+          .spyOn(reloads, "readCommittedSessionManagerReload")
+          .mockImplementationOnce(async (...args) => {
+            if (excluded) {
+              await appendOther(excludedMessage("other mirror"));
+            }
+            later = await appendOther(
+              role === "user" ? makeUserMessage("later", 2) : buildAssistantMessage("later"),
+            );
+            return read(...args);
+          });
+        const saved = await manager.appendMessageAsync(excludedMessage("mirror"));
+        expect(reload).toHaveBeenCalledOnce();
+        expect(manager.getAppendParentId()).toBe(role === "user" ? saved : later);
+        expect(manager.getBranch().map(({ id }) => id)).toEqual(
+          role === "user" ? [first, other] : [first, other, later],
+        );
+      },
+      true,
+    );
+  },
+);
+
+it.each(["current", "replaced"])(
+  "reads a complete stale view under a %s claim while its branch projection rebuilds",
+  async (claim) => {
+    const { scope } = await createSessionScope("stale-full-view");
+    const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+    const first = await appendOther(makeUserMessage("first", 1));
+    await appendOther(buildAssistantMessage("second"));
+    const manager = await SessionManager.openAsync(scope);
+    await manager.branchAsync(first!);
+    await appendOther(buildAssistantMessage("from another writer"));
+    await adoptRun(scope, "first");
+    const read = reloads.readCommittedSessionManagerReload;
+    using reload = vi
+      .spyOn(reloads, "readCommittedSessionManagerReload")
+      .mockImplementationOnce(async (...args) => {
+        if (claim === "replaced") {
+          await adoptRun(scope, "second");
+        }
+        return read(...args);
+      });
+    const target = { ...scope, expectedWriterRunId: "first" };
+    const append = withSelectedTranscriptReader(
+      target,
+      () => manager.appendMessageAsync(toolResult("saved")),
+      true,
+    );
+    if (claim === "replaced") {
+      await expect(append).rejects.toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause: { name: "SessionTranscriptWriterClaimReboundError" },
+      });
+    } else {
+      const saved = await append;
+      expect(manager.getBranch().map(({ id }) => id)).toEqual([first, saved]);
+    }
+    expect(reload).toHaveBeenCalledOnce();
+    expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+  },
+);
+
 it("adopts a staged user message under its stored ID when the branch projection rebuilds", async () => {
   const { manager, root, scope } = await prepareBoundedBranch();
   const staged = await stageSessionPendingInput(scope, {
@@ -1207,6 +1566,54 @@ it("adopts a staged user message under its stored ID when the branch projection 
     staged.release();
     await staged.settled?.();
   }
+});
+
+it("keeps a promoted user message selected when the refresh sees a newer user", async () => {
+  const { dir, scope } = await createSessionScope("stale-view-promoted");
+  const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+    await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+  const first = await appendOther(makeUserMessage("first", 1));
+  await withSelectedTranscriptReader(
+    scope,
+    async () => {
+      const manager = await SessionManager.openBoundedAsync(scope, {
+        cwd: dir,
+        maxBytes: 64 * 1024,
+        maxEvents: 20,
+      });
+      const other = await appendOther(buildAssistantMessage("from another writer"));
+      const staged = await stageSessionPendingInput(scope, {
+        runId: "staged-steer",
+        message: { ...makeUserMessage("one more thing", 3), idempotencyKey: "staged-steer:user" },
+        assertCurrent() {},
+      });
+      if (!staged) {
+        throw new Error("Expected a staged input");
+      }
+      const read = reloads.readCommittedSessionManagerReload;
+      using reload = vi
+        .spyOn(reloads, "readCommittedSessionManagerReload")
+        .mockImplementationOnce(async (...args) => {
+          await appendOther(makeUserMessage("newer", 4));
+          return read(...args);
+        });
+      try {
+        const saved = await staged.run(() =>
+          manager.appendMessageWithTranscriptAnchorAsync(staged.message),
+        );
+        expect(reload).toHaveBeenCalledOnce();
+        expect(saved.appended).toBe(true);
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, saved.entryId]);
+        await expect(
+          manager.appendMessageAsync(buildAssistantMessage("reply")),
+        ).rejects.toMatchObject({ name: "SqliteTranscriptMutationConflictError" });
+      } finally {
+        staged.release();
+        await staged.settled?.();
+      }
+    },
+    true,
+  );
 });
 
 it("preserves a newer published branch while recovering a committed message", async () => {
@@ -1235,38 +1642,13 @@ it.each([
   ["owner", "replaced"],
 ] as const)("checks a %s %s claim during committed recovery", async (mode, claim) => {
   const { manager, scope } = await prepareBoundedBranch();
-  const authority = { assertCurrent() {}, authorize() {} };
-  const adopt = (runId: string) =>
-    withSelectedTranscriptReader(
-      scope,
-      async (actor) => {
-        const entry = actor?.snapshot(authority)?.entry;
-        if (!actor || !entry) {
-          throw new Error("Expected a durable actor and session");
-        }
-        const result = await actor.adoptRun(
-          {
-            commandId: `adopt-${runId}`,
-            phaseId: "turn",
-            sessionId: scope.sessionId,
-            expectedState: buildSessionTranscriptTurnExpectedState(entry),
-            lifecycle: {},
-            runId,
-          },
-          authority,
-        );
-        expect(result.kind).toBe("committed");
-        return actor.snapshot(authority)?.entry?.lifecycleRevision;
-      },
-      true,
-    );
-  const lifecycleRevision = await adopt("first");
+  const lifecycleRevision = await adoptRun(scope, "first");
   const read = reloads.readCommittedSessionManagerReload;
   using reload = vi
     .spyOn(reloads, "readCommittedSessionManagerReload")
     .mockImplementationOnce(async (...args) => {
       if (claim === "replaced") {
-        await adopt("second");
+        await adoptRun(scope, "second");
       }
       return read(...args);
     });

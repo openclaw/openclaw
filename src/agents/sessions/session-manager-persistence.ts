@@ -1,3 +1,4 @@
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { publishCommittedSessionIdentity } from "../../config/sessions/session-accessor.sqlite-identity.js";
 import {
   prepareTranscriptMessageAppendForWorker,
@@ -8,6 +9,7 @@ import type {
   SessionMetadataOperations,
   SessionMetadataWorkerOperations,
 } from "../../config/sessions/session-manager-write-contract.js";
+import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-unavailable.js";
 import {
   captureSessionTranscriptQuestionAnswers,
   resolveSessionTranscriptReadFence,
@@ -20,6 +22,7 @@ import {
 import {
   assertSessionTranscriptInitialWriter,
   captureOwnedTranscriptWriteAssertion,
+  getEffectiveSessionTranscriptWriterValidation,
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
@@ -49,6 +52,7 @@ import {
   SessionManagerActorCommittedError,
   receiveSessionManagerCommit,
 } from "./session-manager-persistence-error.js";
+import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
 import type {
   ModelChangeEntry,
   SessionEntry,
@@ -201,6 +205,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           mentionInvitation: message.mentionInvitation,
         }
       : undefined;
+    let needsCommittedView = false;
     const projectAppend = (
       committed: CommittedMetadataAppend,
       reload: MetadataAppend["reload"],
@@ -227,7 +232,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           effectiveParentId !== entry.parentId) &&
         !reload
       ) {
-        throw new Error("Session actor omitted the committed transcript reload");
+        needsCommittedView = true;
       }
       if (entry.type === "message") {
         if (!("messageId" in receipt) || !message) {
@@ -369,6 +374,23 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
             ...options,
             preferredSessionId: captured.sessionId,
           });
+        }
+        if (needsCommittedView && !projected.viewFailure) {
+          try {
+            if (value.projectionNeedsReconcile && this.boundedContextLimits) {
+              throw new SessionTranscriptProjectionUnavailableError(captured.sessionId);
+            }
+            projected.reload = await readCommittedSessionManagerReload(
+              target,
+              this.boundedContextLimits,
+              {
+                fence: getEffectiveSessionTranscriptWriterValidation(target),
+                savedEntryId: projected.result?.adoptedMessageId ?? entry.id,
+              },
+            );
+          } catch (error) {
+            projected.viewFailure = toErrorObject(error, "Committed transcript read failed");
+          }
         }
         return {
           ...projected,
