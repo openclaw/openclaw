@@ -29,12 +29,14 @@ import { readProviderJsonObjectResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { buildGuardedModelFetch } from "../provider-transport-fetch.js";
 import { swapSecretSentinelsForEgress } from "../provider-transport-secret-egress.js";
+import type { AgentRuntimePlan } from "../runtime-plan/types.js";
 import type { StreamFn } from "../runtime/index.js";
 import { log } from "./logger.js";
 import {
   isGooglePromptCacheEligible,
   resolveCacheRetention,
   resolveExplicitCachedContent,
+  resolvePromptCacheInputs,
 } from "./prompt-cache-retention.js";
 
 const GOOGLE_PROMPT_CACHE_CUSTOM_TYPE = "openclaw.google-prompt-cache";
@@ -77,6 +79,7 @@ type GooglePromptCacheEntry = {
 type PrepareGooglePromptCacheStreamFnParams = {
   apiKey?: string;
   extraParams?: Record<string, unknown>;
+  resolveCachePreference?: AgentRuntimePlan["transport"]["resolveCachePreference"];
   model: Model;
   modelId: string;
   provider: string;
@@ -204,13 +207,27 @@ export async function prepareGooglePromptCacheStreamFn(
   ) {
     return undefined;
   }
-  const resolvedRetention = resolveCacheRetention(
+  const configuredRetention = resolveCacheRetention(
     params.extraParams,
     params.provider,
     params.model.api,
     params.modelId,
   );
-  if (resolvedRetention !== "short" && resolvedRetention !== "long") {
+  const profileRetention = (model: Model) =>
+    params.resolveCachePreference?.({
+      model,
+      provider: params.provider,
+      modelId: params.modelId,
+    })?.retention;
+  if (
+    !configuredRetention &&
+    (!resolvePromptCacheInputs(params.extraParams).allowsProfileDefault ||
+      params.extraParams?.cacheControlTtl !== undefined)
+  ) {
+    return undefined;
+  }
+  const retention = configuredRetention ?? profileRetention(params.model);
+  if (retention !== "short" && retention !== "long") {
     return undefined;
   }
   const apiKey = params.apiKey?.trim();
@@ -220,6 +237,14 @@ export async function prepareGooglePromptCacheStreamFn(
 
   const inner = params.streamFn;
   return async (model, context, options) => {
+    if (!configuredRetention && !profileRetention(model)) {
+      return inner(model, context, options);
+    }
+    const resolvedRetention =
+      configuredRetention ?? options?.cacheRetention ?? options?.cacheRetentionDefault ?? retention;
+    if (resolvedRetention === "none") {
+      return inner(model, context, options);
+    }
     const systemPrompt = sanitizeTransportPayloadText(
       stripSystemPromptCacheBoundary(context.systemPrompt ?? ""),
     );

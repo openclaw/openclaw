@@ -10,6 +10,8 @@ import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redact
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { mintSecretSentinel, resolveSecretSentinel } from "../../secrets/sentinel.js";
+import { createModelProfileCacheResolver } from "../model-profile-selection.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import * as providerFetch from "../provider-transport-fetch.js";
 import { prepareGooglePromptCacheStreamFn } from "./google-prompt-cache.js";
 import {
@@ -619,6 +621,68 @@ describe("google prompt cache", () => {
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the selected profile only for matching Gemini requests without an override", async () => {
+    const model = makeGoogleModel();
+    const route = { model, modelId: model.id, provider: model.provider };
+    const profile = prepareOpenClawModelProfiles(
+      {
+        schemaVersion: 2,
+        profiles: [
+          {
+            apiVersion: "agentprofiles.io/v2",
+            kind: "AgentProfile",
+            metadata: { namespace: "fixture", name: "google" },
+            spec: {
+              common: { behavior: { chat: { defaults: { cache: { retention: "long" } } } } },
+            },
+          },
+        ],
+        bindings: [],
+      },
+      { fallbackProfileId: "fixture/google" },
+    )({
+      providerId: model.provider,
+      canonicalModelId: model.id,
+      runtime: "embedded",
+      task: "chat",
+    });
+    const fetchMock = createCacheFetchMock({
+      name: "cachedContents/profile",
+      expireTime: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+    const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+    const params = {
+      ...route,
+      streamFn,
+      apiKey: "gemini-api-key",
+      sessionManager: makeSessionManager(),
+      resolveCachePreference: createModelProfileCacheResolver(route, () => profile),
+    };
+    for (const extraParams of [
+      { cacheRetention: "none" },
+      { cacheRetention: "invalid" },
+      { cachedContent: "cachedContents/operator" },
+    ]) {
+      expect(await prepareGooglePromptCacheStreamFn({ ...params, extraParams })).toBeUndefined();
+    }
+    const wrapped = expectDefined(
+      await prepareGooglePromptCacheStreamFn(params),
+      "profile wrapper",
+    );
+    await wrapped(makeGoogleModel("gemini-2.5-flash"), { systemPrompt: "Policy", messages: [] });
+    await invoke(wrapped, undefined, { cacheRetention: "none" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    await invoke(wrapped);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const body = fetchInit(fetchMock).body;
+    if (typeof body !== "string") {
+      throw new Error("Expected a JSON cache request body");
+    }
+    expect(JSON.parse(body)).toMatchObject({ ttl: "3600s" });
+    expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/profile");
+  });
+
   it.each([{ cacheRetention: "short" }, { cacheControlTtl: "5m" }])(
     "does not inherit a prior short cache when retention is omitted or disabled (%j)",
     async (extraParams) => {
@@ -640,7 +704,11 @@ describe("google prompt cache", () => {
         sessionManager,
         streamFn,
       };
-      const wrapped = await prepareGooglePromptCacheStreamFn({ ...params, extraParams });
+      const wrapped = await prepareGooglePromptCacheStreamFn({
+        ...params,
+        extraParams,
+        resolveCachePreference: () => ({ retention: "long" }),
+      });
       await invoke(expectDefined(wrapped, "short cache wrapper"));
       const body = fetchInit(fetchMock).body;
       if (typeof body !== "string") {

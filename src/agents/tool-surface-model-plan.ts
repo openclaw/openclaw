@@ -2,6 +2,7 @@ import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import {
+  resolveAgentConfig,
   resolveSelectedSessionAgentId,
   tryResolveLegacyDataOwnerAgentId,
   tryResolveSoleAgentId,
@@ -162,8 +163,17 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
+  const editor = modelProfile?.editor;
+  const patch =
+    editor &&
+    ((runtimeConfig && owner
+      ? resolveAgentConfig(runtimeConfig, owner)?.tools?.exec?.applyPatch
+      : undefined) ??
+      runtimeConfig?.tools?.exec?.applyPatch);
   return {
     agentScope,
+    editorPreference:
+      patch?.enabled === undefined && !patch?.allowModels?.length ? editor?.preference : undefined,
     codeModeConfig: Object.freeze(codeModeConfig),
     codeModeOrigins,
     codeModeLimitAdjustments,

@@ -1,7 +1,10 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
-import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
 import {
   CODE_MODE_EXEC_TOOL_NAME,
@@ -14,6 +17,7 @@ import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/atte
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import { createParticipationToolGate } from "../participation-ceiling.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
@@ -58,23 +62,52 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   sourceReplyDeliveryMode?: string;
 };
 
+type ModelToolPlan = ReturnType<
+  typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
+>;
+
 type PreparedPlan = Pick<
-  ReturnType<typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan>,
+  ModelToolPlan,
   | "codeModeConfig"
   | "codeModeControlsEnabled"
   | "toolSearchControlsEnabled"
   | "toolSearchConfig"
   | "toolSearchRuntimeConfig"
 > & {
-  toolSearchProfileDefaults:
-    | ReturnType<
-        typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
-      >["toolSearchProfileDefaults"]
-    | undefined;
+  editorPreference?: ModelToolPlan["editorPreference"];
+  toolSearchProfileDefaults: ModelToolPlan["toolSearchProfileDefaults"] | undefined;
   agentScope?: Pick<AgentToolSurfacePlanParams, "agentId" | "config">;
   toolSearchEnabledOverride?: boolean;
   exactGrantDisabledControls?: boolean;
 };
+
+function selectEditorTools(
+  tools: AnyAgentTool[],
+  preference: NonNullable<PreparedPlan["editorPreference"]>,
+  preserveToolNames: Iterable<string>,
+) {
+  const patch = ["apply_patch"];
+  const editWrite = ["edit", "write"];
+  const [preferred, hidden] =
+    preference === "apply_patch" ? [patch, editWrite] : [editWrite, patch];
+  if (
+    !preferred.every((name) =>
+      tools.some(
+        (tool) =>
+          tool.name === name && !getPluginToolMeta(tool) && isAgentToolExecutionAvailable(tool),
+      ),
+    )
+  ) {
+    return tools;
+  }
+  const allow = [...preserveToolNames];
+  if (allow.length && hidden.some(createToolPolicyMatcher({ allow }, false))) {
+    return tools;
+  }
+  return tools.filter(
+    (tool) => !hidden.includes(tool.name) || getPluginToolMeta(tool) !== undefined,
+  );
+}
 
 export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
@@ -177,6 +210,13 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     let effectiveTools = prepared
       ? projectedUncompactedTools
       : filterRuntimeCompatibleTools(projectedUncompactedTools).tools;
+    if (plan.editorPreference) {
+      effectiveTools = selectEditorTools(
+        effectiveTools,
+        plan.editorPreference,
+        preserveToolNames ?? preserveRuntimeTools(),
+      );
+    }
     const codeModeSkills = prepared?.codeModeSkills ?? presentation?.skills;
     const createControls = codeModeControlsEnabled
       ? createCodeModeTools

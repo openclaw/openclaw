@@ -331,7 +331,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     },
   );
 
-  function directoryProfileFixture() {
+  function directoryProfileFixture(editor?: "apply_patch" | "edit_write") {
     return prepareOpenClawModelProfiles(
       {
         schemaVersion: 2,
@@ -348,6 +348,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
                 embedded: {
                   chat: {
                     defaults: {
+                      ...(editor ? { editor } : {}),
                       tools: {
                         toolSearch: { mode: "directory", searchDefaultLimit: 1, maxSearchLimit: 2 },
                       },
@@ -363,6 +364,52 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       { fallbackProfileId: "openclaw/base", baseProfileIds: ["openclaw/base"] },
     );
   }
+
+  it.each([
+    { editor: undefined, expected: ["read", "edit", "write", "apply_patch"] },
+    { editor: "apply_patch", expected: ["read", "apply_patch"] },
+    { editor: "edit_write", expected: ["read", "edit", "write"] },
+  ] as const)(
+    "selects the available profile editor ($editor) before discovery",
+    ({ editor, expected }) => {
+      const modelProfile = directoryProfileFixture(editor)({
+        providerId: "test",
+        canonicalModelId: "fixture",
+        runtime: "embedded",
+        task: "chat",
+      });
+      const runtimePlan = { modelProfile };
+      const config = { tools: { codeMode: false, toolSearch: false } } as const;
+      const all = ["read", "edit", "write", "apply_patch"];
+      const runtime = rawRuntime({ config, runtimePlan });
+      expect(toolNames(runtime.compactTools(tools(all)).tools)).toEqual(expected);
+      const search = rawRuntime({
+        runtimePlan,
+        config: {
+          tools: { codeMode: false, toolSearch: { enabled: true, include: [{ name: "*" }] } },
+        },
+      });
+      search.compactTools(tools(all));
+      expect(catalogNames(search)?.toSorted()).toEqual(expected.toSorted());
+      const overridden = rawRuntime({
+        runtimePlan,
+        config: { tools: { ...config.tools, exec: { applyPatch: { enabled: true } } } },
+      });
+      expect(toolNames(overridden.compactTools(tools(all)).tools)).toEqual(all);
+      const allowed = rawRuntime({
+        runtimePlan,
+        config: { tools: { ...config.tools, alsoAllow: ["write", "apply_patch"] } },
+      });
+      expect(toolNames(allowed.compactTools(tools(all)).tools)).toEqual(all);
+      const gated = tools(all);
+      markAgentToolExecutionUnavailable(getTool(gated, "apply_patch"));
+      expect(toolNames(runtime.compactTools(gated).tools)).toContain("edit");
+      expect(toolNames(runtime.compactTools(tools(["read", "apply_patch"])).tools)).toEqual([
+        "read",
+        "apply_patch",
+      ]);
+    },
+  );
 
   it.each([
     {
