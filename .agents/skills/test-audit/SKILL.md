@@ -15,6 +15,8 @@ For replacements, use [regression selection](../openclaw-testing/SKILL.md#what-t
 
 Check names and negative controls. Reject circular expectations, mocks that supply the answer, implementation coupling, duplicate proof and test-only seams. See [audit examples](references/audit.md#junk-patterns).
 
+[Quality gates](references/audit.md#quality-gates) must derive their universe from the owner and fail closed on unanalyzed input.
+
 ## Retention bar
 
 Apply the [independent contract checks](references/audit.md#retention-bar) before removing coverage.
