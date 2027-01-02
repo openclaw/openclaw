@@ -2,6 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import {
+  capturePluginRegistration,
   registerSingleProviderPlugin,
   resolveProviderPluginChoice,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -154,6 +155,27 @@ function hookContext(modelId: string) {
   return { provider: "openrouter", modelApi: "openai-completions", modelId };
 }
 describe("openrouter provider hooks", () => {
+  it.each(["https://openrouter.ai/v1/", "https://custom.openrouter.test/api/v1"])(
+    "registers stable Flash and preserves explicit shortcuts for %s",
+    (baseUrl) => {
+      const { imageGenerationProviders } = capturePluginRegistration({
+        ...openrouterPlugin,
+        config: { models: { providers: { openrouter: { baseUrl, models: [] } } } },
+      });
+      expect(imageGenerationProviders).toMatchObject([
+        {
+          defaultModel: "google/gemini-3.1-flash-image",
+          models: expect.arrayContaining([
+            "google/gemini-3.1-flash-image",
+            "google/gemini-3.1-flash-image-preview",
+            "google/gemini-3-pro-image-preview",
+            "openai/gpt-5.4-image-2",
+          ]),
+        },
+      ]);
+    },
+  );
+
   it("registers OAuth and API-key auth methods", async () => {
     const provider = await registerSingleProviderPlugin(openrouterPlugin);
     const authFields = [

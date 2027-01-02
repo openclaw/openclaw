@@ -82,6 +82,10 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
 };
 
 export type BundledProviderPolicySurface = ProviderPolicySurface & {
+  imageDefaultCompatibility?: () => {
+    model: string;
+    customFallback: (baseUrl?: string) => string | undefined;
+  };
   supportsNativeAudioInput?: (ctx: {
     provider: string;
     modelId: string;

@@ -433,6 +433,7 @@ export function createImageGenerateTool(
             );
             const providerOptions = normalizeProviderOptions(params);
             const selectedProvider = resolveSelectedCapabilityProvider({
+              capability: "image",
               providers: imageGenerationProviders,
               modelConfig: imageGenerationModelConfig,
               modelOverride: model,
@@ -611,10 +612,13 @@ export function createImageGenerateTool(
                       providerOptions,
                       ssrfPolicy: remoteMediaSsrfPolicy,
                     },
-                    createCapabilityProviderRuntimeDeps(
-                      imageGenerationProviders,
-                      operatorAuthority,
-                    ),
+                    {
+                      ...createCapabilityProviderRuntimeDeps(
+                        imageGenerationProviders,
+                        operatorAuthority,
+                      ),
+                      automaticImageDefaults: !explicitModelConfig && !model,
+                    },
                   );
                   imageGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,

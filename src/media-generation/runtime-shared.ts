@@ -39,6 +39,7 @@ import {
   isProviderApiKeyConfigured,
   isProviderApiKeyConfiguredAsync,
 } from "../plugins/provider-auth-availability.js";
+import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 
@@ -138,6 +139,91 @@ function buildCapabilityCandidateFailure(
   };
 }
 
+function imageDefaultPolicy(candidate: ParsedProviderModelRef) {
+  const policy = resolveDirectBundledProviderPolicySurface(
+    candidate.provider,
+  )?.imageDefaultCompatibility?.();
+  return policy?.model === candidate.model ? policy : undefined;
+}
+
+export function resolveMediaSelection(
+  params: Parameters<typeof resolveCapabilityModelRefForProviders>[0],
+) {
+  const selected = resolveCapabilityModelRefForProviders(params);
+  const parsed = params.parseModelRef(params.raw);
+  if (
+    selected &&
+    parsed &&
+    selected.provider !== parsed.provider &&
+    selected.model === params.raw?.trim() &&
+    imageDefaultPolicy(selected)
+  ) {
+    return parsed;
+  }
+  return selected;
+}
+
+function rejectedImageDefault(error: unknown, model: string) {
+  if (!(error instanceof ProviderHttpError) || ![400, 404].includes(error.status)) {
+    return false;
+  }
+  if (
+    error.errorType &&
+    !["invalid_request_error", "not_found_error", "model_not_found"].includes(error.errorType)
+  ) {
+    return false;
+  }
+  const missing = error.code === "model_not_found";
+  if (error.code && !missing && error.code !== String(error.status)) {
+    return false;
+  }
+  let message = error.errorBody?.trim();
+  if (!message) {
+    return missing;
+  }
+  if (message.startsWith("{")) {
+    try {
+      const payload: unknown = JSON.parse(message);
+      if (!payload || typeof payload !== "object") {
+        return false;
+      }
+      const detail = "error" in payload ? payload.error : payload;
+      if (!detail || typeof detail !== "object") {
+        return false;
+      }
+      if (
+        "code" in detail &&
+        detail.code !== "model_not_found" &&
+        String(detail.code) !== String(error.status)
+      ) {
+        return false;
+      }
+      if (!("message" in detail)) {
+        return missing;
+      }
+      if (typeof detail.message !== "string") {
+        return false;
+      }
+      message = detail.message.trim();
+    } catch {
+      return false;
+    }
+  }
+  if (
+    missing &&
+    /^(?:the )?(?:requested )?model (?:does not exist|(?:was )?not found|(?:is )?unavailable)[.!]?$/i.test(
+      message,
+    )
+  ) {
+    return true;
+  }
+  const match =
+    /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (does not exist|(?:was )?not found|is unavailable)[.!]?$/i.exec(
+      message,
+    );
+  return match?.[1] === model && (missing || match[2]?.toLowerCase() !== "is unavailable");
+}
+
 type PreparedMediaGenerationCandidate<TResult> =
   | string
   | ((attempts: FallbackAttempt[]) => Promise<TResult>);
@@ -150,6 +236,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     modelOverride?: string;
     autoProviderFallback?: boolean;
   };
+  automaticImageDefaults?: boolean;
   capability: "image" | "music" | "video";
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
@@ -163,13 +250,24 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   onFailure?: (attempt: FallbackAttempt) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
-  let candidates = await resolveCapabilityModelCandidatesAsync({
+  const { candidates: initial, configuredCount } = await resolveCandidatesWithOrigin({
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
     capability: params.capability,
     listProviders: params.listProviders,
   });
+  const firstAutomatic =
+    params.automaticImageDefaults && !params.request.modelOverride ? 0 : configuredCount;
+  const automatic = new Set(initial.slice(firstAutomatic));
+  const configured = initial.slice(0, firstAutomatic);
+  let candidates = initial.filter(
+    (candidate) =>
+      params.capability !== "image" ||
+      !automatic.has(candidate) ||
+      !configured.some((pin) => `${pin.provider}/${pin.model}` === candidate.model) ||
+      !imageDefaultPolicy(candidate),
+  );
   if (candidates.length === 0) {
     throw new Error(
       buildNoCapabilityModelConfiguredMessage({
@@ -183,11 +281,33 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     );
   }
   const policy = params.operatorAuthority?.modelPolicy;
+  const permittedFallback = (candidate: ParsedProviderModelRef) => {
+    if (params.capability !== "image" || !automatic.has(candidate)) {
+      return undefined;
+    }
+    const model = imageDefaultPolicy(candidate)?.customFallback(
+      params.request.cfg.models?.providers?.[candidate.provider]?.baseUrl,
+    );
+    if (
+      !model ||
+      initial.some((item) => item.provider === candidate.provider && item.model === model)
+    ) {
+      return undefined;
+    }
+    const fallback = { provider: candidate.provider, model };
+    return !policy || policy.allows({ ...fallback, configuredDefault: true })
+      ? fallback
+      : undefined;
+  };
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
-    candidates = candidates.filter((candidate) =>
-      policy.allows({ ...candidate, configuredDefault }),
-    );
+    candidates = candidates.flatMap((candidate) => {
+      if (policy.allows({ ...candidate, configuredDefault })) {
+        return [candidate];
+      }
+      const fallback = permittedFallback(candidate);
+      return fallback ? [fallback] : [];
+    });
     assertOperatorModelAllowed(
       params.operatorAuthority,
       candidates[0] && { ...candidates[0], configuredDefault },
@@ -195,7 +315,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
   }
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
-  for (const candidate of candidates) {
+  for (const [index, candidate] of candidates.entries()) {
     const provider = params.getProvider(candidate.provider);
     const preparation = provider
       ? params.prepareCandidate(candidate, provider)
@@ -231,6 +351,16 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
         throw error;
       }
       lastError = error;
+      if (
+        params.capability === "image" &&
+        automatic.has(candidate) &&
+        rejectedImageDefault(error, candidate.model)
+      ) {
+        const fallback = permittedFallback(candidate);
+        if (fallback) {
+          candidates.splice(index + 1, 0, fallback);
+        }
+      }
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
       params.onFailure?.(attempt);
@@ -333,7 +463,9 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     if (!useProviderMetadata) {
       return params.parseModelRef(raw);
     }
-    return resolveCapabilityModelRefForProviders({
+    const resolve =
+      params.capability === "image" ? resolveMediaSelection : resolveCapabilityModelRefForProviders;
+    return resolve({
       raw: trimmed,
       requireUniqueProvider: params.capability === "video",
       providers: getProviders(),
@@ -438,7 +570,12 @@ function isAutoCapabilityFallbackCandidate(
 export async function resolveCapabilityModelCandidatesAsync(
   params: CapabilityModelCandidatesParams,
 ): Promise<ParsedProviderModelRef[]> {
+  return (await resolveCandidatesWithOrigin(params)).candidates;
+}
+
+async function resolveCandidatesWithOrigin(params: CapabilityModelCandidatesParams) {
   const prepared = prepareCapabilityModelCandidates(params);
+  const configuredCount = prepared.candidates.length;
   const fallbackParams = prepared.fallbackParams;
   if (fallbackParams) {
     const configuredProviders: CapabilityProviderCandidate[] = [];
@@ -467,7 +604,7 @@ export async function resolveCapabilityModelCandidatesAsync(
       prepared.add(ref, false);
     }
   }
-  return prepared.candidates;
+  return { candidates: prepared.candidates, configuredCount };
 }
 
 export function throwCapabilityGenerationFailure(params: {

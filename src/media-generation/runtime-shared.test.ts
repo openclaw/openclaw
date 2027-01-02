@@ -1,5 +1,5 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import {
@@ -320,6 +320,90 @@ it.each(["image", "video", "music"] as const)(
     expect(generated).toEqual(["configured/model", "configured/model"]);
   },
 );
+
+describe("automatic image defaults", () => {
+  const stable = "google/gemini-3.1-flash-image";
+  const preview = `${stable}-preview`;
+  const provider = configuredProvider("openrouter", stable);
+  function fixture(
+    allow: string[],
+    image?: { primary: string; fallbacks?: string[] },
+    automaticImageDefaults = false,
+  ) {
+    const sent: string[] = [];
+    const run = () =>
+      runMediaGenerationCandidates({
+        request: {
+          cfg: {
+            models: {
+              providers: {
+                openrouter: { baseUrl: "https://custom.openrouter.test/api/v1", models: [] },
+              },
+            },
+            agents: { defaults: { mediaModels: { image } } },
+          },
+        },
+        capability: "image",
+        automaticImageDefaults,
+        listProviders: () => [provider],
+        getProvider: (id) => (id === provider.id ? provider : undefined),
+        prepareCandidate:
+          ({ model }) =>
+          async () => {
+            sent.push(model);
+            if (model === stable) {
+              throw new ProviderHttpError("missing stable", {
+                status: 404,
+                code: "model_not_found",
+              });
+            }
+            return model;
+          },
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "guest",
+          scopes: ["operator.write"],
+          modelPolicy: prepareOperatorModelPolicy({
+            cfg: {},
+            policy: { allow },
+            manifestPlugins: [],
+          }),
+        }),
+      });
+    return { run, sent };
+  }
+  it("never dispatches a denied preview retry", async () => {
+    const { run, sent } = fixture([`openrouter/${stable}`]);
+    await expect(run()).rejects.toThrow("missing stable");
+    expect(sent).toEqual([stable]);
+  });
+  it("retains a preview-only role's permitted custom default", async () => {
+    const { run, sent } = fixture([`openrouter/${preview}`]);
+    await expect(run()).resolves.toBe(preview);
+    expect(sent).toEqual([preview]);
+  });
+  it("preserves tool-generated defaults but never substitutes a saved pin", async () => {
+    const image = { primary: `openrouter/${stable}` };
+    const implicit = fixture(["openrouter/*"], image, true);
+    await expect(implicit.run()).resolves.toBe(preview);
+    expect(implicit.sent).toEqual([stable, preview]);
+    const pinned = fixture(["openrouter/*"], image);
+    await expect(pinned.run()).rejects.toThrow("missing stable");
+    expect(pinned.sent).toEqual([stable]);
+  });
+  it("does not redispatch a saved Google selection as an automatic OpenRouter default", async () => {
+    const { run, sent } = fixture(["google/*", "openrouter/*"], { primary: stable });
+    await expect(run()).rejects.toThrow(/registered for google/);
+    expect(sent).toEqual([]);
+  });
+  it("respects a fully qualified saved fallback after Google", async () => {
+    const { run, sent } = fixture(["google/*", "openrouter/*"], {
+      primary: stable,
+      fallbacks: [`openrouter/${preview}`],
+    });
+    await expect(run()).resolves.toBe(preview);
+    expect(sent).toEqual([preview]);
+  });
+});
 
 const openRouterAgents = {
   defaults: { mediaModels: { image: { primary: "openrouter/google/gemini-2.5-flash-image" } } },
