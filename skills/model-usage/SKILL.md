@@ -58,7 +58,7 @@ Use this command only with the compiled standalone executable, not an npm launch
 
 ## Existing scheduled reports
 
-Earlier npm releases documented `python3 "{baseDir}/scripts/model_usage.py"`. That deprecated launcher still forwards arguments, input and output to the JavaScript command using Node.js or Bun on the job's `PATH`. Switch saved commands to the examples above before removing Python. The launcher can retire once releases that documented it leave support.
+Saved jobs that call `python3 "{baseDir}/scripts/model_usage.py"` or `py -3` on Windows can still run with Python alone. The quotes matter when the installation path contains spaces. New jobs should use the JavaScript commands above. Switch saved jobs before removing Python. The old command can retire when the releases that documented it leave support.
 
 ## Current model logic
 

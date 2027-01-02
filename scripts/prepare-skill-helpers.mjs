@@ -4,33 +4,6 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const releasedLauncher = `"""Compatibility for saved 2026.12.27 commands. New jobs should call model_usage.mjs."""
-
-import os
-import shutil
-import subprocess
-import sys
-
-helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "model_usage.mjs")
-node = shutil.which("node")
-bun = shutil.which("bun")
-if node and bun:
-    probe = [node, "-e", "[].toSorted(); new RegExp('', 'v')"]
-    null = subprocess.DEVNULL
-    if subprocess.call(probe, stdin=null, stdout=null, stderr=null):
-        node = None
-if node:
-    command = [node]
-elif bun:
-    command = [bun, "--config=" + os.devnull, "--no-env-file", "--no-install"]
-else:
-    sys.exit("Install Node.js or Bun to run the model-usage report.")
-command.extend([helper, *sys.argv[1:]])
-if os.name == "nt":
-    sys.exit(subprocess.call(command))
-os.execv(command[0], command)
-`;
-
 async function buildReader() {
   const result = await build({
     absWorkingDir: root,
@@ -64,10 +37,7 @@ async function buildReader() {
   return "/*! jsonc-parser\n" + license.trim() + "\n*/\n" + text;
 }
 
-const helpers = [
-  { skill: "model-usage", file: "json-reader.mjs", generate: buildReader },
-  { skill: "model-usage", file: "model_usage.py", generate: () => releasedLauncher },
-];
+const helpers = [{ skill: "model-usage", file: "json-reader.mjs", generate: buildReader }];
 
 async function prepare() {
   const check = process.argv[2] === "--check";
