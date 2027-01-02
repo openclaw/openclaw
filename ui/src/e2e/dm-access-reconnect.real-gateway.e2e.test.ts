@@ -67,9 +67,10 @@ suite.define(() => {
     { action: "Approve", lost: "answer", sender: "100002" },
     { action: "Dismiss", lost: "request", sender: "100003" },
     { action: "Dismiss", lost: "answer", sender: "100004" },
+    { action: "Approve", lost: "answer", sender: "100005", slowList: true },
   ])(
-    "settles $action when the connection drops with the $lost",
-    async ({ action, lost, sender }) => {
+    "settles $action when the connection drops with the $lost (slow list: $slowList)",
+    async ({ action, lost, sender, slowList }) => {
       const owner = instance;
       if (!owner) {
         throw new Error("Gateway fixture was not started");
@@ -84,11 +85,13 @@ suite.define(() => {
         let sends = 0;
         let connections = 0;
         let connectionsAtDrop: number | undefined;
+        let releaseList: (() => void) | undefined;
         await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
           connections++;
           const server = socket.connectToServer();
           const frames = new ControlUiWebSocketFrames();
           let actionId: unknown;
+          let listId: unknown;
           const drop = async () => {
             connectionsAtDrop = connections;
             const loss = { code: 3999, reason: "fixture link loss" };
@@ -108,6 +111,13 @@ suite.define(() => {
                 }
               }
             }
+            if (
+              slowList &&
+              connectionsAtDrop !== undefined &&
+              frame.method === "channels.pairing.list"
+            ) {
+              listId ??= frame.id;
+            }
             server.send(message);
           });
           server.onMessage((message) => {
@@ -116,6 +126,10 @@ suite.define(() => {
               if (connectionsAtDrop === undefined) {
                 void drop();
               }
+              return;
+            }
+            if (listId !== undefined && observed?.responseId === listId) {
+              releaseList = () => socket.send(message);
               return;
             }
             socket.send(message);
@@ -130,7 +144,10 @@ suite.define(() => {
         const toasts = page.locator("openclaw-toast-host .app-toast");
         const shot = (step: string) =>
           page.screenshot({
-            path: path.join(suite.artifactDir, `dm-${action}-${lost}-${step}.png`),
+            path: path.join(
+              suite.artifactDir,
+              `dm-${action}-${lost}${slowList ? "-slow" : ""}-${step}.png`,
+            ),
             animations: "disabled",
           });
         const waiting = async () =>
@@ -154,6 +171,14 @@ suite.define(() => {
           expect(await row.isVisible()).toBe(true);
           await shot("unconfirmed");
           await confirm.click();
+        }
+        if (slowList) {
+          await expect.poll(() => releaseList, { timeout: 30_000 }).toBeDefined();
+          const actions = dialog.locator("openclaw-modal-actions").getByRole("button");
+          await shot("checking");
+          expect(await actions.last().isDisabled()).toBe(true);
+          expect(await actions.first().isEnabled()).toBe(true);
+          releaseList!();
         }
         await dialog.waitFor({ state: "hidden" });
         await row.waitFor({ state: "hidden" });
