@@ -287,13 +287,18 @@ Await `closeOwnedStdioProcess` before releasing the live-session registration.
 
 ### Turn controls
 
-A transport can register these optional capabilities, which last for the run:
+Optional run-scoped capabilities:
 
-| Registration                               | Purpose                                                                                                                                                                                                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ctx.registerMessageInjection`             | Accept user input into a turn already in flight instead of queueing a new turn.                                                                                                                                                                   |
-| `ctx.registerTurnInterrupt({ interrupt })` | `interrupt(reason)` ends the current turn without closing the session. `"yield"` follows a completed `sessions_yield`; `"source_reply"` follows a confirmed final `message` reply. The stream must finish normally and the session stay reusable. |
-| `ctx.registerTurnStatus({ capture })`      | Read-only check before the watchdog recovers a silent model attempt.                                                                                                                                                                              |
+| Registration                               | Purpose                                                                                                                                             |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.registerMessageInjection`             | Accept input without queueing another turn.                                                                                                         |
+| `ctx.registerTurnInterrupt({ interrupt })` | Finish normally with a reusable session; `"yield"` follows completed `sessions_yield`, `"source_reply"` follows confirmed final `message` delivery. |
+| `ctx.registerTurnStatus({ capture })`      | Read-only check before watchdog recovery.                                                                                                           |
+
+**Native completion.** `ctx.completeYieldTurn?.()` is not a probe: `true` commits
+completion and disables fallback. Commit the native stop in that synchronous
+response step. `false` or absence preserves normal handling; closed attempts
+return `false`.
 
 **Message injection.** The sink answers `isAvailable()` and resolves
 `queueMessage(text, withCurrent, options)` only after the runtime acknowledges

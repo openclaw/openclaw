@@ -68,16 +68,21 @@ export function createCliYieldTurnEnd(
   let yielded = false;
   let deliveredForInput = false;
   let pendingAfterSourceReply = false;
-  let completedNatively = false;
+  let completedNatively: CliTurnInterruptReason | undefined;
   return {
     yielded: () => yielded,
     suppressesAssistantOutput: () =>
-      completedNatively ||
+      completedNatively !== undefined ||
       ((yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported()),
     completeNatively(this: void) {
-      completedNatively ||= yielded || pendingAfterSourceReply;
-      return completedNatively;
+      completedNatively ??= yielded
+        ? "yield"
+        : pendingAfterSourceReply
+          ? "source_reply"
+          : undefined;
+      return completedNatively !== undefined;
     },
+    isNativeSourceReply: () => completedNatively === "source_reply",
     markYielded() {
       yielded = true;
     },

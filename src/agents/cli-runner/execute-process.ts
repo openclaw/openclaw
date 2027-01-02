@@ -566,6 +566,7 @@ export async function executeCliProcess(params: {
           beginCapture: params.toolTracking.beginGatewayCapture,
           registerTurnInterrupt: params.toolTracking.registerTurnInterrupt,
           completeYieldTurn: params.toolTracking.completeYieldTurn,
+          isNativeSourceReply: params.toolTracking.isNativeSourceReply,
           waitForTurnInterrupt: params.toolTracking.waitForTurnInterrupt,
           onInputSubmitted: params.toolTracking.onInputSubmitted,
         },
