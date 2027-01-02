@@ -33,6 +33,7 @@ import {
   workflowCacheAclAllowed,
   workflowHookEnv,
   windowsGoCommandSuffixes,
+  windowsPreCommitConfigFits,
   windowsPreCommitPython,
   sameWindowsVolume,
   zizmorWheel,
@@ -1702,6 +1703,17 @@ describe("check-workflows", () => {
     expect(sameWindowsVolume("C:/work", "D:/cache")).toBe(false);
     expect(sameWindowsVolume("//host/share/work", "\\\\HOST\\share\\cache")).toBe(true);
     expect(sameWindowsVolume("//host/work/repo", "//host/cache/hooks")).toBe(false);
+  });
+
+  it("counts the checkout and parent traversals before pre-commit resolves its config", () => {
+    const cwd = "C:\\project\\deep\\checkout";
+    const relative = "..\\..\\..\\cache\\";
+    const pathFor = (length: number) =>
+      "C:\\cache\\" + "x".repeat(length - cwd.length - 1 - relative.length);
+    expect(windowsPreCommitConfigFits(cwd, pathFor(259))).toBe(true);
+    expect(windowsPreCommitConfigFits(cwd, pathFor(260))).toBe(false);
+    expect(windowsPreCommitConfigFits(cwd, "D:\\cache\\config.yaml")).toBe(false);
+    expect(windowsPreCommitConfigFits("C:\\", "C:\\" + "x".repeat(256))).toBe(true);
   });
 
   it("probes and runs the matching Windows npm prek entry with literal arguments", () => {

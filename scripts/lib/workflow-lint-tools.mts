@@ -1256,11 +1256,16 @@ function protectedPrekHome(dir: string, hook: GoHook) {
   return home;
 }
 
-function writeHookConfig(home: string, bytes: Buffer) {
-  const dir = join(home, "openclaw-" + createHash("sha256").update(bytes).digest("base64url"));
+function writeHookConfig(home: string, bytes: Buffer, mode: "cached" | "temporary" = "cached") {
+  const dir =
+    mode === "temporary"
+      ? home
+      : join(home, "openclaw-" + createHash("sha256").update(bytes).digest("base64url"));
   const name = ".pre-commit-config.yaml";
   const file = join(dir, name);
-  if (!lstatSync(dir, { throwIfNoEntry: false })) {
+  if (mode === "temporary") {
+    writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
+  } else if (!lstatSync(dir, { throwIfNoEntry: false })) {
     const stage = mkdtempSync(join(home, "openclaw-"));
     try {
       writeFileSync(join(stage, name), bytes, { mode: 0o600, flag: "wx" });
@@ -1299,6 +1304,12 @@ export function sameWindowsVolume(left: string, right: string) {
   return root(left) === root(right);
 }
 
+export function windowsPreCommitConfigFits(checkout: string, file: string) {
+  const cwd = win32.resolve(checkout);
+  const prefixLength = cwd.length + Number(!cwd.endsWith("\\"));
+  return sameWindowsVolume(cwd, file) && prefixLength + win32.relative(cwd, file).length < 260;
+}
+
 function onCheckoutDrive(path: string) {
   return process.platform !== "win32" || sameWindowsVolume(process.cwd(), path);
 }
@@ -1315,6 +1326,10 @@ export function withConfiguredHook<T>(
 ) {
   const bytes = Buffer.from(contents);
   const warmed = preCommit && configuredPreCommitHome(preCommit);
+  const usableConfig = (file: string) =>
+    preCommit && process.platform === "win32"
+      ? windowsPreCommitConfigFits(process.cwd(), file)
+      : onCheckoutDrive(file);
   const file = tryToolInstall(() => {
     const root =
       warmed && onCheckoutDrive(warmed)
@@ -1327,7 +1342,7 @@ export function withConfiguredHook<T>(
     if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
       home = configuredPreCommitHome(preCommit, home);
     }
-    if (home && file && onCheckoutDrive(file)) {
+    if (home && file && usableConfig(file)) {
       return run({ home, file });
     }
     const parents = process.platform === "win32" ? [tmpdir(), process.cwd()] : [tmpdir()];
@@ -1338,8 +1353,10 @@ export function withConfiguredHook<T>(
       }
       try {
         const copy =
-          onCheckoutDrive(stage) && cachePathAllowed(stage, stage) && writeHookConfig(stage, bytes);
-        if (copy) {
+          onCheckoutDrive(stage) &&
+          cachePathAllowed(stage, stage) &&
+          tryToolInstall(() => writeHookConfig(stage, bytes, "temporary"));
+        if (copy && usableConfig(copy)) {
           return run({ home: home ?? stage, file: copy });
         }
       } finally {

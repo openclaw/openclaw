@@ -440,7 +440,10 @@ protected and the requested environment is absent.
 If you moved that store or the cache is read-only, the checker uses a private
 temporary directory and removes it after the command. On Windows, the hook configuration
 stays on the checkout drive so [pre-commit can resolve its relative path](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/main.py#L170-L185)
-even when the hook store is on another drive. Custom hooks may need additional runtimes.
+even when the hook store is on another drive. When that relative path would reach
+the [Windows path limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation),
+the checker stages a shorter private copy and keeps the verified hook store.
+Custom hooks may need additional runtimes.
 
 For ordinary zizmor hooks the command uses version 1.31.1 from PATH or a
 completed hook environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
