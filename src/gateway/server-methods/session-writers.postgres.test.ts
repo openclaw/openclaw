@@ -671,27 +671,31 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       { tool_id: "reused", score: 1 },
     ]);
   });
-  it("reports the original chat key held during target resolution", async () => {
+  it.each(["original", "resolved"])("reports a blocker on the %s chat key", async (key) => {
     const [alias, target] = pair();
+    const direct = admission.runOpenClawAgentWriteAdmission;
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const options = { ...dbFor(alias), admissionScope: { chatKeys: [alias.scope.sessionKey] } };
+    const scoped = (session: Chat) => ({
+      ...dbFor(session),
+      admissionScope: { chatKeys: [session.scope.sessionKey] },
+    });
+    const resolving = { ...scoped(alias), resolveChatKeys: async () => [target.scope.sessionKey] };
+    const original = key === "original";
     const held = track(
-      admission.runOpenClawAgentWriteAdmission(
-        { ...options, resolveChatKeys: async () => [target.scope.sessionKey] },
-        () => {
-          entered.resolve();
-          return release.promise;
-        },
-      ),
+      direct(original ? resolving : scoped(target), () => {
+        entered.resolve();
+        return release.promise;
+      }),
     );
     const timing = {};
     try {
       await entered.promise;
-      const next = track(
-        admission.runOpenClawAgentWriteAdmission(options, checkCurrent, false, timing),
-      );
-      await poll(pending(alias.scope.storePath)).toBe(1);
+      const next = track(direct(original ? scoped(alias) : resolving, checkCurrent, false, timing));
+      const blockedKey = (original ? alias : target).scope.sessionKey;
+      await poll(() =>
+        state.queues.get(alias.scope.storePath)?.pending[0]?.keys?.has("session:" + blockedKey),
+      ).toBe(true);
       expect(timing).toMatchObject({ holderAtEnqueue: { operation: "direct" } });
       release.resolve();
       await Promise.all([held, next]);

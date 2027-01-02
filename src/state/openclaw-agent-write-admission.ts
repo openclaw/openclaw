@@ -537,17 +537,17 @@ async function runAgentDatabasePathWriteAdmission<T>(
               await checkLookup();
               const resolved = await resolveChatKeys();
               await checkLookup();
-              queueKeys = admissionKeys({ chatKeys: resolved });
-              return queueKeys;
+              const resolvedKeys = admissionKeys({ chatKeys: resolved });
+              queueKeys =
+                queueKeys && resolvedKeys ? [...queueKeys, ...resolvedKeys] : resolvedKeys;
+              observeBlockingWriter(storePath, observed, queueKeys);
+              return resolvedKeys;
             }),
           reentrant: reentrant && !currentHolder(storePath, keys)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
             const holders = (queue.holders ??= []);
-            const holder = {
-              timing: observed,
-              keys: resolveChatKeys && keys && queueKeys ? [...keys, ...queueKeys] : queueKeys,
-            };
+            const holder = { timing: observed, keys: queueKeys };
             holders.push(holder);
             try {
               const dispatch = async () => {
