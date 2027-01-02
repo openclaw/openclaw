@@ -9,6 +9,7 @@ describe("isPlaceTopologyEvent", () => {
     "node.runnerInventory.changed",
     "device.pair.requested",
     "device.pair.resolved",
+    "device.pair.changed",
   ])("refreshes authoritative placement catalogs for %s", (event) => {
     expect(isPlaceTopologyEvent(event)).toBe(true);
   });

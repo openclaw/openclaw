@@ -658,6 +658,7 @@ export const deviceHandlers: GatewayRequestHandlers = {
             targetDeviceId: removed.deviceId,
             controlId: "device.pair.remove",
           });
+          context.broadcast(GATEWAY_EVENT_DEVICE_PAIR_CHANGED, {}, { dropIfSlow: true });
           respond(true, removed, undefined);
         } finally {
           queueMicrotask(() => {
