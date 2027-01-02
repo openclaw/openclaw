@@ -118,7 +118,8 @@ describe("Gemini CLI image turns", () => {
     "keeps the native route for a trusted %s sandbox",
     async (file) => {
       await withTempDir("openclaw-gemini-dotenv-", async (root) => {
-        const cwd = path.join(root, "workspace");
+        const cwd = path.join(root, "physical", "workspace");
+        const parent = path.dirname(cwd);
         const home = path.join(root, "home");
         await fs.mkdir(path.join(cwd, ".gemini"), { recursive: true });
         await fs.mkdir(path.join(home, ".gemini"), { recursive: true });
@@ -128,17 +129,21 @@ describe("Gemini CLI image turns", () => {
           GEMINI_CLI_TRUSTED_FOLDERS_PATH: path.relative(cwd, trustFile),
         };
         const backend = buildGoogleGeminiCliBackend();
-        const open = (singleUseImageReplay = true) =>
+        const open = (singleUseImageReplay = true, directory = cwd) =>
           backend.openInputSession?.({
             prompt: "look",
             images: [image],
-            cwd,
+            cwd: directory,
             getEnv: (name) => env[name],
             singleUseImageReplay,
           });
         await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=docker\n");
         expect(open()).toBeDefined();
-        await fs.writeFile(trustFile, JSON.stringify({ [await fs.realpath(cwd)]: "TRUST_FOLDER" }));
+        await fs.writeFile(
+          trustFile,
+          "/* trusted workspace */\n" +
+            JSON.stringify({ [await fs.realpath(cwd)]: "TRUST_FOLDER" }),
+        );
         expect(open()).toBeUndefined();
         expect(open(false)).toBeDefined();
         for (const value of ["false", ""]) {
@@ -148,13 +153,20 @@ describe("Gemini CLI image turns", () => {
         delete env.GEMINI_SANDBOX;
         await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=false\n");
         expect(open()).toBeDefined();
-        await fs.mkdir(path.join(root, ".gemini"));
-        await fs.writeFile(path.join(root, ".gemini", ".env"), "GEMINI_SANDBOX=docker\n");
+        await fs.mkdir(path.join(parent, ".gemini"));
+        await fs.writeFile(path.join(parent, ".gemini", ".env"), "GEMINI_SANDBOX=docker\n");
         if (file === ".env") {
           expect(open()).toBeUndefined();
         } else {
           expect(open()).toBeDefined();
         }
+        await fs.rm(path.join(cwd, file));
+        const linked = path.join(root, "linked-workspace");
+        await fs.symlink(cwd, linked, "junction");
+        env.GEMINI_CLI_TRUSTED_FOLDERS_PATH = trustFile;
+        expect(open(true, linked)).toBeUndefined();
+        await fs.writeFile(path.join(parent, ".gemini", ".env"), "GEMINI_SANDBOX=false\n");
+        expect(open(true, linked)).toBeDefined();
       });
     },
   );

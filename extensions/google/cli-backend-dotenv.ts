@@ -6,6 +6,12 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type Environment = (name: string) => string | undefined;
 
+export function readGeminiCliSettingsText(file: string): string {
+  return fs
+    .readFileSync(file, "utf8")
+    .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1");
+}
+
 function canonicalPath(file: string, cwd: string): string {
   const absolute = path.resolve(cwd, file);
   let resolved: string;
@@ -29,11 +35,7 @@ function mayTrustSingleUseWorkspace(cwd: string, home: string, env: Environment)
       cwd,
       env("GEMINI_CLI_TRUSTED_FOLDERS_PATH") || path.join(home, ".gemini", "trustedFolders.json"),
     );
-    const rules: unknown = JSON.parse(
-      fs
-        .readFileSync(file, "utf8")
-        .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1"),
-    );
+    const rules: unknown = JSON.parse(readGeminiCliSettingsText(file));
     if (!isRecord(rules)) {
       return false;
     }
@@ -85,6 +87,7 @@ export function mayLoadGeminiCliSandboxEnv(
   if (env("GEMINI_SANDBOX") !== undefined || env("SANDBOX")) {
     return false;
   }
+  cwd = canonicalPath(cwd, cwd);
   const home = path.resolve(cwd, env("GEMINI_CLI_HOME") || os.homedir());
   if (!mayTrustSingleUseWorkspace(cwd, home, env)) {
     return false;

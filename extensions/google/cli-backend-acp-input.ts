@@ -7,7 +7,7 @@ import type {
   CliBackendInputSessionStdin,
 } from "openclaw/plugin-sdk/cli-backend";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { mayLoadGeminiCliSandboxEnv } from "./cli-backend-dotenv.js";
+import { mayLoadGeminiCliSandboxEnv, readGeminiCliSettingsText } from "./cli-backend-dotenv.js";
 
 const ACP_PROTOCOL_VERSION = 1;
 const DROPPED_FLAGS = new Set(["--prompt", "-p", "--output-format", "-o"]);
@@ -78,9 +78,7 @@ export function canUseGeminiCliAcp(
   }
   return !settingsFiles(cwd, getEnv?.("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).some((file) => {
     try {
-      const text = fs
-        .readFileSync(file, "utf8")
-        .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1");
+      const text = readGeminiCliSettingsText(file);
       return TOOL_HOOK_EVENTS.test(text) || SANDBOX_SETTING.test(text);
     } catch {
       return false;
