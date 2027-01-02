@@ -6,6 +6,7 @@ import type { ChannelMessageDeferredDeliveryAdmissionResult } from "../../channe
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { withPostgresWriter } from "../database-engine/writer-operation.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
@@ -31,6 +32,8 @@ import {
   prepareStructuredOutboundPayloadBatch,
 } from "./deliver-prepare.js";
 import {
+  findDeliveryOwnerForSend,
+  loadPendingDeliveryForSend,
   restoreQueuedDeliveryCustody,
   stageAndEnqueueOutboundDelivery,
 } from "./deliver-queue-admission.js";
@@ -50,11 +53,7 @@ import {
 } from "./delivery-queue-preparation.js";
 import { isOrdinaryFinalText, resolveMaxRetries } from "./delivery-queue-recovery-policy.js";
 import { recoverLiveFinalDelivery, withActiveDeliveryClaim } from "./delivery-queue-recovery.js";
-import {
-  findDeliveryIntentOwner,
-  loadPendingDelivery,
-  reserveDeliveryAttempt,
-} from "./delivery-queue-storage.js";
+import { reserveDeliveryAttempt } from "./delivery-queue-storage.js";
 import { FINAL_TEXT_RECOVERY_MAX_ATTEMPTS } from "./delivery-queue-types.js";
 import { createMessageSentEmitter } from "./message-sent-hook.js";
 import {
@@ -69,7 +68,7 @@ import { normalizeOutboundReplyFacts } from "./reply-policy.js";
 const log = createSubsystemLogger("outbound/deliver");
 
 function isReusablePreparedDeliveryOwner(
-  owner: Awaited<ReturnType<typeof findDeliveryIntentOwner>>,
+  owner: Awaited<ReturnType<typeof findDeliveryOwnerForSend>>,
 ): boolean {
   return (
     owner?.namespace === "prepared" && (owner.status === "pending" || owner.status === "completed")
@@ -178,7 +177,7 @@ async function runOutboundDeliveryWithIntent(
       return claim.value;
     }
     const owner = params.reusePendingDeliveryIntent
-      ? await findDeliveryIntentOwner(
+      ? await findDeliveryOwnerForSend(
           stableIntentId,
           params.deliveryQueueStateDir,
           params.deliveryQueueStateContext,
@@ -312,20 +311,22 @@ async function runOutboundDeliveryWithQueue(
   if (params.deferredDeliveryAdmissionPassed !== true) {
     let admission: ChannelMessageDeferredDeliveryAdmissionResult;
     try {
-      const resolveAdmission = await prepareDeferredDeliveryAdmission(
-        {
-          cfg: params.cfg,
-          channel,
-          to,
-          accountId: params.accountId,
-          phase: "live",
-        },
-        {
-          agentId: params.session?.agentId,
-          assertCurrent: assertDeliveryCurrent,
-        },
+      const resolveAdmission = await withPostgresWriter(() =>
+        prepareDeferredDeliveryAdmission(
+          {
+            cfg: params.cfg,
+            channel,
+            to,
+            accountId: params.accountId,
+            phase: "live",
+          },
+          {
+            agentId: params.session?.agentId,
+            assertCurrent: assertDeliveryCurrent,
+          },
+        ),
       );
-      admission = resolveAdmission();
+      admission = withPostgresWriter(resolveAdmission);
     } catch (error) {
       emitPreparationFailure(error);
       throw error;
@@ -353,14 +354,14 @@ async function runOutboundDeliveryWithQueue(
   }
   const queuePolicy = params.queuePolicy ?? "best_effort";
   const existingStableDelivery = params.deliveryIntentId
-    ? await loadPendingDelivery(
+    ? await loadPendingDeliveryForSend(
         params.deliveryIntentId,
         params.deliveryQueueStateDir,
         params.deliveryQueueStateContext,
       )
     : null;
   if (params.deliveryIntentId && !existingStableDelivery && !stablePreparationOwner) {
-    const owner = await findDeliveryIntentOwner(
+    const owner = await findDeliveryOwnerForSend(
       params.deliveryIntentId,
       params.deliveryQueueStateDir,
       params.deliveryQueueStateContext,
@@ -564,7 +565,7 @@ async function runOutboundDeliveryWithQueue(
       let claimedDeliveryParams = deliveryParams;
       let maxAttempts = FINAL_TEXT_RECOVERY_MAX_ATTEMPTS;
       if (queued?.created !== true) {
-        const queuedEntry = await loadPendingDelivery(
+        const queuedEntry = await loadPendingDeliveryForSend(
           queueId,
           params.deliveryQueueStateDir,
           params.deliveryQueueStateContext,

@@ -1,17 +1,15 @@
 import { createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { computeBackoffMs } from "./delivery-recovery.shared.js";
+import { computeBackoffMs, createDeliveryReaderLog } from "./delivery-recovery.shared.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "./gateway-scheduler.js";
 import {
   drainPendingSessionDelivery,
+  loadSessionDeliveryForRecovery,
+  listSessionDeliveriesForRecovery,
   type DeliverSessionDeliveryFn,
   type SessionDeliveryRecoveryLogger,
   type SettleSessionDeliveryFn,
 } from "./session-delivery-queue-recovery.js";
-import {
-  loadPendingSessionDeliveries,
-  loadPendingSessionDelivery,
-} from "./session-delivery-queue-storage.js";
 import {
   isProducedSessionDelivery,
   type QueuedSessionDelivery,
@@ -23,6 +21,7 @@ type SessionDeliveryRuntime = {
   deliver: DeliverSessionDeliveryFn;
   log: SessionDeliveryRecoveryLogger;
   onSettled?: SettleSessionDeliveryFn;
+  readerLog?: ReturnType<typeof createDeliveryReaderLog>;
 };
 
 const RUNTIME_RELOAD_RETRY_MS = 1_000;
@@ -30,6 +29,7 @@ type ActiveSessionDeliveryRuntime = Omit<SessionDeliveryRuntime, "scheduler"> & 
   scheduler: GatewaySchedulerScope;
   runningEntries: Set<string>;
   pendingSchedules: Set<Promise<void>>;
+  readerLog: ReturnType<typeof createDeliveryReaderLog>;
 };
 let runtime: ActiveSessionDeliveryRuntime | undefined;
 
@@ -125,6 +125,7 @@ export function startSessionDeliveryRuntime(params: SessionDeliveryRuntime): () 
   runtime?.scheduler.beginClose();
   const activeRuntime = {
     ...params,
+    readerLog: params.readerLog ?? createDeliveryReaderLog("session delivery"),
     scheduler: params.scheduler.scope(),
     runningEntries: new Set<string>(),
     pendingSchedules: new Set<Promise<void>>(),
@@ -169,7 +170,7 @@ export async function scheduleSessionDelivery(
   try {
     let entry: QueuedSessionDelivery | null;
     try {
-      entry = await loadPendingSessionDelivery(id, activeRuntime.queueContext);
+      entry = await loadSessionDeliveryForRecovery(id, activeRuntime.queueContext);
     } catch (error) {
       activeRuntime.log.error(`session delivery: failed to load ${id}: ${String(error)}`);
       armSessionDeliveryId(id, RUNTIME_RELOAD_RETRY_MS, activeRuntime);
@@ -196,12 +197,17 @@ export async function schedulePendingSessionDeliveries(): Promise<void> {
   try {
     let entries: QueuedSessionDelivery[];
     try {
-      entries = await loadPendingSessionDeliveries(activeRuntime.queueContext);
+      entries = await listSessionDeliveriesForRecovery(activeRuntime.queueContext);
     } catch (error) {
-      activeRuntime.log.error(`session delivery: failed to scan pending entries: ${String(error)}`);
+      activeRuntime.readerLog.failure(error, () =>
+        activeRuntime.log.error(
+          `session delivery: failed to scan pending entries: ${String(error)}`,
+        ),
+      );
       armPendingScan(activeRuntime);
       return;
     }
+    activeRuntime.readerLog.recovered(activeRuntime.log);
     for (const entry of entries) {
       armSessionDelivery(entry, activeRuntime);
     }

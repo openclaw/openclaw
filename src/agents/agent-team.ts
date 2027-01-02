@@ -9,6 +9,7 @@ import {
   withConfigMutationExclusive,
 } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { readAgentDeletionJournalForCreation } from "../state/agent-deletion-journal.read.js";
@@ -29,7 +30,9 @@ type TeamResult =
     }
   | { status: "error"; message: string; retainedAgents?: CreateAgentSuccess[] };
 
-export async function createAgentTeam(
+export const createAgentTeam = postgresWriterOperation(createTeam);
+
+async function createTeam(
   params: {
     preset?: string;
     coordinator?: string;

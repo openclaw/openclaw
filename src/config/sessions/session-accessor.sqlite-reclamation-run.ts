@@ -1,4 +1,5 @@
 import { isMainThread } from "node:worker_threads";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import {
   assertExistingDatabaseIdentity,
@@ -96,11 +97,13 @@ export async function runSessionDeletionPlanning(
     return await runExclusiveSqliteSessionWrite(
       resolved,
       async () =>
-        withSqliteSessionDatabase(
-          databaseOptions,
-          (database) =>
-            prepareSessionDeletionInDatabase(database, planning, params.expectedDatabaseIdentity),
-          assertCurrent,
+        withPostgresWriter(() =>
+          withSqliteSessionDatabase(
+            databaseOptions,
+            (database) =>
+              prepareSessionDeletionInDatabase(database, planning, params.expectedDatabaseIdentity),
+            assertCurrent,
+          ),
         ),
       planning.operation === "entry"
         ? "session.lifecycle.delete-prepare"

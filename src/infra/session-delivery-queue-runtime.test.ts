@@ -410,6 +410,28 @@ describe("session delivery queue runtime", () => {
     },
   );
 
+  it("logs one reader outage and recovery per pending delivery scan incident", async ({
+    runtime: r,
+  }) => {
+    const outage = new Error("PostgreSQL reader blocked: unreachable");
+    const load = vi.spyOn(storage, "loadPendingSessionDeliveries").mockRejectedValue(outage);
+    const stop = r.start();
+    await schedulePendingSessionDeliveries();
+    await r.time.advanceBy(1000);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect.soft(r.logger.error).toHaveBeenCalledOnce();
+    load.mockResolvedValue([]);
+    await r.time.advanceBy(1000);
+    await schedulePendingSessionDeliveries();
+    expect
+      .soft(r.logger.info)
+      .toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/reader.*recovered/i));
+    load.mockRejectedValue(outage);
+    await schedulePendingSessionDeliveries();
+    expect(r.logger.error).toHaveBeenCalledTimes(2);
+    await stop();
+  });
+
   it("keeps the earliest retry across repeated scan failures", async ({ runtime: r }) => {
     await r.enqueue(agentTurn("music:task-scan:agent-loop"));
     vi.spyOn(storage, "loadPendingSessionDeliveries")

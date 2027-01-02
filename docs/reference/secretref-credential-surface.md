@@ -111,6 +111,7 @@ The lists are generated from the source registry. Do not edit them by hand.
 #### `database`
 
 - `database.postgres.connection`
+- `database.postgres.readConnection`
 
 #### `gateway`
 
@@ -216,7 +217,7 @@ set these fields with `secrets configure` or `secrets apply`.
 
 Notes:
 
-- `database.postgres.connection` accepts env, file, and exec SecretRefs only, not store refs.
+- `database.postgres.connection` and `database.postgres.readConnection` accept env, file, and exec SecretRefs only, not store refs.
 - Store refs use names matching `^[A-Z][A-Z0-9_]{0,127}$` and are shared by the whole Gateway. Example: `{"source":"store","provider":"default","id":"OPENAI_API_KEY"}`.
 - Auth-profile plan targets require `agentId`. Plan entries target `profiles.*.key` / `profiles.*.token` and write `keyRef` / `tokenRef`.
 - In `openclaw.json`, use objects such as `{"source":"env","provider":"default","id":"DISCORD_BOT_TOKEN"}`. Old `secretref-env:<ENV_VAR>` strings are rejected; run `openclaw doctor --fix` to migrate them.

@@ -224,7 +224,13 @@ export async function withDatabasePortConfigStateReceipt<T>(
     await closeDatabasePortState(ctx);
     const { engine } = readBackupEngine(file);
     const { verification } = await runDatabasePortTask(
-      { operation: "inspect", sourcePath: file, config: postgresConfig(config), to: engine },
+      {
+        operation: "inspect",
+        sourcePath: file,
+        config: postgresConfig(config),
+        to: engine,
+        maintenance: true,
+      },
       ctx,
     );
     const receipt = { path: file, engine, verification: verification! };

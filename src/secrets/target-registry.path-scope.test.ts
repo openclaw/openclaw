@@ -291,19 +291,26 @@ describe("secret target path ownership", () => {
     expect(resolveCore("openclaw.json", ["models", "providers", "openai", "apiKey"])).toMatchObject(
       { entry: { targetType: "models.providers.apiKey" }, providerId: "openai" },
     );
-    const connection = { source: "env" as const, provider: "default", id: "DATABASE_DSN" };
-    expect(
-      query
-        .discoverConfigSecretTargetsByIds(
-          { database: { engine: "postgres", postgres: { connection } } },
-          ["database.postgres.connection"],
-        )
-        .map(({ path, value }) => ({ path, value })),
-    ).toEqual([{ path: "database.postgres.connection", value: connection }]);
-    expect(resolveCore("openclaw.json", ["database", "postgres", "connection"])?.entry.id).toBe(
-      "database.postgres.connection",
-    );
   });
+
+  it.each(["connection", "readConnection"] as const)(
+    "discovers the PostgreSQL %s target",
+    (field) => {
+      const connection = { source: "env" as const, provider: "default", id: "DATABASE_DSN" };
+      const databaseTargetPath = `database.postgres.${field}`;
+      expect(
+        query
+          .discoverConfigSecretTargetsByIds(
+            { database: { engine: "postgres", postgres: { [field]: connection } } },
+            [databaseTargetPath],
+          )
+          .map(({ path, value }) => ({ path, value })),
+      ).toEqual([{ path: databaseTargetPath, value: connection }]);
+      expect(resolveCore("openclaw.json", ["database", "postgres", field])?.entry.id).toBe(
+        databaseTargetPath,
+      );
+    },
+  );
 
   it("preserves dotted provider header keys during discovery", () => {
     const envRef = (id: string) => ({ source: "env" as const, provider: "default", id });

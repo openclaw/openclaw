@@ -6,6 +6,7 @@ import {
   POSTGRES_LOCK_TIMEOUT_MS,
   POSTGRES_STATEMENT_TIMEOUT_MS,
 } from "../database-engine/policy.js";
+import type { PostgresOwnerLock } from "../database-engine/types.js";
 import { hasIdlePostgresBridge } from "./idle-bridges.js";
 import {
   createPostgresPoolUnavailableError,
@@ -22,6 +23,9 @@ type PostgresBridgeParameters = {
   statementTimeoutMs?: number;
   reuse?: boolean;
   readOnly?: boolean;
+  requireWritable?: boolean;
+  ownerLock?: PostgresOwnerLock;
+  readerTimeoutMs?: number;
 };
 
 export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string {
@@ -31,6 +35,9 @@ export function postgresBridgeReuseKey(params: PostgresBridgeParameters): string
       params.lockTimeoutMs ?? POSTGRES_LOCK_TIMEOUT_MS,
       params.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS,
       params.readOnly === true,
+      params.requireWritable === true,
+      params.readerTimeoutMs,
+      params.ownerLock,
     ]),
   );
 }
@@ -46,7 +53,7 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
     throw createPostgresPoolUnavailableError(nextStep);
   }
   const { port1, port2 } = new MessageChannel();
-  const connectionSignal = new SharedArrayBuffer(8);
+  const connectionSignal = new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT);
   const control = new Int32Array(connectionSignal);
   try {
     port.postMessage(
@@ -56,10 +63,13 @@ export function createPostgresBridge(params: PostgresBridgeParameters): Postgres
           signal: connectionSignal,
           url: params.url,
           schema: params.schema,
-          connectTimeoutMs: POSTGRES_CONNECT_TIMEOUT_MS,
+          connectTimeoutMs: params.readerTimeoutMs ?? POSTGRES_CONNECT_TIMEOUT_MS,
           lockTimeoutMs: params.lockTimeoutMs ?? POSTGRES_LOCK_TIMEOUT_MS,
           statementTimeoutMs: params.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS,
           readOnly: params.readOnly === true,
+          requireWritable: params.requireWritable,
+          ownerLock: params.ownerLock,
+          readerTimeoutMs: params.readerTimeoutMs,
         },
       } satisfies PostgresPoolSetup,
       [port2],

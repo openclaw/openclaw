@@ -18,6 +18,7 @@ import {
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import type { BackupEngine } from "./database-engine/types.js";
+import { postgresWriterOperation } from "./database-engine/writer-operation.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessageWithCode } from "./errors.js";
@@ -203,7 +204,11 @@ async function canonicalDatabaseInventory(
   };
 }
 
-export async function createUpdateDatabaseBackupInProcess(
+export const createUpdateDatabaseBackupInProcess = postgresWriterOperation(
+  runCreateUpdateDatabaseBackupInProcess,
+);
+
+async function runCreateUpdateDatabaseBackupInProcess(
   input: BackupInput & {
     stagingRoot: string;
     inspectionPlan: InspectionPlan;

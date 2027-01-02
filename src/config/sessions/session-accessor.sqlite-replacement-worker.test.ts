@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it as baseIt, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
@@ -45,7 +46,10 @@ import {
   applySessionEntryCanonicalReplacements,
   applySessionEntryExactReplacements,
 } from "./session-accessor.sqlite-replacement-projection.js";
-import { prepareSessionEntryReplacementDatabase } from "./session-accessor.sqlite-replacement-worker.js";
+import {
+  prepareSessionEntryReplacementDatabase,
+  withSessionEntryWorker,
+} from "./session-accessor.sqlite-replacement-worker.js";
 import type {
   SessionEntryCommitContext,
   SessionEntryReplacementSnapshot,
@@ -70,6 +74,88 @@ function seedSession(name: string, patch: Partial<SessionEntry> = {}) {
   const read = (key = sessionKey) => readExactSessionEntryRow(database, key)?.entry;
   return { database, sessionKey, entry, target, read };
 }
+
+it("carries writer intent across session plan requests, not passive reads or caller callbacks", async () => {
+  const { database, sessionKey, entry } = seedSession("worker-routes");
+  const options = { agentId: "main", path: database.path };
+  const execution = captureOpenClawAgentDatabaseExecution(options);
+  using routes = probe.postgresRoutes();
+  try {
+    await withSessionEntryWorker(
+      options,
+      undefined,
+      () => {},
+      async (owner, source) => {
+        await owner.prepare(source);
+        await owner.runExisting(source, async (worker) => {
+          const turnOptions = {
+            sessionFile: sessionKey,
+            expectedSessionId: entry.sessionId,
+            messages: [],
+          };
+          await worker.execute({
+            type: "session.turn.prepare",
+            input: { agentId: "main", sessionKey, options: turnOptions },
+          });
+          const patch = await worker.execute({
+            type: "session.entry.patch.prepare",
+            input: { kind: "entry", sessionKey, exact: true },
+          });
+          expect(patch[0]?.entry.sessionId).toBe(entry.sessionId);
+          const plan = await worker.execute({
+            type: "session.lifecycle.deletePlan",
+            input: {
+              operation: "entry",
+              input: {
+                archiveDirectory: database.path,
+                allowLockedEntryRemoval: false,
+                admissionIdentities: [],
+                deleteParams: {
+                  agentId: "main",
+                  storePath: database.path,
+                  target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+                  archiveTranscript: false,
+                  expectedEntry: patch[0]!.entry,
+                },
+              },
+            },
+          });
+          expect(plan.value.kind).toBe("ready");
+          expect(isPostgresWriterOperation()).toBe(false);
+        });
+      },
+      undefined,
+      execution,
+    );
+    await withSessionEntryWorker(
+      options,
+      undefined,
+      () => {},
+      (owner, source) =>
+        owner.runExisting(source, (worker) =>
+          worker.execute({ type: "session.entry.read", input: { sessionKey } }),
+        ),
+      undefined,
+      execution,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "prepared-read",
+    );
+    expect(routes.sent).toEqual(
+      expect.arrayContaining([
+        ["session.turn.prepare", true],
+        ["session.entry.patch.prepare", true],
+        ["session.lifecycle.deletePlan", true],
+        ["session.entry.read", false],
+      ]),
+    );
+  } finally {
+    await execution.release();
+  }
+});
 
 function makeReplacement<T = undefined>(sessionKey: string, entry: SessionEntry, result?: T) {
   return {

@@ -11,6 +11,7 @@ import {
   restoreScheduledAutomationOperator,
   restoreTalkConsultOperator,
 } from "../../../gateway/operator-run-recovery.js";
+import { withPostgresWriter } from "../../../infra/database-engine/writer-operation.js";
 import {
   GatewayOperatorAccessUnavailableError,
   isOperatorAuthorityUnavailable,
@@ -200,7 +201,8 @@ export async function prepareFollowupRunOperatorAuthority(
   let undecided = false;
   try {
     if (checksSignIn) {
-      await assertProfileSignInRemains(run.operatorAuthority.profileId, context);
+      const { profileId } = run.operatorAuthority;
+      await withPostgresWriter(() => assertProfileSignInRemains(profileId, context));
     }
     if (!restoresSource) {
       return;
@@ -225,22 +227,25 @@ export async function prepareFollowupRunOperatorAuthority(
       !(channelOwner || channelRecoverySource)
         ? { agentId, sessionKey }
         : undefined;
-    const restored = await restore({
-      context,
-      requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
-      agentId: run.run.agentId,
-      session,
-      source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
-      liveAuthority: run.operatorAuthority,
-      assertCurrent: () => {
-        if (context.resolveGatewayContext && !context.resolveGatewayContext()) {
-          throw new GatewayOperatorAccessUnavailableError();
-        }
-        if (state.completed) {
-          throw new Error("Input completed before source adoption");
-        }
-      },
-    }).catch((error: unknown) => {
+    const liveAuthority = run.operatorAuthority;
+    const restored = await withPostgresWriter(() =>
+      restore({
+        context,
+        requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
+        agentId: run.run.agentId,
+        session,
+        source: captureQueuedOperatorRecoverySource(liveAuthority) ?? { kind: "unavailable" },
+        liveAuthority,
+        assertCurrent: () => {
+          if (context.resolveGatewayContext && !context.resolveGatewayContext()) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+          if (state.completed) {
+            throw new Error("Input completed before source adoption");
+          }
+        },
+      }),
+    ).catch((error: unknown) => {
       if (
         !session ||
         state.completed ||

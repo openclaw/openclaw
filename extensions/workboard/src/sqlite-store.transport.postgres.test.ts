@@ -52,6 +52,44 @@ describe.skipIf(!connection)("Workboard PostgreSQL worker recovery", () => {
     await observer.connect();
   });
 
+  it("keeps mutation planning on the writer while standalone Workboard lookups refuse the offline reader", async () => {
+    const databasePath = path.join(
+      realpathSync(tempDirs.make("workboard-split-")),
+      "workboard.sqlite",
+    );
+    const stores = withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { workboard: { engine: "postgres" } } },
+        }),
+        postgres: {
+          connection: connection!,
+          schemaPrefix,
+          reader: {
+            connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+            maxLagMs: 1000,
+            timeoutMs: 500,
+          },
+        },
+      },
+      () =>
+        createWorkboardSqliteStores({
+          dbPath: databasePath,
+          workerModuleUrl: resolveRuntimeWorkerUrl(workboardSqliteBackendEntrypoint),
+        }),
+    );
+    const boards = new WorkboardStore(stores.cards, stores);
+    try {
+      await boards.ready();
+      await expect(stores.boards.lookup("a")).rejects.toThrow(/reader/i);
+      await boards.upsertBoard({ id: "a", name: "Retained" });
+      expect(await boards.upsertBoard({ id: "a" })).toMatchObject({ id: "a", name: "Retained" });
+      await expect(stores.boards.lookup("a")).rejects.toThrow(/reader/i);
+    } finally {
+      await boards.close();
+    }
+  });
+
   it("reopens after a terminated write without replay and preserves worker-domain errors", async () => {
     const directory = realpathSync(tempDirs.make("workboard-recovery-"));
     const databasePath = path.join(directory, "workboard.sqlite");

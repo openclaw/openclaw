@@ -3,6 +3,7 @@ import type {
   UsersBackgroundResult,
   UsersBackgroundUploadParams,
 } from "../../packages/gateway-protocol/src/schema/users-background.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
@@ -88,10 +89,8 @@ async function mutateBackground(
   options: UserBackgroundOptions,
 ): Promise<UsersBackgroundResult> {
   const context = captureOpenClawStateWorkerContext(options);
-  const { reply } = await readBackground(
-    context,
-    { type: "userBackground.snapshot", profileId },
-    options,
+  const { reply } = await withPostgresWriter(() =>
+    readBackground(context, { type: "userBackground.snapshot", profileId }, options),
   );
   if (!reply) {
     return { status: "no_durable_identity" };

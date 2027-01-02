@@ -1,13 +1,14 @@
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { outboundDeliveryNotifications } from "../infra/delivery-queue-cache.js";
 import {
   captureDeliveryQueueStateContext,
   resolveDeliveryQueueStateEnv,
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
-import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
+import { computeBackoffMs, createDeliveryReaderLog } from "../infra/delivery-recovery.shared.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
@@ -173,15 +174,17 @@ export function scheduleGatewayPostReadyMaintenance(params: {
           const { runGatewayPostReadyStartupMaintenance } =
             await import("./server-startup-plugins.js");
           signal.throwIfAborted();
-          await runGatewayPostReadyStartupMaintenance({
-            getConfig: getRuntimeConfig,
-            getPluginRegistry: () => params.startupMaintenance.pluginRuntime.registry,
-            pluginMetadataSnapshot: params.startupMaintenance.pluginMetadataSnapshot,
-            databases: params.startupMaintenance.startupSessionDatabases,
-            startupTrace: params.startupMaintenance.startupTrace,
-            signal,
-            log: params.log,
-          });
+          await withPostgresStartup(() =>
+            runGatewayPostReadyStartupMaintenance({
+              getConfig: getRuntimeConfig,
+              getPluginRegistry: () => params.startupMaintenance.pluginRuntime.registry,
+              pluginMetadataSnapshot: params.startupMaintenance.pluginMetadataSnapshot,
+              databases: params.startupMaintenance.startupSessionDatabases,
+              startupTrace: params.startupMaintenance.startupTrace,
+              signal,
+              log: params.log,
+            }),
+          );
         },
       );
     },
@@ -207,7 +210,7 @@ export function scheduleGatewayPostReadyMaintenance(params: {
               params.startupMaintenance.startupSessionDatabases,
             );
             if (!params.isClosing()) {
-              const maintenance = await params.startMaintenance();
+              const maintenance = await withPostgresStartup(params.startMaintenance);
               if (params.isClosing()) {
                 await clearGatewayMaintenanceHandles(maintenance);
               } else if (maintenance) {
@@ -254,6 +257,7 @@ function startPendingOutboundDeliveryRecovery(params: {
   log: GatewayRuntimeServiceLogger;
 }): () => Promise<void> {
   const recoveryContext = captureDeliveryQueueStateContext();
+  const readerLog = createDeliveryReaderLog("outbound delivery");
   const scheduler = params.scheduler.scope();
   const { signal } = scheduler;
   let initialPass = true;
@@ -353,8 +357,13 @@ function startPendingOutboundDeliveryRecovery(params: {
         for (const result of settled) {
           if (result.status === "rejected") {
             schedule();
-            params.log.error(`Delivery recovery failed: ${String(result.reason)}`);
+            readerLog.failure(result.reason, () =>
+              params.log.error(`Delivery recovery failed: ${String(result.reason)}`),
+            );
           }
+        }
+        if (settled.every((result) => result.status === "fulfilled")) {
+          readerLog.recovered(recoveryLog);
         }
         return;
       }
@@ -368,9 +377,10 @@ function startPendingOutboundDeliveryRecovery(params: {
         deliver,
         recoveryContext,
       );
+      readerLog.recovered(recoveryLog);
     }, "runtime:delivery-recovery").catch((err: unknown) => {
       pending = true;
-      params.log.error(`Delivery recovery failed: ${String(err)}`);
+      readerLog.failure(err, () => params.log.error(`Delivery recovery failed: ${String(err)}`));
     });
     const settled: Promise<void> = recovery.finally(() => {
       inFlight = null;
@@ -432,6 +442,7 @@ function startPendingSessionDeliveryRuntime(params: {
   resolveGatewayContext?: GatewayContextResolver;
 }): () => Promise<void> {
   const queueContext = captureOpenClawStateWorkerContext();
+  const readerLog = createDeliveryReaderLog("session delivery");
   const scheduler = params.scheduler.scope();
   const { signal } = scheduler;
   const runDelivery = createScheduledGatewayRunner(
@@ -455,6 +466,7 @@ function startPendingSessionDeliveryRuntime(params: {
           }
           const logRecovery = params.log.child("session-delivery-recovery");
           stopRuntime = startSessionDeliveryRuntime({
+            readerLog,
             scheduler: params.scheduler,
             queueContext,
             deliver: (entry, { queueContext: deliveryContext }) =>
@@ -492,7 +504,9 @@ function startPendingSessionDeliveryRuntime(params: {
           signal.aborted &&
           (err === signal.reason || (err instanceof Error && err.cause === signal.reason));
         if (!ownedCancellation && !isGatewayRestartDrainError(err)) {
-          params.log.error(`Session delivery recovery failed: ${String(err)}`);
+          readerLog.failure(err, () =>
+            params.log.error(`Session delivery recovery failed: ${String(err)}`),
+          );
         }
       }),
   });

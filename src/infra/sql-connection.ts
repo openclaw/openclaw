@@ -38,6 +38,7 @@ export type PostgresTransactionOptions = {
 };
 
 export interface PostgresSqlConnection extends SqlConnection {
+  readonly snapshotEndpoint?: "writer" | "reader";
   readonly anchor: DatabaseSync;
   readonly mutationRevision: number;
   readonly advisoryLockKey: bigint;

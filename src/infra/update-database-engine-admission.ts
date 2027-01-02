@@ -2,10 +2,15 @@ import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
+import { postgresWriterOperation } from "./database-engine/writer-operation.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 
-export async function assertUpdateDatabaseEngineContexts(
+export const assertUpdateDatabaseEngineContexts = postgresWriterOperation(
+  runAssertUpdateDatabaseEngineContexts,
+);
+
+async function runAssertUpdateDatabaseEngineContexts(
   contexts: readonly { config: OpenClawConfig; env: NodeJS.ProcessEnv }[],
   targetEngines: unknown,
   targetPostgresFamilies?: unknown,
@@ -92,7 +97,7 @@ export async function assertUpdateDatabaseEngineContexts(
     for (const pathname of postgres) {
       let family: string;
       try {
-        family = await readPostgresBackupFamily(pathname, context.config);
+        family = await readPostgresBackupFamily(pathname, context.config, "maintenance");
       } catch (error) {
         const failure = createUpdateErrorFact("database-engine-preflight", error, context.env);
         throw new UpdatePreMutationError(

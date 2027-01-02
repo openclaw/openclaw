@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -9,6 +10,7 @@ import {
   type WorkboardSessionsBoardView,
   type WorkboardSessionsColumn,
 } from "@openclaw/workboard-contract";
+import { getDatabaseEngineInput } from "openclaw/plugin-sdk/database-engine-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
@@ -22,6 +24,7 @@ import {
   type SessionReferenceReader,
 } from "./sessions-board-references.js";
 import type { WorkboardBoardStore } from "./store-boards.js";
+import { readForWorkboardMutation } from "./store-runtime.js";
 
 function sessionMatchesColumn(
   facts: WorkboardSessionFacts,
@@ -201,7 +204,7 @@ function createOwner(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimerAt = Infinity;
-  const scheduleRetryWake = (retryAt: number | undefined) => {
+  const scheduleRetryWake = AsyncResource.bind((retryAt: number | undefined) => {
     if (stopped || !isCurrent() || retryAt === undefined || !Number.isFinite(retryAt)) {
       return;
     }
@@ -227,7 +230,7 @@ function createOwner(
       Math.max(0, targetAt - Date.now()),
     );
     retryTimer.unref?.();
-  };
+  });
   const assertCurrent = () => {
     if (stopped || !isCurrent()) {
       throw new Error("Sessions board service is no longer active.");
@@ -246,11 +249,17 @@ function createOwner(
     context.logger.warn("Sessions board facts acquisition failed: " + String(error));
     throw new Error(message);
   };
+  const split = Boolean(
+    getDatabaseEngineInput("workboard")?.reader ||
+    getDatabaseEngineInput("state")?.reader ||
+    getDatabaseEngineInput("agent")?.reader,
+  );
   const unsubscribe = params.gateway.subscribeSessionChanges(({ factsInvalidated }) => {
     if (
       stopped ||
       !hasRead ||
       (factsInvalidated === "category" &&
+        !split &&
         ![...projections.values()].some(({ board }) => board.sessions.scope?.group !== undefined))
     ) {
       return;
@@ -405,7 +414,7 @@ function createOwner(
       revision = params.store.sessionsRevision;
     }
     const admittedRevision = revision;
-    let boardRead = boards.get(id);
+    let boardRead = split ? params.store.getSessionsBoard(id) : boards.get(id);
     if (!boardRead) {
       boardRead = params.store.getSessionsBoard(id);
       if (boards.size >= 64) {
@@ -443,7 +452,8 @@ function createOwner(
         const key = JSON.stringify([id, view, source.scope ?? source.revision]);
         const admittedAt = Date.now();
         // Tool callers have an additional session policy. Their projections are private.
-        const previous = caller?.canRead ? undefined : projections.get(key);
+        const shareProjection = !split && !caller?.canRead;
+        const previous = shareProjection ? projections.get(key) : undefined;
         let projection = previous;
         if (
           projection &&
@@ -493,7 +503,7 @@ function createOwner(
               return { snapshot, complete };
             }),
           };
-          if (!caller?.canRead) {
+          if (shareProjection) {
             if (projections.size >= 64) {
               projections.delete(projections.keys().next().value!);
             }
@@ -505,14 +515,14 @@ function createOwner(
           const { snapshot, complete } = await projection.read;
           assertReadCurrent();
           if (
-            !caller?.canRead &&
+            shareProjection &&
             (!complete || params.store.sessionsRevision !== admittedRevision)
           ) {
             projections.delete(key);
           }
           return snapshot;
         } catch (error) {
-          if (!caller?.canRead) {
+          if (shareProjection) {
             projections.delete(key);
           }
           assertReadCurrent();
@@ -561,7 +571,8 @@ function createOwner(
           (isRecord(patch.scopeChanges) &&
             ("includeSessionKeys" in patch.scopeChanges || "hideSessionKey" in patch.scopeChanges)))
       ) {
-        const saved = (await params.store.getSessionsBoard(id)).sessions;
+        const saved = (await readForWorkboardMutation(() => params.store.getSessionsBoard(id)))
+          .sessions;
         const next = patchWorkboardSessionsBoardSpec(saved, patch);
         const added = new Set<string>();
         const removed: SessionReferenceEdits["removable"] = {};
@@ -587,10 +598,12 @@ function createOwner(
               true,
             )
           : [];
-        await requireReadableSessionReferences(
-          params.gateway,
-          [...new Set([...additions, ...submitted])],
-          caller?.canRead,
+        await readForWorkboardMutation(() =>
+          requireReadableSessionReferences(
+            params.gateway,
+            [...new Set([...additions, ...submitted])],
+            caller?.canRead,
+          ),
         );
 
         const keys = [...new Set(Object.values(removed).flat())];
@@ -598,11 +611,15 @@ function createOwner(
         try {
           for (let offset = 0; offset < keys.length; offset += 40) {
             const requested = keys.slice(offset, offset + 40);
-            const { sessions, confirmedAbsentSessionKeys } = await params.gateway.readSessionFacts({
-              sessionKeys: requested,
-              confirmAbsence: true,
-            });
-            const readable = await filterReadableSessionFacts(sessions, caller?.canRead);
+            const { sessions, confirmedAbsentSessionKeys } = await readForWorkboardMutation(() =>
+              params.gateway.readSessionFacts({
+                sessionKeys: requested,
+                confirmAbsence: true,
+              }),
+            );
+            const readable = await readForWorkboardMutation(() =>
+              filterReadableSessionFacts(sessions, caller?.canRead),
+            );
             for (const { key } of readable) {
               verified.add(key);
             }
@@ -628,7 +645,7 @@ function createOwner(
     async move(id, sessionKey, columnId, caller) {
       const assertWriteCurrent = interactiveAuthority(caller);
       assertWriteCurrent();
-      const snapshot = await read(id, undefined, caller);
+      const snapshot = await readForWorkboardMutation(() => read(id, undefined, caller));
       const board = snapshot.board;
       if (!board.sessions.columns.some((column) => column.id === columnId)) {
         throw new Error("Unknown Sessions board column.");
@@ -637,20 +654,19 @@ function createOwner(
       if (!visible) {
         throw new Error("Session is not available in this board's scope.");
       }
-      const result = await params.gateway
-        .readSessionFacts({ sessionKeys: [sessionKey] })
-        .then(async (selected) => ({
+      const result = await readForWorkboardMutation(() =>
+        params.gateway.readSessionFacts({ sessionKeys: [sessionKey] }).then(async (selected) => ({
           ...selected,
           sessions: await filterReadableSessionFacts(selected.sessions, caller?.canRead, {
             includeUnavailable: true,
           }),
-        }))
-        .catch((error: unknown) => {
-          if (!caller?.canRead) {
-            throw error;
-          }
-          return failCallerFactsAcquisition(error, assertWriteCurrent);
-        });
+        })),
+      ).catch((error: unknown) => {
+        if (!caller?.canRead) {
+          throw error;
+        }
+        return failCallerFactsAcquisition(error, assertWriteCurrent);
+      });
       const facts = result.sessions.find(
         (entry) =>
           entry.key === sessionKey &&
@@ -660,9 +676,9 @@ function createOwner(
       if (!facts) {
         throw new Error("Session is not available in this board's scope.");
       }
-      const previous = (await params.store.listSessionPlacements(id)).find(
-        (entry) => entry.sessionKey === sessionKey,
-      );
+      const previous = (
+        await readForWorkboardMutation(() => params.store.listSessionPlacements(id))
+      ).find((entry) => entry.sessionKey === sessionKey);
       if (
         !(await params.store.writeSessionPlacement(
           id,
@@ -680,7 +696,7 @@ function createOwner(
       ) {
         throw new Error("Sessions board changed. Refresh and retry the move.");
       }
-      const moved = await read(id, undefined, caller);
+      const moved = await readForWorkboardMutation(() => read(id, undefined, caller));
       const row = moved.sessions.find(
         (entry) => entry.key === sessionKey && entry.sessionId === facts.sessionId,
       );
@@ -746,15 +762,16 @@ export function createWorkboardSessionsBoardService(
     },
     read: async (id, view, caller) => present(await current().read(id, view, caller), caller),
     async update(id, patch, caller) {
-      const board = await presentWorkboardBoard(
-        params.gateway,
-        await current().update(id, patch, caller),
-        caller?.canRead,
+      const updated = await current().update(id, patch, caller);
+      const board = await readForWorkboardMutation(() =>
+        presentWorkboardBoard(params.gateway, updated, caller?.canRead),
       );
       caller?.assertCurrent();
       return board;
     },
-    move: async (id, key, column, caller) =>
-      present(await current().move(id, key, column, caller), caller),
+    async move(id, key, column, caller) {
+      const moved = await current().move(id, key, column, caller);
+      return readForWorkboardMutation(() => present(moved, caller));
+    },
   };
 }

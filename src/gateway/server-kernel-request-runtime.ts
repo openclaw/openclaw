@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { retireQuestionChannelGateway } from "../infra/question-channel-runtime.js";
@@ -127,18 +128,20 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           if (projectionWork.hasSubscribers) {
             projectionStart = performance.now();
           }
-          return createSessionRowProjection({
-            cfg: getRuntimeConfig(),
-            getConfig: getRuntimeConfig,
-            getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
-            getModelCatalog: () =>
-              readPreparedServerMethodModelCatalogs(
-                gatewayRequestContext,
-                listAgentIds(getRuntimeConfig()),
-              ),
-            context: gatewayRequestContext,
-            placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
-          });
+          return withPostgresStartup(() =>
+            createSessionRowProjection({
+              cfg: getRuntimeConfig(),
+              getConfig: getRuntimeConfig,
+              getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
+              getModelCatalog: () =>
+                readPreparedServerMethodModelCatalogs(
+                  gatewayRequestContext,
+                  listAgentIds(getRuntimeConfig()),
+                ),
+              context: gatewayRequestContext,
+              placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
+            }),
+          );
         });
     const projection = await projectionReady;
     if (projectionLifetime.closing) {

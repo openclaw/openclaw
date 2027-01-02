@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import * as engine from "openclaw/plugin-sdk/database-engine-runtime";
 import type {
   PluginHookBeforeToolCallResult,
   PluginHookToolContext,
@@ -345,6 +347,27 @@ it.each([false, true])("expires pending authorization (dropped nonce: %s)", asyn
   advance(600_000);
   await expectToolError(approved.execute(broker, dropNonce), unauthorized);
   expect(getItem).not.toHaveBeenCalled();
+});
+
+it("reads standing grants on the writer for admission and execution but not for listing", async () => {
+  const writer = new AsyncLocalStorage<boolean>();
+  const run = engine.runEngineStoreOperation;
+  vi.spyOn(engine, "runEngineStoreOperation").mockImplementation((...args) =>
+    args.length === 1 ? writer.run(true, args[0].run) : run(...args),
+  );
+  const { broker, grants } = setup();
+  await grant(broker, "fixture-grant");
+  const lookup = grants.lookup.bind(grants);
+  vi.spyOn(grants, "lookup").mockImplementation((key) => {
+    if (!writer.getStore()) {
+      throw new Error("reader offline");
+    }
+    return lookup(key);
+  });
+  const access = await prepareGet(broker, "fixture-use", "approval");
+  expect(access.hook?.requireApproval).toBeUndefined();
+  await access.get();
+  await expect(broker.list(invocation)).rejects.toThrow("reader offline");
 });
 
 it.each([300, 7200])("rechecks grant expiry with cache TTL %s", async (cacheTtlSeconds) => {

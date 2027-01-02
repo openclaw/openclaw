@@ -14,6 +14,7 @@ import {
   hasAgentRunContextExecutionOwner,
   sweepStaleRunContexts,
 } from "../infra/agent-run-registry.js";
+import { withPostgresStartup } from "../infra/database-engine/writer-operation.js";
 import {
   captureDeliveryQueueStateContext,
   pruneExpiredDeliveryQueueTombstones,
@@ -391,72 +392,73 @@ export function startGatewayMaintenanceTimers(params: {
         return;
       }
       await runWithGatewayDetachedWorkAdmission(
-        async () => {
-          const cfg = params.getRuntimeConfig();
-          if (subagentArchiveSweep?.cfg !== cfg) {
-            subagentArchiveSweep = {
-              cfg,
-              stores: await resolveAllAgentSessionStoreTargetsAsync(cfg),
-              storeIndex: 0,
-              archived: 0,
-            };
-          }
-          const sweep = subagentArchiveSweep;
-          const store = sweep.stores[sweep.storeIndex];
-          if (!store) {
-            if (sweep.archived > 0) {
-              params.logHealth.info(
-                "Session maintenance archived " + sweep.archived + " subagent descendant(s)",
+        () =>
+          withPostgresStartup(async () => {
+            const cfg = params.getRuntimeConfig();
+            if (subagentArchiveSweep?.cfg !== cfg) {
+              subagentArchiveSweep = {
+                cfg,
+                stores: await resolveAllAgentSessionStoreTargetsAsync(cfg),
+                storeIndex: 0,
+                archived: 0,
+              };
+            }
+            const sweep = subagentArchiveSweep;
+            const store = sweep.stores[sweep.storeIndex];
+            if (!store) {
+              if (sweep.archived > 0) {
+                params.logHealth.info(
+                  "Session maintenance archived " + sweep.archived + " subagent descendant(s)",
+                );
+              }
+              subagentArchiveSweep = undefined;
+              nextSubagentArchiveSweepAt = scheduler.now() + 5 * 60_000;
+              return;
+            }
+            try {
+              if (typeof sweep.pageRetry === "function") {
+                const blocked = sweep.pageRetry();
+                if (blocked) {
+                  throw new WorkerTaskError(blocked.message, "overloaded");
+                }
+              }
+              const page = await reconcileSubagentArchivePage({
+                cfg,
+                store,
+                afterSessionKey: sweep.cursor,
+                signal: scheduler.signal,
+              });
+              sweep.archived += page.archived;
+              sweep.cursor = page.nextSessionKey;
+            } catch (error) {
+              if (scheduler.signal.aborted) {
+                return;
+              }
+              // Both cases share one retry on the next admitted tick, with fresh protection checks.
+              if (!sweep.pageRetry && isSubagentArchiveProtectionConflict(error)) {
+                sweep.pageRetry = "preservation";
+                return;
+              }
+              if (
+                !sweep.pageRetry &&
+                error instanceof WorkerTaskError &&
+                error.code === "overloaded" &&
+                error.capacityAvailable &&
+                error.recheckCapacity
+              ) {
+                sweep.pageRetry = error.recheckCapacity;
+                return;
+              }
+              sweep.cursor = undefined;
+              params.logHealth.error(
+                "Subagent archive maintenance deferred a store: " + formatError(error),
               );
             }
-            subagentArchiveSweep = undefined;
-            nextSubagentArchiveSweepAt = scheduler.now() + 5 * 60_000;
-            return;
-          }
-          try {
-            if (typeof sweep.pageRetry === "function") {
-              const blocked = sweep.pageRetry();
-              if (blocked) {
-                throw new WorkerTaskError(blocked.message, "overloaded");
-              }
+            sweep.pageRetry = undefined;
+            if (sweep.cursor === undefined) {
+              sweep.storeIndex += 1;
             }
-            const page = await reconcileSubagentArchivePage({
-              cfg,
-              store,
-              afterSessionKey: sweep.cursor,
-              signal: scheduler.signal,
-            });
-            sweep.archived += page.archived;
-            sweep.cursor = page.nextSessionKey;
-          } catch (error) {
-            if (scheduler.signal.aborted) {
-              return;
-            }
-            // Both cases share one retry on the next admitted tick, with fresh protection checks.
-            if (!sweep.pageRetry && isSubagentArchiveProtectionConflict(error)) {
-              sweep.pageRetry = "preservation";
-              return;
-            }
-            if (
-              !sweep.pageRetry &&
-              error instanceof WorkerTaskError &&
-              error.code === "overloaded" &&
-              error.capacityAvailable &&
-              error.recheckCapacity
-            ) {
-              sweep.pageRetry = error.recheckCapacity;
-              return;
-            }
-            sweep.cursor = undefined;
-            params.logHealth.error(
-              "Subagent archive maintenance deferred a store: " + formatError(error),
-            );
-          }
-          sweep.pageRetry = undefined;
-          if (sweep.cursor === undefined) {
-            sweep.storeIndex += 1;
-          }
-        },
+          }),
         "runtime:subagent-archive",
         scheduler.signal,
       ).catch((error: unknown) => {
@@ -656,7 +658,10 @@ export function startGatewayMaintenanceTimers(params: {
     if (params.resolveGatewayContext && !isGatewayWorkAdmissionClosed()) {
       const resolveGatewayContext = params.resolveGatewayContext;
       await runWithGatewayDetachedWorkAdmission(
-        () => sweepUnreachableSessionYields(resolveGatewayContext, restartDrainSignal),
+        () =>
+          withPostgresStartup(() =>
+            sweepUnreachableSessionYields(resolveGatewayContext, restartDrainSignal),
+          ),
         "runtime:yield-settlement",
         restartDrainSignal,
       );

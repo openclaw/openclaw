@@ -9,6 +9,7 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { getPostgresPool } from "../postgres-sync/pool.js";
 import { runtimeProcessEntrypoints } from "../runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
+import { readSqliteSchemaObjects } from "../sqlite-schema-admission.js";
 import { prepareSqliteReadOnlyLocationSync } from "../sqlite-snapshot-source.js";
 import { createSqliteWalCheckpoint } from "../sqlite-wal-checkpoint.js";
 import { WorkerTaskError } from "../worker-task-pool.js";
@@ -43,8 +44,14 @@ type Common = { sourcePath: string; config: OpenClawConfig };
 type Identity = { storeId: string; namespace: string };
 export type DatabasePortTask =
   | ({ operation: "analyze" } & Common)
-  | ({ operation: "inspect"; to: "sqlite" | "postgres" } & Common)
-  | { operation: "preflight"; config: OpenClawConfig; probe: boolean; namespace?: string }
+  | ({ operation: "inspect"; to: "sqlite" | "postgres"; maintenance?: boolean } & Common)
+  | {
+      operation: "preflight";
+      config: OpenClawConfig;
+      probe: boolean;
+      namespace?: string;
+      maintenance?: boolean;
+    }
   | { operation: "migrate"; sourcePath: string; originalPath?: string; config?: OpenClawConfig }
   | ({
       operation: "stage";
@@ -174,30 +181,46 @@ async function preflight(
   task: Extract<DatabasePortTask, { operation: "preflight" }>,
   assertCurrent: () => void,
 ) {
-  return withDatabasePortConnection(task.config, async (db) => {
-    await readPostgresPortCapabilities(db, {
-      minimumPostgresVersion: Math.max(
-        ...databasePortProviders.map((provider) => provider.minimumPostgresVersion),
-      ),
-    });
-    if (task.probe) {
-      const namespace = task.namespace ?? `port_probe_${randomUUID().replaceAll("-", "")}`;
-      await db.query("BEGIN");
-      try {
-        assertCurrent();
-        await db.query(
-          `CREATE SCHEMA "${namespace}"; CREATE TABLE "${namespace}".probe (n INTEGER); INSERT INTO "${namespace}".probe VALUES (1); SELECT n FROM "${namespace}".probe; DROP TABLE "${namespace}".probe; DROP SCHEMA "${namespace}"`,
-        );
-      } catch {
-        refuse(
-          "observed failed namespace privilege probe; required CREATE, INSERT, SELECT and DROP privileges",
-        );
-      } finally {
-        await db.query("ROLLBACK");
+  return withDatabasePortConnection(
+    task.config,
+    async (db) => {
+      await readPostgresPortCapabilities(db, {
+        minimumPostgresVersion: Math.max(
+          ...databasePortProviders.map((provider) => provider.minimumPostgresVersion),
+        ),
+      });
+      if (task.probe) {
+        const namespace = task.namespace ?? `port_probe_${randomUUID().replaceAll("-", "")}`;
+        await db.query("BEGIN");
+        try {
+          assertCurrent();
+          await db.query(
+            `CREATE SCHEMA "${namespace}"; CREATE TABLE "${namespace}".probe (n INTEGER); INSERT INTO "${namespace}".probe VALUES (1); SELECT n FROM "${namespace}".probe; DROP TABLE "${namespace}".probe; DROP SCHEMA "${namespace}"`,
+          );
+        } catch {
+          refuse(
+            "observed failed namespace privilege probe; required CREATE, INSERT, SELECT and DROP privileges",
+          );
+        } finally {
+          await db.query("ROLLBACK");
+        }
       }
-    }
-  });
+    },
+    undefined,
+    { readOnly: !task.probe && !task.maintenance },
+  );
 }
+function incompletePostgresStage(pathname: string) {
+  using anchor = openNodeSqliteDatabase(pathname, { readOnly: true });
+  const objects = readSqliteSchemaObjects(anchor);
+  return (
+    objects.length === 0 ||
+    (objects.length === 1 &&
+      objects[0]?.name === "openclaw_engine_anchor" &&
+      !anchor.prepare("SELECT 1 FROM openclaw_engine_anchor LIMIT 1").get())
+  );
+}
+
 async function stage(
   task: Extract<DatabasePortTask, { operation: "stage" }>,
   descriptor: PortDescriptor,
@@ -262,7 +285,17 @@ async function stage(
       descriptor,
     ).then(
       () => true,
-      () => false,
+      (error: unknown) => {
+        if (
+          engine === "postgres" &&
+          (task.config.database?.postgres?.readConnection !== undefined ||
+            getScopedDatabaseEngineSelection()?.postgres?.reader) &&
+          !incompletePostgresStage(task.targetPath)
+        ) {
+          throw error;
+        }
+        return false;
+      },
     );
     if (verified) {
       await admit();
@@ -417,6 +450,8 @@ export async function executeDatabasePortTask(
           task.config,
           engine,
           async (_db, family) => family,
+          undefined,
+          { readOnly: task.operation === "inspect" && !task.maintenance },
         );
         return { engine, descriptor, admitted: descriptor, facts: undefined };
       }
@@ -441,11 +476,16 @@ export async function executeDatabasePortTask(
   if (task.operation === "inspect") {
     const facts =
       engine.engine === "postgres"
-        ? await withDatabasePortConnection(task.config, async (db) => ({
-            version: descriptor.version,
-            migrationRequired: false,
-            verification: await inspectPostgres(db, descriptor, engine, false),
-          }))
+        ? await withDatabasePortConnection(
+            task.config,
+            async (db) => ({
+              version: descriptor.version,
+              migrationRequired: false,
+              verification: await inspectPostgres(db, descriptor, engine, false),
+            }),
+            undefined,
+            { readOnly: !task.maintenance },
+          )
         : source.facts!;
     return {
       ...engine,

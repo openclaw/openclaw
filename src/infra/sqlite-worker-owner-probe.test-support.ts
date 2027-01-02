@@ -1,9 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
+import { deserialize } from "node:v8";
+import { Worker } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { vi } from "vitest";
 import type { OpenClawStateWorkerOperations } from "../state/openclaw-state-worker-contract.js";
 import type { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import type { DomainScope } from "../state/openclaw-state-worker-store.types.js";
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
+import type { SqliteWorkerRequest } from "./sqlite-worker-contract.js";
 import type { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
 
 type Admit = Parameters<typeof createSqliteWorkerOperationAdmission>[0];
@@ -16,6 +20,30 @@ type CommandProbe = <Key extends keyof OpenClawStateWorkerOperations>(
 ) => Promise<OpenClawStateWorkerOperations[Key]["output"]>;
 
 export const sqliteWorkerOwnerProbe = {
+  postgresRoutes() {
+    const sent: Array<[string, boolean]> = [];
+    // oxlint-disable-next-line typescript/unbound-method -- Forward to the original worker below.
+    const post = Worker.prototype.postMessage;
+    const spy = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+      this: Worker,
+      request: SqliteWorkerRequest,
+      transfers,
+    ) {
+      if (request.type === "execute") {
+        const command: unknown = deserialize(request.input);
+        if (isRecord(command) && typeof command.type === "string") {
+          sent.push([command.type, request.writerOperation === true]);
+        }
+      }
+      return post.call(this, request, transfers);
+    });
+    return {
+      sent,
+      [Symbol.dispose]() {
+        spy.mockRestore();
+      },
+    };
+  },
   writerLock(path: string) {
     const competitor = new DatabaseSync(path);
     competitor.exec("PRAGMA busy_timeout = 0");

@@ -11,10 +11,15 @@ import {
   type DatabasePortProvider,
   type PortDescriptor,
 } from "./port-descriptor.js";
-import { readPostgresStoreMetadata, withPostgresConnection } from "./postgres-store-metadata.js";
+import {
+  readPostgresStoreMetadata,
+  withPostgresConnection,
+  withPostgresReadConnection,
+} from "./postgres-store-metadata.js";
 import { statePortProvider } from "./state-port.js";
 import { teamReportsPortProvider } from "./team-reports-port.js";
 import { workboardPortProvider } from "./workboard-port.js";
+import { isPostgresWriterOperation } from "./writer-operation.js";
 export { assertDatabasePortNamespaceOwner } from "./postgres-store-metadata.js";
 
 export const databasePortProviders: readonly DatabasePortProvider[] = [
@@ -47,11 +52,22 @@ export function sqliteDatabasePortProvider(db: DatabaseSync) {
   return matches[0]!;
 }
 
+type ReferenceWriter = <T>(createReference: (client: Client) => Promise<T>) => Promise<T>;
+const referenceWriters = new WeakMap<Client, ReferenceWriter>();
+
+export function withPortReferenceSchemaWriter<T>(
+  client: Client,
+  createReference: (writer: Client) => Promise<T>,
+) {
+  const writer = referenceWriters.get(client);
+  return writer ? writer(createReference) : createReference(client);
+}
+
 export async function withDatabasePortConnection<T>(
   config: OpenClawConfig,
   run: (client: Client, reserveControl: () => Promise<boolean>) => Promise<T>,
   env: NodeJS.ProcessEnv = process.env,
-  options?: Parameters<typeof withPostgresConnection>[2],
+  options?: Parameters<typeof withPostgresConnection>[2] & { readOnly?: boolean },
 ): Promise<T> {
   const { resolveDatabaseEngineSelection } = await import("./config.js");
   const input =
@@ -62,7 +78,27 @@ export async function withDatabasePortConnection<T>(
       "PostgreSQL requires an effective postgres family and a resolvable connection.",
     );
   }
-  return withPostgresConnection(input, run, options);
+  const { readOnly, ...connectionOptions } = options ?? {};
+  if (!readOnly || !input.reader || isPostgresWriterOperation()) {
+    return withPostgresConnection(input, run, connectionOptions);
+  }
+  return withPostgresReadConnection(
+    input,
+    async (reader, reserveControl) => {
+      referenceWriters.set(reader, (createReference) =>
+        withPostgresConnection(input, createReference, {
+          signal: connectionOptions.signal,
+          deferControl: Boolean(connectionOptions.signal),
+        }),
+      );
+      try {
+        return await run(reader, reserveControl);
+      } finally {
+        referenceWriters.delete(reader);
+      }
+    },
+    connectionOptions,
+  );
 }
 
 export function withDatabasePortPostgres<T>(
@@ -70,7 +106,7 @@ export function withDatabasePortPostgres<T>(
   anchor: { namespace: string; storeId: string },
   run: (client: Client, descriptor: PortDescriptor, sourceVersion: number) => Promise<T>,
   pluginOwners?: DatabasePortPluginOwners,
-  env?: NodeJS.ProcessEnv,
+  options?: { readOnly?: boolean; env?: NodeJS.ProcessEnv },
 ): Promise<T> {
   return withDatabasePortConnection(
     config,
@@ -86,6 +122,7 @@ export function withDatabasePortPostgres<T>(
         version,
       );
     },
-    env,
+    options?.env,
+    { readOnly: options?.readOnly },
   );
 }

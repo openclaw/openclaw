@@ -4,6 +4,7 @@ import { asConfig, setupSecretsRuntimeSnapshotTestHooks } from "./runtime.test-s
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
 
 const connection = { source: "env", provider: "default", id: "DATABASE_DSN" };
+const readConnection = { ...connection, id: "DATABASE_READER_DSN" };
 function prepare(config: unknown, env = {}, allowUnavailableSecretOwners = false) {
   return prepareSecretsRuntimeSnapshot({
     config: asConfig(config),
@@ -40,15 +41,45 @@ it.each([
   "resolves only an effective PostgreSQL connection: %s",
   async (_name, database, active) => {
     const snapshot = await prepare(
-      { database: { ...database, postgres: { connection } } },
-      active ? { DATABASE_DSN: "postgresql:///fixture" } : {},
+      { database: { ...database, postgres: { connection, readConnection } } },
+      active
+        ? {
+            DATABASE_DSN: "postgresql:///fixture",
+            DATABASE_READER_DSN: "postgresql:///fixture-reader",
+          }
+        : {},
     );
     expect(snapshot.config.database?.postgres?.connection).toEqual(
       active ? "postgresql:///fixture" : connection,
     );
-    expect(snapshot.warnings.map(({ path }) => path)).toEqual(
-      active ? [] : ["database.postgres.connection"],
+    expect(snapshot.config.database?.postgres?.readConnection).toEqual(
+      active ? "postgresql:///fixture-reader" : readConnection,
     );
+    expect(snapshot.warnings.map(({ path }) => path)).toEqual(
+      active ? [] : ["database.postgres.connection", "database.postgres.readConnection"],
+    );
+  },
+);
+
+const missingReader = 'Environment variable "DATABASE_READER_DSN" is missing or empty.';
+it.each([
+  [readConnection, false, missingReader],
+  [readConnection, true, missingReader],
+  [
+    { source: "file", provider: "unconfigured", id: "/reader" },
+    false,
+    'Secret provider "unconfigured" is not configured',
+  ],
+] as const)(
+  "refuses an unavailable PostgreSQL reader even with a working writer (%j, isolate=%s)",
+  async (reader, isolate, message) => {
+    await expect(
+      prepare(
+        { database: { engine: "postgres", postgres: { connection, readConnection: reader } } },
+        { DATABASE_DSN: "postgresql:///fixture-writer" },
+        isolate,
+      ),
+    ).rejects.toThrow(message);
   },
 );
 

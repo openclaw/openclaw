@@ -10,6 +10,7 @@ import {
 } from "../../channels/conversation-binding-route-facts.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/lifecycle.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import {
   getSessionBindingService,
   isSessionBindingError,
@@ -112,8 +113,8 @@ export async function readPreparedConversationBindingRouteCurrent(
   }
   let current: ReadonlyArray<SessionBindingRecord | null>;
   try {
-    current = await readSessionBindingSelectionCurrent(
-      observations.map((expected) => expected.conversation),
+    current = await withPostgresWriter(() =>
+      readSessionBindingSelectionCurrent(observations.map((expected) => expected.conversation)),
     );
   } catch (error) {
     if (!isSessionBindingError(error) || error.code !== "BINDING_ADAPTER_UNAVAILABLE") {
@@ -159,13 +160,17 @@ export async function resolveSessionConversationBinding(params: {
     if (readConversationBindingRouteFacts(ctx)) {
       resolvedBinding = await readPreparedConversationBindingRouteCurrent(ctx);
     } else if (mode === "preprocessing") {
-      const inspection = await service.inspectByConversationAsync(conversationBindingContext);
+      const inspection = await withPostgresWriter(() =>
+        service.inspectByConversationAsync(conversationBindingContext),
+      );
       if (inspection.status === "unavailable") {
         throw new Error("Conversation binding owner is temporarily unavailable; retry the reply.");
       }
       resolvedBinding = inspection.binding;
     } else {
-      resolvedBinding = await service.resolveByConversationAsync(conversationBindingContext);
+      resolvedBinding = await withPostgresWriter(() =>
+        service.resolveByConversationAsync(conversationBindingContext),
+      );
     }
     assertPreparedConversationBindingRoute(ctx, resolvedBinding);
   }

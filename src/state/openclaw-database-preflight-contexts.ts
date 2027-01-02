@@ -5,6 +5,7 @@ import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { preflightOpenClawDatabaseSchemas } from "./openclaw-database-preflight.js";
 import type {
   IncompatibleOpenClawDatabase,
@@ -73,9 +74,10 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
           ...new Set(group.configuredAgentDatabaseCandidatePaths),
         ],
       });
-    const result = await (group.databaseEngineSelection
-      ? withDatabaseEngineSelection(group.databaseEngineSelection, inspect)
-      : inspect());
+    const selection = group.databaseEngineSelection;
+    const result = await withPostgresWriter(() =>
+      selection ? withDatabaseEngineSelection(selection, inspect) : inspect(),
+    );
     for (const database of result.incompatible) {
       const identity = canonicalDatabaseIdentity(database);
       incompatible.set(identity, incompatible.get(identity) ?? database);

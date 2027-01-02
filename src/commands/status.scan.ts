@@ -3,11 +3,13 @@ import type { StatusGatewayProbeBudget } from "./status.gateway-probe-budget.js"
 import { executeStatusScanFromOverview } from "./status.scan-execute.ts";
 import { collectStatusScanOverview } from "./status.scan-overview.ts";
 import type { StatusScanResult } from "./status.scan-result.ts";
+import type { GatewayProbeSnapshot } from "./status.scan.shared.js";
 
 export async function scanStatus(
   opts: StatusGatewayProbeBudget & {
     deep?: boolean;
   },
+  gatewaySnapshot?: GatewayProbeSnapshot,
 ): Promise<StatusScanResult> {
   return await withProgress(
     {
@@ -27,6 +29,7 @@ export async function scanStatus(
         fetchGitUpdate: isDetailedScan,
         includeRegistryUpdate: isDetailedScan,
         textOverview: true,
+        gatewaySnapshot,
         progress,
         labels: {
           loadingConfig: "Loading config…",

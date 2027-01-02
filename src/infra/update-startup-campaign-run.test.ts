@@ -8,10 +8,14 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import * as engine from "./database-engine/context.js";
+import { isPostgresWriterOperation } from "./database-engine/writer-operation.js";
 import * as sentinelStore from "./restart-sentinel.js";
 import { UpdateCampaignController } from "./update-campaign.js";
 import { createUpdateRun, finishUpdateRun, listUpdateRuns } from "./update-run-ledger.js";
+import * as ledger from "./update-run-reader.js";
 import { settleTrialHistory } from "./update-run-trial.js";
+import * as runWrites from "./update-run-write.async.js";
 import {
   runAutoUpdateCommand,
   runCampaignUpdate,
@@ -117,6 +121,28 @@ describe("automatic release campaigns", () => {
     vi.restoreAllMocks();
     await closeStateDatabaseForTest();
     await state.cleanup();
+  });
+
+  it("refuses an automatic split-store update when its writer history cannot be read", async () => {
+    const runAuto = vi.fn<AutoUpdateRunner>();
+    const campaign = createApplyingCampaign();
+    const scopes: boolean[] = [];
+    vi.spyOn(ledger, "listUpdateRunsAsync").mockImplementation(async () => {
+      scopes.push(isPostgresWriterOperation());
+      throw new Error("history unavailable");
+    });
+    vi.spyOn(engine, "getDatabaseEngineInput").mockReturnValue({
+      connection: "unused",
+      schemaPrefix: "fixture",
+      reader: { connection: "offline", timeoutMs: 1000, maxLagMs: 1000 },
+    });
+    const create = vi
+      .spyOn(runWrites, "createUpdateRunAsync")
+      .mockRejectedValue(new Error("unverified campaign"));
+    await expect(runBetaCampaign({ campaign, runAuto })).resolves.toBe("failed");
+    expect(scopes).toEqual([true]);
+    expect(create).not.toHaveBeenCalled();
+    expect(runAuto).not.toHaveBeenCalled();
   });
 
   it.each([

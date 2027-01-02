@@ -1,3 +1,4 @@
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { MemoryPluginStatus } from "../status/memory-plugin.js";
 import type { StatusSummary } from "../status/summary.js";
@@ -12,8 +13,9 @@ type StatusScanGatewayResult = Omit<
 
 type StatusJsonAgentStatuses = Omit<
   AgentLocalStatusesResult,
-  "ownership" | "selectionRequired" | "bootstrapPendingCount"
+  "ownership" | "selectionRequired" | "bootstrapPendingCount" | "totalSessions"
 > & {
+  totalSessions: number | null;
   ownership: AgentLocalStatusesResult["ownership"] | null;
   selectionRequired: boolean | null;
   bootstrapPendingCount: number | null;
@@ -44,6 +46,22 @@ export type StatusScanResult<
   };
 
 export type StatusJsonScanResult = StatusScanResult<StatusJsonAgentStatuses>;
+
+export async function isLocalStatusHistoryBlocked(
+  scan: Pick<StatusJsonScanResult, "cfg" | "summary" | "gatewayMode">,
+) {
+  if (
+    scan.gatewayMode !== "local" ||
+    scan.summary.databaseReader?.routing !== "blocked" ||
+    !scan.summary.unavailable?.length ||
+    !scan.cfg.database?.postgres?.readConnection ||
+    resolveDatabaseFamilyEngines(scan.cfg).state !== "postgres"
+  ) {
+    return false;
+  }
+  const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  return isImplicitLocalGatewayTarget({ config: scan.cfg });
+}
 
 export function buildStatusScanResult<
   AgentStatus extends StatusJsonAgentStatuses = AgentLocalStatusesResult,

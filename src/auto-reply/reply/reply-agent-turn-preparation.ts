@@ -10,6 +10,7 @@ import { captureRuntimeConfig } from "../../config/runtime-source-projection.js"
 import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import {
@@ -271,7 +272,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       // Use the normal session mode for this turn, not a sender tool filter or a saved preference.
       const automation = run.scheduledAutomation;
       if (automation?.readOwnerReadOnly) {
-        const ownerReadOnly = await automation.readOwnerReadOnly();
+        const ownerReadOnly = await withPostgresWriter(automation.readOwnerReadOnly);
         assertAdmissionCurrent();
         if (ownerReadOnly) {
           run.scheduledAutomation = { ...automation, ownerReadOnly: true };
@@ -328,14 +329,17 @@ export async function prepareReplyAgentTurn<TConfigured>(
         (initialEntry?.sessionId === operation.sessionId ? initialEntry : undefined);
       const goalContinuation = params.queued.goalContinuation;
       const automaticSuccessor = Boolean(goalContinuation || params.queued.planFollowup);
-      if (automaticSuccessor) {
-        const successorEntry =
-          replySessionKey && params.defaults.storePath
-            ? await readSessionEntryInWorker({
+      const readSuccessorEntry = (fallback: SessionEntry | undefined) =>
+        replySessionKey && params.defaults.storePath
+          ? withPostgresWriter(() =>
+              readSessionEntryInWorker({
                 storePath: params.defaults.storePath,
                 sessionKey: replySessionKey,
-              })
-            : activeEntry;
+              }),
+            )
+          : fallback;
+      if (automaticSuccessor) {
+        const successorEntry = await readSuccessorEntry(activeEntry);
         if (
           !isAutomaticSuccessorCurrent(params.queued, successorEntry) ||
           yieldToWaitingFollowup(replySessionKey ?? "", params.queued)
@@ -574,22 +578,18 @@ export async function prepareReplyAgentTurn<TConfigured>(
         );
       }
       if (automaticSuccessor) {
-        const currentEntry =
-          replySessionKey && params.defaults.storePath
-            ? await readSessionEntryInWorker({
-                storePath: params.defaults.storePath,
-                sessionKey: replySessionKey,
-              })
-            : session.current();
+        const currentEntry = await readSuccessorEntry(session.current());
         const placementCurrent =
           !goalContinuation ||
-          (await isGoalContinuationPlacementCurrent({
-            continuation: goalContinuation,
-            agentId: run.agentId,
-            sessionKey: replySessionKey ?? "",
-            hasOperatorAuthority: Boolean(operatorAuthority),
-            requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
-          }));
+          (await withPostgresWriter(() =>
+            isGoalContinuationPlacementCurrent({
+              continuation: goalContinuation,
+              agentId: run.agentId,
+              sessionKey: replySessionKey ?? "",
+              hasOperatorAuthority: Boolean(operatorAuthority),
+              requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
+            }),
+          ));
         if (
           !placementCurrent ||
           operation.abortSignal.aborted ||

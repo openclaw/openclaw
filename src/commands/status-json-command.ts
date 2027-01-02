@@ -14,6 +14,7 @@ import {
   resolveStatusUsageSummary,
 } from "./status-runtime-shared.ts";
 import type { StatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
+import { isLocalStatusHistoryBlocked } from "./status.scan-result.js";
 
 type StatusJsonCommandOptions = {
   deep?: boolean;
@@ -55,7 +56,8 @@ export async function runStatusJsonCommand(params: {
   if (!scan) {
     return;
   }
-  const updateRunStatus = await readUpdateRunStatus();
+  const readerBlocked = await isLocalStatusHistoryBlocked(scan);
+  const updateRunStatus = readerBlocked ? {} : await readUpdateRunStatus();
   const includeSecurityAudit = opts.all === true || opts.deep === true;
   const inspectionReason = "Local plugin inspection is not collected in online status.";
   const snapshot = await resolveStatusRuntimeSnapshot({
@@ -99,7 +101,7 @@ export async function runStatusJsonCommand(params: {
   const { securityAudit, usage, health, lastHeartbeat, gatewayService, nodeService } = snapshot;
 
   const databaseEngines = await resolveStatusDatabaseEngines(scan.cfg, scan.summary.databaseStores);
-  const backups = await readBackupRunFreshness(scan.env ?? {});
+  const backups = readerBlocked ? undefined : await readBackupRunFreshness(scan.env ?? {});
   scan = { ...scan, ...scan.publish?.() };
   const surface: StatusOverviewSurface = {
     ...scan,
@@ -119,6 +121,13 @@ export async function runStatusJsonCommand(params: {
   const databaseFamilies = describeDatabaseEngineSelection(surface.cfg, databaseEngines.stores);
   const payload = {
     ...scan.summary,
+    ...(scan.summary.unavailable?.includes("channelSummary") ? { channelSummary: null } : {}),
+    ...(scan.summary.unavailable?.includes("queuedSystemEvents")
+      ? { queuedSystemEvents: null }
+      : {}),
+    ...(scan.summary.unavailable?.includes("sessions")
+      ? { sessions: { ...scan.summary.sessions, count: null } }
+      : {}),
     recoveryCopies:
       scan.recoveryCopies ??
       (await collectRecoveryDiskUsage({ cfg: scan.cfg, env: scan.env ?? process.env })),
@@ -169,7 +178,7 @@ export async function runStatusJsonCommand(params: {
         }
       : {}),
   };
-  if (backups.latest || backups.latestOk) {
+  if (backups?.latest || backups?.latestOk) {
     Object.assign(payload, { backups });
   }
   writeRuntimeJson(params.runtime, {
@@ -180,6 +189,14 @@ export async function runStatusJsonCommand(params: {
             ...scan.collection,
             notCollected: [
               ...scan.collection.notCollected,
+              ...(readerBlocked
+                ? [
+                    {
+                      fields: ["updateRunStatus", "backups"],
+                      reason: "Local history requires the unavailable PostgreSQL reader.",
+                    },
+                  ]
+                : []),
               ...(includeSecurityAudit
                 ? [{ fields: ["securityAudit"], reason: inspectionReason }]
                 : []),

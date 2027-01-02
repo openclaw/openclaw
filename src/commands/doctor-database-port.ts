@@ -27,6 +27,7 @@ import {
   resolveDatabaseFamilyEngines,
   type DatabaseEngineId,
 } from "../infra/database-engine/registry.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import {
   assertDatabasePortPlatformSupported,
   assertDatabasePortRecoveryAllowed,
@@ -170,7 +171,11 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
     if (!stores.includes(file)) {
       const physical = readBackupEngine(file);
       if (physical.engine === "postgres") {
-        const family = await readPostgresBackupFamily(file, postgresConfig(config));
+        const family = await readPostgresBackupFamily(
+          file,
+          postgresConfig(config),
+          options.dryRun ? "inspection" : "maintenance",
+        );
         if (!owner(file) || family !== owner(file)) {
           refuse(
             ctx,
@@ -183,7 +188,13 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
       continue;
     }
     const facts = await runDatabasePortTask(
-      { operation: "inspect", sourcePath: file, config: postgresConfig(config), to },
+      {
+        operation: "inspect",
+        sourcePath: file,
+        config: postgresConfig(config),
+        to,
+        maintenance: !options.dryRun,
+      },
       ctx,
     );
     if (ctx.family && facts.family !== ctx.family) {
@@ -208,7 +219,12 @@ async function preflight(ctx: Context, options: DatabasePortOptions) {
       ctx.env,
     );
     await runDatabasePortTask(
-      { operation: "preflight", config: postgresConfig(config), probe: false },
+      {
+        operation: "preflight",
+        config: postgresConfig(config),
+        probe: false,
+        maintenance: !options.dryRun,
+      },
       ctx,
     );
   }
@@ -620,6 +636,11 @@ async function loadRecovery(ctx: Context) {
 }
 
 export async function doctorDatabasePort(options: DatabasePortOptions) {
+  const run = () => runDoctorDatabasePort(options);
+  return options.dryRun && !options.resume && !options.rollback ? run() : withPostgresWriter(run);
+}
+
+async function runDoctorDatabasePort(options: DatabasePortOptions) {
   assertDatabasePortPlatformSupported();
   const stateDir = path.resolve(resolveStateDir());
   const ctx: Context = {

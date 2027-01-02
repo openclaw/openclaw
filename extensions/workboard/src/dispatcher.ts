@@ -23,6 +23,7 @@ import {
 import { workboardSessionKeyForCard } from "./session-link.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import { workboardBoardOwnerSlotLimit, workboardCardSlotOwner } from "./store-constants.js";
+import { readForWorkboardMutation } from "./store-runtime.js";
 import { WorkboardStore, type WorkboardDispatchResult } from "./store.js";
 import {
   assertCanonicalWorkboardRootAccess,
@@ -148,11 +149,13 @@ async function runWorkboardDispatch(
   );
   const started: WorkboardStartedRun[] = [];
   const startFailures: WorkboardStartFailure[] = [];
-  const activeByOwner =
-    maxStarts > 0 ? await params.store.countActiveByOwner(now) : new Map<string, number>();
-  const candidates = directCard ? [directCard] : await params.store.list({ boardId });
+  const { activeByOwner, candidates, boards } = await readForWorkboardMutation(async () => ({
+    activeByOwner:
+      maxStarts > 0 ? await params.store.countActiveByOwner(now) : new Map<string, number>(),
+    candidates: directCard ? [directCard] : await params.store.list({ boardId }),
+    boards: (await params.store.listBoards()).boards,
+  }));
   const ownerOverride = params.options?.ownerId?.trim() || undefined;
-  const { boards } = await params.store.listBoards();
   const boardsById = new Map(boards.map((board) => [board.id, board]));
   const ownerSlotLimit = (card: WorkboardCard) =>
     workboardBoardOwnerSlotLimit(boardsById.get(cardBoardId(card)));
@@ -232,7 +235,9 @@ async function runWorkboardDispatch(
       const resolveAgentWorkspaceRuntime = params.options?.resolveAgentWorkspaceRuntime;
       const worktrees = params.worktrees;
       const resolved: WorkboardTargetWorkspaceRuntime = resolveAgentWorkspaceRuntime
-        ? await resolveAgentWorkspaceRuntime(agentId, sessionKey, root, modelProvider, modelId)
+        ? await readForWorkboardMutation(async () =>
+            resolveAgentWorkspaceRuntime(agentId, sessionKey, root, modelProvider, modelId),
+          )
         : {
             sandboxed: false,
             workspaceAccess: { unrestricted: true } as const,
@@ -308,13 +313,17 @@ async function runWorkboardDispatch(
       }
       const { getSessionEntryAsync, resolveStorePath } =
         await import("openclaw/plugin-sdk/session-store-runtime");
-      const config = await captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })();
+      const config = await readForWorkboardMutation(() =>
+        captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })(),
+      );
       const agentId = resolveSessionAgentId({ config, sessionKey });
-      const worker = await getSessionEntryAsync({
-        sessionKey,
-        agentId,
-        storePath: resolveStorePath(config.session?.store, { agentId }),
-      });
+      const worker = await readForWorkboardMutation(() =>
+        getSessionEntryAsync({
+          sessionKey,
+          agentId,
+          storePath: resolveStorePath(config.session?.store, { agentId }),
+        }),
+      );
       assertOwnerCurrent?.();
       if (worker?.archivedAt !== undefined) {
         const message = `The worker session for this card is archived. Restore it, or run openclaw sessions delete ${sessionKey} to start a fresh worker on the next dispatch.`;
@@ -356,7 +365,9 @@ async function runWorkboardDispatch(
       );
       claimValue = claimed.token;
       attemptedStarts += 1;
-      const context = await params.store.buildWorkerContext(card.id);
+      const context = await readForWorkboardMutation(() =>
+        params.store.buildWorkerContext(card.id),
+      );
       const materializeCard = claimed.card;
       const worktrees = params.worktrees;
       const materializeWorktree = params.options?.materializeWorktree === true;
@@ -437,7 +448,7 @@ async function runWorkboardDispatch(
       }
       const materializedWorkspace = materialized.workspace;
       if (materializedWorkspace) {
-        const workspaceBase = await params.store.get(card.id);
+        const workspaceBase = await readForWorkboardMutation(() => params.store.get(card.id));
         if (!workspaceBase) {
           throw new Error(`card not found: ${card.id}`);
         }
@@ -559,7 +570,9 @@ async function runWorkboardDispatch(
         }
       } catch {}
       if (params.worktrees) {
-        const failedCard = await params.store.get(card.id).catch(() => undefined);
+        const failedCard = await readForWorkboardMutation(() => params.store.get(card.id)).catch(
+          () => undefined,
+        );
         if (failedCard) {
           await cleanupWorkboardCardWorktree({
             store: params.store,

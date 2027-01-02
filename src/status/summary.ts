@@ -303,6 +303,32 @@ export async function getStatusSummary(options: Parameters<typeof prepareStatusS
   return (await prepareStatusSummary(options)).publish().summary;
 }
 
+export function readStatusRuntimeFields(includeSensitive: boolean) {
+  const sqliteWal = readOpenClawStateWalHealth();
+  return {
+    runtimeVersion: resolveRuntimeServiceVersion(process.env),
+    sqliteWal: sqliteWal && !includeSensitive ? { ...sqliteWal, error: undefined } : sqliteWal,
+    modelReasoningWarning: readModelReasoningWarning(includeSensitive),
+    installationReplacementWarning: getGatewayInstallationReplacement()?.message,
+    degradedSecretOwners: listActiveDegradedSecretOwners().map(
+      ({ ownerKind, ownerId, state, degradationState, paths, reason }) => ({
+        ownerKind,
+        ownerId,
+        state,
+        degradationState: degradationState ?? "cold",
+        paths,
+        reason: redactSecretDegradationReason(reason),
+      }),
+    ),
+    degradedPlugins: listActiveDegradedPlugins().map(({ pluginId, state, diagnostic }) => ({
+      pluginId,
+      state,
+      diagnostic: toPublicPluginVerificationDiagnostic(diagnostic),
+    })),
+    failedPlugins: listFailedPluginIds(),
+  };
+}
+
 export async function prepareStatusSummary(
   options: {
     includeSensitive?: boolean;
@@ -313,6 +339,7 @@ export async function prepareStatusSummary(
     sourceConfig?: OpenClawConfig;
     hostDesktopStatus?: import("../gateway/desktop/host-source.js").HostDesktopStatus;
     sessionStores?: PreparedStatusSessionStores;
+    blockedStore?: "state" | "agent";
     sessionRowProjection?: SessionRowProjection;
   } = {},
 ) {
@@ -323,6 +350,7 @@ export async function prepareStatusSummary(
       ? { config: cfg }
       : { config: cfg, activationSourceConfig: options.sourceConfig };
   const needsChannelPlugins =
+    options.blockedStore !== "state" &&
     includeChannelSummary &&
     (await channelPluginIdsModuleLoader
       .load()
@@ -338,7 +366,9 @@ export async function prepareStatusSummary(
           )
       : null,
     listGatewayAgentsBasic(cfg),
-    readHeartbeatSummaryForStatus(() => readHeartbeatSummarySnapshot(cfg)),
+    readHeartbeatSummaryForStatus(() =>
+      options.blockedStore === "state" ? Promise.resolve([]) : readHeartbeatSummarySnapshot(cfg),
+    ),
   ] as const);
   const heartbeatJobs = new Map(heartbeat.jobs.toReversed().map((job) => [job.agentId, job]));
   const heartbeatInputs = withAgentRosterFactsBatch(cfg, () => {
@@ -396,32 +426,34 @@ export async function prepareStatusSummary(
     store.sessionKeys.push(routeTarget.sessionKey);
   }
   const heartbeatStoreInputs = [...heartbeatStores.values()];
-  const heartbeatEntries = heartbeatStoreInputs.length
-    ? await withSessionEntriesFromStoresInWorker(
-        heartbeatStoreInputs.map(({ agentId, storePath, sessionKeys }) => ({
-          agentId,
-          storePath,
-          sessionKeys,
-          projection: "exact",
-          snapshotFields: [],
-        })),
-        (reads) =>
-          new Map(
-            reads.flatMap(({ result }, index) =>
-              result.entries.map(
-                (row) =>
-                  [
-                    `${heartbeatStoreInputs[index]!.storePath}\0${row.sessionKey}`,
-                    row.entry,
-                  ] as const,
+  const missingRoute = options.blockedStore === "agent" && heartbeatStoreInputs.length > 0;
+  const heartbeatEntries =
+    !missingRoute && heartbeatStoreInputs.length
+      ? await withSessionEntriesFromStoresInWorker(
+          heartbeatStoreInputs.map(({ agentId, storePath, sessionKeys }) => ({
+            agentId,
+            storePath,
+            sessionKeys,
+            projection: "exact",
+            snapshotFields: [],
+          })),
+          (reads) =>
+            new Map(
+              reads.flatMap(({ result }, index) =>
+                result.entries.map(
+                  (row) =>
+                    [
+                      `${heartbeatStoreInputs[index]!.storePath}\0${row.sessionKey}`,
+                      row.entry,
+                    ] as const,
+                ),
               ),
             ),
-          ),
-      )
-    : new Map<string, SessionEntry>();
+        )
+      : new Map<string, SessionEntry>();
   const heartbeatAgents: HeartbeatStatus[] = [];
   for (const { status, routeTarget } of heartbeatInputs) {
-    if (routeTarget) {
+    if (routeTarget && !missingRoute) {
       const entry = heartbeatEntries.get(`${routeTarget.storePath}\0${routeTarget.sessionKey}`);
       if (routeTarget.target === "last") {
         const route = deliveryContextFromSession(entry);
@@ -452,12 +484,12 @@ export async function prepareStatusSummary(
         cfg,
         agentList.agents,
         includeSensitive ? STATUS_RECENT_SESSION_LIMIT : 0,
-        { projection: options.sessionRowProjection },
+        { projection: options.sessionRowProjection, rosterOnly: options.blockedStore === "agent" },
       ),
   ] as const);
   const [sessionDetails, hostDesktopStatus, secretEgressProxy, sessionMaintenanceWarnings] =
     await settleCurrentReadPreparations([
-      includeSensitive
+      includeSensitive && !options.blockedStore
         ? prepareSessionStatusDetails(cfg, Date.now(), sessionStores.candidates)
         : undefined,
       options.hostDesktopStatus ??
@@ -465,6 +497,7 @@ export async function prepareStatusSummary(
           .then(({ inspectHostDesktop }) => inspectHostDesktop({ config: cfg.desktop?.host }))
           .then(({ status }) => status),
       Promise.resolve().then(getSecretEgressCertificateStatus),
+      !options.blockedStore &&
       cfg.session?.maintenance?.mode === "warn" &&
       (options.includeCliProjection || options.includeSessionMaintenanceWarnings)
         ? import("../config/sessions/session-maintenance-warnings.js").then(
@@ -518,11 +551,11 @@ export async function prepareStatusSummary(
           ),
         ),
       );
-      const sqliteWal = readOpenClawStateWalHealth();
       return {
         sessionStores: publishedStores,
+        missingRoute,
         summary: {
-          runtimeVersion: resolveRuntimeServiceVersion(process.env),
+          ...readStatusRuntimeFields(includeSensitive),
           ...(sessionMaintenanceWarnings ? { sessionMaintenanceWarnings } : {}),
           ...(databaseStores
             ? {
@@ -549,8 +582,6 @@ export async function prepareStatusSummary(
                 },
               }
             : {}),
-          sqliteWal:
-            sqliteWal && !includeSensitive ? { ...sqliteWal, error: undefined } : sqliteWal,
           hostDesktop: hostDesktopStatus,
           linkChannel: linkContext
             ? {
@@ -570,8 +601,6 @@ export async function prepareStatusSummary(
             [readStartupMigrationWarning(includeSensitive), heartbeat.selectionWarning]
               .filter(Boolean)
               .join("\n") || undefined,
-          modelReasoningWarning: readModelReasoningWarning(includeSensitive),
-          installationReplacementWarning: getGatewayInstallationReplacement()?.message,
           ...(utilityModelWarnings.length
             ? {
                 utilityModelWarnings: includeSensitive
@@ -586,22 +615,6 @@ export async function prepareStatusSummary(
               }
             : {}),
           secretEgressProxy,
-          degradedSecretOwners: listActiveDegradedSecretOwners().map(
-            ({ ownerKind, ownerId, state, degradationState, paths, reason }) => ({
-              ownerKind,
-              ownerId,
-              state,
-              degradationState: degradationState ?? "cold",
-              paths,
-              reason: redactSecretDegradationReason(reason),
-            }),
-          ),
-          degradedPlugins: listActiveDegradedPlugins().map(({ pluginId, state, diagnostic }) => ({
-            pluginId,
-            state,
-            diagnostic: toPublicPluginVerificationDiagnostic(diagnostic),
-          })),
-          failedPlugins: listFailedPluginIds(),
           sessions: {
             paths: includeSensitive ? publishedStores.paths : [],
             count: publishedStores.count,
@@ -626,6 +639,8 @@ export type StatusSummary = Omit<
     "heartbeat" | "channelSummary" | "queuedSystemEvents" | "sessions"
   > & {
     runtimeVersion?: string | null;
+    databaseReader?: import("../infra/database-engine/postgres-reader.js").PostgresReaderStatus;
+    unavailable?: ("sessions" | "heartbeat" | "channelSummary" | "queuedSystemEvents")[];
     tlsRenewalValidFrom?: string;
     recentCrashes?: readonly import("../infra/gateway-crash.js").GatewayCrashRecord[];
     childRuntime?: {

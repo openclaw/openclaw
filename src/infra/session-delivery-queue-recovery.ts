@@ -1,4 +1,5 @@
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { withPostgresWriter } from "./database-engine/writer-operation.js";
 import {
   createDeliveryRecoveryCoordinator,
   createEmptyDeliveryRecoverySummary,
@@ -202,11 +203,19 @@ async function processPendingSessionDelivery(opts: {
   return { status: result, finalized };
 }
 
+export function loadSessionDeliveryForRecovery(id: string, context: OpenClawStateWorkerContext) {
+  return withPostgresWriter(() => loadPendingSessionDelivery(id, context));
+}
+
+export function listSessionDeliveriesForRecovery(context: OpenClawStateWorkerContext) {
+  return withPostgresWriter(() => loadPendingSessionDeliveries(context));
+}
+
 export async function drainPendingSessionDelivery(
   opts: SessionDeliveryDrainContext & { id: string; bypassBackoff?: boolean },
 ): Promise<QueuedSessionDelivery | null> {
   const claim = await recoveryCoordinator.withClaim(opts.id, async () => {
-    const entry = await loadPendingSessionDelivery(opts.id, opts.queueContext);
+    const entry = await loadSessionDeliveryForRecovery(opts.id, opts.queueContext);
     if (!entry || !isProducedSessionDelivery(entry)) {
       return null;
     }
@@ -234,11 +243,11 @@ export async function drainPendingSessionDelivery(
     }
     return result.status === "backoff"
       ? entry
-      : loadPendingSessionDelivery(opts.id, opts.queueContext);
+      : loadSessionDeliveryForRecovery(opts.id, opts.queueContext);
   });
   if (claim.status === "claimed-by-other-owner") {
     opts.log.info(`${opts.logLabel}: entry ${opts.id} is already being recovered`);
-    return loadPendingSessionDelivery(opts.id, opts.queueContext);
+    return loadSessionDeliveryForRecovery(opts.id, opts.queueContext);
   }
   return claim.value;
 }
@@ -251,7 +260,7 @@ export async function recoverPendingSessionDeliveries(opts: {
   maxRecoveryMs?: number;
   maxEnqueuedAt?: number;
 }): Promise<DeliveryRecoverySummary> {
-  const pending = (await loadPendingSessionDeliveries(opts.queueContext)).filter(
+  const pending = (await listSessionDeliveriesForRecovery(opts.queueContext)).filter(
     (entry) =>
       isProducedSessionDelivery(entry) &&
       (opts.maxEnqueuedAt == null || entry.enqueuedAt <= opts.maxEnqueuedAt),
@@ -280,7 +289,7 @@ export async function recoverPendingSessionDeliveries(opts: {
   };
   await recoveryCoordinator.scan({
     entries: pending,
-    loadEntry: (id) => loadPendingSessionDelivery(id, opts.queueContext),
+    loadEntry: (id) => loadSessionDeliveryForRecovery(id, opts.queueContext),
     deadlineMs: deadline,
     onDeadlineExceeded,
     onEntry: async (currentEntry) => {

@@ -10,6 +10,7 @@ import {
   resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { postgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
@@ -106,7 +107,11 @@ export function getOpenClawDatabaseReadinessFailure(
   return indeterminateCauses.get(database);
 }
 
-export async function assertOpenClawDatabasesReady(
+export const assertOpenClawDatabasesReady = postgresWriterOperation(
+  runAssertOpenClawDatabasesReady,
+);
+
+async function runAssertOpenClawDatabasesReady(
   options: OpenClawDatabaseReadinessOptions,
 ): Promise<void> {
   const schemas = await preflightOpenClawDatabaseSchemas(

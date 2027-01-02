@@ -1,5 +1,7 @@
 import { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 import { VERSION } from "../version.js";
+import { getDatabaseEngineInput } from "./database-engine/context.js";
+import { withPostgresWriter } from "./database-engine/writer-operation.js";
 import { extractErrorCode, formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import { beginGatewayUpdatePreparation } from "./restart-pending.js";
@@ -188,16 +190,22 @@ export async function runCampaignUpdate(params: {
   if (campaignId === undefined || !isCurrent() || !params.canApply()) {
     return "failed";
   }
-  const recent = await listUpdateRunsAsync({
-    limit: AUTOMATIC_FAILURE_HISTORY,
-    excludeReason: "dry-run",
-  }).catch((error: unknown) => {
+  const recent = await withPostgresWriter(() =>
+    listUpdateRunsAsync({
+      limit: AUTOMATIC_FAILURE_HISTORY,
+      excludeReason: "dry-run",
+    }),
+  ).catch((error: unknown) => {
+    if (getDatabaseEngineInput("state")?.reader) {
+      params.log.info("Automatic update delayed until writer retry history is available.");
+      return undefined;
+    }
     params.log.info("Warning: Automatic update retry history is unavailable; continuing update.", {
       error: formatErrorMessage(error),
     });
     return [];
   });
-  if (!isCurrent() || !params.canApply()) {
+  if (!recent || !isCurrent() || !params.canApply()) {
     return "failed";
   }
   const failureClass = (run: UpdateRunRecord) =>
@@ -375,7 +383,7 @@ export async function runCampaignUpdate(params: {
       terminal.reason = extractErrorCode(error) || "unexpected-error";
       let current = run;
       try {
-        current = (await getUpdateRun(runId)) ?? run;
+        current = (await withPostgresWriter(() => getUpdateRun(runId))) ?? run;
       } catch {
         params.log.info(
           "Update history could not be read; preserving the original automatic update failure with captured admission facts.",

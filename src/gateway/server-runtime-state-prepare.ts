@@ -6,6 +6,7 @@ import { createDefaultDeps } from "../cli/deps.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withIndependentPostgresRead } from "../infra/database-engine/writer-operation.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -158,7 +159,16 @@ export async function prepareGatewayKernelState(params: {
     loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
   );
   if (gatewaySubsystems.nodes) {
-    await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
+    await startupTrace.measure("device-pairing", async () => {
+      try {
+        await withIndependentPostgresRead(() => readDevicePairingNodeSnapshot());
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("PostgreSQL reader blocked:")) {
+          throw error;
+        }
+        log.warn("Device pairing preload deferred: PostgreSQL reader unavailable.");
+      }
+    });
   }
   const workerEnvironmentRuntime = workerEnvironmentStartup
     ? await startupTrace.measure("worker-environments.runtime-imports", async () => {

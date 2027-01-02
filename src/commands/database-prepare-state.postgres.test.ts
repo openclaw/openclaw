@@ -1,5 +1,5 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
@@ -39,7 +39,7 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
     await client.end();
   });
 
-  function fixture() {
+  function fixture(readConnection?: string, ownership?: "installation") {
     const root = roots.make("prepare-state-");
     const stateDir = path.join(root, "state");
     const pathname = path.join(stateDir, "state", "openclaw.sqlite");
@@ -57,7 +57,10 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
     fs.writeFileSync(
       configPath,
       JSON.stringify({
-        database: { engine: "postgres", postgres: { connection, schemaPrefix: "prepare" } },
+        database: {
+          engine: "postgres",
+          postgres: { connection, readConnection, ownership, schemaPrefix: "prepare" },
+        },
       }),
     );
     vi.stubEnv("OPENCLAW_HOME", root);
@@ -96,36 +99,70 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
     return JSON.parse(output.join(""));
   }
 
-  it("prepares only the exact absent namespace and validates a repeat without changing anchor or stored data", async () => {
-    const { pathname, storeId, namespace } = fixture();
-    const anchor = fs.readFileSync(pathname);
-    expect(await run(storeId, namespace)).toMatchObject({
-      ok: true,
-      status: "prepared",
-      schemaVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-      storeId,
-      namespace,
-    });
-    await client.query(
-      `INSERT INTO "${namespace}".config_machine_state VALUES ('prepare.proof', 'true', 1)`,
-    );
-    const metadata = (await client.query(`SELECT * FROM "${namespace}".openclaw_schema_meta`)).rows;
-    expect(await run(storeId, namespace)).toMatchObject({
-      ok: true,
-      status: "ready",
-      schemaVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-    });
+  const unavailable = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
+  it.each([
+    [undefined, undefined],
+    [unavailable, undefined],
+    [unavailable, "installation"],
+  ] as const)(
+    "prepares and revalidates the exact namespace without changing the anchor or data (reader %s, ownership %s)",
+    async (readConnection, ownership) => {
+      const { pathname, storeId, namespace } = fixture(readConnection, ownership);
+      const anchor = fs.readFileSync(pathname);
+      expect(await run(storeId, namespace)).toMatchObject({
+        ok: true,
+        status: "prepared",
+        schemaVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+        storeId,
+        namespace,
+      });
+      await client.query(
+        `INSERT INTO "${namespace}".config_machine_state VALUES ('prepare.proof', 'true', 1)`,
+      );
+      const metadata = (await client.query(`SELECT * FROM "${namespace}".openclaw_schema_meta`))
+        .rows;
+      expect(await run(storeId, namespace)).toMatchObject({
+        ok: true,
+        status: "ready",
+        schemaVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+      });
+      expect(
+        (
+          await client.query(
+            `SELECT value_json FROM "${namespace}".config_machine_state WHERE state_key = 'prepare.proof'`,
+          )
+        ).rows,
+      ).toEqual([{ value_json: "true" }]);
+      expect(
+        (await client.query(`SELECT * FROM "${namespace}".openclaw_schema_meta`)).rows,
+      ).toEqual(metadata);
+      expect(fs.readFileSync(pathname)).toEqual(anchor);
+    },
+  );
+
+  it("refuses preparation while another installation owner holds the prefix, then releases custody", async () => {
+    const { storeId, namespace } = fixture(unavailable, "installation");
+    const key = createHash("sha256")
+      .update("openclaw.gateway-owner:prepare")
+      .digest()
+      .readBigInt64BE()
+      .toString();
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [key]);
+    try {
+      expect(await run(storeId, namespace, 1)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("schema prefix prepare") },
+      });
+      expect(
+        (await client.query("SELECT 1 FROM pg_namespace WHERE nspname=$1", [namespace])).rows,
+      ).toEqual([]);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1::bigint)", [key]);
+    }
+    expect(await run(storeId, namespace)).toMatchObject({ ok: true, status: "prepared" });
     expect(
-      (
-        await client.query(
-          `SELECT value_json FROM "${namespace}".config_machine_state WHERE state_key = 'prepare.proof'`,
-        )
-      ).rows,
-    ).toEqual([{ value_json: "true" }]);
-    expect((await client.query(`SELECT * FROM "${namespace}".openclaw_schema_meta`)).rows).toEqual(
-      metadata,
-    );
-    expect(fs.readFileSync(pathname)).toEqual(anchor);
+      (await client.query("SELECT pg_try_advisory_xact_lock($1::bigint) AS acquired", [key])).rows,
+    ).toEqual([{ acquired: true }]);
   });
 
   it("refuses a mismatched anchor and an incomplete existing namespace without bootstrap", async () => {

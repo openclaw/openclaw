@@ -3,6 +3,7 @@ import {
   getScopedDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "./database-engine/context.js";
+import { postgresWriterOperation } from "./database-engine/writer-operation.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import type { StateDatabaseDiscovery } from "./update-candidate-paths.js";
@@ -13,7 +14,9 @@ import type {
 } from "./update-candidate-state.postgres.types.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
-export async function readUpdatePostgresState(
+export const readUpdatePostgresState = postgresWriterOperation(runReadUpdatePostgresState);
+
+async function runReadUpdatePostgresState(
   input: UpdatePostgresStateInput,
   files: Map<string, StateDatabaseDiscovery>,
   sourcePath?: string,

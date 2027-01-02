@@ -13,6 +13,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   bindGatewayContextResolver,
@@ -167,17 +168,19 @@ export async function admitReplyTurn(
       });
       if (!turnAdmission.admitted && turnAdmission.reason === "followup-barrier") {
         if (params.storePath && !admittedDatabaseClaim) {
-          const current = await loadSessionEntryForAdmission(
-            {
-              agentId: params.agentId,
-              storePath: params.storePath,
-              sessionKey: params.sessionKey,
-              readConsistency: "latest",
-            },
-            {
-              signal: params.upstreamAbortSignal,
-              assertCurrent: () => params.assertRequestCurrent?.(),
-            },
+          const current = await withPostgresWriter(() =>
+            loadSessionEntryForAdmission(
+              {
+                agentId: params.agentId,
+                storePath: params.storePath,
+                sessionKey: params.sessionKey,
+                readConsistency: "latest",
+              },
+              {
+                signal: params.upstreamAbortSignal,
+                assertCurrent: () => params.assertRequestCurrent?.(),
+              },
+            ),
           );
           admittedDatabaseClaim = current.databaseClaim;
         }
@@ -262,18 +265,20 @@ export async function admitReplyTurn(
                     );
                   }
                 };
-                const current = await loadSessionEntryForAdmission(
-                  {
-                    agentId: params.agentId,
-                    storePath,
-                    sessionKey: params.sessionKey,
-                    readConsistency: "latest",
-                  },
-                  {
-                    signal,
-                    assertCurrent,
-                    onRegistryChange: params.onDatabaseRegistration,
-                  },
+                const current = await withPostgresWriter(() =>
+                  loadSessionEntryForAdmission(
+                    {
+                      agentId: params.agentId,
+                      storePath,
+                      sessionKey: params.sessionKey,
+                      readConsistency: "latest",
+                    },
+                    {
+                      signal,
+                      assertCurrent,
+                      onRegistryChange: params.onDatabaseRegistration,
+                    },
+                  ),
                 );
                 try {
                   if (

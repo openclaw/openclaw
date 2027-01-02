@@ -14,6 +14,7 @@ import {
 } from "../sqlite-worker-store.js";
 import { observeDatabaseRequest } from "./observation.js";
 import type { DatabaseEngineInput } from "./types.js";
+import { withPostgresWriter } from "./writer-operation.js";
 
 type EngineStoreOptions = SqliteWorkerStoreOptions & { existingOnly?: false; target?: never };
 
@@ -99,13 +100,21 @@ export async function openEngineWorkerStore<Operations extends SqliteWorkerOpera
 }
 
 export async function runEngineStoreOperation<Operations extends SqliteWorkerOperations, T>(
-  store: SqliteWorkerStore<Operations>,
-  input: DatabaseEngineInput,
-  writes: boolean,
-  operation: (scope: Pick<SqliteWorkerStore<Operations>, "execute">) => Promise<T>,
-  assertCurrent: (() => void) | undefined,
-  databasePath: string,
+  ...args:
+    | [group: { intent: "write"; run: () => Promise<T> }]
+    | [
+        store: SqliteWorkerStore<Operations>,
+        input: DatabaseEngineInput,
+        writes: boolean,
+        operation: (scope: Pick<SqliteWorkerStore<Operations>, "execute">) => Promise<T>,
+        assertCurrent: (() => void) | undefined,
+        databasePath: string,
+      ]
 ): Promise<T> {
+  if (args.length === 1) {
+    return withPostgresWriter(args[0].run);
+  }
+  const [store, input, writes, operation, assertCurrent, databasePath] = args;
   const current: SqliteWorkerStore<Operations> =
     store instanceof EngineWorkerStore ? await store.current() : store;
   const observed = (scope: Pick<SqliteWorkerStore<Operations>, "execute">) =>
@@ -116,9 +125,9 @@ export async function runEngineStoreOperation<Operations extends SqliteWorkerOpe
         ),
     });
   if (input && writes) {
-    return runSqliteWorkerStoreWrite(current, observed, assertCurrent ?? (() => {}), [
-      databasePath,
-    ]);
+    return withPostgresWriter(() =>
+      runSqliteWorkerStoreWrite(current, observed, assertCurrent ?? (() => {}), [databasePath]),
+    );
   }
   return assertCurrent
     ? runSqliteWorkerStoreOperation(current, observed, undefined, assertCurrent)

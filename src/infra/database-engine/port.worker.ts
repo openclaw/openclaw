@@ -21,6 +21,7 @@ import {
   type PortRow,
   type PortTable,
 } from "./port-descriptor.js";
+import { withPortReferenceSchemaWriter } from "./port-provider.js";
 import { createPortTableDigest, PORT_ROW_DIGEST } from "./port-row-digest.js";
 import {
   assertPostgresCatalog,
@@ -565,30 +566,36 @@ async function referenceCatalog(
   descriptor: PortDescriptor,
   sourcePostData?: (namespace: string) => string,
 ) {
-  const reference = { ...endpoint, namespace: `port_verify_${randomUUID().replaceAll("-", "")}` };
-  await endpoint.db.query("BEGIN");
-  try {
-    await endpoint.db.query(
-      `CREATE SCHEMA ${quote(reference.namespace)}; SET LOCAL search_path = ${quote(reference.namespace)}`,
-    );
-    await endpoint.db.query(
-      descriptor.preData +
-        "\n;\n" +
-        descriptor.postData +
-        "\n;\n" +
-        postgresSchemaMetaSql +
-        "\n;\n" +
-        (descriptor.postgresPostData?.(reference.namespace) ?? ""),
-    );
-    const base = await catalogEvidence(reference, descriptor);
-    if (sourcePostData) {
-      await endpoint.db.query(sourcePostData(reference.namespace));
-      return { base, source: await catalogEvidence(reference, descriptor, true) };
+  return withPortReferenceSchemaWriter(endpoint.db, async (db) => {
+    const reference = {
+      ...endpoint,
+      db,
+      namespace: `port_verify_${randomUUID().replaceAll("-", "")}`,
+    };
+    await db.query("BEGIN");
+    try {
+      await db.query(
+        `CREATE SCHEMA ${quote(reference.namespace)}; SET LOCAL search_path = ${quote(reference.namespace)}`,
+      );
+      await db.query(
+        descriptor.preData +
+          "\n;\n" +
+          descriptor.postData +
+          "\n;\n" +
+          postgresSchemaMetaSql +
+          "\n;\n" +
+          (descriptor.postgresPostData?.(reference.namespace) ?? ""),
+      );
+      const base = await catalogEvidence(reference, descriptor);
+      if (sourcePostData) {
+        await db.query(sourcePostData(reference.namespace));
+        return { base, source: await catalogEvidence(reference, descriptor, true) };
+      }
+      return { base, source: undefined };
+    } finally {
+      await db.query("ROLLBACK");
     }
-    return { base, source: undefined };
-  } finally {
-    await endpoint.db.query("ROLLBACK");
-  }
+  });
 }
 
 async function assertSourceIdentity(

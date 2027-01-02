@@ -8,6 +8,7 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { readSourceConfigBestEffort, resolveConfigPath } from "../config/config.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -31,6 +32,11 @@ type ResetOptions = {
 };
 
 export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
+  const run = () => runResetCommand(runtime, opts);
+  return opts.dryRun ? run() : withPostgresWriter(run);
+}
+
+async function runResetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   const interactive = !opts.nonInteractive;
   if (!interactive && !opts.yes) {
     runtime.error("Non-interactive mode requires --yes.");

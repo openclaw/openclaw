@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
+import * as engine from "openclaw/plugin-sdk/database-engine-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
@@ -61,9 +63,16 @@ it.each([
           },
           async close() {},
         });
+    const scopes: Array<[string, boolean]> = [];
     if (sqlite) {
+      const writer = new AsyncLocalStorage<boolean>();
+      const group = engine.runEngineStoreOperation;
+      vi.spyOn(engine, "runEngineStoreOperation").mockImplementation((...args) =>
+        args.length === 1 ? writer.run(true, () => group(...args)) : group(...args),
+      );
       const execute = store.execute.bind(store);
       vi.spyOn(store, "execute").mockImplementation(async (...args) => {
+        scopes.push([args[0], writer.getStore() === true]);
         if (args[0] !== "upsertPeriod") {
           return execute(...args);
         }
@@ -129,6 +138,8 @@ it.each([
       expect([runSettled, closeSettled]).toEqual([true, true]);
       if (sqlite) {
         expect((await store.getPeriod("day", "2026-08-19"))?.report.totals.github.commits).toBe(1);
+        expect(scopes).toContainEqual(["getPeriodDocument", true]);
+        expect(scopes.at(-1)?.[1]).toBe(false);
         expect(complete).not.toHaveBeenCalled();
       }
     } finally {

@@ -1,4 +1,5 @@
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
 async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv, profileOnly = false) {
@@ -82,7 +83,7 @@ async function withConfiguredUpdateDatabaseEngine<T>(
   return await withScopedDatabaseEngine(config, env, async () => {
     const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
     await preparePostgresPoolForUpdate("openclaw update repair");
-    return await run();
+    return await withPostgresWriter(run);
   });
 }
 

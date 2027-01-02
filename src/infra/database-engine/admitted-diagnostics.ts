@@ -15,6 +15,7 @@ import type { DatabaseStoreDiagnostic } from "./diagnostics.js";
 import { listLocalDatabaseDiagnosticStores } from "./local-diagnostics.js";
 import { getPostgresPhysicalFactsForPath } from "./physical-facts.js";
 import { databasePortProviders } from "./port-provider.js";
+import { postgresReaderStatus } from "./postgres-reader-status.js";
 import { describeDatabaseEngineSelection } from "./report.js";
 
 function unknownStore(
@@ -115,6 +116,13 @@ export function describeAdmittedDatabaseStores(config: OpenClawConfig): Database
           fixedLocal: true,
         }),
       );
+    }
+  }
+  if (config.database?.postgres?.readConnection) {
+    for (const row of rows) {
+      if (row.configured.effective === "postgres") {
+        row.reader = postgresReaderStatus();
+      }
     }
   }
   return rows;

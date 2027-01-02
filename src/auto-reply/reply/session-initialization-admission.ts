@@ -8,6 +8,7 @@ import type { SessionAdmissionTransition } from "../../config/sessions/session-a
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { isPluginOwnedSessionBindingRecord } from "../../plugins/conversation-binding-metadata.js";
 import { isAcpSessionKey } from "../../routing/session-key.js";
@@ -66,11 +67,13 @@ export async function loadReplySessionInitializationForAttempt(
   attemptContext: InitSessionStateAttemptContext,
   mainSessionKey: string,
 ) {
-  const snapshot = await loadReplySessionInitializationSnapshot(target, {
-    reader: resolveInitializationSessionReader(params, attemptContext),
-    includeLifecycle: true,
-    assertCurrent: () => params.signal?.throwIfAborted(),
-  });
+  const snapshot = await withPostgresWriter(() =>
+    loadReplySessionInitializationSnapshot(target, {
+      reader: resolveInitializationSessionReader(params, attemptContext),
+      includeLifecycle: true,
+      assertCurrent: () => params.signal?.throwIfAborted(),
+    }),
+  );
   assertAgentInitializationComplete(snapshot.readEntry(mainSessionKey));
   return snapshot;
 }
@@ -173,19 +176,21 @@ export async function prepareReplySessionInitialization(
     reader?.assertCurrent();
   };
   const parentSessionKey = normalizeOptionalString(params.ctx.ParentSessionKey);
-  const snapshot = await loadReplySessionInitializationSnapshot(
-    {
-      agentId: attemptContext.agentId,
-      storePath: attemptContext.storePath,
-      sessionKey: attemptContext.sessionKey,
-      relatedSessionKeys: parentSessionKey ? [parentSessionKey] : [],
-    },
-    {
-      reader,
-      includeColdMetadata: true,
-      readerSnapshotFields: [],
-      assertCurrent,
-    },
+  const snapshot = await withPostgresWriter(() =>
+    loadReplySessionInitializationSnapshot(
+      {
+        agentId: attemptContext.agentId,
+        storePath: attemptContext.storePath,
+        sessionKey: attemptContext.sessionKey,
+        relatedSessionKeys: parentSessionKey ? [parentSessionKey] : [],
+      },
+      {
+        reader,
+        includeColdMetadata: true,
+        readerSnapshotFields: [],
+        assertCurrent,
+      },
+    ),
   );
   const { restoreSessionColdTranscript } =
     await import("../../config/sessions/session-cold-storage.js");
@@ -200,14 +205,16 @@ export async function prepareReplySessionInitialization(
         snapshot.coldArchives.some((archive) => archive.session_id === sessionId))
     ) {
       assertCurrent();
-      await restoreSessionColdTranscript(
-        {
-          sessionKey,
-          sessionId,
-          agentId: attemptContext.agentId,
-          storePath: attemptContext.storePath,
-        },
-        assertCurrent,
+      await withPostgresWriter(() =>
+        restoreSessionColdTranscript(
+          {
+            sessionKey,
+            sessionId,
+            agentId: attemptContext.agentId,
+            storePath: attemptContext.storePath,
+          },
+          assertCurrent,
+        ),
       );
     }
   }
@@ -247,11 +254,13 @@ export async function resolveReplySessionPreprocessingState(
 ): Promise<ReplySessionPreprocessingState> {
   const attemptContext = await resolveInitSessionStateAttemptContext(params, "preprocessing");
   const { sessionKey } = attemptContext;
-  const { currentEntry: sessionEntry } = await loadReplySessionInitializationSnapshot({
-    agentId: attemptContext.agentId,
-    storePath: attemptContext.storePath,
-    sessionKey,
-  });
+  const { currentEntry: sessionEntry } = await withPostgresWriter(() =>
+    loadReplySessionInitializationSnapshot({
+      agentId: attemptContext.agentId,
+      storePath: attemptContext.storePath,
+      sessionKey,
+    }),
+  );
   const contextError = resolveAgentHarnessSessionContextError(sessionKey, sessionEntry);
   if (contextError) {
     throw new Error(contextError);

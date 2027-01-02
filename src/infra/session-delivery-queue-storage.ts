@@ -14,6 +14,7 @@ import {
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
+import { withPostgresWriter } from "./database-engine/writer-operation.js";
 import { bindDeliveryQueueEntry } from "./delivery-queue-sqlite-bound.js";
 import {
   prepareClaimedSessionDelivery,
@@ -89,7 +90,7 @@ export async function withSessionDeliveryEnqueueAdmission<T>(
       }
       return read.value;
     });
-  const original = await readEntry();
+  const original = await withPostgresWriter(readEntry);
   const constraint = binding ?? {
     sessionId: original.sessionId,
     lifecycleRevision: original.lifecycleRevision ?? null,
@@ -109,7 +110,7 @@ export async function withSessionDeliveryEnqueueAdmission<T>(
         signal.throwIfAborted();
         assertExpectedExistingSession({
           constraint,
-          entry: await readEntry(),
+          entry: await withPostgresWriter(readEntry),
           message: unavailable,
         });
       },
@@ -141,7 +142,10 @@ function executeSessionDelivery<Key extends keyof SessionDeliveryWorkerOperation
   context: OpenClawStateWorkerContext,
   command: { type: Key; input: SessionDeliveryWorkerOperations[Key]["input"] },
 ): Promise<SessionDeliveryWorkerOperations[Key]["output"]> {
-  return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command));
+  const execute = () => runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command));
+  return command.type === "sessionDelivery.list" || command.type === "sessionDelivery.load"
+    ? execute()
+    : withPostgresWriter(execute);
 }
 
 function prepareEntry(

@@ -21,6 +21,7 @@ import { createStatusScanResultFixture } from "./status.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
+  online: vi.fn<typeof import("./status.scan.gateway.js").scanStatusJsonGateway>(),
   scan: vi.fn<(opts: Parameters<typeof scanStatus>[0]) => Promise<StatusScanResult>>(),
   usage: vi.fn<(options: StatusUsageSummaryOptions) => Promise<UsageSummary>>(),
   probe: vi.fn<typeof import("../gateway/probe.js").probeGateway>(),
@@ -40,6 +41,10 @@ vi.mock("../runtime.js", async (importOriginal) => ({
   defaultRuntime: mocks.runtime,
 }));
 vi.mock("./status.scan.js", () => ({ scanStatus: mocks.scan }));
+vi.mock("./status.scan.gateway.js", async (orig) => ({
+  ...(await orig<typeof import("./status.scan.gateway.js")>()),
+  scanStatusJsonGateway: mocks.online,
+}));
 vi.mock("./status.scan.fast-json.js", () => ({ scanStatusJsonFast: mocks.scan }));
 // mock-isolation: Usage routing consumes fixture scans without local database or Gateway probes.
 vi.mock("./status.scan-overview.js", () => ({
@@ -96,6 +101,8 @@ vi.mock("../config/config.js", async (importOriginal) => ({
     valid: true,
     path: "/tmp/status-usage-fixture.json",
     issues: [],
+    runtimeConfig: { ...currentScan.cfg, tools: { profile: "minimal" } },
+    sourceConfig: { ...currentScan.sourceConfig, tools: { profile: "minimal" } },
   }),
 }));
 vi.mock("../daemon/diagnostics.js", () => ({ readLastGatewayErrorLine: async () => null }));
@@ -189,6 +196,7 @@ describe("status commands", () => {
     vi.clearAllMocks();
     vi.stubEnv("OPENCLAW_PROFILE", "isolated");
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    mocks.online.mockReset().mockResolvedValue({});
     mocks.callGateway.mockReset().mockResolvedValue(null);
     mocks.usage.mockReset().mockResolvedValue(summaries.default);
     mocks.nodeConfig.mockReset().mockResolvedValue(null);
@@ -233,6 +241,91 @@ describe("status commands", () => {
   });
 
   afterEach(restoreMocksAndEnvs);
+
+  it.each(["deep", "usage", "both", "writer"] as const)(
+    "keeps requested %s checks when the Gateway reader is down",
+    async (kind) => {
+      const summary = {
+        ...currentScan.summary,
+        unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"] as const,
+        databaseReader: {
+          configured: true,
+          reachable: false,
+          lagMs: null,
+          routing: "blocked",
+          reason: "unreachable",
+        } as const,
+      };
+      const probe = {
+        ...createUnreachableGatewayProbe("ws://127.0.0.1:18789", "fixture"),
+        ok: true,
+        error: null,
+        status: { ...summary, unavailable: [...summary.unavailable] },
+      };
+      const cfg = {
+        ...config,
+        database: {
+          engine: "postgres" as const,
+          postgres: {
+            connection: "postgresql://writer.example.test/db",
+            readConnection: "postgresql://reader.example.test/db",
+          },
+        },
+      };
+      setScan({
+        cfg,
+        sourceConfig: cfg,
+        gatewayProbe: probe,
+        gatewayReachable: true,
+        summary: probe.status,
+      });
+      mocks.online.mockResolvedValue({
+        gatewaySnapshot: { ...currentScan, gatewayProbe: probe, gatewayReachable: true },
+        scan: currentScan,
+      });
+      mocks.callGateway.mockImplementation(async ({ method }) =>
+        method === "health" ? healthyGateway() : null,
+      );
+      if (kind === "writer") {
+        const writer = new Error("Cannot open PostgreSQL connection: writer unavailable");
+        mocks.audit.mockRejectedValueOnce(writer);
+        await expect(runStatusOutput({ deep: true })).rejects.toBe(writer);
+        mocks.usage.mockRejectedValueOnce(writer);
+        await expect(runStatusOutput({ usage: true })).rejects.toBe(writer);
+        return;
+      }
+      if (kind === "both") {
+        mocks.audit.mockRejectedValueOnce(new Error("PostgreSQL reader blocked: unreachable"));
+      }
+      const output = stripAnsi(
+        await runStatusOutput({ deep: kind !== "usage", usage: kind !== "deep" }),
+      );
+      expect(mocks.online).toHaveBeenCalledOnce();
+      expect(output).toContain("PostgreSQL reader: unreachable");
+      expect(output).toContain("sessions: unavailable");
+      if (kind !== "deep") {
+        expect(mocks.usage).toHaveBeenCalledOnce();
+        expect(mocks.usage.mock.calls[0]?.[0].config.tools?.profile).toBe("minimal");
+        expect(output).toContain("Fixture Default");
+      }
+      if (kind !== "usage") {
+        expect(mocks.audit).toHaveBeenCalledOnce();
+        expect(mocks.audit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sourceConfig: expect.objectContaining({ tools: { profile: "minimal" } }),
+          }),
+        );
+        expect(mocks.callGateway).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: "health",
+            params: expect.objectContaining({ probe: true }),
+          }),
+        );
+        expect(output).toContain(kind === "both" ? "Security audit: unavailable" : "Critical");
+        expect(output).toContain("Health");
+      }
+    },
+  );
 
   it.each(["text", "commander-json", "fast-json"])(
     "shares the command deadline across remote usage and deep probes (%s)",

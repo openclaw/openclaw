@@ -128,6 +128,7 @@ export function createCoreGatewayMethodDescriptors(
     }
     descriptors.push({
       name: spec.name,
+      operation: spec.operation,
       handler,
       owner: { kind: "core", area: "gateway" },
       scope: spec.scope,

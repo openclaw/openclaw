@@ -33,41 +33,54 @@ async function resolveDatabasePostgresInput(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): Promise<Exclude<DatabaseEngineInput, undefined>> {
-  const connection = config.database?.postgres?.connection;
-  const ref = resolveConfigSecretRef({
-    config,
-    path: "database.postgres.connection",
-    value: connection,
-    defaults: config.secrets?.defaults,
-    includeResolved: true,
-  });
-  if (ref?.source === "store") {
-    throw new Error(
-      "PostgreSQL bootstrap cannot use a store-backed SecretRef; use env, file or exec.",
-    );
+  const postgres = config.database?.postgres;
+  const runtimeEnv = createConfigRuntimeEnv(config, env);
+  async function resolveConnection(key: "connection" | "readConnection") {
+    const path = `database.postgres.${key}`;
+    const input = postgres?.[key];
+    const ref = resolveConfigSecretRef({
+      config,
+      path,
+      value: input,
+      defaults: config.secrets?.defaults,
+      includeResolved: true,
+    });
+    if (ref?.source === "store") {
+      throw new Error(
+        "PostgreSQL bootstrap cannot use a store-backed SecretRef; use env, file or exec.",
+      );
+    }
+    const { value, unresolvedRefReason } = await resolveConfiguredSecretInputString({
+      config,
+      env: runtimeEnv,
+      value: input,
+      path,
+    });
+    if (!value) {
+      throw new Error(
+        unresolvedRefReason
+          ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
+          : `The PostgreSQL connection is missing. Set ${path} to your database address.`,
+      );
+    }
+    return { connection: value, ...(ref?.source === "env" ? { connectionEnvKey: ref.id } : {}) };
   }
-  const { value, unresolvedRefReason } = await resolveConfiguredSecretInputString({
-    config,
-    env: createConfigRuntimeEnv(config, env),
-    value: connection,
-    path: "database.postgres.connection",
-  });
-  if (!value) {
-    throw new Error(
-      unresolvedRefReason
-        ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
-        : "The PostgreSQL connection is missing. Set database.postgres.connection to your database address.",
-    );
-  }
+  const writer = await resolveConnection("connection");
+  const reader =
+    postgres?.readConnection === undefined ? undefined : await resolveConnection("readConnection");
   return Object.freeze({
-    connection: value,
-    schemaPrefix: config.database?.postgres?.schemaPrefix ?? "openclaw",
-    ...(ref?.source === "env" ? { connectionEnvKey: ref.id } : {}),
-    ...(config.database?.postgres?.recoveryCaptures === "server"
-      ? { serverRecoveryCaptures: true as const }
+    ...writer,
+    schemaPrefix: postgres?.schemaPrefix ?? "openclaw",
+    ...(reader
+      ? {
+          reader: Object.freeze({
+            ...reader,
+            maxLagMs: postgres?.readMaxLagMs ?? 5000,
+            timeoutMs: postgres?.readTimeoutMs ?? 1500,
+          }),
+        }
       : {}),
-    ...(config.database?.postgres?.ownership === "installation"
-      ? { ownership: "installation" as const }
-      : {}),
+    ...(postgres?.recoveryCaptures === "server" ? { serverRecoveryCaptures: true as const } : {}),
+    ...(postgres?.ownership === "installation" ? { ownership: "installation" as const } : {}),
   });
 }

@@ -20,6 +20,7 @@ import {
 import { buildStatusUpdateRows } from "./status-update-restart.ts";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.ts";
 import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
+import { isLocalStatusHistoryBlocked } from "./status.scan-result.js";
 
 function withStatusProgress<Input, Output>(
   label: string,
@@ -64,11 +65,29 @@ export async function statusCommand(
     return;
   }
 
-  const scan = await import("./status.scan.js")
-    .then(({ scanStatus }) => scanStatus({ ...probeBudget, deep: opts.deep }))
-    .catch((error: unknown) =>
-      reportStatusScanFailureUnlessInterrupted(error, runtime, probeBudget),
-    );
+  const online = await import("./status.scan.gateway.js").then(({ scanStatusJsonGateway }) =>
+    scanStatusJsonGateway({ ...probeBudget, splitOnly: true }),
+  );
+  const partial = online.gatewaySnapshot?.gatewayProbe?.status;
+  if (partial?.databaseReader && partial.unavailable?.length) {
+    runtime.log("Gateway reachable (partial status)");
+    runtime.log("PostgreSQL reader: " + sanitizeTerminalText(partial.databaseReader.reason));
+    for (const field of partial.unavailable) {
+      runtime.log(sanitizeTerminalText(field) + ": unavailable");
+    }
+    if (!opts.deep && !opts.usage) {
+      return;
+    }
+  }
+  const scan =
+    online.scan ??
+    (await import("./status.scan.js")
+      .then(({ scanStatus }) =>
+        scanStatus({ ...probeBudget, deep: opts.deep }, online.gatewaySnapshot),
+      )
+      .catch((error: unknown) =>
+        reportStatusScanFailureUnlessInterrupted(error, runtime, probeBudget),
+      ));
   if (!scan) {
     return;
   }
@@ -93,9 +112,16 @@ export async function statusCommand(
     runtime.log("");
   }
 
+  const localHistoryBlocked = await isLocalStatusHistoryBlocked(scan);
+  const local =
+    online.scan && (opts.deep || opts.usage)
+      ? await import("../config/config.js").then(({ readConfigFileSnapshot }) =>
+          readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" }),
+        )
+      : undefined;
   const snapshot = await resolveStatusRuntimeSnapshot({
-    config: scan.cfg,
-    sourceConfig: scan.sourceConfig,
+    config: local?.runtimeConfig ?? scan.cfg,
+    sourceConfig: local?.sourceConfig ?? scan.sourceConfig,
     ...probeBudget,
     ...(opts.agent ? { agentId: opts.agent } : {}),
     usage: opts.usage,
@@ -106,6 +132,8 @@ export async function statusCommand(
     includeSecurityAudit: opts.all === true || opts.deep === true,
     resolveSecurityAudit: withStatusProgress("Running security audit…", resolveStatusSecurityAudit),
     resolveUsage: withStatusProgress("Fetching usage snapshot…", resolveStatusUsageSummary),
+    suppressHealthErrors: Boolean(partial?.unavailable?.length),
+    ...(localHistoryBlocked ? { allowUnavailableReader: true } : {}),
     resolveHealth: withStatusProgress("Checking gateway health…", resolveStatusGatewayHealth),
   }).catch((error: unknown) =>
     reportStatusScanFailureUnlessInterrupted(error, runtime, probeBudget),
@@ -123,7 +151,10 @@ export async function statusCommand(
   } = snapshot;
 
   if (health && "error" in health) {
-    throw new Error(health.error);
+    if (!partial?.unavailable?.length) {
+      throw new Error(health.error);
+    }
+    runtime.log("Health: unavailable");
   }
 
   const {
@@ -211,30 +242,37 @@ export async function statusCommand(
       }
     : null;
 
-  const usageLines = usage ? formatUsageReportLines(usage) : undefined;
+  const usageLines = usage
+    ? formatUsageReportLines(usage)
+    : opts.usage && localHistoryBlocked
+      ? [warn("Usage: unavailable (PostgreSQL reader)")]
+      : undefined;
   const overviewSurface = {
     ...scan,
     gatewayService: daemon,
     nodeService: nodeDaemon,
     nodeOnlyGateway,
   };
-  const updateRows = await buildStatusUpdateRows(
-    (await readRestartSentinelReadOnly().catch(() => null))?.payload,
-    {
-      ok,
-      warn,
-      muted,
-      localGatewayHealthy: scan.localGatewayHealthy,
-      gatewayServer: gatewayProbe?.server,
-    },
-  );
+  const updateRows = localHistoryBlocked
+    ? []
+    : await buildStatusUpdateRows(
+        (await readRestartSentinelReadOnly().catch(() => null))?.payload,
+        {
+          ok,
+          warn,
+          muted,
+          localGatewayHealthy: scan.localGatewayHealthy,
+          gatewayServer: gatewayProbe?.server,
+        },
+      );
   const lines = await buildStatusCommandReportLines({
     ...scan,
     env: env ?? {},
     opts,
     surface: overviewSurface,
     securityAudit,
-    health,
+    health: health && "error" in health ? undefined : health,
+    localHistoryBlocked,
     usageLines,
     lastHeartbeat,
     pairingRecovery,

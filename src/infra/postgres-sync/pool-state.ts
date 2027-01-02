@@ -4,6 +4,8 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 export type PostgresPoolEndpoint = { port: MessagePort; signal: SharedArrayBuffer };
 export type PostgresPoolEndpoints = {
   services: PostgresPoolEndpoint[];
+  readerObservation?: SharedArrayBuffer;
+  replayPosition?: SharedArrayBuffer;
   allocation: SharedArrayBuffer;
   nextStep?: string;
 };

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -86,6 +87,7 @@ const connection = typeof configured === "string" ? configured : undefined;
 const DSN_ENV = "OPENCLAW_PGPREP_BOOTSTRAP_DSN";
 const PREFIX = `pgprep_boot_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
 const PREFS_PATH = "/synthetic/postgres-bootstrap";
+const splitReader = getEnvironmentData("openclaw.test.state.conformance.reader");
 
 function quoteIdentifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
@@ -205,6 +207,530 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     });
     return state;
   }
+
+  it
+    .skipIf(typeof splitReader !== "string")
+    .for([
+      "gateway run",
+      "gateway run installation",
+      "gateway run cron",
+      "gateway run cron online",
+      "gateway run revoke",
+      ...(typeof splitReader === "string" &&
+      new URL(splitReader).searchParams.get("host")?.startsWith("/")
+        ? ["gateway run recovery" as const]
+        : []),
+      "agents add retained",
+      "doctor --fix writer only",
+      "doctor --fix online",
+      "doctor --fix offline",
+    ] as const)(
+    "admits an existing split PostgreSQL store through %s",
+    { timeout: 480_000 },
+    async (mode, { signal }) => {
+      const replica = splitReader;
+      if (typeof replica !== "string") {
+        throw new Error("Expected streaming reader");
+      }
+      const node = resolveTestNodeExecPath();
+      const readerKey = "OPENCLAW_PGPREP_READER_DSN";
+      const instance = await createOpenClawTestInstance({
+        name: "postgres-split-cli",
+        signal,
+        entrypoint: resolveRuntimeWorkerArgv(
+          resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli),
+          node,
+        ),
+        gatewayCommandPrefix: [node],
+        gatewayArgs: ["run"],
+        env: {
+          [DSN_ENV]: connection,
+          [readerKey]: mode.endsWith("online")
+            ? replica
+            : "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          OPENCLAW_SKIP_CHANNELS: "1",
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+          OPENCLAW_SKIP_CRON: mode.startsWith("gateway run ") ? undefined : "1",
+          OPENCLAW_SKIP_GMAIL_WATCHER: "1",
+          OPENCLAW_SKIP_PROVIDERS: "1",
+          OPENCLAW_NO_RESPAWN: "1",
+          OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+        },
+        config: {
+          database: {
+            engine: "postgres",
+            postgres: {
+              connection: { source: "env", provider: "default", id: DSN_ENV },
+              schemaPrefix: PREFIX,
+            },
+          },
+          gateway: { mode: "local", controlUi: { enabled: false } },
+          plugins: { enabled: false },
+          skills: { load: { watch: false } },
+        },
+      });
+      try {
+        const current = instance.state;
+        current.applyEnv();
+        const { sourceConfig } = await bootstrap();
+        const { withEngineStoreAdmission } =
+          await import("../infra/database-engine/admission-scope.js");
+        const { createUpdateRun, finishUpdateRun, recordUpdateRunStep } =
+          await import("../infra/update-run-ledger.js");
+        const warning = "split-history-fixture";
+        let reconnect: (() => Promise<void>) | undefined;
+        let deliveryId: string | undefined;
+        if (mode === "gateway run recovery") {
+          const target = new URL(replica);
+          const socketDir = target.searchParams.get("host");
+          if (!socketDir) {
+            throw new Error("Recovery needs the test socket directory");
+          }
+          const alias = path.join(current.home, "standby");
+          target.searchParams.set("host", alias);
+          instance.env[readerKey] = target.href;
+          reconnect = () => fs.symlink(socketDir, alias, "dir");
+          const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: "agent:main:split-retry", storePath },
+            { sessionId: randomUUID(), updatedAt: Date.now() },
+          );
+          await closeOpenClawAgentDatabasesAsync(current.stateDir);
+          const { enqueueClaimedSessionDelivery, failSessionDelivery } =
+            await import("../infra/session-delivery-queue-storage.js");
+          const queue = captureOpenClawStateWorkerContext({ env: current.env });
+          const media = "https://example.test/queued.txt";
+          const entry = await enqueueClaimedSessionDelivery(
+            {
+              kind: "agentTurn",
+              sessionKey: "agent:main:split-retry",
+              messageId: "recovery-proof",
+              expectedMediaUrls: [media],
+              preparedMediaBlocks: { [media]: [{ type: "text", text: "reader recovery proof" }] },
+              route: { channel: "webchat", to: "fixture", chatType: "direct" },
+              inputProvenance: { kind: "inter_session" },
+              sourceReplyDeliveryMode: "automatic",
+              completionRetention: "permanent",
+            },
+            25000,
+            queue,
+          );
+          deliveryId = entry.id;
+          await failSessionDelivery(entry.id, "fixture retry", queue);
+        }
+        if (mode.startsWith("gateway run cron")) {
+          const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: "agent:main:split-cron", storePath },
+            { sessionId: randomUUID(), updatedAt: Date.now() },
+          );
+          await closeOpenClawAgentDatabasesAsync(current.stateDir);
+        }
+        let testDevice: string | undefined;
+        let otherDevice: string | undefined;
+        if (mode === "gateway run installation" || mode === "gateway run revoke") {
+          const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } =
+            await import("../infra/device-identity.js");
+          const { requestDevicePairing } = await import("../infra/device-pairing.js");
+          const { approveDevicePairing } = await import("../infra/device-pairing-approval.js");
+          const { storeDeviceAuthToken } = await import("../infra/device-auth-store.js");
+          const pairDevice = async (scopes: string[], identityKey?: string) => {
+            const identity = loadOrCreateDeviceIdentity({
+              identityKey,
+              env:
+                mode === "gateway run revoke"
+                  ? { ...current.env, OPENCLAW_STATE_DIR: current.path("revoke-device") }
+                  : current.env,
+            });
+            const pending = await requestDevicePairing({
+              deviceId: identity.deviceId,
+              publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+              platform: process.platform,
+              role: "operator",
+              scopes,
+              silent: true,
+            });
+            const approved = await approveDevicePairing(pending.request.requestId, {
+              callerScopes: scopes,
+            });
+            const token =
+              approved?.status === "approved" ? approved.device.tokens?.operator?.token : undefined;
+            if (!token) {
+              throw new Error("Missing test pairing approval");
+            }
+            if (mode === "gateway run revoke") {
+              return identity.deviceId;
+            }
+            await storeDeviceAuthToken({
+              deviceId: identity.deviceId,
+              role: "operator",
+              token,
+              scopes,
+              env: current.env,
+            });
+            return undefined;
+          };
+          if (mode === "gateway run revoke") {
+            otherDevice = await pairDevice(["operator.read"], "read-target");
+            testDevice = await pairDevice(["operator.pairing"], "pairing-target");
+          } else {
+            await pairDevice(["operator.read"]);
+          }
+        }
+        if (mode === "agents add retained") {
+          const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+          withEngineStoreAdmission(() =>
+            openOpenClawAgentDatabase({ agentId: "keeper", env: current.env }),
+          );
+          await closeOpenClawAgentDatabasesAsync();
+        } else if (!mode.startsWith("gateway run")) {
+          withEngineStoreAdmission(() => {
+            const { runId } = createUpdateRun({ trigger: "cli" });
+            recordUpdateRunStep(runId, {
+              step: "warning:openclaw doctor",
+              status: "completed",
+              detail: warning,
+              endedAtMs: Date.now(),
+            });
+            finishUpdateRun(runId, { status: "succeeded" });
+          });
+        }
+        await closeStateDatabaseForTest();
+        const anchor = await readPostgresAnchor(current);
+        expect(anchor).toBeDefined();
+        await current.writeConfig({
+          ...sourceConfig,
+          ...(mode.startsWith("gateway run ") ? { agents: { entries: { main: {} } } } : {}),
+          database: {
+            ...sourceConfig.database,
+            postgres: {
+              ...sourceConfig.database?.postgres,
+              ...(mode.endsWith("installation") ? { ownership: "installation" as const } : {}),
+              ...(mode.endsWith("writer only")
+                ? {}
+                : {
+                    readConnection: { source: "env" as const, provider: "default", id: readerKey },
+                  }),
+            },
+          },
+        });
+        delete instance.env.NODE_OPTIONS;
+        delete instance.env.VITEST;
+        delete instance.env.NODE_ENV;
+        if (mode === "agents add retained") {
+          const retainedPath = resolveOpenClawAgentSqlitePath({
+            agentId: "keeper",
+            env: current.env,
+          });
+          const retained = await readPostgresAnchor(current, retainedPath);
+          expect(retained).toBeDefined();
+          const args = [
+            "agents",
+            "add",
+            "keeper",
+            "--non-interactive",
+            "--workspace",
+            path.join(current.stateDir, "workspace-keeper"),
+            "--json",
+          ];
+          const result = await instance.cli(args, { execPath: node, timeoutMs: 60000 });
+          expect(result.code).toBe(0);
+          expect(JSON.parse(result.stdout)).toMatchObject({ agentId: "keeper" });
+          expect(await readPostgresAnchor(current, retainedPath)).toEqual(retained);
+        } else if (mode.startsWith("gateway run")) {
+          await instance.startGateway();
+          expect(instance.child?.pid).toBeGreaterThan(0);
+          expect(instance.readiness.at(-1)?.outcome).toBe("ready");
+          if (!mode.endsWith("online")) {
+            expect(instance.logs()).toContain("PostgreSQL reader: unreachable (blocked)");
+            expect(instance.logs()).toContain("Device pairing preload deferred");
+          }
+          if (reconnect && deliveryId && anchor) {
+            const pid = instance.child?.pid;
+            const readQueue = () =>
+              queryRows(
+                `SELECT status FROM ${quoteIdentifier(anchor.namespace)}.delivery_queue_entries WHERE queue_name='session' AND id=$1`,
+                [deliveryId],
+              );
+            expect(await readQueue()).toEqual([{ status: "pending" }]);
+            await reconnect();
+            await expect
+              .poll(
+                async () =>
+                  (
+                    await instance.cli(["cron", "list", "--all", "--json"], {
+                      execPath: node,
+                      timeoutMs: 30000,
+                    })
+                  ).code,
+                { timeout: 40000, interval: 500 },
+              )
+              .toBe(0);
+            const create = await instance.cli(
+              [
+                "gateway",
+                "call",
+                "sessions.create",
+                "--params",
+                JSON.stringify({
+                  key: "agent:main:after-recovery",
+                  agentId: "main",
+                  label: "Recovered",
+                }),
+                "--json",
+              ],
+              { execPath: node, timeoutMs: 30000 },
+            );
+            expect(create.code).toBe(0);
+            expect(JSON.parse(create.stdout)).toMatchObject({ key: "agent:main:after-recovery" });
+            await expect
+              .poll(readQueue, { timeout: 50000, interval: 500 })
+              .toEqual([{ status: "completed" }]);
+            expect(instance.child?.pid).toBe(pid);
+            expect(instance.logs().includes("agent database remains degraded")).toBe(false);
+            await instance.stopGateway();
+            return;
+          }
+          if (mode.startsWith("gateway run cron") || mode === "gateway run revoke") {
+            const checkCommand = (
+              name: string,
+              result: { code: number | null; stderr: string },
+            ) => {
+              const reason = result.stderr.match(
+                /reader blocked: [a-z-]+|sessions remain unavailable|session access facts are unavailable|agent database [a-z-]+|timed out|timeout|invalid params|permission denied|not connected|gateway unavailable/iu,
+              )?.[0];
+              expect(result.code, reason ? name + ": " + reason : name).toBe(0);
+            };
+            const call = (method: string, params: Record<string, unknown>) =>
+              instance.cli(
+                [
+                  "gateway",
+                  "call",
+                  method,
+                  "--params",
+                  JSON.stringify(params),
+                  "--timeout",
+                  "30000",
+                  "--json",
+                ],
+                { execPath: node, timeoutMs: 60000 },
+              );
+            if (mode === "gateway run revoke") {
+              expect(testDevice).toBeDefined();
+              expect(otherDevice).toBeDefined();
+              const denied = await call("device.token.revoke", {
+                deviceId: otherDevice,
+                role: "operator",
+              });
+              expect(denied.code).not.toBe(0);
+              expect(instance.logs().includes("reason=caller-missing-scope")).toBe(true);
+              const revoked = await call("device.token.revoke", {
+                deviceId: testDevice,
+                role: "operator",
+              });
+              checkCommand("device.token.revoke", revoked);
+              expect(JSON.parse(revoked.stdout)).toMatchObject({
+                deviceId: testDevice,
+                role: "operator",
+              });
+              await instance.stopGateway();
+              return;
+            }
+            const created = await call("sessions.create", {
+              key: "agent:main:split-created",
+              agentId: "main",
+              label: "Offline create",
+            });
+            checkCommand("sessions.create", created);
+            expect(JSON.parse(created.stdout)).toMatchObject({ key: "agent:main:split-created" });
+            const patched = await call("sessions.patch", {
+              key: "agent:main:split-cron",
+              label: "Offline patch",
+            });
+            checkCommand("sessions.patch", patched);
+            const agentAnchor = await readPostgresAnchor(
+              current,
+              resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
+            );
+            if (!agentAnchor || !anchor) {
+              throw new Error("Missing seeded PostgreSQL store");
+            }
+            const sessions = await queryRows(
+              `SELECT session_key, entry_json::jsonb->>'label' AS label FROM ${quoteIdentifier(agentAnchor.namespace)}.session_nodes WHERE session_key IN ($1,$2) ORDER BY session_key`,
+              ["agent:main:split-created", "agent:main:split-cron"],
+            );
+            expect(sessions).toEqual([
+              { session_key: "agent:main:split-created", label: "Offline create" },
+              { session_key: "agent:main:split-cron", label: "Offline patch" },
+            ]);
+            const add = await instance.cli(
+              [
+                "cron",
+                "add",
+                "--name",
+                "offline-cron",
+                "--every",
+                "1d",
+                "--agent",
+                "main",
+                "--session",
+                "session:agent:main:split-cron",
+                "--message",
+                "fixture",
+                "--no-deliver",
+                "--disabled",
+                "--json",
+              ],
+              { execPath: node, timeoutMs: 60000 },
+            );
+            checkCommand("cron add with session", add);
+            const job = JSON.parse(add.stdout);
+            expect(job).toMatchObject({ name: "offline-cron", enabled: false });
+            const update = await call("cron.update", {
+              id: job.id,
+              patch: { name: "changed-cron", sessionTarget: "session:agent:main:split-cron" },
+            });
+            checkCommand("cron.update", update);
+            const readJob = () =>
+              queryRows(
+                `SELECT name FROM ${quoteIdentifier(anchor.namespace)}.cron_jobs WHERE job_id=$1`,
+                [job.id],
+              );
+            expect(await readJob()).toEqual([{ name: "changed-cron" }]);
+            const list = await instance.cli(["cron", "list", "--all", "--json"], {
+              execPath: node,
+              timeoutMs: 60000,
+            });
+            if (mode.endsWith("online")) {
+              checkCommand("cron list online", list);
+              expect(JSON.parse(list.stdout).jobs).toContainEqual(
+                expect.objectContaining({ id: job.id, name: "changed-cron" }),
+              );
+            } else {
+              expect(list.code).not.toBe(0);
+              expect(list.stderr).toMatch(/reader blocked/i);
+            }
+            const remove = await call("cron.remove", { id: job.id });
+            checkCommand("cron.remove", remove);
+            expect(await readJob()).toEqual([]);
+            const plain = await instance.cli(
+              [
+                "cron",
+                "add",
+                "--name",
+                "default-target",
+                "--every",
+                "1d",
+                "--message",
+                "fixture",
+                "--disabled",
+                "--no-deliver",
+                "--json",
+              ],
+              { execPath: node, timeoutMs: 60000 },
+            );
+            checkCommand("cron add without session", plain);
+            const plainJob = JSON.parse(plain.stdout);
+            expect(plainJob).toMatchObject({ name: "default-target", enabled: false });
+            checkCommand(
+              "cron.remove default target",
+              await call("cron.remove", { id: plainJob.id }),
+            );
+            if (mode.endsWith("online")) {
+              await instance.stopGateway();
+              return;
+            }
+          }
+          if (mode.endsWith("installation")) {
+            const { probeGateway } = await import("./probe.js");
+            const paired = await probeGateway({
+              url: instance.url,
+              env: current.env,
+              timeoutMs: 10000,
+              detailLevel: "presence",
+              auth: { token: instance.gatewayToken },
+            });
+            expect.soft(paired.error).toBeNull();
+            expect.soft(paired.ok).toBe(true);
+            const json = await instance.cli(["status", "--json"], {
+              execPath: node,
+              timeoutMs: 60000,
+            });
+            expect.soft(json.code).toBe(0);
+            if (!json.code) {
+              expect(JSON.parse(json.stdout)).toMatchObject({
+                partial: true,
+                databaseReader: { reason: "unreachable" },
+                gateway: { reachable: true },
+                collection: {
+                  notCollected: expect.arrayContaining([
+                    expect.objectContaining({ fields: ["updateRunStatus", "backups"] }),
+                  ]),
+                },
+                sessions: { count: null },
+                unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
+              });
+            }
+            const deep = await instance.cli(["status", "--deep"], {
+              execPath: node,
+              timeoutMs: 60000,
+            });
+            expect.soft(deep.code).toBe(0);
+            expect.soft(deep.stdout).toContain("Security audit");
+            expect.soft(deep.stdout).toMatch(/Health|Checks/);
+            expect(deep.stdout).toMatch(/PostgreSQL reader.*unreachable/i);
+            const report = await instance.cli(["status"], { execPath: node, timeoutMs: 60000 });
+            expect.soft(report.code).toBe(0);
+            expect.soft(report.stdout).toMatch(/PostgreSQL reader.*unreachable/i);
+            for (const section of [
+              "sessions",
+              "heartbeat",
+              "channelSummary",
+              "queuedSystemEvents",
+            ]) {
+              expect(report.stdout).toContain(section + ": unavailable");
+            }
+          }
+          const status = await instance.cli(["gateway", "call", "status", "--json"], {
+            execPath: node,
+            timeoutMs: 30000,
+          });
+          expect(status.code).toBe(0);
+          expect(JSON.parse(status.stdout)).toMatchObject({
+            partial: true,
+            databaseReader: { reason: "unreachable" },
+            sessions: { count: null },
+            heartbeat: { defaultAgentId: null },
+            unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
+            channelSummary: null,
+            queuedSystemEvents: null,
+          });
+          await instance.stopGateway();
+        } else {
+          const result = await instance.cli(["doctor", "--fix", "--non-interactive"], {
+            execPath: node,
+            timeoutMs: 420_000,
+          });
+          const output = result.stdout + result.stderr;
+          expect.soft(result.code).toBe(0);
+          expect
+            .soft(
+              output.match(
+                /reconciliation could not complete|wrong-instance|warning could not be saved|missing update_runs/,
+              )?.[0],
+            )
+            .toBeUndefined();
+          expect(output.includes(warning)).toBe(true);
+        }
+        expect(await readPostgresAnchor(current)).toEqual(anchor);
+      } finally {
+        await closeStateDatabaseForTest();
+        await instance.state.restoreEnv();
+        await instance.cleanup();
+      }
+    },
+  );
 
   it("reports invalid config with exit 78 through gateway run on PostgreSQL and SQLite", async () => {
     const { current, snapshot } = await bootstrapped();

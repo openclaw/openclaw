@@ -39,7 +39,10 @@ export async function openPostgresStateReadSnapshot(
     diagnosticOperation: "state.snapshot",
     signal: setup.signal,
     async onRequest(value) {
-      if (typeof value !== "string" || !/^[0-9A-Fa-f-]+$/.test(value)) {
+      if (
+        typeof value !== "string" ||
+        !/^[0-9A-Fa-f-]+(?:@(?:writer:)?[0-9]+:[0-9]+)?$/.test(value)
+      ) {
         throw new Error("Invalid PostgreSQL discovery snapshot");
       }
       setup.signal.throwIfAborted();

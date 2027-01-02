@@ -22,6 +22,7 @@ import { resolveGatewayProbeSnapshot, type GatewayProbeSnapshot } from "./status
 export async function scanStatusJsonGateway(
   opts: StatusGatewayProbeBudget & {
     all?: boolean;
+    splitOnly?: boolean;
   },
 ): Promise<{ scan?: StatusJsonScanResult; gatewaySnapshot?: GatewayProbeSnapshot }> {
   const env = process.env;
@@ -34,7 +35,7 @@ export async function scanStatusJsonGateway(
     () => readGatewayDispatchConfigWithShellEnvFallback({ configPath, env }).catch(() => null),
     { env },
   );
-  if (!cfg) {
+  if (!cfg || (opts.splitOnly && !cfg.database?.postgres?.readConnection)) {
     return {};
   }
   let projectionError = "Gateway status is unavailable.";
@@ -88,6 +89,9 @@ export async function scanStatusJsonGateway(
       configSnapshot: null,
     };
   }
+  if (opts.splitOnly && !summary.unavailable?.length) {
+    return { gatewaySnapshot };
+  }
   const agentNames = new Map(cliProjection?.agents.rows.map((agent) => [agent.id, agent.name]));
   const agentStatus: StatusJsonScanResult["agentStatus"] = {
     defaultId: cliProjection?.agents.defaultId ?? null,
@@ -105,7 +109,7 @@ export async function scanStatusJsonGateway(
       lastUpdatedAt: agent.recent[0]?.updatedAt ?? null,
       lastActiveAgeMs: agent.recent[0]?.age ?? null,
     })),
-    totalSessions: summary.sessions.count,
+    totalSessions: summary.unavailable?.includes("sessions") ? null : summary.sessions.count,
     bootstrapPendingCount: null,
   };
   const localGateway = await isImplicitLocalGatewayTarget({ config: cfg });
@@ -153,6 +157,20 @@ export async function scanStatusJsonGateway(
     collection: {
       source: "gateway",
       notCollected: [
+        ...(summary.unavailable?.length
+          ? [
+              {
+                fields: [
+                  ...summary.unavailable,
+                  ...(summary.unavailable.includes("sessions")
+                    ? ["agents.totalSessions", "agents.agents"]
+                    : []),
+                ],
+                reason:
+                  "The Gateway could not collect these fields because the PostgreSQL reader is unavailable.",
+              },
+            ]
+          : []),
         ...(!localGateway
           ? [
               {
@@ -169,7 +187,7 @@ export async function scanStatusJsonGateway(
                 reason: projectionError,
               },
             ]
-          : summary.channelSummary.length === 0
+          : !summary.unavailable?.includes("channelSummary") && summary.channelSummary.length === 0
             ? [
                 {
                   fields: ["channelSummary"],
@@ -232,5 +250,5 @@ export async function scanStatusJsonGateway(
       ],
     },
   });
-  return { scan };
+  return { scan, gatewaySnapshot };
 }

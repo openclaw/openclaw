@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   createSqliteLifecycleAggregateError,
@@ -190,9 +191,11 @@ export async function appendSessionTurnInWorker(
       : undefined;
   let outcome = await (async () => {
     const resolveTarget = () =>
-      resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
-        keyFormat: options.keyFormat,
-      });
+      withPostgresWriter(() =>
+        resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
+          keyFormat: options.keyFormat,
+        }),
+      );
     const restore = async () => {
       if (memory) {
         return undefined;

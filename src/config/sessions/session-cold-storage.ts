@@ -3,6 +3,7 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -461,7 +462,7 @@ export async function restoreSessionColdTranscript(
     };
     const target = preparation
       ? { ...preparation.target }
-      : await prepareSqliteTranscriptReadScope(captured, signal);
+      : await withPostgresWriter(() => prepareSqliteTranscriptReadScope(captured, signal));
     assertPreparedCurrent();
     const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(target));
     target.path = databasePath;
@@ -525,7 +526,7 @@ export async function restoreSessionColdTranscript(
   const options = toDatabaseOptions(resolved);
   const storePath = resolveOpenClawAgentSqlitePath(options);
   const key = `${storePath}\0${resolved.sessionId}`;
-  const initial = await preparation.readMetadata("initial");
+  const initial = await withPostgresWriter(() => preparation.readMetadata("initial"));
   signal?.throwIfAborted();
   assertCurrent?.();
   if (!initial.archive) {
@@ -538,7 +539,7 @@ export async function restoreSessionColdTranscript(
     signal,
     fn: async () => {
       assertCurrent?.();
-      const metadata = await preparation.readMetadata("queued");
+      const metadata = await withPostgresWriter(() => preparation.readMetadata("queued"));
       signal?.throwIfAborted();
       assertCurrent?.();
       if (!metadata.archive) {

@@ -4,6 +4,7 @@ import {
   canonicalPathFromExistingAncestor,
   pathExists,
 } from "openclaw/plugin-sdk/security-runtime";
+import { readForWorkboardMutation } from "./store-runtime.js";
 import type { WorkboardStore } from "./store.js";
 import {
   canonicalizeWorkboardWorkspaceAccess,
@@ -56,7 +57,7 @@ export async function cleanupWorkboardCardWorktree(params: {
   card: WorkboardCard;
   workspaceMutation?: WorkboardWorkspaceMutation;
 }): Promise<void> {
-  const current = await params.store.get(params.card.id);
+  const current = await readForWorkboardMutation(() => params.store.get(params.card.id));
   const workspace = (params.workspaceMutation?.after ?? current)?.metadata?.automation?.workspace;
   if (
     !current ||

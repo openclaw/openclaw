@@ -4,6 +4,7 @@ import type {
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sleep } from "../../utils/sleep.js";
+import { withPostgresWriter } from "../database-engine/writer-operation.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
@@ -68,7 +69,10 @@ import {
   needsUnknownSendReconciliation,
   reconcileUnknownQueuedDelivery,
 } from "./delivery-queue-reconciliation.js";
-import { recoveryCoordinator, recoveryLaneKey } from "./delivery-queue-recovery-coordinator.js";
+import {
+  recoveryCoordinator,
+  recoveryLaneKey as resolveLane,
+} from "./delivery-queue-recovery-coordinator.js";
 import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js";
 import {
   describeRetryExhaustion,
@@ -87,8 +91,8 @@ import {
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
   finalizeDeliveryFailureSettlement,
-  loadUnfinishedDelivery,
-  loadUnfinishedDeliveries,
+  loadUnfinishedDelivery as readUnfinishedDelivery,
+  loadUnfinishedDeliveries as readUnfinishedDeliveries,
   stageDeliveryFailureSettlement,
   reserveDeliveryAttempt,
   restoreDeliveryAttemptBeforeDispatch,
@@ -113,6 +117,17 @@ import { normalizeTargetForProvider } from "./target-normalization.js";
 const CHANNEL_RETRY_DELAY_MS = 30_000;
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
+
+function recoveryLaneKey(...args: Parameters<typeof resolveLane>) {
+  return withPostgresWriter(() => resolveLane(...args));
+}
+
+function loadUnfinishedDelivery(...args: Parameters<typeof readUnfinishedDelivery>) {
+  return withPostgresWriter(() => readUnfinishedDelivery(...args));
+}
+function loadUnfinishedDeliveries(...args: Parameters<typeof readUnfinishedDeliveries>) {
+  return withPostgresWriter(() => readUnfinishedDeliveries(...args));
+}
 
 export type DeliverFn = (params: DeliverOutboundPayloadsParams) => Promise<unknown>;
 
@@ -755,7 +770,8 @@ async function drainQueuedEntry(
   let releaseWriterAuthority: (() => void) | undefined;
   try {
     if (entry.sessionGeneration !== undefined) {
-      generation = await prepareOutboundDeliveryGeneration(entry.sessionGeneration);
+      const source = entry.sessionGeneration;
+      generation = await withPostgresWriter(() => prepareOutboundDeliveryGeneration(source));
     }
     mediaRecoveryLeaseId =
       recoverySpoolPaths.length > 0
@@ -1126,26 +1142,33 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const resolveAdmission = await prepareDeferredDeliveryAdmission(
-    {
-      cfg: opts.cfg,
-      channel: entry.channel,
-      to: entry.to,
-      accountId: entry.accountId,
-      phase: "recovery",
-      ...(entry.lastError && !needsUnknownSendReconciliation(entry)
-        ? { priorFailure: { message: entry.lastError, preparedMessageId: entry.preparedMessageId } }
-        : {}),
-    },
-    {
-      agentId: entry.session?.agentId,
-      assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
-    },
+  const resolveAdmission = await withPostgresWriter(() =>
+    prepareDeferredDeliveryAdmission(
+      {
+        cfg: opts.cfg,
+        channel: entry.channel,
+        to: entry.to,
+        accountId: entry.accountId,
+        phase: "recovery",
+        ...(entry.lastError && !needsUnknownSendReconciliation(entry)
+          ? {
+              priorFailure: {
+                message: entry.lastError,
+                preparedMessageId: entry.preparedMessageId,
+              },
+            }
+          : {}),
+      },
+      {
+        agentId: entry.session?.agentId,
+        assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
+      },
+    ),
   );
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const admission = resolveAdmission();
+  const admission = withPostgresWriter(resolveAdmission);
   if (admission.status !== "allowed") {
     const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;

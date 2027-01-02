@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import net from "node:net";
+import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 
 const channel = parentPort;
@@ -8,7 +9,12 @@ assert(channel);
 const { original, dropped } = workerData as { original: string; dropped: Int32Array };
 
 const destination = new URL(original);
-const upstreamAddress = { host: destination.hostname, port: Number(destination.port || 5432) };
+const host = destination.searchParams.get("host") ?? destination.hostname;
+const port = Number(destination.port || 5432);
+const upstreamAddress = host.startsWith("/")
+  ? { path: path.join(host, `.s.PGSQL.${port}`) }
+  : { host, port };
+destination.searchParams.delete("host");
 const sockets = new Set<net.Socket>();
 const server = net.createServer((client) => {
   const upstream = net.createConnection(upstreamAddress);

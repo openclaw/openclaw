@@ -19,6 +19,7 @@ import {
   workboardCardSessionLookupKey,
 } from "./session-link.js";
 import { cardRunId, cardSessionKey, latestRunningAttempt } from "./store-card-helpers.js";
+import { readForWorkboardMutation } from "./store-runtime.js";
 import type { WorkboardStore } from "./store.js";
 
 const WORKBOARD_LIFECYCLE_SWEEP_MS = 60_000;
@@ -137,13 +138,15 @@ async function syncWorkboardLifecycleEvent(params: {
   isCurrent?: () => boolean;
 }): Promise<{ cards: readonly WorkboardCard[]; count: number }> {
   const cards = (
-    await params.store.list(
-      params.source.sessionKey || params.source.runId
-        ? {
-            ...(params.source.sessionKey ? { sessionKey: params.source.sessionKey } : {}),
-            ...(params.source.runId ? { runId: params.source.runId } : {}),
-          }
-        : {},
+    await readForWorkboardMutation(() =>
+      params.store.list(
+        params.source.sessionKey || params.source.runId
+          ? {
+              ...(params.source.sessionKey ? { sessionKey: params.source.sessionKey } : {}),
+              ...(params.source.runId ? { runId: params.source.runId } : {}),
+            }
+          : {},
+      ),
     )
   ).filter(
     (card) => !card.metadata?.archivedAt && workboardCardMatchesLifecycleLink(card, params.source),
@@ -216,7 +219,7 @@ export async function syncWorkboardSubagentEnded(params: {
   });
   if (params.runtime) {
     for (const matched of synced.cards) {
-      const card = await params.store.get(matched.id);
+      const card = await readForWorkboardMutation(() => params.store.get(matched.id));
       if (card && isWorkboardWorktreeCleanupCandidate(card)) {
         if (params.event.runId) {
           await params.runtime.subagent.waitForRun({ runId: params.event.runId });
@@ -526,7 +529,9 @@ export function createWorkboardLifecycleService(params: {
     },
     start(ctx) {
       const owner = ++generation;
-      const readSessions = AsyncResource.bind(params.readSessions);
+      const readSessions = AsyncResource.bind((options: WorkboardLifecycleSessionReadOptions) =>
+        readForWorkboardMutation(() => params.readSessions(options)),
+      );
       let begun = false;
       const onMatched: WorkboardLifecycleMatchHandler = async (input) => {
         if (generation === owner) {
@@ -555,7 +560,9 @@ export function createWorkboardLifecycleService(params: {
       const reconcile = async () => {
         try {
           await params.store.runOperation(async () => {
-            const cards = await params.store.list({ lifecycle: true });
+            const cards = await readForWorkboardMutation(() =>
+              params.store.list({ lifecycle: true }),
+            );
             if (generation !== owner) {
               return;
             }
@@ -622,7 +629,9 @@ export function createWorkboardLifecycleService(params: {
             // Reconciliation can move a running worktree card to a terminal status;
             // re-read only the bounded candidate set before cleanup.
             const cleanupCards =
-              cardsByKey.size > 0 ? await params.store.list({ lifecycle: true }) : cards;
+              cardsByKey.size > 0
+                ? await readForWorkboardMutation(() => params.store.list({ lifecycle: true }))
+                : cards;
             if (generation === owner) {
               await cleanupWorktrees(cleanupCards, (message) => ctx.logger.warn(message));
             }

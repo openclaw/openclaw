@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { readEngineAnchorIdentity } from "../../infra/database-engine/physical-store-inspection.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { ignoreMissingPath } from "../../infra/errno.js";
 import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { PostgresSyncConnection } from "../../infra/postgres-sync/connection.js";
@@ -137,13 +138,18 @@ export function findSiblingColdFiles(
       if (!input) {
         throw new Error("PostgreSQL connection required to check this store");
       }
-      const pg = new PostgresSyncConnection(
-        input.connection,
-        engine.namespace,
-        anchor,
-        engine.storeId,
-        { readOnly: true },
-      );
+      const pg =
+        input.reader && !isPostgresWriterOperation()
+          ? PostgresSyncConnection.openReader(
+              input.reader,
+              engine.namespace,
+              anchor,
+              engine.storeId,
+              input.connection,
+            )
+          : new PostgresSyncConnection(input.connection, engine.namespace, anchor, engine.storeId, {
+              readOnly: true,
+            });
       try {
         runSqliteReadSnapshotSync(pg, () => {
           const k = getTranscriptKysely<{

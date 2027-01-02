@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { runStatusJsonCommand } from "./status-json-command.js";
 import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
 import { scanStatusJsonFast } from "./status.scan.fast-json.js";
 
@@ -157,6 +158,52 @@ it.each([
         );
       },
     );
+  },
+);
+
+it.each([true, false])(
+  "distinguishes unavailable session counts from zero in online JSON (partial=%s)",
+  async (partial) => {
+    await withConfig({ gateway: { mode: "local", auth: { mode: "none" } } }, async () => {
+      mocks.callGateway.mockResolvedValue({
+        channelSummary: [],
+        sessions: { count: 0, byAgent: [] },
+        ...(partial
+          ? {
+              unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
+              databaseReader: { state: "blocked", reason: "unreachable" },
+            }
+          : {}),
+      });
+      const runtime = {
+        log: vi.fn(),
+        error: vi.fn(),
+        exit: vi.fn(),
+        writeStdout: vi.fn(),
+        writeJson: vi.fn(),
+      };
+      await runStatusJsonCommand({ opts: createStatusGatewayProbeBudget(), runtime });
+      const count = partial ? null : 0;
+      expect(runtime.writeJson).toHaveBeenCalledTimes(1);
+      const payload = runtime.writeJson.mock.calls[0]?.[0];
+      if (partial) {
+        expect(payload).toMatchObject({ channelSummary: null, queuedSystemEvents: null });
+      }
+      expect(payload).toMatchObject({
+        gateway: { reachable: true },
+        agents: { totalSessions: count },
+        sessions: { count },
+      });
+      const unavailable = expect.objectContaining({
+        fields: expect.arrayContaining(["sessions", "heartbeat"]),
+      });
+      if (partial) {
+        expect(payload.collection.notCollected).toContainEqual(unavailable);
+      } else {
+        expect(payload.collection.notCollected).not.toContainEqual(unavailable);
+      }
+      expect(mocks.localSummary).not.toHaveBeenCalled();
+    });
   },
 );
 

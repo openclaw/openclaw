@@ -11,11 +11,37 @@ import { createSqliteFamilyEngines } from "./selection-fixture.test-support.js";
 
 const sqliteEngines: Selection["effectiveEngines"] = createSqliteFamilyEngines();
 const postgres = { connection: "postgresql://localhost/synthetic", schemaPrefix: "test" };
-const selection = (family?: keyof Selection["effectiveEngines"], input = postgres): Selection => ({
+const selection = (
+  family?: keyof Selection["effectiveEngines"],
+  input: NonNullable<Selection["postgres"]> = postgres,
+): Selection => ({
   effectiveEngines: { ...sqliteEngines, ...(family ? { [family]: "postgres" } : {}) },
   ...(family ? { postgres: input } : {}),
 });
 afterEach(resetDatabaseEngineSelectionForTest);
+
+it("installs reader settings by value and requires restart to change them", () => {
+  const reader = {
+    connection: "postgresql://localhost/replica",
+    connectionEnvKey: "READER_DSN",
+    maxLagMs: 5000,
+    timeoutMs: 1500,
+  };
+  install(selection("state", { ...postgres, reader }));
+  expect(Object.isFrozen(getInput("state")?.reader)).toBe(true);
+  install(selection("state", { ...postgres, reader: { ...reader } }));
+  for (const changed of [
+    undefined,
+    { ...reader, connection: "" },
+    { ...reader, connectionEnvKey: "OTHER_DSN" },
+    { ...reader, maxLagMs: 100 },
+    { ...reader, timeoutMs: 100 },
+  ]) {
+    expect(() => install(selection("state", { ...postgres, reader: changed }))).toThrow(
+      /selection conflicts/,
+    );
+  }
+});
 
 it("preserves read-only selection through async context and rejects a process mode change", async () => {
   const reader = { ...selection("state"), postgres: { ...postgres, readOnly: true as const } };

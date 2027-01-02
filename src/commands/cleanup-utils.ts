@@ -23,6 +23,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
 import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -277,7 +278,7 @@ async function withStateCleanupOwnership<T>(
   }
   const lock = await acquireStateCleanupOwnership(cleanup);
   try {
-    return await lock.run(() => action(lock));
+    return await withPostgresWriter(() => lock.run(() => action(lock)));
   } finally {
     await lock.release();
   }

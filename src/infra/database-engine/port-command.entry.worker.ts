@@ -6,6 +6,7 @@ import {
 } from "./port-command.worker.js";
 import { databasePortProviders } from "./port-provider.js";
 import { DatabasePortDataError } from "./port.worker.js";
+import { ReaderAdmissionError } from "./postgres-reader.js";
 
 serveWorkerTasks<DatabasePortReply, DatabasePortTask>((task, _channel, control) =>
   control.runNativeSection(async () => {
@@ -13,7 +14,7 @@ serveWorkerTasks<DatabasePortReply, DatabasePortTask>((task, _channel, control) 
       return await executeDatabasePortTask(task, control.throwIfCancelled);
     } catch (error) {
       const fact =
-        error instanceof DatabasePortDataError
+        error instanceof DatabasePortDataError || error instanceof ReaderAdmissionError
           ? error.message
           : "observed database validation or I/O failure; required readable, valid data and namespace privileges";
       throw new Error(

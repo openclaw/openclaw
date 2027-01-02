@@ -32,6 +32,36 @@ function failure(error: unknown, argv?: string[], debug = false) {
   });
 }
 
+it.each(["setup", "onboard"])(
+  "names a blocked PostgreSQL reader during %s without disclosing unrelated failures",
+  (command) => {
+    const blocked = new Error(
+      "PostgreSQL reader blocked: unreachable. Check database.postgres.readConnection and replication.",
+    );
+    const lines = failure(new Error("Setup failed", { cause: blocked }), [command]);
+    expect(lines.join("\n")).toContain("PostgreSQL reader blocked: unreachable");
+    expect(lines.join("\n")).toContain("database.postgres.readConnection");
+    expect(
+      failure(new Error("Cannot open PostgreSQL connection: writer failure"), [command]).join("\n"),
+    ).not.toContain("readConnection");
+    expect(
+      failure(new Error("PostgreSQL reader blocked: invalid detail"), [command]).join("\n"),
+    ).not.toContain("invalid detail");
+  },
+);
+
+it("explains a failed writer on status --deep without exposing the connection detail", () => {
+  const lines = failure(
+    new Error(
+      "Cannot open PostgreSQL connection: internal network detail; verify database.postgres.connection and server availability.",
+    ),
+    ["status", "--deep"],
+  );
+  expect(lines.join("\n")).toContain("database.postgres.connection");
+  expect(lines.join("\n")).not.toContain("internal network detail");
+  expect(lines.join("\n")).not.toContain("readConnection");
+});
+
 const initialConfig = runtimeConfigPublication.current;
 afterEach(() => {
   vi.unstubAllEnvs();

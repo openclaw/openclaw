@@ -251,7 +251,16 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
       await expect(
         inspectPostgresUpgrade({ ...sourceAnchor, storeId: randomUUID() }, config),
       ).rejects.toThrow("PostgreSQL anchor does not match its store metadata");
-      expect(await inspectPostgresUpgrade(sourceAnchor, config)).toMatchObject({
+      const offlineReader = {
+        database: {
+          ...config.database,
+          postgres: {
+            ...config.database.postgres,
+            readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      expect(await inspectPostgresUpgrade(sourceAnchor, offlineReader)).toMatchObject({
         version: sourceVersion,
         appVersion: "2026.11.6",
         retainedAgentIds: ["retained"],

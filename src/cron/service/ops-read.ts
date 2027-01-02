@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import { isMainThread, threadId } from "node:worker_threads";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import { isPostgresWriterOperation } from "../../infra/database-engine/writer-operation.js";
 import { foldSearchCase } from "../../shared/search-case.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
@@ -29,12 +31,37 @@ import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
 import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
-import { captureCronJobMutationSource, confirmCronCreatorChannels, ensureLoaded } from "./store.js";
+import {
+  captureCronJobMutationSource,
+  confirmCronCreatorChannels,
+  ensureLoaded,
+  prepareCronInventory,
+} from "./store.js";
 
 type InventorySnapshot = NonNullable<CronServiceState["readSnapshot"]>;
 
-async function readSnapshot(state: CronServiceState): Promise<InventorySnapshot> {
-  await ensureLoadedForRead(state);
+async function inventoryState(state: CronServiceState) {
+  if (!getDatabaseEngineInput("state")?.reader || isPostgresWriterOperation()) {
+    await ensureLoadedForRead(state);
+    return state;
+  }
+  const { loadCronJobsStoreWithConfigJobsReadOnlyByKey } = await import("../store/read-only.js");
+  const inspection = await loadCronJobsStoreWithConfigJobsReadOnlyByKey(state.deps.storeKey);
+  const view: CronServiceState = {
+    ...state,
+    warnedInvalidPersistedJobKeys: new Set(state.warnedInvalidPersistedJobKeys),
+    store: null,
+    readSnapshot: undefined,
+    listSnapshotRows: undefined,
+  };
+  const { jobs, durableNextRunAtMsByJobId } = prepareCronInventory(view, inspection);
+  view.store = { version: 1, jobs };
+  view.durableNextRunAtMsByJobId = durableNextRunAtMsByJobId;
+  return view;
+}
+
+async function readSnapshot(owner: CronServiceState): Promise<InventorySnapshot> {
+  const state = await inventoryState(owner);
   const storeRevision = getCronJobsStoreRevision(state.deps.storeKey);
   const source = state.store?.jobs;
   const cached = state.schedulerStarted ? state.readSnapshot : undefined;
@@ -128,17 +155,17 @@ export async function status(state: CronServiceState) {
 
 export async function list(state: CronServiceState, opts?: { includeDisabled?: boolean }) {
   return await locked(state, async () => {
-    await ensureLoadedForRead(state);
+    const inventory = await inventoryState(state);
     const includeDisabled = opts?.includeDisabled === true;
-    const jobs = (state.store?.jobs ?? []).filter((j) => includeDisabled || isJobEnabled(j));
+    const jobs = (inventory.store?.jobs ?? []).filter((j) => includeDisabled || isJobEnabled(j));
     return sortCronJobs(jobs, "nextRunAtMs", "asc");
   });
 }
 
 export async function readJob(state: CronServiceState, id: string) {
   return await locked(state, async () => {
-    await ensureLoadedForRead(state);
-    return state.store?.jobs.find((job) => job.id === id);
+    const inventory = await inventoryState(state);
+    return inventory.store?.jobs.find((job) => job.id === id);
   });
 }
 
@@ -257,7 +284,7 @@ export async function listPage(
         const sortBy = opts?.sortBy ?? "nextRunAtMs";
         const sortDir = opts?.sortDir ?? "asc";
         const requestedAgentId = normalizeOptionalAgentId(opts?.agentId);
-        const source = state.store?.jobs ?? [];
+        const source = read.source ?? [];
         sourceCount = source.length;
         const defaultAgentId = requestedAgentId ? resolveCurrentDefaultAgentId(state) : undefined;
         const filtered = source.filter((job) => {
@@ -319,10 +346,13 @@ export async function listPage(
         if (!snapshot) {
           const readJobs = resolveCronListSnapshotRows(
             source,
-            state.listSnapshotRows,
+            read === state.readSnapshot ? state.listSnapshotRows : read.rows,
             read.rows !== undefined,
           );
-          state.listSnapshotRows = read.rows = readJobs;
+          read.rows = readJobs;
+          if (read === state.readSnapshot) {
+            state.listSnapshotRows = readJobs;
+          }
           const jobs = sortCronJobs(
             filtered.map((job) => readJobs.get(job.id)!.job),
             sortBy,

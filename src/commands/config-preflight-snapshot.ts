@@ -24,6 +24,7 @@ import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.
 import {
   getDatabaseEngineSelection,
   installDatabaseEngineSelection,
+  withDatabaseEngineSelection,
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -339,6 +340,19 @@ export async function selectStandaloneProcessDatabaseEngine(): Promise<void> {
   await readConfigSnapshotForEngineSelection();
 }
 
+function inspectStartupState<T>(run: () => T) {
+  const selection = getDatabaseEngineSelection();
+  return selection?.postgres?.reader
+    ? withDatabaseEngineSelection(
+        { ...selection, postgres: { ...selection.postgres, readOnly: true } },
+        run,
+      )
+    : run();
+}
+
+const withStartupStateSnapshot: typeof withOpenClawStateDatabaseReadSnapshot = (run, options) =>
+  inspectStartupState(() => withOpenClawStateDatabaseReadSnapshot(run, options));
+
 export async function readAdmittedConfigSnapshot(params: {
   env: NodeJS.ProcessEnv;
   readSnapshot: (
@@ -394,7 +408,7 @@ export async function readAdmittedConfigSnapshot(params: {
           const admittedRead = await measureDoctorConfigPreflightStep(
             "admission.state-snapshot",
             () =>
-              withOpenClawStateDatabaseReadSnapshot(
+              withStartupStateSnapshot(
                 async () => {
                   const recoveryOptions = {
                     configPath: selected.path,
@@ -519,11 +533,13 @@ export async function readAdmittedConfigSnapshot(params: {
               process.send({ type: "openclaw.trial", phase: "trial" }, () => {});
             }
           }
-          await assertStartupStateReady({
-            cfg: admitted.snapshot.sourceConfig,
-            env,
-            takeStateSchemaReader: stateReader?.take,
-          });
+          await inspectStartupState(() =>
+            assertStartupStateReady({
+              cfg: admitted.snapshot.sourceConfig,
+              env,
+              takeStateSchemaReader: stateReader?.take,
+            }),
+          );
           await params.prepareClientCredentials?.(admitted.snapshot);
           await withArtifactPreservingStateReads(readIdentity);
         });

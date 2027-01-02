@@ -1,5 +1,6 @@
 import { on, once } from "node:events";
 import type { MessagePort } from "node:worker_threads";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync-cache-state.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../../infra/sql-connection.js";
 import { sqliteReaderDatabasePathKey } from "../../infra/sqlite-reader-lifecycle.js";
@@ -529,7 +530,7 @@ export async function runReclamationWorkerPort(
   };
   try {
     for await (const messages of on(port, "message")) {
-      const closed = await runRequest(messages.pop());
+      const closed = await withPostgresWriter(() => runRequest(messages.pop()));
       if (closed) {
         return closed;
       }

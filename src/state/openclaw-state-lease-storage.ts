@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { computeBackoff } from "../infra/backoff.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { isStateDatabaseMaintenanceContention } from "../infra/gateway-state-owner-record.js";
 import { captureStateDatabaseAccess } from "../infra/gateway-state-owner.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
@@ -211,7 +212,7 @@ export function verifyOpenClawStateLeaseOwnership(
     if (isStatePostgres() && maintenance?.ownsSchemaMaintenance) {
       maintenance.assertAdmission();
     }
-    return withEngineStoreAdmission(read);
+    return withPostgresWriter(() => withEngineStoreAdmission(read));
   } catch (error) {
     throw toOpenClawStateLeaseVerificationError(params, error);
   }

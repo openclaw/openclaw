@@ -500,12 +500,11 @@ export function collectCoreConfigAssignments(params: {
 }): void {
   const database = params.config.database;
   if (database?.postgres) {
-    createConfigSecretInputCollector(params)(
-      database.postgres,
-      "connection",
-      "database.postgres.connection",
-      {
-        active: Object.values(resolveDatabaseFamilyEngines(params.config)).includes("postgres"),
+    const collect = createConfigSecretInputCollector(params);
+    const active = Object.values(resolveDatabaseFamilyEngines(params.config)).includes("postgres");
+    for (const field of ["connection", "readConnection"]) {
+      collect(database.postgres, field, `database.postgres.${field}`, {
+        active,
         inactiveReason: "No database family selects postgres.",
         owner: {
           ownerKind: "gateway",
@@ -514,8 +513,8 @@ export function collectCoreConfigAssignments(params: {
           disposition: "fail-closed",
           contract: database,
         },
-      },
-    );
+      });
+    }
   }
   const providers = params.config.models?.providers as Record<string, ProviderLike> | undefined;
   if (providers) {

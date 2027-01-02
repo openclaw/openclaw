@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
+import { withPostgresWriter } from "../database-engine/writer-operation.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
 import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
 import {
@@ -86,7 +87,28 @@ export function runPostgresTransactionSync<T>(
   return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
 }
 
+export function matchesPostgresSnapshotInstance(db: PostgresSqlConnection, instance: string) {
+  const [pid, started] = instance.split(":");
+  return Boolean(
+    pid &&
+    started &&
+    db
+      .prepare(
+        "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = ?::int AND datname = current_database() AND (extract(epoch FROM backend_start)*1000000)::bigint = ?::bigint",
+      )
+      .get(pid, started),
+  );
+}
+
+const snapshotInstances = new WeakMap<PostgresSqlConnection, string>();
+
+export function snapshotReaderInstance(db: PostgresSqlConnection) {
+  return snapshotInstances.get(db);
+}
+
 type ReadSnapshotOptions<T> = PostgresTransactionOptions & {
+  readerInstance?: string;
+  writerInstance?: string;
   shouldCommit?: (result: T) => boolean;
 };
 
@@ -95,7 +117,24 @@ export function runPostgresReadSnapshotSync<T>(
   operation: () => T,
   options?: ReadSnapshotOptions<T>,
 ): T {
-  return runTransaction(db, operation, options, "snapshot", false);
+  if (options?.writerInstance && !db.isTransaction) {
+    const instance = options.writerInstance;
+    return withPostgresWriter(() => {
+      if (db.snapshotEndpoint !== "writer" || !matchesPostgresSnapshotInstance(db, instance)) {
+        throw new Error("PostgreSQL writer snapshot belongs to a different instance");
+      }
+      return runTransaction(db, operation, options, "snapshot", false);
+    });
+  }
+  if (!options?.readerInstance || db.isTransaction) {
+    return runTransaction(db, operation, options, "snapshot", false);
+  }
+  snapshotInstances.set(db, options.readerInstance);
+  try {
+    return runTransaction(db, operation, options, "snapshot", false);
+  } finally {
+    snapshotInstances.delete(db);
+  }
 }
 
 function runTransaction<T>(

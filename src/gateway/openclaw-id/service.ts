@@ -9,6 +9,7 @@ import { sameGeneration } from "../../../packages/openclaw-id-protocol/src/v2/ge
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/openclaw-id-policy.js";
@@ -179,10 +180,10 @@ export function createOpenClawIdService(params: {
       selection = activateProduction();
       queue = queue.then(restartForRebind, restartForRebind);
     }
-    return (selection ??= (async () => {
+    const pending = (selection ??= (async () => {
       const lifetime = authorityLifetime.signal;
       const { readStoredClaw } = await import("./claw-store.js");
-      const initialRecord = await readStoredClaw();
+      const initialRecord = await withPostgresWriter(readStoredClaw);
       if (lifetime.aborted) {
         return;
       }
@@ -195,6 +196,14 @@ export function createOpenClawIdService(params: {
         browserEffects = await getEffects();
       }
     })());
+    try {
+      await pending;
+    } catch (error) {
+      if (selection === pending) {
+        selection = undefined;
+      }
+      throw error;
+    }
   };
   let policyGeneration = 0;
   let authorityLifetime = new AbortController();

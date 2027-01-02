@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   scanStatusJsonFast: vi.fn(),
   writeRuntimeJson: vi.fn((_runtime: RuntimeEnv, _output: Record<string, unknown>) => {}),
   readBackupRunFreshness: vi.fn(),
+  readUpdateRunStatus: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
   readConfigFileSnapshot: vi.fn(),
   resolveStatusRuntimeSnapshot: vi.fn(),
   resolveStatusUsageSummary: vi.fn(),
@@ -57,7 +58,7 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/update-run-status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-run-status.js")>()),
-  readUpdateRunStatus: async () => ({}),
+  readUpdateRunStatus: mocks.readUpdateRunStatus,
 }));
 
 // mock-isolation: Keep store discovery out of these runtime composition tests.
@@ -147,6 +148,48 @@ describe("runStatusJsonCommand", () => {
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
   });
+
+  it.each(["remote", "local"] as const)(
+    "keeps local history visible when the %s Gateway reader is down but state uses SQLite",
+    async (mode) => {
+      const scan = createScan();
+      scan.gatewayMode = mode;
+      scan.cfg =
+        mode === "remote"
+          ? { gateway: { mode, remote: { url: "wss://gateway.example.test" } } }
+          : {
+              gateway: { mode },
+              database: {
+                engine: "postgres",
+                families: { state: { engine: "sqlite" } },
+                postgres: {
+                  connection: "postgresql://writer.example.test/db",
+                  readConnection: "postgresql://reader.example.test/db",
+                },
+              },
+            };
+      scan.collection = { source: "gateway", notCollected: [] };
+      scan.summary = {
+        ...scan.summary,
+        databaseReader: {
+          configured: true,
+          reachable: false,
+          reason: "unreachable",
+          routing: "blocked",
+          lagMs: null,
+        },
+        unavailable: ["heartbeat"],
+      };
+      const updateRunStatus = { lastRun: { runId: "local-update" } };
+      mocks.readUpdateRunStatus.mockResolvedValueOnce(updateRunStatus);
+      const result = await runJson(scan, createStatusGatewayProbeBudget());
+      expect(result).toMatchObject({
+        backups: backup,
+        updateRunStatus,
+        collection: { notCollected: [] },
+      });
+    },
+  );
 
   it("preserves the complete status JSON schema with optional sections", async () => {
     const scan = createScan();

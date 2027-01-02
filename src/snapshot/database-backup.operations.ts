@@ -164,6 +164,7 @@ export async function capturePostgresBackupInWorker(params: {
       return manifest;
     },
     params.pluginOwners,
+    { readOnly: params.profile === "user-backup" && !params.carrier },
   );
 }
 
@@ -582,6 +583,7 @@ export type BackupTask =
   | {
       operation: "family";
       params: {
+        purpose: "inspection" | "maintenance";
         sourcePath: string;
         config: OpenClawConfig;
         pluginOwners?: DatabasePortPluginOwners;

@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import type { LegacyMainSessionMigrationResult } from "../config/sessions/legacy-main-session-migration.contract.js";
+import { isPostgresWriterOperation } from "../infra/database-engine/writer-operation.js";
 import { FsSafeError, type ReadResult } from "../infra/fs-safe.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 
@@ -319,17 +320,25 @@ describe("createAgent", () => {
     mocks.configuredTargets.mockReturnValue([
       { agentId: "researcher", path: fileURLToPath(import.meta.url) },
     ]);
+    const routes: boolean[] = [];
     if (kind === "retained") {
-      mocks.inspectRetainedStore.mockResolvedValue({
-        version: OPENCLAW_AGENT_SCHEMA_VERSION,
-        agentSchemaMeta: {
-          agentId: "researcher",
-          role: "agent",
-          schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
-        },
+      mocks.inspectRetainedStore.mockImplementation(async () => {
+        routes.push(isPostgresWriterOperation());
+        return {
+          version: OPENCLAW_AGENT_SCHEMA_VERSION,
+          agentSchemaMeta: {
+            agentId: "researcher",
+            role: "agent",
+            schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+          },
+        };
       });
+      expect(await checkAgentCreationGate("researcher")).toBeUndefined();
     }
     await expectCreation({ name: "researcher" }, { status: "created", agentId: "researcher" });
+    if (kind === "retained") {
+      expect(routes).toEqual([true, true]);
+    }
   });
 
   it("returns validation errors before mutation", async () => {

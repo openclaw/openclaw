@@ -6,7 +6,10 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { PortDescriptor } from "../infra/database-engine/port-descriptor.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import {
   createDiagnosticStores,
   diagnosticOutput,
@@ -79,6 +82,60 @@ describe.skipIf(!connection)("Doctor physical PostgreSQL output", () => {
       ["postgres"],
       connection,
     );
+  });
+
+  it("inspects all PostgreSQL stores through the configured reader only", async () => {
+    const replica = getEnvironmentData("openclaw.test.state.conformance.reader");
+    const config = diagnosticConfig(connection);
+    const checkReader = async (readConnection: string, reason: string, readMaxLagMs?: number) => {
+      const stores = await inspect(postgresRoot, {
+        ...config,
+        database: { ...config.database, postgres: { connection, readConnection, readMaxLagMs } },
+      });
+      const available = reason === "available";
+      for (const relative of Object.values(diagnosticPaths)) {
+        const store = stores.find((entry) => entry.path === path.join(postgresRoot, relative));
+        expect(store).toMatchObject({
+          reader: { configured: true, routing: available ? "reader" : "blocked", reason },
+        });
+        if (available) {
+          expect(store?.reader?.lagMs).toBe(0);
+        } else {
+          expect(store?.schema.version).toBeNull();
+        }
+      }
+    };
+    await checkReader(
+      "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+      "unreachable",
+    );
+    await checkReader(connection!, "wrong-role");
+    const offline = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
+    const selected = await resolveDatabaseEngineSelection({
+      ...config,
+      database: { ...config.database, postgres: { connection, readConnection: offline } },
+    });
+    await withDatabaseEngineSelection(selected, () =>
+      withPostgresWriter(() => checkReader(offline, "unreachable")),
+    );
+    if (typeof replica === "string") {
+      const standby = new Client({ connectionString: replica });
+      await standby.connect();
+      try {
+        await expect
+          .poll(async () => {
+            const result = await standby.query(
+              "SELECT pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() AS caught_up, clock_timestamp()-pg_last_xact_replay_timestamp() > interval '1 millisecond' AS quiet",
+            );
+            return result.rows[0];
+          })
+          .toMatchObject({ caught_up: true, quiet: true });
+        await checkReader(replica, "available", 1);
+        await checkReader(replica, "available", 60_000);
+      } finally {
+        await standby.end();
+      }
+    }
   });
 
   it.each(["state", "agent"] as const)(

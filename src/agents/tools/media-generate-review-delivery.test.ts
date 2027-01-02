@@ -19,6 +19,10 @@ import type { callGateway as runtimeCallGateway } from "../../gateway/call.js";
 import * as managedMedia from "../../gateway/managed-image-attachments.js";
 import { deliverQueuedSessionDelivery } from "../../gateway/server-restart-sentinel.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  withPostgresWriter,
+  isPostgresWriterOperation,
+} from "../../infra/database-engine/writer-operation.js";
 import { computeBackoffMs } from "../../infra/delivery-recovery.shared.js";
 import { pruneOrphanedDeliveryQueueMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
 import type { sendMessage as runtimeSendMessage } from "../../infra/outbound/message.js";
@@ -274,10 +278,23 @@ it.each([
       expect(request.threadId).toBe(bound ? (topic ? "42" : "review-thread") : undefined);
       if (!failure) {
         const candidate = { taskId: handle.taskId, sessionKey: reviewerKey, agentId: "main" };
-        const reviewed = await createImageGenerateReviewActionResult({
-          action: "review",
-          ...candidate,
-        });
+        const originalRead = entryReader.readSessionEntryReadOnlyInWorker;
+        const observed: boolean[] = [];
+        using reviewRead = vi
+          .spyOn(entryReader, "readSessionEntryReadOnlyInWorker")
+          .mockImplementation((...args) => {
+            observed.push(isPostgresWriterOperation());
+            return originalRead(...args);
+          });
+        const reviewed = await withPostgresWriter(() =>
+          createImageGenerateReviewActionResult({
+            action: "review",
+            ...candidate,
+          }),
+        );
+        expect(reviewRead).toHaveBeenCalled();
+        expect(observed[0]).toBe(false);
+        reviewRead.mockRestore();
         expect(JSON.stringify(reviewed)).toContain("review_pending");
         expect(JSON.stringify(reviewed)).toContain(handle.taskId);
         if (mode === "run" || mode === "run-followup" || mode === "topic-other-chat") {

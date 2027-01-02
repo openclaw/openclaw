@@ -343,6 +343,9 @@ export function openEngineStore(
         schema.postgresVectorSearchVersion,
       )?.();
     }
+    if (ref.input?.reader && !ref.input.readOnly) {
+      db.enableReader(ref.input.reader, schema.id, admittedVersion);
+    }
     return db;
   } catch (error) {
     if (ref.closeOnFailure) {

@@ -32,7 +32,9 @@ export async function installGatewayDatabaseEngine(
   }
   setGatewayCredentialEnvKeys(
     "database.postgres.connection",
-    selected.postgres?.connectionEnvKey ? [selected.postgres.connectionEnvKey] : [],
+    [selected.postgres?.connectionEnvKey, selected.postgres?.reader?.connectionEnvKey].filter(
+      (key) => key !== undefined,
+    ),
   );
   if (Object.values(selected.effectiveEngines).includes("postgres")) {
     const { getPostgresPool } = await import("../infra/postgres-sync/pool.js");

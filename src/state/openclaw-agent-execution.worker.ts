@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
 import { withNewTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
+import { withPostgresWriter } from "../infra/database-engine/writer-operation.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
@@ -326,46 +327,48 @@ function openAgentDatabaseBackend(
     }
     return database;
   }
-  const openClaimedWriter = (refreshSchema = false, transactionAdmissionFollows = false) => {
-    const steps = openClaimedWriterSteps(refreshSchema, transactionAdmissionFollows);
-    let step = steps.next();
-    while (!step.done) {
-      try {
-        step = steps.next(
-          openOpenClawAgentDatabase(options, step.value.lease, step.value.observer),
-        );
-      } catch (error) {
-        step = steps.throw(error);
-      }
-    }
-    return step.value;
-  };
-  const prepareStartupWriter = async (preparation: RequestPreparation) => {
-    const signal = agentDatabaseStartupInspectionSignal(
-      expectDefined(preparation.startupCancellation, "Startup inspection cancellation"),
-    );
-    startup = preparation;
-    const steps = openClaimedWriterSteps(true);
-    try {
+  const openClaimedWriter = (refreshSchema = false, transactionAdmissionFollows = false) =>
+    withPostgresWriter(() => {
+      const steps = openClaimedWriterSteps(refreshSchema, transactionAdmissionFollows);
       let step = steps.next();
       while (!step.done) {
         try {
           step = steps.next(
-            await openOpenClawAgentDatabaseInWorker(
-              options,
-              step.value.lease,
-              step.value.observer,
-              signal,
-            ),
+            openOpenClawAgentDatabase(options, step.value.lease, step.value.observer),
           );
         } catch (error) {
           step = steps.throw(error);
         }
       }
-    } finally {
-      startup = undefined;
-    }
-  };
+      return step.value;
+    });
+  const prepareStartupWriter = (preparation: RequestPreparation) =>
+    withPostgresWriter(async () => {
+      const signal = agentDatabaseStartupInspectionSignal(
+        expectDefined(preparation.startupCancellation, "Startup inspection cancellation"),
+      );
+      startup = preparation;
+      const steps = openClaimedWriterSteps(true);
+      try {
+        let step = steps.next();
+        while (!step.done) {
+          try {
+            step = steps.next(
+              await openOpenClawAgentDatabaseInWorker(
+                options,
+                step.value.lease,
+                step.value.observer,
+                signal,
+              ),
+            );
+          } catch (error) {
+            step = steps.throw(error);
+          }
+        }
+      } finally {
+        startup = undefined;
+      }
+    });
   const openWriter = (refreshSchema = false, transactionAdmissionFollows = false) =>
     input.creationClaim
       ? withAgentCreationClaimWitness(input.creationClaim, admitOpen, () =>

@@ -10,6 +10,11 @@ const DatabaseFamilyEngineSchema = z.enum(["sqlite", "postgres"]).register(confi
 
 const DatabaseFamilySchema = z.strictObject({ engine: DatabaseFamilyEngineSchema }).optional();
 
+const PostgresConnectionSchema = SecretInputSchema.refine(
+  (value) => typeof value === "string" || value.source !== "store",
+  "PostgreSQL bootstrap connection cannot use a store-backed SecretRef; use an env, file or exec SecretRef.",
+);
+
 const postgresSchemaPrefixRules =
   "Use 1–27 lowercase letters, digits, or underscores, starting with a letter or underscore. The prefix pg and prefixes starting with pg_ generate reserved PostgreSQL schema names.";
 
@@ -34,16 +39,26 @@ export const DatabaseConfigSchema = z
       }),
     postgres: z
       .strictObject({
-        connection: SecretInputSchema.refine(
-          (value) => typeof value === "string" || value.source !== "store",
-          "PostgreSQL bootstrap connection cannot use a store-backed SecretRef; use an env, file or exec SecretRef.",
-        )
-          .optional()
+        connection: PostgresConnectionSchema.optional()
           .register(sensitive)
           .register(configUiMetadata, {
             label: "PostgreSQL Connection",
-            help: "Shared PostgreSQL DSN, required when any effective family engine is postgres. Supports env, file, and exec SecretRefs and TLS connections; see the PostgreSQL operator guide for setup and qualification limits. Store-backed refs cannot bootstrap the database. The host resolves it once for database workers. Connection failures never fall back to SQLite.",
+            help: "PostgreSQL DSN, required when any effective family engine is postgres. Handles all work by default. When readConnection is set, writes and their transactions stay on this connection. Supports env, file, and exec SecretRefs and TLS connections; see the PostgreSQL operator guide for setup and qualification limits. Store-backed refs cannot bootstrap the database. The host resolves it once for database workers. Connection failures never fall back to SQLite.",
           }),
+        readConnection: PostgresConnectionSchema.optional()
+          .register(sensitive)
+          .register(configUiMetadata, {
+            label: "PostgreSQL Read Connection",
+            help: "Optional PostgreSQL DSN for all read-only work. Accepts the same env, file, and exec SecretRefs as connection. When configured, reads never fall back to the writer.",
+          }),
+        readMaxLagMs: z.number().int().positive().optional().register(configUiMetadata, {
+          label: "PostgreSQL Maximum Reader Lag (ms)",
+          help: "Maximum reported replica lag in milliseconds (default: 5000). Reads above this bound fail without switching to the writer.",
+        }),
+        readTimeoutMs: z.number().int().positive().optional().register(configUiMetadata, {
+          label: "PostgreSQL Reader Timeout (ms)",
+          help: "Reader timeout in milliseconds (default: 1500). A timeout fails the read without retrying on the writer.",
+        }),
         schemaPrefix: z
           .string()
           .regex(/^(?!pg(?:_|$))[a-z_][a-z0-9_]{0,26}$/, postgresSchemaPrefixRules)

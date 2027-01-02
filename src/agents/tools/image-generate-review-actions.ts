@@ -2,6 +2,10 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import {
+  withIndependentPostgresRead,
+  withPostgresStartup,
+} from "../../infra/database-engine/writer-operation.js";
 import { inspectDeliveryQueueReceipt } from "../../infra/delivery-queue-sqlite.js";
 import { readLocalFileSafely } from "../../infra/fs-safe.js";
 import { scheduleSessionDelivery } from "../../infra/session-delivery-queue-runtime.js";
@@ -32,14 +36,23 @@ import type { MediaGenerateActionResult } from "./media-generate-tool-actions-sh
 
 const REVIEW_CANDIDATE_PAGE_SIZE = 8;
 
-export async function createImageGenerateReviewActionResult(params: {
+type ReviewAction = {
   action: "review" | "deliver" | "supersede";
   taskId?: string;
   cursor?: string;
   sessionKey?: string;
   requesterRunSessionKey?: string;
   agentId?: string;
-}): Promise<MediaGenerateActionResult> {
+};
+
+export function createImageGenerateReviewActionResult(
+  params: ReviewAction,
+): Promise<MediaGenerateActionResult> {
+  const run = () => executeReviewAction(params);
+  return params.action === "review" ? withIndependentPostgresRead(run) : withPostgresStartup(run);
+}
+
+async function executeReviewAction(params: ReviewAction): Promise<MediaGenerateActionResult> {
   const assertCurrent = captureMediaGenerationAdmission();
   assertCurrent();
   const { sessionKey, taskId, action } = params;

@@ -6,6 +6,7 @@ import {
   beginOwnedReadSnapshot,
   runOwnedReadSnapshotSync as snapshot,
 } from "../database-engine/owned-read-snapshot.js";
+import { requiredReplayPosition } from "../database-engine/postgres-reader.js";
 import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
@@ -28,9 +29,10 @@ import type { SqliteWorkerOperationContext } from "../sqlite-worker-operation-se
 import * as bridgePrestart from "./bridge-prestart.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresFixture } from "./fixture.test-support.js";
+import { postgresPoolState } from "./pool-state.js";
 import type { BridgeReply, BridgeRequest, PostgresErrorData } from "./protocol.js";
 import { observeStatementEvents } from "./sql.test-support.js";
-import { beginPostgresReadOnlyTransaction } from "./transaction.js";
+import { beginPostgresReadOnlyTransaction, runPostgresReadSnapshotSync } from "./transaction.js";
 
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
@@ -137,13 +139,12 @@ function transportFixture(
   let command: string | undefined;
   let queryError: PostgresErrorData | undefined;
   const { port1, port2 } = new MessageChannel();
-  const control = new Int32Array(new SharedArrayBuffer(8));
-  control.set([1, 1]);
+  const control = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
+  control.set([1, 1, 42]);
   const service = new Int32Array(new SharedArrayBuffer(8));
   const db = harness.connection();
-  Object.assign(db, {
-    bridge: { port: port1, control, service, requestId: 1 },
-  });
+  const bridge = { port: port1, control, service, requestId: 1 };
+  Object.assign(db, { bridge });
   const sent = vi.spyOn(port1, "postMessage");
   const waits: Array<{ observed: number | bigint; timeout: number | undefined }> = [];
   let now = 0;
@@ -208,8 +209,8 @@ function transportFixture(
                   mutation: /^(?:INSERT|UPDATE|DELETE|MERGE)$/.test(command ?? "")
                     ? "scoped"
                     : undefined,
-                  rows: [{ value: 7 }],
-                  rowCount: 1,
+                  rows: sql.includes("pg_catalog.pg_stat_activity") ? [] : [{ value: 7 }],
+                  rowCount: sql.includes("pg_catalog.pg_stat_activity") ? 0 : 1,
                   fields: [{ name: "value", dataTypeID: 23 }],
                 },
               };
@@ -228,6 +229,7 @@ function transportFixture(
   });
   return {
     db,
+    bridge,
     sent,
     waits,
     elapse: (ms: number) => {
@@ -334,6 +336,79 @@ it("waits past the deadline only while the bridge extends it for the current req
   fixture.db.exec("BEGIN");
   fixture.delayNextReply();
   expect(() => fixture.db.exec("COMMIT")).toThrow("PostgreSQL connection lost; outcome unknown");
+});
+
+it.each([
+  [70, "connect", /wrong-instance/],
+  [69, "connect", /unreachable/],
+  [69, "bridge-timeout", /wrong-instance/],
+  [69, "identity", /wrong-instance/],
+] as const)("classifies an unmatched snapshot at %d ms during %s", (elapsed, phase, reason) => {
+  const fixture = transportFixture("normal");
+  Object.assign(fixture.db, { bridge: undefined });
+  const writer = harness.connection();
+  Object.assign(writer, {
+    schema: "test_schema",
+    storeId: "test_store",
+    reader: { input: { connection: "unused", timeoutMs: 70, maxLagMs: 10 } },
+  });
+  const connect = vi
+    .spyOn(bridgePrestart, "createPostgresBridge")
+    .mockReturnValueOnce(fixture.bridge)
+    .mockImplementation(() => {
+      fixture.elapse(elapsed);
+      if (phase === "bridge-timeout") {
+        throw Object.assign(new Error("PostgreSQL reader request timed out"), {
+          code: "ETIMEDOUT",
+        });
+      }
+      const { port1, port2 } = new MessageChannel();
+      const service = new Int32Array(new SharedArrayBuffer(8));
+      const control = new Int32Array(new SharedArrayBuffer(8));
+      if (phase === "identity") {
+        port2.postMessage({
+          id: 1,
+          result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
+        } satisfies BridgeReply);
+        Atomics.store(control, 0, 1);
+        vi.spyOn(port1, "postMessage").mockImplementation(() => fixture.elapse(1));
+      } else {
+        Atomics.store(service, 1, 1);
+      }
+      port2.close();
+      return { port: port1, service, control, requestId: 0 };
+    });
+  const read = vi.fn();
+  expect
+    .soft(() =>
+      withEngineStoreAdmission(() =>
+        runPostgresReadSnapshotSync(writer, read, { readerInstance: "42:101" }),
+      ),
+    )
+    .toThrow(reason);
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("bounds a stalled reader without retiring the I/O service or publishing a writer outcome", () => {
+  const { db: initial, bridge, sent, waits, elapse } = transportFixture("timeout");
+  Object.assign(initial, { bridge: undefined });
+  vi.spyOn(bridgePrestart, "createPostgresBridge").mockReturnValue(bridge);
+  const anchor = harness.nativeDatabase();
+  withEngineStoreAdmission(() => {
+    const reader = new PostgresSyncConnection("unused", "read", anchor, "store", {
+      readOnly: true,
+      readerTimeoutMs: 70,
+    });
+    elapse(30);
+    const before = readToken(anchor, "entry");
+    expect(() => reader.exec("SELECT 1")).toThrow(/PostgreSQL/);
+    expect(reader.isOpen).toBe(false);
+    expect(sent.mock.calls.at(-1)?.[0]).not.toHaveProperty("busyServerGraceMs");
+    expect(waits.map(({ timeout }) => timeout)).toEqual([40]);
+    expect(Atomics.load(bridge.service, 1)).toBe(0);
+    expect(readToken(anchor, "entry")).toBe(before);
+  });
 });
 
 it("counts traced query round trips, not wakeups or work between queries", () => {
@@ -671,6 +746,65 @@ it("retains unknown-write handling for a lost raw batch after a read-only BEGIN"
     expect.objectContaining({ code: "outcome-unknown" }),
   );
   expect(readToken(fixture.db.anchor, "entry")).not.toBe(before);
+});
+
+it.each([
+  ["ECONNRESET", 2],
+  ["08006", 2],
+  ["28P01", 1],
+  ["25006", 1],
+] as const)(
+  "bounds reader admission retries for %s within the original deadline",
+  (code, attempts) => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const connect = vi.spyOn(bridgePrestart, "createPostgresBridge").mockImplementation(() => {
+      now += 40;
+      throw Object.assign(new Error("connection refused"), { code });
+    });
+    const anchor = harness.nativeDatabase();
+    expect(() =>
+      withEngineStoreAdmission(() =>
+        PostgresSyncConnection.openReader(
+          { connection: "postgresql://reader.example.test/db", maxLagMs: 50, timeoutMs: 100 },
+          "fixture",
+          anchor,
+          "fixture",
+          "postgresql://writer.example.test/db",
+        ),
+      ),
+    ).toThrow(/reader blocked/);
+    expect(connect).toHaveBeenCalledTimes(attempts);
+    expect(connect.mock.calls.at(-1)?.[0].readerTimeoutMs).toBe(attempts === 2 ? 60 : 100);
+  },
+);
+
+it("blocks independent readers when a split writer loses its COMMIT reply", () => {
+  const previous = postgresPoolState.endpoints;
+  const replayPosition = new SharedArrayBuffer(5 * BigUint64Array.BYTES_PER_ELEMENT);
+  const position = new BigUint64Array(replayPosition);
+  position[0] = 21n;
+  postgresPoolState.endpoints = {
+    services: [],
+    allocation: new SharedArrayBuffer(4),
+    replayPosition,
+  };
+  try {
+    const fixture = transportFixture("normal");
+    Object.assign(fixture.db, { reader: { position } });
+    expect(requiredReplayPosition()).toBe(21n);
+    fixture.db.exec("BEGIN");
+    fixture.command("UPDATE");
+    fixture.db.exec("UPDATE entries SET value = 8");
+    fixture.dropReplies();
+    expect(() => fixture.db.exec("COMMIT")).toThrow(
+      expect.objectContaining({ code: "outcome-unknown" }),
+    );
+    expect(requiredReplayPosition).toThrow(/replay-pending/);
+    expect(position[4]).toBe(42n);
+  } finally {
+    postgresPoolState.endpoints = previous;
+  }
 });
 
 it("invalidates staged authority after a lost COMMIT reply", () => {

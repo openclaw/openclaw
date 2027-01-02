@@ -1,7 +1,7 @@
 import "./port-command-worker.test-support.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -38,6 +38,7 @@ import {
   injected,
   manifest,
   payload,
+  portConfig,
 } from "./port-command.integration.test-support.js";
 import * as tasks from "./port-command.worker.js";
 import metadata from "./workboard-port.generated.json" with { type: "json" };
@@ -54,6 +55,17 @@ function makeLegacy(file: string) {
 function hash(file: string) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
+
+const offlinePortConfig = {
+  ...portConfig,
+  database: {
+    ...portConfig.database,
+    postgres: {
+      ...portConfig.database.postgres,
+      readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+    },
+  },
+};
 
 type PortFixture = Parameters<Parameters<typeof fixture>[0]>[0];
 
@@ -419,6 +431,63 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
     }, true);
   }, 120_000);
 
+  it("settles a lost PostgreSQL commit reply on the writer when the reader is offline", async () => {
+    assert(connection);
+    const proxy = await loseOneCommittedReply(connection);
+    try {
+      await fixture(async ({ state, source, client }) => {
+        assert(client);
+        const storeId = randomUUID();
+        const namespace = `port_settle_${storeId.replaceAll("-", "")}`;
+        const targetPath = state.path("staged.sqlite");
+        const config = {
+          database: {
+            engine: "postgres" as const,
+            postgres: {
+              connection: proxy.connection,
+              readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+            },
+          },
+        };
+        try {
+          await tasks.runDatabasePortTask(
+            {
+              operation: "stage",
+              to: "postgres",
+              sourcePath: source,
+              targetPath,
+              namespace,
+              storeId,
+              config,
+            },
+            { assertCurrent() {} },
+          );
+          expect(proxy.dropped()).toBe(1);
+          expect(readBackupEngine(targetPath)).toEqual({ engine: "postgres", namespace, storeId });
+          expect(await canonicalPostgres(client, namespace)).toEqual(canonical(source));
+        } finally {
+          await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+        }
+      }, true);
+    } finally {
+      await proxy.close();
+    }
+  }, 120000);
+
+  it("publishes a verified port while the reader is offline", async () => {
+    await fixture(async ({ state, source, client }) => {
+      assert(client);
+      await state.writeConfig(offlinePortConfig);
+      const before = canonical(source);
+      const result = await doctorDatabasePort({ to: "postgres" });
+      assert("manifest" in result && typeof result.manifest === "string");
+      const anchor = readBackupEngine(source);
+      assert(anchor.engine === "postgres");
+      expect(await canonicalPostgres(client, anchor.namespace)).toEqual(before);
+      expect(result.phase).toBe("complete");
+    }, true);
+  }, 120000);
+
   it("reconnects after a committed PostgreSQL transaction loses its reply before authorizing the anchor", async () => {
     assert(connection);
     const proxy = await loseOneCommittedReply(connection);
@@ -586,11 +655,19 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
     }, true);
   }, 120_000);
 
-  it.each(["resume", "rollback"])(
-    "recovers the whole registered store set after its second replacement fails (%s)",
-    async (action) => {
+  it.each([
+    ["resume", false],
+    ["rollback", false],
+    ["resume", true],
+    ["rollback", true],
+  ] as const)(
+    "recovers the whole registered store set after its second replacement fails (%s, offline reader: %s)",
+    async (action, offline) => {
       await fixture(async ({ state, source, client }) => {
         assert(client);
+        if (offline) {
+          await state.writeConfig(offlinePortConfig);
+        }
         const second = state.statePath("plugins", "workboard", "z-second.sqlite");
         await fsp.copyFile(source, second);
         const original = canonical(source);

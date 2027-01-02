@@ -20,7 +20,18 @@ import {
 } from "./diagnostic-record.js";
 import type { BackupEngine } from "./physical-store.js";
 import type { PortDescriptor } from "./port-types.js";
-import { readPostgresStoreMetadata, withPostgresConnection } from "./postgres-store-metadata.js";
+import {
+  describeReplicaLag,
+  postgresReaderBlocked,
+  ReaderAdmissionError,
+  readerLagSql,
+  readerPlatformSql,
+} from "./postgres-reader.js";
+import {
+  PostgresReaderRoleError,
+  readPostgresStoreMetadata,
+  withPostgresInspectionConnection,
+} from "./postgres-store-metadata.js";
 import {
   inspectSqliteStoreImage,
   observeLease,
@@ -86,10 +97,17 @@ async function inspectPostgres(
     return;
   }
   try {
-    await withPostgresConnection(
+    await withPostgresInspectionConnection(
       input,
       async (client) => {
         result.connectivity = "reachable";
+        if (input.reader) {
+          const platform = await client.query<{ aurora: number }>(readerPlatformSql);
+          const sample = await client.query<{ lag_ms: number | null }>(
+            readerLagSql(platform.rows[0]?.aurora === 1),
+          );
+          result.reader = describeReplicaLag(sample.rows[0]?.lag_ms, input.reader.maxLagMs);
+        }
         await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
         let success = false;
         try {
@@ -160,9 +178,31 @@ async function inspectPostgres(
           await client.query(success ? "COMMIT" : "ROLLBACK");
         }
       },
-      { connectionTimeoutMillis: 3_000, query_timeout: 3_000 },
+      {
+        connectionTimeoutMillis: 3_000,
+        query_timeout: 3_000,
+      },
     );
-  } catch {
+  } catch (error) {
+    if (input.reader) {
+      const wrongRole = error instanceof PostgresReaderRoleError;
+      result.reader =
+        error instanceof ReaderAdmissionError
+          ? error.status
+          : postgresReaderBlocked(
+              wrongRole
+                ? "wrong-role"
+                : result.connectivity === "reachable"
+                  ? "read-failed"
+                  : "unreachable",
+            );
+      result.connectivity = result.reader.reachable ? "reachable" : "unreachable";
+      result.issues.push("PostgreSQL reader inspection failed. No read was retried on the writer.");
+      result.nextSteps.push(
+        "Check database.postgres.readConnection, the reader role, and replication, then rerun openclaw doctor.",
+      );
+      return;
+    }
     if (result.connectivity === "reachable") {
       result.issues.push("PostgreSQL store metadata or owner lease could not be verified.");
       result.nextSteps.push(

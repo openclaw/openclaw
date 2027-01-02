@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
+import { isPostgresWriterOperation } from "../infra/database-engine/writer-operation.js";
+import * as secretStore from "../secrets/store/secret-store.js";
 import { readSecretStoreValue, writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -54,6 +57,39 @@ it.each([
     expect(result.token).toBe(token ?? stored);
   }
   expect(await readStored()).toBe(result.token);
+});
+
+it("does not provision over an unavailable store and reuses the entry on recovery", async () => {
+  const paired = randomUUID();
+  await writeSecretStoreEntry({ ...storedEntry, value: paired });
+  const lookupScopes: boolean[] = [];
+  const read = secretStore.readSecretStoreValue;
+  using lookup = vi
+    .spyOn(secretStore, "readSecretStoreValue")
+    .mockImplementation((params) => {
+      lookupScopes.push(isPostgresWriterOperation());
+      return read(params);
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      error: {
+        code: "SECRET_STORE_UNAVAILABLE",
+        message: "Secret store database is unavailable.",
+        cause: new Error("unavailable"),
+      },
+    });
+  using write = vi.spyOn(secretStore, "writeSecretStoreEntry").mockImplementation(async () => {
+    throw new Error("unexpected replacement");
+  });
+  await expect(provisionGatewayTokenStoreRef({ config: {} })).rejects.toMatchObject({
+    code: "SECRET_STORE_UNAVAILABLE",
+  });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  const restored = await provisionGatewayTokenStoreRef({ config: {} });
+  expect(restored.token === paired).toBe(true);
+  expect(lookupScopes).toEqual([true]);
+  expect(isPostgresWriterOperation()).toBe(false);
+  expect(write.mock.calls.length).toBe(0);
 });
 
 it("rejects a redacted stored token without replacing it", async () => {

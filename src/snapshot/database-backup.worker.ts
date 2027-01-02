@@ -55,6 +55,7 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
       anchor,
       (_client, descriptor) => Promise.resolve(descriptor.id),
       task.params.pluginOwners,
+      { readOnly: task.params.purpose === "inspection" },
     );
   }
   return control.runNativeSection<BackupReply>(() =>

@@ -1,3 +1,4 @@
+import { runEngineStoreOperation } from "openclaw/plugin-sdk/database-engine-runtime";
 import { WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import {
   REPORT_RUN_TIMEOUT_MS,
@@ -48,8 +49,12 @@ export class TeamReportsRunner {
               try {
                 const result =
                   request.kind === "store"
-                    ? await params.store.execute(request.command.type, request.command.input, {
-                        signal,
+                    ? await runEngineStoreOperation({
+                        intent: "write",
+                        run: () =>
+                          params.store.execute(request.command.type, request.command.input, {
+                            signal,
+                          }),
                       })
                     : request.kind === "llm"
                       ? await params.llm.complete({ ...request.params, signal })

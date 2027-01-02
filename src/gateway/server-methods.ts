@@ -32,6 +32,7 @@ import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
 import type { GatewayMethodRegistryView, GatewayMethodServices } from "./methods/descriptor.js";
+import { runGatewayMethodOperation } from "./methods/operation.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodDescriptorsFromHandlers,
@@ -631,7 +632,11 @@ export async function handleGatewayRequest(
       }
     }
   };
-  const dispatchLive = (retainRoot?: () => void) => withLiveStateReads(() => dispatch(retainRoot));
+  const operation = methodRegistry.getDescriptor(req.method)?.operation;
+  const dispatchLive = (retainRoot?: () => void) =>
+    withLiveStateReads(() =>
+      runGatewayMethodOperation(operation, req.params, () => dispatch(retainRoot)),
+    );
   const dispatchObserved = workboardDiagnostics
     ? (retainRoot?: () => void) =>
         withDiagnosticsTimelineObserver(workboardDiagnostics.observeSpan, () =>

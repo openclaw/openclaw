@@ -33,6 +33,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { isPostgresWriterOperation } from "../database-engine/writer-operation.js";
 import {
   captureDeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
@@ -395,7 +396,18 @@ describe("durable outbound queue delivery", () => {
   });
 
   it("retains a completed stable receipt after fully successful best-effort delivery", async () => {
-    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "stable-best-effort-message" });
+    const load = queueStorage.loadPendingDelivery;
+    using reader = vi
+      .spyOn(queueStorage, "loadPendingDelivery")
+      .mockImplementation((...args) =>
+        isPostgresWriterOperation()
+          ? load(...args)
+          : Promise.reject(new Error("standby unavailable")),
+      );
+    const sendMatrix = vi.fn(async () => {
+      expect(isPostgresWriterOperation()).toBe(false);
+      return { messageId: "stable-best-effort-message" };
+    });
     const deliveryIntentId = "cron-direct-delivery:v1:best-effort-stable-completion";
     const params = matrixRequest({
       payloads: [{ text: "best-effort send once" }],
@@ -414,6 +426,7 @@ describe("durable outbound queue delivery", () => {
       getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir),
     ).toBe("completed");
     await expect(deliverOutboundPayloads(params)).resolves.toEqual([]);
+    await expect(reader(deliveryIntentId, tmpDir)).rejects.toThrow("standby unavailable");
     expect(sendMatrix).toHaveBeenCalledOnce();
   });
 

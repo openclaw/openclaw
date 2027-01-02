@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
 import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
+import { captureDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { capturePostgresTrace } from "../infra/diagnostic-trace-propagation.js";
@@ -321,7 +322,9 @@ class StateReadTransport {
       const request: OpenClawStateReadRequest = {
         ...(postgresTrace ? { postgresTrace } : {}),
         context: {
-          databaseEngineSelection: context.databaseEngineSelection,
+          databaseEngineSelection: context.databaseEngineSelection
+            ? captureDatabaseEngineSelection(context.databaseEngineSelection)
+            : undefined,
           environment: { ...context.environment },
           existingSchemaPath: context.existingSchemaPath,
           stateIntegrity: context.stateIntegrity,

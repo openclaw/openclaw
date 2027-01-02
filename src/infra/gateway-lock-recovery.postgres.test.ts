@@ -110,9 +110,36 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
     };
   }
 
-  it.skipIf(process.platform !== "linux")(
-    "recovers only the PostgreSQL Gateway lease attributable to the supplied namespace incarnation",
-    async () => {
+  function offlineSelection(h: Awaited<ReturnType<typeof fixture>>) {
+    return {
+      ...h.selected,
+      postgres: {
+        ...h.selected.postgres,
+        reader: {
+          connection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          maxLagMs: 1,
+          timeoutMs: 500,
+        },
+      },
+    };
+  }
+  it("recovers a confirmed lease with the reader offline but refuses standalone inspection", async () => {
+    const h = await fixture();
+    const { confirmation } = await h.run(() => inspectGatewayLockRecovery());
+    const before = await h.rows();
+    await withDatabaseEngineSelection(offlineSelection(h), async () => {
+      await expect(inspectGatewayLockRecovery()).rejects.toThrow(/reader/i);
+      await expect(recoverGatewayLock({ confirmation })).resolves.toEqual({
+        recovered: true,
+        removed: 1,
+      });
+      await expect(inspectGatewayLockRecovery()).rejects.toThrow(/reader/i);
+    });
+    expect(await h.rows()).toEqual(before.filter((row) => row.scope !== "gateway-owner"));
+  });
+  it.skipIf(process.platform !== "linux").each([false, true])(
+    "recovers only the PostgreSQL Gateway lease attributable to the supplied namespace incarnation (offline reader: %s)",
+    async (offline) => {
       const h = await fixture();
       const namespace = readGatewayLockProcessNamespace();
       const initStart = getProcessStartTime(1);
@@ -128,7 +155,7 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
       );
       const before = await h.rows();
 
-      await h.run(async () => {
+      await withDatabaseEngineSelection(offline ? offlineSelection(h) : h.selected, async () => {
         await expect(
           recoverGatewayLock({
             terminatedNamespace: { ...proof, pidNsInitStartTicks: initStart + 1 },
@@ -344,28 +371,37 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
     },
   );
 
-  it("refuses an unavailable selected PostgreSQL store without SQLite fallback", async () => {
-    const h = await fixture();
-    const unavailable = new URL(connection!);
-    unavailable.port = "1";
-    await h.run(async () => {
-      const before = await h.rows();
-      await expect(
-        withDatabaseEngineSelection(
-          {
-            ...h.selected,
-            postgres: { ...h.selected.postgres, connection: unavailable.href },
-          },
-          () => inspectGatewayLockRecovery(),
-        ),
-      ).rejects.toThrow();
-      expect(await h.rows()).toEqual(before);
-      using anchor = openNodeSqliteDatabase(h.file, { readOnly: true });
-      expect(anchor.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([
-        { name: "openclaw_engine_anchor" },
-      ]);
-    });
-  });
+  it.each(["writer", "reader"] as const)(
+    "refuses an unavailable PostgreSQL %s during lease inspection without fallback",
+    async (endpoint) => {
+      const h = await fixture();
+      const unavailable = new URL(connection!);
+      unavailable.port = "1";
+      await h.run(async () => {
+        const before = await h.rows();
+        await expect(
+          withDatabaseEngineSelection(
+            {
+              ...h.selected,
+              postgres:
+                endpoint === "writer"
+                  ? { ...h.selected.postgres, connection: unavailable.href }
+                  : {
+                      ...h.selected.postgres,
+                      reader: { connection: unavailable.href, maxLagMs: 1, timeoutMs: 500 },
+                    },
+            },
+            () => inspectGatewayLockRecovery(),
+          ),
+        ).rejects.toThrow();
+        expect(await h.rows()).toEqual(before);
+        using anchor = openNodeSqliteDatabase(h.file, { readOnly: true });
+        expect(anchor.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([
+          { name: "openclaw_engine_anchor" },
+        ]);
+      });
+    },
+  );
 
   it("refuses a verified live local lease and bounded store-lock contention", async () => {
     const h = await fixture();

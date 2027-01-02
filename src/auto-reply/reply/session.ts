@@ -56,6 +56,7 @@ import {
 } from "../../hooks/bundled/session-memory/capture.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { emitSessionAutoResetHook } from "../../hooks/session-auto-reset.js";
+import { withPostgresWriter } from "../../infra/database-engine/writer-operation.js";
 import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -213,11 +214,13 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
       },
       stopChildren: async (...args) => await stopResetSubagents(...args),
       prepare: async () => {
-        const currentEntry = await readSessionEntryReadOnlyInWorker({
-          agentId: attemptContext.agentId,
-          storePath: attemptContext.storePath,
-          sessionKey: candidate.sessionKey,
-        });
+        const currentEntry = await withPostgresWriter(() =>
+          readSessionEntryReadOnlyInWorker({
+            agentId: attemptContext.agentId,
+            storePath: attemptContext.storePath,
+            sessionKey: candidate.sessionKey,
+          }),
+        );
         if (
           currentEntry?.sessionId !== candidate.sessionId ||
           currentEntry.lifecycleRevision !== candidate.lifecycleRevision

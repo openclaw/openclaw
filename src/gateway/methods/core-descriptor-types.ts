@@ -1,11 +1,13 @@
 import type {
   GatewayMethodDescriptor,
+  GatewayMethodOperation,
   GatewayReadSharing,
   GatewayMethodScope,
   GatewayMethodSessionAccess,
 } from "./descriptor.js";
 export type CoreGatewayMethodSpec = Partial<GatewayReadSharing> & {
   name: string;
+  operation: GatewayMethodOperation;
   family?: string;
   scope: GatewayMethodScope;
   since?: string;
@@ -21,6 +23,7 @@ export type CoreGatewayMethodSpec = Partial<GatewayReadSharing> & {
 
 type CoreGatewayMethodPolicy = Pick<
   CoreGatewayMethodSpec,
+  | "operation"
   | "shareKey"
   | "shareInvalidationEvents"
   | "shareMaxAgeMs"
@@ -38,5 +41,5 @@ export type CoreGatewayMethodSpecRow = readonly [
   family: string | null,
   scope: GatewayMethodScope,
   since: string,
-  policy?: CoreGatewayMethodPolicy,
+  policy: CoreGatewayMethodPolicy,
 ];

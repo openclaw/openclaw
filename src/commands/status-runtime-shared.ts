@@ -16,6 +16,7 @@ import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
 import type { GatewayServiceLoadState, SystemdServiceReadTarget } from "../daemon/service-types.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
+import { ReaderAdmissionError } from "../infra/database-engine/postgres-reader.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
@@ -335,6 +336,7 @@ export async function resolveStatusRuntimeSnapshot(params: {
   gatewayProbeError?: string | null;
   includeSecurityAudit?: boolean;
   suppressHealthErrors?: boolean;
+  allowUnavailableReader?: boolean;
   resolveSecurityAudit?: (input: {
     config: OpenClawConfig;
     sourceConfig: OpenClawConfig;
@@ -349,12 +351,23 @@ export async function resolveStatusRuntimeSnapshot(params: {
 }) {
   const signal = getAsyncWorkSignal();
   signal?.throwIfAborted();
+  const readerFailure = (error: unknown): undefined => {
+    signal?.throwIfAborted();
+    if (
+      params.allowUnavailableReader &&
+      (error instanceof ReaderAdmissionError ||
+        (error instanceof Error && error.message.startsWith("PostgreSQL reader blocked:")))
+    ) {
+      return undefined;
+    }
+    throw error;
+  };
   const securityAudit = params.includeSecurityAudit
     ? await (params.resolveSecurityAudit ?? resolveStatusSecurityAudit)({
         config: params.config,
         sourceConfig: params.sourceConfig,
         timeoutMs: params.timeoutMs,
-      })
+      }).catch(readerFailure)
     : undefined;
   const resolveUsageSummary = params.resolveUsage ?? resolveStatusUsageSummary;
   const resolveGatewayHealthSummary = params.resolveHealth ?? resolveStatusGatewayHealth;
@@ -364,7 +377,7 @@ export async function resolveStatusRuntimeSnapshot(params: {
         gatewayProbeDeadlineMs: params.gatewayProbeDeadlineMs,
         config: params.config,
         ...(params.agentId ? { agentId: params.agentId } : {}),
-      })
+      }).catch(readerFailure)
     : undefined;
   const health =
     params.deep && !params.gatewayStartupPhase
