@@ -619,13 +619,20 @@ export async function isCapacityExempt(github, context, target) {
 
 class CapacityHeadChanged extends Error {}
 
-function capacityActivityAt(snapshot, openingAt) {
+function capacityActivityAt(snapshot, { openingAt, initialRewrite }) {
   const rewrite = openingRewrite(snapshot, openingAt);
-  return humanActivityAt(
-    rewrite
-      ? { ...snapshot, timeline: snapshot.timeline.filter((entry) => entry !== rewrite) }
-      : snapshot,
+  const timeline = snapshot.timeline.filter(
+    (entry) =>
+      entry !== rewrite &&
+      !(
+        initialRewrite &&
+        entry.event === initialRewrite.event &&
+        entry.actor?.id === initialRewrite.actor.id &&
+        entry.commit_id === initialRewrite.commit_id &&
+        entry.created_at === initialRewrite.created_at
+      ),
   );
+  return humanActivityAt({ ...snapshot, timeline });
 }
 
 async function applyContributorCapacity(github, checksGithub, context, core) {
@@ -675,8 +682,11 @@ async function applyContributorCapacity(github, checksGithub, context, core) {
   }
   if (result.status === "restrict") {
     const opening = result.episode;
-    context.capacityOpeningAt = result.openingAt;
-    context.capacityActivity ??= capacityActivityAt(result.candidate, result.openingAt);
+    context.capacityBaseline ??= {
+      openingAt: result.openingAt,
+      initialRewrite: openingRewrite(result.candidate, result.openingAt),
+      activity: capacityActivityAt(result.candidate, result),
+    };
     await applyResponseRule(
       github,
       context,
@@ -921,7 +931,7 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
     securityProtection(snapshot.comments, snapshot.pr);
   const capacityActivityChanged = (snapshot) =>
     beforeClose &&
-    context.capacityActivity !== capacityActivityAt(snapshot, context.capacityOpeningAt);
+    context.capacityBaseline.activity !== capacityActivityAt(snapshot, context.capacityBaseline);
   if (protection(before) || capacityActivityChanged(before)) {
     return;
   }

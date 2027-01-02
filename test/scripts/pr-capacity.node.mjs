@@ -788,6 +788,8 @@ describe("protected contributor capacity", () => {
     "after notice",
     "rebase",
     "rebase before notice",
+    "rebase again before notice",
+    "rebase again with comment before notice",
     "rebase with comment before notice",
     "rebase before notice with comment on retry",
     "maintainer force-push before notice",
@@ -809,11 +811,11 @@ describe("protected contributor capacity", () => {
           updated_at: now,
         });
       };
-      const push = () => {
+      const push = (sha = "c".repeat(40)) => {
         if (phase.startsWith("rebase") || phase.includes("force-push")) {
           row.timeline.push({
             event: "head_ref_force_pushed",
-            commit_id: phase === "wrong force-push head" ? "d".repeat(40) : "c".repeat(40),
+            commit_id: phase === "wrong force-push head" ? "d".repeat(40) : sha,
             created_at: phase === "old force-push" ? at(1) : now,
             actor: phase.startsWith("maintainer")
               ? { id: 999, login: "reviewer", type: "User" }
@@ -822,12 +824,12 @@ describe("protected contributor capacity", () => {
         } else {
           row.timeline.push({ event: "committed", sha: row.pr.head.sha });
         }
-        row.pr.head.sha = "c".repeat(40);
+        row.pr.head.sha = sha;
         row.pr.updated_at = now;
         row.timeline.push({ event: "committed", sha: row.pr.head.sha });
         if (phase.endsWith("on retry")) {
           h.onComment = comment;
-        } else if (phase.includes("with comment")) {
+        } else if (phase.includes("with comment") && sha === "c".repeat(40)) {
           comment();
         }
       };
@@ -839,6 +841,9 @@ describe("protected contributor capacity", () => {
       ) {
         push();
       } else if (phase.includes("before notice")) {
+        if (phase.includes("again")) {
+          push("b".repeat(40));
+        }
         const issues = h.github.rest.issues;
         const list = issues.listComments;
         let reads = 0;
@@ -869,7 +874,7 @@ describe("protected contributor capacity", () => {
         assert.deepEqual(h.closed(), []);
       } else {
         assert.deepEqual(h.closed(), [21]);
-        if (phase === "rebase before notice") {
+        if (phase.includes("before notice")) {
           assert.equal(row.comments.length, 1);
         }
         assert.ok(row.comments.at(-1).body.includes("head=" + row.pr.head.sha));
