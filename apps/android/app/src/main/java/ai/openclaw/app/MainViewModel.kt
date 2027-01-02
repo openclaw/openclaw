@@ -654,6 +654,7 @@ class MainViewModel internal constructor(
   val cronRunHistoryState: StateFlow<GatewayCronRunHistoryState> = runtimeState(initial = GatewayCronRunHistoryState.Idle) { it.cronRunHistoryState }
   val cronActionState: StateFlow<GatewayCronActionState> = runtimeState(initial = GatewayCronActionState.Idle) { it.cronActionState }
   val pendingCronRunJobIds: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.pendingCronRunJobIds }
+  val usageReportState: StateFlow<UsageReportState> = runtimeState(initial = UsageReportState()) { it.usageReportState }
   internal val usageState = runtimeState(initial = GatewaySummaryState<GatewayUsageSummary>()) { it.usageState }
   internal val skillsState = runtimeState(initial = GatewaySummaryState<List<GatewaySkillSummary>>()) { it.skillsState }
   val skillsAgentId: StateFlow<String?> = runtimeState(initial = null) { it.skillsAgentId }
@@ -1891,6 +1892,8 @@ class MainViewModel internal constructor(
   ): Unit = ensureRuntime().deleteCronJob(id, configRevision)
 
   fun refreshUsage(): Unit = ensureRuntime().refreshUsage()
+
+  fun loadUsageReport(query: UsageQuery): Unit = ensureRuntime().loadUsageReport(query)
 
   fun refreshSkills(): Unit = ensureRuntime().refreshSkills()
 

@@ -121,6 +121,16 @@ private fun formatCronPattern(
     .format(Instant.ofEpochMilli(timeMs))
 }
 
+internal fun formatCronClock(timeMs: Long): String = formatCronPattern(timeMs, "jmm")
+
+internal fun isToday(
+  timeMs: Long,
+  nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+  val zone = ZoneId.systemDefault()
+  return Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+}
+
 internal fun formatCronTimestamp(timeMs: Long?): String = timeMs?.let { formatCronPattern(it, "MMMdjmm") } ?: nativeString("None")
 
 internal fun formatCronRunTime(
@@ -137,10 +147,8 @@ internal fun formatCronMoment(
   nowMs: Long = System.currentTimeMillis(),
   weekday: Boolean = true,
 ): String {
-  val zone = ZoneId.systemDefault()
-  val time = formatCronPattern(timeMs, "jmm")
-  val sameDay = Instant.ofEpochMilli(timeMs).atZone(zone).toLocalDate() == Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
-  if (sameDay) return nativeString("Today at \${time}", time)
+  val time = formatCronClock(timeMs)
+  if (isToday(timeMs, nowMs)) return nativeString("Today at \${time}", time)
   val date = formatCronPattern(timeMs, if (weekday) "EEEMMMd" else "MMMd")
   return nativeString("\${date} at \${time}", date, time)
 }
