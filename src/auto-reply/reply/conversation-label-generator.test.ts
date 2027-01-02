@@ -125,6 +125,28 @@ describe("generateConversationLabel", () => {
     ]);
   });
 
+  it("forwards preferred stream params across utility backups and primary fallback", async () => {
+    runIsolatedCompletion.mockImplementation(async ({ model }) => {
+      if (model !== "gpt-main") {
+        throw unavailable();
+      }
+      return { text: "Garden planning" };
+    });
+
+    await expect(
+      generate({
+        cfg: modelConfig("openai/gpt-main", "openai/gpt-mini", ["openai/utility-backup"]),
+        agentId: "main",
+        streamParamsMode: "preferred",
+      }),
+    ).resolves.toBe("Garden planning");
+    expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
+      ["gpt-mini", "preferred"],
+      ["utility-backup", "preferred"],
+      ["gpt-main", "preferred"],
+    ]);
+  });
+
   it("marks an empty label attempt as failed without changing its result", async ({
     onTestFinished,
   }) => {

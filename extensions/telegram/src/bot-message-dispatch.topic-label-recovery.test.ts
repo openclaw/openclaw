@@ -88,6 +88,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       expect.objectContaining({
         userMessage: "hello there!",
         prompt: expect.stringContaining("NO_TOPIC"),
+        streamParamsMode: "preferred",
       }),
     );
     expect(edit).not.toHaveBeenCalled();
@@ -122,7 +123,10 @@ describeTelegramDispatch("DM topic label recovery", () => {
     }
     await settleTopicLabels();
     expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ userMessage: "/tmp/report.csv summarize" }),
+      expect.objectContaining({
+        userMessage: "/tmp/report.csv summarize",
+        streamParamsMode: "preferred",
+      }),
     );
     expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Invoice review" });
     expect(recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith(

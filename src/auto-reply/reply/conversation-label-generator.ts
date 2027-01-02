@@ -51,12 +51,12 @@ export type ConversationLabelParams = {
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  streamParamsMode?: "preferred";
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
   timeoutMs: number;
   deadline?: number;
-  streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
   preferredProfile?: string;
@@ -134,7 +134,6 @@ type LabelAttemptParams = ConversationLabelParams & {
   agentId: string;
   attempts: readonly ConversationLabelAttempt[];
   skipAttempts?: readonly ConversationLabelAttempt[];
-  streamParamsMode?: "preferred";
   normalizeLabel?: (label: string) => string | null;
 };
 
@@ -310,7 +309,6 @@ export async function generateConversationLabel(
       agentId,
       attempts,
       timeoutMs,
-      streamParamsMode: undefined,
     });
   return isDiagnosticsEnabled(params.cfg)
     ? runWithBackgroundCompletionTrace("conversation-label", run, (title) => title === null)
