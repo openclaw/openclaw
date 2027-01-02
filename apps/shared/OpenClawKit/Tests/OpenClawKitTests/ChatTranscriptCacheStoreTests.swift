@@ -259,10 +259,14 @@ extension OpenClawChatSQLiteTranscriptCache {
 
 final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked Sendable {
     @Test func `one installation owns exactly the named databases`() throws {
-        let sqliteFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            .filter { $0.hasSuffix(".sqlite") }
-            .sorted()
-        #expect(sqliteFiles == ["client-state.sqlite", "gateway-cache.sqlite", "gateway-history-pages.sqlite"])
+        func sqliteFiles() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                .filter { $0.hasSuffix(".sqlite") }
+                .sorted()
+        }
+        #expect(try sqliteFiles() == ["client-state.sqlite", "gateway-cache.sqlite"])
+        #expect(databases.historyPageQueue != nil)
+        #expect(try sqliteFiles() == ["client-state.sqlite", "gateway-cache.sqlite", "gateway-history-pages.sqlite"])
     }
 
     @Test func `full removal deletes all databases legacy files and sidecars`() async throws {
@@ -899,6 +903,40 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await databases.cacheQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_messages WHERE payload_json = 'not-json'")
         } == 0)
+    }
+
+    @Test func `reopening existing databases and reading launch snapshot writes nothing`() async throws {
+        await store.storeTestTranscript(sessionKey: "main", messages: [
+            cacheMessage(role: "assistant", text: "saved", timestamp: 1),
+        ])
+        try await store.storeSessionRoutingIdentity(#require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "main")))
+        let dir = databases.directoryURL
+        try databases.close()
+        let historyURL = dir.appendingPathComponent(OpenClawClientDatabases.historyPageCacheFilename)
+        let stateURL = dir.appendingPathComponent(OpenClawClientDatabases.clientStateFilename)
+        let cacheURL = dir.appendingPathComponent(OpenClawClientDatabases.gatewayCacheFilename)
+        let stateVersionBefore = try await DatabaseQueue(path: stateURL.path)
+            .read { try Int.fetchOne($0, sql: "PRAGMA schema_version") }
+        let cacheVersionBefore = try await DatabaseQueue(path: cacheURL.path)
+            .read { try Int.fetchOne($0, sql: "PRAGMA schema_version") }
+        let reopened = try OpenClawClientDatabases(directoryURL: dir)
+        defer { try? reopened.close() }
+        let snapshot = await reopened.chatLaunchSnapshot(gatewayID: "gw-a") { _ in
+            .init(sessionKey: "main", agentID: nil)
+        }
+        #expect(snapshot?.transcript.map(\.rawText) == ["saved"])
+        #expect(!FileManager.default.fileExists(atPath: historyURL.path))
+        let stateWalSize = (try? FileManager.default.attributesOfItem(atPath: stateURL.path + "-wal")[.size] as? Int) ??
+            0
+        let cacheWalSize = (try? FileManager.default.attributesOfItem(atPath: cacheURL.path + "-wal")[.size] as? Int) ??
+            0
+        #expect(stateWalSize == 0)
+        #expect(cacheWalSize == 0)
+        #expect(try await reopened.stateQueue
+            .read { try Int.fetchOne($0, sql: "PRAGMA schema_version") } == stateVersionBefore)
+        #expect(try await reopened.cacheQueue
+            .read { try Int.fetchOne($0, sql: "PRAGMA schema_version") } == cacheVersionBefore)
     }
 
     @Test(arguments: [false, true])

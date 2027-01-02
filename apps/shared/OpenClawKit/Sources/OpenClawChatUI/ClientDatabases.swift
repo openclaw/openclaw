@@ -36,13 +36,56 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     public static let clientStateFilename = "client-state.sqlite"
     static let gatewayCacheFormatVersion = 1
 
+    private enum HistoryPageQueueState {
+        case unopened
+        case open(DatabaseQueue)
+        case unavailable
+        case closed
+    }
+
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
     let cacheDecoder = JSONDecoder()
     let decodedTranscriptMessages = DecodedTranscriptMessages()
     public let mediaCache: OpenClawChatMediaCache?
-    let historyPageQueue: DatabaseQueue?
+    private let historyPageQueueState = OSAllocatedUnfairLock<HistoryPageQueueState>(initialState: .unopened)
     let stateQueue: DatabaseQueue
+
+    private var historyPageCacheURL: URL {
+        self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false)
+    }
+
+    var historyPageQueue: DatabaseQueue? {
+        self.historyPageQueueState.withLock { state in
+            switch state {
+            case let .open(queue):
+                return queue
+            case .unavailable, .closed:
+                return nil
+            case .unopened:
+                do {
+                    let queue = try Self.openHistoryPageCache(at: self.historyPageCacheURL)
+                    state = .open(queue)
+                    return queue
+                } catch {
+                    state = .unavailable
+                    databaseLogger.error("history page cache unavailable")
+                    return nil
+                }
+            }
+        }
+    }
+
+    private var existingHistoryPageQueue: DatabaseQueue? {
+        let alreadyOpen = self.historyPageQueueState.withLock { state -> DatabaseQueue? in
+            if case let .open(queue) = state { return queue }
+            return nil
+        }
+        if let alreadyOpen { return alreadyOpen }
+        guard FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) else { return nil }
+        return self.historyPageQueue
+    }
+
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
     public let watchMessages: OpenClawWatchMessageJournal
@@ -80,13 +123,6 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             isAdmissionPaused: isWatchAdmissionPaused)
         self.cacheQueue = try Self.openRepairableCacheDatabase(
             at: directoryURL.appendingPathComponent(Self.gatewayCacheFilename, isDirectory: false))
-        do {
-            self.historyPageQueue = try Self.openHistoryPageCache(
-                at: directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false))
-        } catch {
-            self.historyPageQueue = nil
-            databaseLogger.error("history page cache unavailable")
-        }
         self.cacheQueue.add(transactionObserver: self.decodedTranscriptMessages)
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         self.resolvePendingGatewayRemovals(registeredGatewayIDs: exactRegisteredGatewayIDs)
@@ -100,7 +136,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     }
 
     public func gatewayCacheUsage() async throws -> GatewayCacheUsage {
-        let hasHistoryPages = try await self.historyPageQueue?.read { db in
+        let hasHistoryPages = try await self.existingHistoryPageQueue?.read { db in
             try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM history_pages)") ?? false
         }
         return try await self.cacheQueue.read { db in
@@ -109,7 +145,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     }
 
     public func clearGatewayCache() async throws -> GatewayCacheUsage {
-        if let historyPageQueue = self.historyPageQueue {
+        if let historyPageQueue = self.existingHistoryPageQueue {
             try await historyPageQueue.writeWithoutTransaction { db in
                 try db.execute(sql: "DELETE FROM history_pages")
                 do {
@@ -119,8 +155,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 }
             }
         } else {
-            try Self.removeDatabaseFilesChecked(
-                at: self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename, isDirectory: false))
+            try Self.removeDatabaseFilesChecked(at: self.historyPageCacheURL)
         }
         return try await self.cacheQueue.writeWithoutTransaction { db in
             try db.inTransaction {
@@ -340,13 +375,11 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
         try self.mediaCache?.remove(gatewayID: gatewayID)
-        if let historyPageQueue = self.historyPageQueue {
+        if let historyPageQueue = self.existingHistoryPageQueue {
             try historyPageQueue.write { db in
                 try db.execute(sql: "DELETE FROM history_pages WHERE gateway_id = ?", arguments: [gatewayID])
             }
-        } else if FileManager.default.fileExists(
-            atPath: self.directoryURL.appendingPathComponent(Self.historyPageCacheFilename).path)
-        {
+        } else if FileManager.default.fileExists(atPath: self.historyPageCacheURL.path) {
             throw DatabaseError(message: "history page cache unavailable during gateway removal")
         }
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
@@ -525,7 +558,13 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         try self.mediaCache?.close()
         try self.cacheQueue.close()
         self.decodedTranscriptMessages.entries.removeAllObjects()
-        try self.historyPageQueue?.close()
+        let openHistoryPageQueue = self.historyPageQueueState.withLock { state -> DatabaseQueue? in
+            let current = state
+            state = .closed
+            if case let .open(queue) = current { return queue }
+            return nil
+        }
+        try openHistoryPageQueue?.close()
         try self.stateQueue.close()
     }
 
@@ -598,9 +637,18 @@ extension OpenClawClientDatabases {
         configuration.label = label
         // Use the platform app-container default so background cache/outbox
         // work is not coupled to iOS protected-data availability.
-        configuration.journalMode = .wal
         configuration.busyMode = .timeout(5)
         configuration.prepareDatabase { db in
+            // DatabaseQueue owns a single connection and does not need GRDB's
+            // DatabasePool WAL bootstrap savepoint on every cold open.
+            let journalMode = try String.fetchOne(db, sql: "PRAGMA journal_mode")
+            if journalMode?.lowercased() != "wal" {
+                let updated = try String.fetchOne(db, sql: "PRAGMA journal_mode = WAL")
+                guard updated?.lowercased() == "wal" else {
+                    throw DatabaseError(message: "could not activate WAL mode")
+                }
+            }
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
             try db.execute(sql: "PRAGMA secure_delete = ON")
         }
         return configuration
@@ -618,7 +666,9 @@ extension OpenClawClientDatabases {
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
         self.registerOutboxNewChatMigration(&migrator)
-        try migrator.migrate(queue)
+        if try !queue.read({ try migrator.hasCompletedMigrations($0) }) {
+            try migrator.migrate(queue)
+        }
         return queue
     }
 
@@ -640,7 +690,40 @@ extension OpenClawClientDatabases {
         }
     }
 
+    private static let expectedCacheSchemaObjects: Set<String> = [
+        "table:cache_metadata",
+        "table:cached_settings_accounts",
+        "table:cached_sessions",
+        "table:cached_transcripts",
+        "table:cached_messages",
+        "table:cached_session_rosters",
+        "table:cached_agent_sessions",
+        "table:cached_agent_identities",
+        "index:cached_sessions_order",
+        "index:cached_transcripts_recency",
+        "index:cached_agent_sessions_order",
+        "trigger:invalidate_sidebar_roster_on_replace",
+    ]
+
+    private static func hasCurrentCacheSchema(_ db: Database) throws -> Bool {
+        let objects = try Set(Row.fetchAll(
+            db,
+            sql: "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger')")
+            .compactMap { row -> String? in
+                guard let type: String = row["type"], let name: String = row["name"] else { return nil }
+                return "\(type):\(name)"
+            })
+        guard self.expectedCacheSchemaObjects.isSubset(of: objects) else { return false }
+        guard try Int.fetchOne(db, sql: "SELECT format_version FROM cache_metadata WHERE id = 1")
+            == self.gatewayCacheFormatVersion
+        else { return false }
+        return try db.columns(in: "cached_session_rosters").contains { $0.name == "sidebar_json" }
+    }
+
     private static func prepareCacheSchema(_ queue: DatabaseQueue) throws {
+        if try queue.read({ try Self.hasCurrentCacheSchema($0) }) {
+            return
+        }
         try queue.write { db in
             let currentVersion: Int? = if try db.tableExists("cache_metadata") {
                 try Int.fetchOne(db, sql: "SELECT format_version FROM cache_metadata WHERE id = 1")
