@@ -16,10 +16,10 @@ import {
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import {
   admitScheduledHostRequester,
+  admitScheduledRequesterGrant,
   assertProfileSignInRemains,
-  resolveScheduledAccess,
 } from "./operator-admission.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import { isOwnerAccessMissing, OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export async function admitCronHostRun(params: {
@@ -37,12 +37,16 @@ export async function admitCronHostRun(params: {
   };
   if (params.watcher ? !job.accessSource : !checksCronOwnerAtStart(job)) {
     const owner = resolveScheduledRequester(job);
-    if (context && owner.kind === "profile") {
+    const agentId =
+      context && tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId());
+    if (context && agentId && owner.kind === "profile") {
       const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
       try {
-        resolveScheduledAccess(owner.profileId, config, null);
+        await admitScheduledRequesterGrant(config, agentId, owner, undefined, null);
       } catch (error) {
-        throw new CronHostRefusalError(error, false);
+        if (isOwnerAccessMissing(error)) {
+          throw new CronHostRefusalError(error, false);
+        }
       }
     }
     return undefined;

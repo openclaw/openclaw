@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
 import { RUN_KEY, scheduledTestJob } from "../cron/execution-context-run.test-support.js";
@@ -63,16 +64,21 @@ it("refuses an automation once the access policy revokes its owner without confi
 });
 
 const signedIn = { kind: "gateway" } as const;
+const offline = "Gateway access policy is unavailable; retry the operation.";
 
 it.each([
   ["earlier", undefined, "active", "runs"],
   ["earlier", undefined, "unavailable", "runs"],
   ["earlier", undefined, "withdrawn", "requester-access-ended"],
+  ["earlier with a role", undefined, "active", "runs"],
+  ["earlier with a role", undefined, "unavailable", "runs", offline],
+  ["earlier with a role", undefined, "withdrawn", "requester-access-ended"],
   ["newer", signedIn, "active", "runs"],
   ["newer", signedIn, "withdrawn", "requester-access-ended"],
 ] as const)(
   "starts automations of a named owner by their current access: %s, %s, %s",
-  async (_age, accessSource, access, expected) => {
+  async (age, accessSource, access, expected, turnExpected: string = expected) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
     await withOpenClawTestState({ scenario: "empty" }, async (state) => {
       const owner = ensureProfileForEmail("maya@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
@@ -95,7 +101,14 @@ it.each([
       const previous = captureActivePluginRegistrySnapshot();
       stageActivePluginRegistry(registry, null, "default");
       try {
-        const cfg: OpenClawConfig = {};
+        const definition = {
+          scopes: ["operator.admin" as const],
+          agents: "*" as const,
+          sessions: { others: "none" as const },
+        };
+        const roles = { default: "admin", definitions: { admin: definition } };
+        const cfg: OpenClawConfig = age === "earlier with a role" ? { gateway: { roles } } : {};
+        setRuntimeConfigSnapshot(cfg);
         const context = createContext([], () => cfg);
         context.cron = new CronService({
           storePath: state.path("cron", "jobs.json"),
@@ -125,7 +138,7 @@ it.each([
         try {
           expect(
             await occurrence.admitRequester({ agentId: "main" }).then(() => "runs", cause),
-          ).toBe(expected);
+          ).toBe(turnExpected);
           const minted = await occurrence.mint({
             cfg,
             agentId: "main",
@@ -134,7 +147,7 @@ it.each([
             toolsAllow: ["*"],
           });
           minted.release();
-          expect(minted.result.status).toBe(expected === "runs" ? "ready" : "fail");
+          expect(minted.result.status).toBe(turnExpected === "runs" ? "ready" : "fail");
         } finally {
           occurrence.release();
         }

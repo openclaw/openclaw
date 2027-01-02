@@ -992,7 +992,7 @@ function limitScheduledRequester(
   };
 }
 
-export function resolveScheduledAccess(
+function resolveScheduledAccess(
   profileId: string,
   config: OpenClawConfig,
   startScope: "operator.cron" | "operator.write" | null,
@@ -1097,8 +1097,11 @@ export async function admitScheduledRequesterGrant(
         ? { profileId }
         : captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = !unsavedOwner && isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      const access =
+        enforced && startScope
+          ? null
+          : resolveScheduledAccess(current.profileId, config, startScope, recoveryGrant);
       if (!enforced) {
-        const access = resolveScheduledAccess(current.profileId, config, startScope, recoveryGrant);
         const gatewayAccessGrant = startScope && access ? access.gatewayAccessGrant : null;
         return requester.scopeLimit
           ? limitScheduledRequester(current.profileId, requester.scopeLimit, gatewayAccessGrant)
@@ -1120,9 +1123,8 @@ export async function admitScheduledRequesterGrant(
     );
     admitted.release();
     if (
-      startScope &&
       admitted.authority.rolePolicy &&
-      !operatorScopeSatisfied(startScope, admitted.authority.scopes)
+      !operatorScopeSatisfied(startScope ?? "operator.cron", admitted.authority.scopes)
     ) {
       throw new OperatorRefusalError("role-denies", { action: "run this automation" });
     }
