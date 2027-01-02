@@ -151,6 +151,13 @@ export function applyJobResult(
   }
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
+  const dueAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
+  const accessMissing = (error?: string) =>
+    dueAtMs !== null && isOwnerAccessMissing(new Error(error));
+  const clearedByTakeover = job.state.lastRunStatus === "error" && !job.state.lastError;
+  const waitedForAccess =
+    (clearedByTakeover || accessMissing(job.state.lastError)) &&
+    (dueAtMs ?? 0) <= (opts.scheduleOwnershipAtMs ?? result.startedAt);
   job.state.lastRunAtMs = result.startedAt;
   recordNoticeRefusal(job.state, result);
   job.state.lastRunStatus = result.status;
@@ -159,12 +166,6 @@ export function applyJobResult(
   if (result.status === "ok" && result.result && result.result.outcome !== "no_change") {
     job.state.lastMeaningfulResult = { ...result.result, atMs: result.endedAt };
   }
-  const dueAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
-  const accessMissing = (error?: string) =>
-    dueAtMs !== null && isOwnerAccessMissing(new Error(error));
-  const waitedForAccess =
-    accessMissing(job.state.lastError) &&
-    (dueAtMs ?? 0) <= (opts.scheduleOwnershipAtMs ?? result.startedAt);
   const awaitsAccess = result.executionStarted === false && accessMissing(result.error);
   job.state.lastError = result.interruptedByRestart ? STARTUP_INTERRUPTED_ERROR : result.error;
   job.state.lastDiagnostics = normalizeCronRunDiagnostics(result.diagnostics);

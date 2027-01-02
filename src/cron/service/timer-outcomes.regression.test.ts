@@ -1346,7 +1346,10 @@ it("ends a one-time automation at once when its owner was removed", () => {
   expect(job.state.nextRunAtMs).toBeUndefined();
 });
 
-it("ends a waiting one-time automation after a successful Run now", () => {
+it.each([
+  ["with the same owner", false],
+  ["after a takeover cleared the refusal", true],
+])("ends a waiting one-time automation after a successful Run now %s", (_name, takenOver) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
     ownerProfileId: "gateway-owner",
@@ -1357,6 +1360,9 @@ it("ends a waiting one-time automation after a successful Run now", () => {
   const manual = { startedAt: startedAt + 1_000, endedAt: startedAt + 1_000 };
   apply({ ...refusal, ...manual }, { scheduleMode: "preserve" });
   expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: retryAtMs } });
+  if (takenOver) {
+    delete job.state.lastError;
+  }
   apply({ status: "ok", delivered: true, ...manual }, { scheduleMode: "preserve" });
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
