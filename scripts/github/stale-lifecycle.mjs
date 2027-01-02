@@ -1238,17 +1238,48 @@ export function verifiedMaintainerWait(snapshot, now) {
     snapshot,
     headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
   );
-  const { ci, handoff, marker, task, since } = observed;
+  const { ci, handoff, marker, task } = observed;
+  let { since } = observed;
   if (ci.protection) {
     return { state: "unknown" };
   }
   if (!task) {
     return { state: handoff.protection ? "unknown" : "not-ready" };
   }
-  if (!ci.task && labelsOf(pr).includes(READY_FOR_MAINTAINER)) {
+  const labels = labelsOf(pr);
+  if (!ci.task && labels.includes(READY_FOR_MAINTAINER)) {
     const readiness = readyHandoff(snapshot, now, observed);
     if (readiness.state !== "ready") {
       return readiness;
+    }
+  }
+  if (
+    snapshot.changeRequestedAt ||
+    snapshot.reviewDecision === "CHANGES_REQUESTED" ||
+    labels.some((label) => AUTHOR_STATUSES.includes(label))
+  ) {
+    return { state: "not-ready" };
+  }
+  if (ci.task || since < handoff.since) {
+    const current = marker?.head === pr.head.sha ? marker : null;
+    const returned = Math.max(
+      labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
+      current?.state === "needs-changes" ? current.at : 0,
+      ...(current?.reviews ?? []).filter((review) => review.returned).map((review) => review.at),
+    );
+    if (!Number.isFinite(returned)) {
+      return { state: "unknown" };
+    }
+    if (returned >= since) {
+      since = Math.min(...[ci.since, handoff.since].filter((start) => start > returned));
+      if (!Number.isFinite(since)) {
+        return { state: "not-ready" };
+      }
+    }
+    for (const request of snapshot.changeRequests) {
+      if (request.resumed && request.until > since) {
+        since = request.until;
+      }
     }
   }
   if (!since || since < time(pr.created_at) || since > now || ci.since > now || marker?.at > now) {

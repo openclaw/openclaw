@@ -345,22 +345,25 @@ describe("read-only maintainer queue", () => {
       }),
     );
 
-  it("includes the eleventh ready PR and discovers unlabeled CI and proof work beyond the first page", async () => {
-    const h = harness(102, 11);
-    assert.equal((await h.read()).protectedNumbers.length, 10);
-    const ci = h.rows.get(101);
+  function blockCi(ci, createdAt) {
     ci.workflows.push({
       id: 81,
       event: "pull_request",
       path: ".github/workflows/ci.yml",
       status: "completed",
       conclusion: "action_required",
-      created_at: now,
+      created_at: createdAt,
       head_sha: ci.pr.head.sha,
       head_repository: ci.pr.head.repo,
       head_branch: ci.pr.head.ref,
-      pull_requests: [{ number: 101 }],
+      pull_requests: [{ number: ci.pr.number }],
     });
+  }
+
+  it("includes the eleventh ready PR and discovers unlabeled CI and proof work beyond the first page", async () => {
+    const h = harness(102, 11);
+    assert.equal((await h.read()).protectedNumbers.length, 10);
+    blockCi(h.rows.get(101), now);
     const proof = entry(102, true);
     h.rows.set(102, proof);
     proof.timeline[0].label.name = proof.pr.labels[0].name =
@@ -397,6 +400,7 @@ describe("read-only maintainer queue", () => {
     assert.partialDeepStrictEqual(last.rows[0], {
       days: 0,
       stage: "ready",
+      nextAction: "Check whether to authorize CI.",
       evidence: ["https://github.com/openclaw/openclaw/actions/runs/81"],
     });
     assert.equal(
@@ -450,11 +454,11 @@ describe("read-only maintainer queue", () => {
     const old = pr.head.sha;
     runs[0].head_sha = pr.head.sha = "d".repeat(40);
     assert.deepEqual((await scan(h))[0].rows, []);
-    const refresh = (at) => {
+    const refresh = (reviewed) => {
       comments[0].body = comments[0].body
         .replaceAll(old, pr.head.sha)
-        .replaceAll(comments[0].updated_at, at);
-      comments[0].updated_at = at;
+        .replaceAll(comments[0].updated_at, reviewed);
+      comments[0].updated_at = reviewed;
     };
     refresh("2026-12-23T00:00:00Z");
     assert.equal((await scan(h))[0].rows[0].days, 10);
@@ -471,6 +475,41 @@ describe("read-only maintainer queue", () => {
     });
     refresh("2026-12-30T00:00:00Z");
     assert.equal((await scan(h))[0].rows[0].days, 3);
+  });
+
+  it("breaks a pending CI wait on a verified writer handback and only resumes at approval", async () => {
+    const h = harness(2, 1);
+    for (const item of h.rows.values()) {
+      blockCi(item, "2026-12-15T00:00:00Z");
+    }
+    assert.deepEqual(
+      (await scan(h))[0].rows.map((row) => row.days),
+      [22, 18],
+    );
+    for (const item of h.rows.values()) {
+      item.reviews.push({
+        id: "request",
+        databaseId: 1,
+        author: { __typename: "User", id: 999, login: "reviewer" },
+        state: "CHANGES_REQUESTED",
+        submittedAt: "2026-12-17T00:00:00Z",
+        commit: { oid: item.pr.head.sha },
+      });
+    }
+    assert.deepEqual((await scan(h))[0].rows, []);
+    for (const item of h.rows.values()) {
+      item.reviews.push({
+        ...item.reviews[0],
+        id: "approval",
+        databaseId: 2,
+        state: "APPROVED",
+        submittedAt: "2026-12-31T00:00:00Z",
+      });
+    }
+    assert.deepEqual(
+      (await scan(h))[0].rows.map((row) => row.days),
+      [2, 2],
+    );
   });
 
   it("only defers for a verified writer on this head and resurfaces at midnight UTC without resetting age", async () => {
@@ -498,6 +537,19 @@ describe("read-only maintainer queue", () => {
     assert.equal(due.deferral.due, true);
     assert.equal(due.since, pending.since);
     assert.notEqual(due.nextAction, pending.nextAction);
+    const repos = h.github.rest.repos;
+    const permission = repos.getCollaboratorPermissionLevel;
+    repos.getCollaboratorPermissionLevel = async ({ username }) => {
+      if (username === "reviewer") {
+        throw Object.assign(new Error("rate limited"), { status: 403 });
+      }
+      return permission({ username });
+    };
+    const [partial] = await scan(h);
+    assert.equal(partial.complete, false);
+    assert.equal(partial.rows[0].deferral, null);
+    assert.deepEqual(partial.gaps, [{ number: 1, reason: "deferral" }]);
+    repos.getCollaboratorPermissionLevel = permission;
     decision.updated_at = "2027-01-02T01:00:00Z";
     assert.equal((await row()).deferral, null);
   });
@@ -508,7 +560,9 @@ describe("read-only maintainer queue", () => {
     const get = h.github.rest.pulls.get;
     h.github.rest.pulls.get = async (params) => {
       const response = await get(params);
-      if (params.pull_number === 2) response.data.head.sha = "f".repeat(40);
+      if (params.pull_number === 2) {
+        response.data.head.sha = "f".repeat(40);
+      }
       return response;
     };
     const [first, last] = await scan(h);

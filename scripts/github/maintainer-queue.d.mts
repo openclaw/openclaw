@@ -27,7 +27,7 @@ export interface MaintainerQueuePage {
   rows: MaintainerQueueRow[];
   gaps: Array<{
     number?: number;
-    reason: "changed" | "unverified" | "inventory" | "read" | "interrupted";
+    reason: "changed" | "unverified" | "inventory" | "read" | "interrupted" | "deferral";
   }>;
 }
 

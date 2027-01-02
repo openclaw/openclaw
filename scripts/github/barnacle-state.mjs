@@ -1081,9 +1081,8 @@ export async function snapshotOf(
   const ci = inspectChecks
     ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
     : {};
-  const changeRequests = checkReview
-    ? await outstandingChangeRequests(io, pr, reviews, timeline)
-    : [];
+  const changeRequests =
+    checkReview || ci.task ? await outstandingChangeRequests(io, pr, reviews, timeline) : [];
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||

@@ -24,8 +24,15 @@ const checkpoints = [
   [21, "decision-needed", "Reviewer or triage lead checks what is blocking a decision."],
   [14, "area-review", "Surface to the relevant area and check ownership."],
   [7, "waiting", "Flag in the maintainer queue."],
-  [0, "ready", "Review normally."],
+  [0, "ready"],
 ];
+
+const initialAction = {
+  review: "Review normally.",
+  "authorize CI": "Check whether to authorize CI.",
+  "proof decision": "Decide whether the proof is sufficient.",
+  "maintainer decision": "Resolve the pending maintainer decision.",
+};
 
 const iso = (at) => new Date(at).toISOString();
 
@@ -52,7 +59,10 @@ async function deferralFor(io, snapshot, since, now, url) {
       continue;
     }
     const permission = await repositoryPermission(io, comment.user.login);
-    if (permission?.writer && permission.id === comment.user.id) {
+    if (!permission) {
+      return undefined;
+    }
+    if (permission.writer && permission.id === comment.user.id) {
       return {
         owner: comment.user.login,
         revisitAt: iso(revisit),
@@ -128,11 +138,19 @@ async function inspect(io, item, repo, now) {
     reviewers: (pr.requested_reviewers ?? []).map((user) => user.login),
     teams: (pr.requested_teams ?? []).map((team) => team.slug),
     deferral,
-    nextAction: deferral && !deferral.due ? "Revisit on the recorded date." : action,
+    nextAction:
+      deferral && !deferral.due
+        ? "Revisit on the recorded date."
+        : (action ?? initialAction[wait.task]),
   };
 }
 
-export async function* maintainerQueuePages({ github, context, now = Date.now, after = null }) {
+export async function* maintainerQueuePages({
+  github,
+  context,
+  now = Date.now,
+  after: start = null,
+}) {
   const { owner, repo } = context.repo;
   if (!/^[a-f0-9]{40}$/.test(context.sha)) {
     throw new Error("A source commit is required");
@@ -141,6 +159,7 @@ export async function* maintainerQueuePages({ github, context, now = Date.now, a
   const seen = new Set();
   const cursors = new Set();
   let totalOpen = null;
+  let after = start;
   let partial = after !== null;
   do {
     const refreshedAt = now();
@@ -184,6 +203,10 @@ export async function* maintainerQueuePages({ github, context, now = Date.now, a
           if (typeof result === "string") {
             gaps.push({ number: item.number, reason: result });
           } else if (result) {
+            if (result.deferral === undefined) {
+              gaps.push({ number: item.number, reason: "deferral" });
+              result.deferral = null;
+            }
             rows.push(result);
           }
         } catch (error) {
