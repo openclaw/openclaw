@@ -122,6 +122,19 @@ async function admitted(
 }
 
 describe("human personal namespace authority", () => {
+  it("lets only a person's replayed message use their library after a restart", async () => {
+    const { alice, bob, request } = await setup();
+    const owner = request(alice.id);
+    owner.client!.internal = { syntheticClient: true, approvalRuntime: true };
+    expect(await authoring(owner)).toBeUndefined();
+    using run = await admitted(await authoring({ ...owner, replayedUserInput: true }));
+    const saved = await run.invoke({ action: "create", slug: "replayed", content });
+    expect(saved).toMatchObject({ entry: { ownerProfileId: alice.id } });
+    await expect(listSkillLibrary(libraryAuthority(request(bob.id)))).resolves.toMatchObject({
+      entries: [],
+    });
+  });
+
   it("refuses read-only content mutations while preserving reads and direct operator authoring", async () => {
     const { alice, request } = await setup();
     const owner = request(alice.id);
