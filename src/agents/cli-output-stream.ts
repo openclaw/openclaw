@@ -128,6 +128,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (!pendingClaudeText) {
       return;
     }
+    const pendingLength = pendingClaudeText.length;
     const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
     pendingClaudeText = "";
     if (kind === "assistant") {
@@ -138,6 +139,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       appendAssistantText(text);
     } else {
+      pendingNativeText = pendingNativeText?.slice(0, -pendingLength);
       nativeReplies.flushCommentary(assistantText.length);
       if (text) {
         params.onCommentaryText?.(text);

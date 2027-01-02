@@ -20,7 +20,9 @@ import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import {
+  claudeBlockStart,
   claudeMessageStart,
+  claudeMessageStop,
   claudeTextDelta as delta,
   createClaudeBackend,
   joinJsonlFrames,
@@ -389,6 +391,48 @@ describe("CLI execution cancellation", () => {
       expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
     },
   );
+  it.each(["tool", "interim"])(
+    "keeps streamed commentary out of the interrupted answer after a saved reply: %s",
+    async (boundary) => {
+      context.params.emitCommentaryText = true;
+      const rows = await interrupt([
+        note,
+        boundary === "tool" ? tool : extension,
+        claudeMessageStart("narration"),
+        delta("Looking."),
+        claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
+        ...tail,
+      ]);
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop" },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+    },
+  );
+  it("retains an unrecorded answer before a later commentary block", async () => {
+    context.params.emitCommentaryText = true;
+    const rows = await interrupt([
+      note,
+      tool,
+      claudeMessageStart("earlier"),
+      delta("Earlier. "),
+      claudeMessageStop(),
+      claudeMessageStart("narration"),
+      delta(" Looking. "),
+      claudeBlockStart({ type: "tool_use", id: "second-read", name: "Read", input: {} }, 1),
+      ...tail,
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual([
+      "Checking",
+      "Earlier. Working.",
+    ]);
+  });
+  it("keeps only the unrecorded suffix of a native answer with commentary enabled", async () => {
+    context.params.emitCommentaryText = true;
+    const suffix = " More.";
+    const rows = await interrupt([note, tool, secondFrame, delta("Done."), answer, delta(suffix)]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Done.", suffix]);
+  });
   it("guards a process restart even when the current-owner assertion returns", async () => {
     const current = vi.fn();
     const rows = await interrupt(

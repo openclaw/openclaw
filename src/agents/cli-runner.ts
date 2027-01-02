@@ -468,10 +468,12 @@ async function runPreparedCliAgentOwned(
       cliSessionIdToUse && forkCliSessionOnResume
         ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
+    let forkSuccessor: string | undefined;
     const persistCliSessionForkSuccessor =
       options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor
         ? async (sessionId: string) => {
             await context.params.persistCliSessionForkSuccessor?.(sessionId);
+            forkSuccessor = sessionId;
             options.onForkSuccessorPersisted?.(sessionId);
           }
         : context.params.persistCliSessionForkSuccessor;
@@ -575,7 +577,7 @@ async function runPreparedCliAgentOwned(
     } catch (error) {
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       if (restart && !turnSideEffectsDisabled && !output.yielded && nativeOutput.text) {
-        const id = output.sessionId ?? cliSessionIdToUse;
+        const id = forkCliSessionOnResume ? forkSuccessor : (output.sessionId ?? cliSessionIdToUse);
         await persistTurn(id).catch((e: unknown) => log.warn(`CLI save: ${formatErrorMessage(e)}`));
       }
       throw error;

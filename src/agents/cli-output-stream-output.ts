@@ -94,12 +94,8 @@ function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutpu
       };
     }
     if (hasCliRawToolProtocol(text)) {
-      return {
-        ...partialOutput,
-        text: "",
-        errorText: CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR,
-        partialOutputRejected: true,
-      };
+      const errorText = CLAUDE_INTERRUPTED_RAW_TOOL_PROTOCOL_ERROR;
+      return { ...partialOutput, text: "", errorText, partialOutputRejected: true };
     }
   }
   if (sawCustomJsonlEvent || partialOutput.text) {
