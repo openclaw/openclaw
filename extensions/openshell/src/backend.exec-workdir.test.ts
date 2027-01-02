@@ -1111,7 +1111,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       await expect(fs.stat(pending.held)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readFile(occupant, "utf8")).toBe("keep");
     }
-    for (const change of ["edit", "replace", "extra", "mode"]) {
+    for (const change of ["edit", "replace", "extra", "mode", "directory-mtime"]) {
       const pending = await interrupt("after-file-" + change, "rm");
       const command = path.join(pending.held, "scripts/demo's command");
       const added = path.join(pending.held, "operator");
@@ -1122,6 +1122,8 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         await fs.copyFile(pending.held + "-original", command);
       } else if (change === "mode") {
         await fs.chmod(path.dirname(command), 0o755);
+      } else if (change === "directory-mtime") {
+        await fs.utimes(path.dirname(command), 1, 1);
       } else {
         await fs.writeFile(added, "keep");
       }

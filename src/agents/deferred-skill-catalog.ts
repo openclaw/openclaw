@@ -1,4 +1,5 @@
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import type { InstalledSkill } from "./installed-skill-catalog.js";
 
 type ResolveCatalog = (signal?: AbortSignal, name?: string) => Promise<readonly InstalledSkill[]>;
@@ -31,15 +32,33 @@ export function bindDeferredSkillCatalog(params: {
     if (name !== undefined && !pending.has(name)) {
       return skills;
     }
-    await start(signal);
-    signal?.throwIfAborted();
-    assertCurrent?.();
-    prepared ??= params
-      .load()
-      .then((ready) => [...skills, ...ready.filter((skill) => pending.has(skill.name))]);
-    const catalog = await racePromiseWithAbortSignal(prepared, signal, (aborted) => aborted.reason);
-    signal?.throwIfAborted();
-    assertCurrent?.();
-    return catalog;
+    try {
+      await start(signal);
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      prepared ??= params
+        .load()
+        .then((ready) => [...skills, ...ready.filter((skill) => pending.has(skill.name))]);
+      const catalog = await racePromiseWithAbortSignal(
+        prepared,
+        signal,
+        (aborted) => aborted.reason,
+      );
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      return catalog;
+    } catch (error) {
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      if (
+        name !== undefined ||
+        !skills.length ||
+        isAbortError(error) ||
+        hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
+      ) {
+        throw error;
+      }
+      return skills;
+    }
   });
 }

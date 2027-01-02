@@ -5,6 +5,7 @@ import {
   finalizeAgentToolAvailability,
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
+import { bindDeferredSkillCatalog } from "../deferred-skill-catalog.js";
 import type { InstalledSkill } from "../installed-skill-catalog.js";
 import { fakeTool } from "../test-helpers/fake-tool.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
@@ -40,6 +41,38 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
+it.each(["start", "load"])("keeps ready skills searchable when sandbox %s fails", async (phase) => {
+  const skills = [skill({ reader: async () => "Ready instructions" })];
+  const failed = new Error("sandbox unavailable");
+  const start = vi.fn(async () => {
+    if (phase === "start") {
+      throw failed;
+    }
+  });
+  let current = true;
+  bindDeferredSkillCatalog({
+    skills,
+    starting: ["report"],
+    start,
+    load: async () => {
+      throw failed;
+    },
+    assertCurrent() {
+      if (!current) {
+        throw new Error("attempt ended");
+      }
+    },
+  });
+  const { find, load } = skillTools(skills);
+  expect((await load("ready")).details).toMatchObject({ content: "Ready instructions" });
+  expect(start).not.toHaveBeenCalled();
+  expect((await find("lookup", "guide")).details).toMatchObject({ skills: [guideMetadata] });
+  await expect(load("pending", "report")).rejects.toBe(failed);
+  await expect(find("cancel", "guide", AbortSignal.abort(failed))).rejects.toBe(failed);
+  current = false;
+  await expect(find("stale", "guide")).rejects.toThrow("attempt ended");
+});
+
 it("requires the effective native read tool for body I/O and cached body matches", async () => {
   const reader = vi.fn(async () => "Private canary deployment instructions");
   const { tools, search, read, find } = skillTools([skill({ readSearchContent: reader })]);

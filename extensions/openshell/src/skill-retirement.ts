@@ -21,9 +21,15 @@ export function prepareOpenShellSkillRetirement({
   verify: (removed: number) => string[];
   run: (lines: string[]) => Promise<string>;
 }) {
-  const paths = [...files.map((file) => file.path), ...Array.from(directories).toReversed()].map(
-    (name) => shellEscape("./" + name),
-  );
+  const order = [...files.map((file) => file.path), ...Array.from(directories).toReversed()];
+  const paths = order.map((name) => shellEscape("./" + name));
+  const firstChild = new Map<string, number>();
+  for (const [index, name] of order.entries()) {
+    const parent = path.posix.dirname(name);
+    if (!firstChild.has(parent)) {
+      firstChild.set(parent, index);
+    }
+  }
   const scope = digest([
     runtime,
     target,
@@ -59,13 +65,26 @@ export function prepareOpenShellSkillRetirement({
     if (!parent || !root || removed < 0) {
       throw new Error("OpenShell returned an incomplete skill inventory");
     }
+    const unchangedParentAtFirstRemoval = new Map<number, string>();
+    for (const [offset, line] of [root, ...entries].entries()) {
+      const directory = offset === 0 ? "." : order[removed + offset - 1]!;
+      const child = firstChild.get(directory);
+      if (child !== undefined) {
+        unchangedParentAtFirstRemoval.set(child, line);
+      }
+    }
     const directoryIdentity = (line: string) => line.split("|", 1)[0];
     return {
       removed,
       root: digest([scope, parent, directoryIdentity(root)]),
       entries: entries.map((line, offset) => {
         const index = removed + offset;
-        return digest([scope, index, index < files.length ? line : directoryIdentity(line)]);
+        return digest([
+          scope,
+          index,
+          index < files.length ? line : directoryIdentity(line),
+          unchangedParentAtFirstRemoval.get(index),
+        ]);
       }),
     };
   };
