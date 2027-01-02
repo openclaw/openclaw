@@ -578,6 +578,7 @@ export function createStreamRendering({
               sourceStart: pendingChunk.sourceStart,
               sourceEnd: pendingChunk.sourceEnd,
               assistantMessageIndex: options?.assistantMessageIndex,
+              precedesToolCall: options?.precedesToolCall,
             });
           }
           pendingChunk = { text, ...metadata };

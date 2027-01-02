@@ -107,19 +107,23 @@ export function restorePendingToolMediaReply(
   state: PendingToolMediaState &
     Pick<EmbeddedAgentSubscribeState, "pendingToolMediaDeliveryFailed">,
   payload: BlockReplyPayload,
+  snapshotUrls: readonly string[] = [],
 ): void {
   const pendingUrls = state.pendingToolMediaUrls;
   const pendingAttachments = state.pendingToolMediaAttachments ?? [];
   const restoredUrls = payload.mediaUrls ?? [];
   const restoredAttachments = payload.attachments ?? [];
   const seen = new Set(restoredUrls);
-  state.pendingToolMediaUrls = [...restoredUrls, ...pendingUrls.filter((url) => !seen.has(url))];
-  state.pendingToolMediaAttachments = [
-    ...restoredUrls.map((_, index) => restoredAttachments[index] ?? {}),
+  const position = new Map(snapshotUrls.map((url, index) => [url, index]));
+  const rank = (url: string) => position.get(url) ?? position.size;
+  const entries = [
+    ...restoredUrls.map((url, index) => ({ url, attachment: restoredAttachments[index] ?? {} })),
     ...pendingUrls.flatMap((url, index) =>
-      seen.has(url) ? [] : [pendingAttachments[index] ?? {}],
+      seen.has(url) ? [] : [{ url, attachment: pendingAttachments[index] ?? {} }],
     ),
-  ];
+  ].toSorted((a, b) => rank(a.url) - rank(b.url));
+  state.pendingToolMediaUrls = entries.map((entry) => entry.url);
+  state.pendingToolMediaAttachments = entries.map((entry) => entry.attachment);
   for (const [index, url] of restoredUrls.entries()) {
     if (payload.trustedLocalMedia || restoredAttachments[index]?.trustedLocalMedia) {
       state.pendingToolMediaTrustByUrl.set(url, true);
@@ -237,7 +241,6 @@ export function resolveManagedStreamMediaUrls(
   );
 }
 
-/** The part of a pending snapshot that a reply consumed, read back from the state after consumption. */
 export function selectConsumedPendingToolMedia(
   before: BlockReplyPayload | null,
   state: PendingToolMediaState,

@@ -387,13 +387,18 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   };
   const deferredToolMediaReplies = new WeakMap<
     BlockReplyPayload,
-    { pendingToolMedia: BlockReplyPayload; autoDeliveryMediaUrls: string[] }
+    {
+      pendingToolMedia: BlockReplyPayload;
+      autoDeliveryMediaUrls: string[];
+      restoreOrder?: string[];
+    }
   >();
   const emitBlockReplySafely = (
     payload: Parameters<NonNullable<SubscribeEmbeddedAgentSessionParams["onBlockReply"]>>[0],
     options?: {
       pendingToolMedia?: BlockReplyPayload | null;
       autoDeliveryMediaUrls?: string[];
+      restoreOrder?: string[];
     },
   ): void => {
     if (!params.onBlockReply) {
@@ -422,7 +427,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       },
       onError: () => {
         if (options?.pendingToolMedia) {
-          restorePendingToolMediaReply(state, options.pendingToolMedia);
+          restorePendingToolMediaReply(state, options.pendingToolMedia, options.restoreOrder);
         }
       },
     });
@@ -500,12 +505,17 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         deferredToolMediaReplies.set(taggedPayload, {
           pendingToolMedia,
           autoDeliveryMediaUrls,
+          restoreOrder: pendingSnapshot?.mediaUrls,
         });
       }
       state.deferredBlockReplies.push(taggedPayload);
       return;
     }
-    emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
+    emitBlockReplySafely(taggedPayload, {
+      pendingToolMedia,
+      autoDeliveryMediaUrls,
+      restoreOrder: pendingSnapshot?.mediaUrls,
+    });
   };
   const releaseDeferredReplies = () => {
     const isSuperseded = (index: number | undefined) => {

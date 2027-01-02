@@ -921,3 +921,55 @@ it("still flushes pending media after a rejected pre-tool voice narration that n
     ),
   ).toEqual([["/tmp/a.png", "/tmp/b.png"]]);
 });
+
+it("keeps pending media through every block of a long pre-tool voice directive that names no file", async () => {
+  const text =
+    "[[audio_as_voice]]Reading both files now. Checking each one in turn before I answer.";
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    blockReplyChunking: { minChars: 1, maxChars: 20 },
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_update",
+    message: { role: "assistant" },
+    assistantMessageEvent: { type: "text_delta", delta: text },
+  });
+  emit({ type: "message_end", message: { ...textAssistant(text), stopReason: "toolUse" } });
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(onBlockReply.mock.calls.length).toBeGreaterThan(1);
+  expect(onBlockReply.mock.calls.flatMap(([payload]) => payload.mediaUrls ?? [])).toEqual([]);
+  expect(subscription.hasToolMediaBlockReply()).toBe(false);
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+});
+
+it("returns a rejected pre-tool file to its place in the pending batch", async () => {
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    blockReplyBreak: "message_end",
+    internalEvents: [completion("subagent", "/tmp/a.png"), completion("subagent", "/tmp/b.png")],
+    isYieldDetected: () => false,
+  });
+  onBlockReply.mockRejectedValueOnce(new Error("send failed"));
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: { ...textAssistant("Here is B.\nMEDIA:/tmp/b.png"), stopReason: "toolUse" },
+  });
+  await subscription.waitForPendingEvents();
+  expect(subscription.getPendingToolMediaReply()?.mediaUrls).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+  emit({ type: "message_start", message: { role: "assistant" } });
+  emit({
+    type: "message_end",
+    message: { ...textAssistant("Both files are ready."), stopReason: "stop" },
+  });
+  emit({ type: "agent_end" });
+  await subscription.waitForPendingEvents();
+  expect(
+    onBlockReply.mock.calls.flatMap(([payload]) =>
+      payload.mediaUrls?.length ? [payload.mediaUrls] : [],
+    ),
+  ).toEqual([["/tmp/b.png"], ["/tmp/a.png", "/tmp/b.png"]]);
+});
