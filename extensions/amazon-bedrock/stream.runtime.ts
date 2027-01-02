@@ -90,6 +90,7 @@ import {
   resolveBedrockGptEffort,
   resolveBedrockThinkingProfile,
   resolveOpenAiGptConverseModel,
+  resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -386,7 +387,13 @@ function streamBedrock(
       );
       let commandInput = {
         modelId: model.id,
-        messages: convertMessages(context, model, cachePoint, toolConfig !== undefined),
+        messages: await convertMessages(
+          context,
+          model,
+          cachePoint,
+          toolConfig !== undefined,
+          options.reasoningReplay,
+        ),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
         inferenceConfig: buildBedrockInferenceConfig(options, model, {
           adaptiveThinking: sendsAdaptiveThinking,
@@ -775,15 +782,37 @@ function formatToolResultReplayHeader(message: ToolResultMessage): string {
   return `[Tool result: ${message.toolName}${message.isError ? " (error)" : ""}]:`;
 }
 
-function convertMessages(
+function hasUnsignedThinking(messages: Context["messages"]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (block) =>
+          block.type === "thinking" &&
+          !block.redacted &&
+          block.thinking.trim() &&
+          !block.thinkingSignature?.trim(),
+      ),
+  );
+}
+
+async function convertMessages(
   context: Context,
   model: Model<"bedrock-converse-stream">,
   cachePoint: CachePointBlock | undefined,
   includeToolBlocks: boolean,
-): Message[] {
+  configuredReplay: BedrockOptions["reasoningReplay"],
+): Promise<Message[]> {
   const result: Message[] = [];
   let firstVolatileMessageIndex: number | undefined;
   const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
+  const lookedUpReplay =
+    typeof configuredReplay !== "function"
+      ? configuredReplay
+      : hasUnsignedThinking(transformedMessages)
+        ? await configuredReplay()
+        : undefined;
+  const reasoningReplay = lookedUpReplay ?? resolveReasoningReplay(model);
 
   for (let i = 0; i < transformedMessages.length; i++) {
     const m = expectDefined(transformedMessages[i], "message conversion index is in bounds");
@@ -857,27 +886,28 @@ function convertMessages(
                 });
                 break;
               }
-              const thinkingSignature = c.thinkingSignature;
-              const normalizedThinkingSignature = thinkingSignature?.trim();
-              const supportsSignature = isAnthropicClaudeModel(model);
-              const hasNativeThinkingSignature =
-                supportsSignature &&
-                Boolean(normalizedThinkingSignature) &&
-                normalizedThinkingSignature !== "reasoning_content";
-              if (c.thinking.trim().length === 0 && !hasNativeThinkingSignature) {
+              const signature = c.thinkingSignature?.trim();
+              const isCompatibilityMarker = signature === "reasoning_content";
+              const isSigned = Boolean(signature) && !isCompatibilityMarker;
+              if (reasoningReplay === "omit") {
                 continue;
               }
-              if (supportsSignature && normalizedThinkingSignature === "reasoning_content") {
-                continue;
-              }
-              if (hasNativeThinkingSignature) {
+              if (isSigned) {
                 contentBlocks.push({
                   reasoningContent: {
-                    reasoningText: { text: c.thinking, signature: thinkingSignature },
+                    reasoningText: { text: c.thinking, signature: c.thinkingSignature },
                   },
                 });
-              } else {
-                contentBlocks.push({ text: sanitizeSurrogates(c.thinking) });
+                break;
+              }
+              if (c.thinking.trim().length === 0) {
+                continue;
+              }
+              const text = sanitizeSurrogates(c.thinking);
+              if (reasoningReplay === "native") {
+                contentBlocks.push({ reasoningContent: { reasoningText: { text } } });
+              } else if (reasoningReplay === "claude" && !isCompatibilityMarker) {
+                contentBlocks.push({ text });
               }
               break;
             }

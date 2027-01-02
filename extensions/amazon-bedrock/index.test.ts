@@ -5,12 +5,14 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
+import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BedrockOptions } from "./bedrock-options.js";
 import {
   bedrockModel,
   checkpoint,
   mockStream,
+  replayAssistant,
   runtimeUser,
   userContext,
   wireText,
@@ -577,6 +579,7 @@ describe("amazon-bedrock provider plugin", () => {
     async function captureProfile(
       model: Model<"bedrock-converse-stream">,
       options: BedrockOptions,
+      context: Context = userContext(),
     ) {
       const provider = await registerWithConfig();
       const streamContext = { provider: "amazon-bedrock", modelId: model.id, model };
@@ -589,7 +592,7 @@ describe("amazon-bedrock provider plugin", () => {
       }
       const send = mockStream();
       try {
-        const stream = await wrapped(model, userContext(), { temperature: 0.3, ...options });
+        const stream = await wrapped(model, context, { temperature: 0.3, ...options });
         await stream.result();
         const command = send.mock.calls[0]?.[0];
         if (!(command instanceof ConverseStreamCommand)) {
@@ -655,6 +658,50 @@ describe("amazon-bedrock provider plugin", () => {
       expect(sendBedrockCommand).not.toHaveBeenCalled();
     });
 
+    it.each<[string, string | null, string | undefined, boolean, number | undefined]>([
+      ["qwen", "qwen.qwen3-32b-v1:0", undefined, true, 0.4],
+      ["gpt-oss", "openai.gpt-oss-120b-1:0", undefined, false, 0.4],
+      ["kimi", "moonshotai.kimi-k3.1", undefined, true, undefined],
+      ["denied", null, undefined, false, undefined],
+      ["denied-qwen", null, "qwen.qwen3-32b-v1:0", true, undefined],
+      ["claude-qwen", "qwen.qwen3-32b-v1:0", "claude-sonnet-4-6", true, undefined],
+      ["claude-denied", null, "claude-sonnet-4-6", false, undefined],
+    ])(
+      "shares one lookup between topP and unsigned reasoning for %s",
+      async (name, target, canonicalModelId, replaysReasoning, topP) => {
+        inferenceProfileGetResults.push(
+          target ? profileTargets(target) : { error: new Error("AccessDeniedException") },
+        );
+        const id = profileArn(`shared-${name}`);
+        const input = await captureProfile(
+          bedrockModel({ id, params: { canonicalModelId } }),
+          { topP: 0.4 },
+          {
+            messages: [
+              {
+                ...replayAssistant(id, [
+                  { type: "thinking" as const, thinking: "private notes" },
+                  { type: "text" as const, text: "visible" },
+                ]),
+                usage: createZeroUsageFixture(),
+                stopReason: "stop",
+                timestamp: 0,
+              },
+              ...userContext().messages,
+            ],
+          },
+        );
+        expect(input.messages?.[0]?.content).toEqual([
+          ...(replaysReasoning
+            ? [{ reasoningContent: { reasoningText: { text: "private notes" } } }]
+            : []),
+          wireText("visible"),
+        ]);
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3, ...(topP && { topP }) });
+        expect(sendBedrockCommand).toHaveBeenCalledOnce();
+      },
+    );
+
     it("keeps the Grok profile payload unchanged when prompt caching is forced", async () => {
       await withEnvAsync({ AWS_BEDROCK_FORCE_CACHE: "1" }, async () => {
         inferenceProfileGetResults.push(profileTargets(grok));
@@ -705,6 +752,114 @@ describe("amazon-bedrock provider plugin", () => {
     } as never)?.(descriptor(modelId, { name: "US Claude Fable 5.1" }), {} as Context, {});
     expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
   });
+
+  const kimi = "moonshotai.kimi-k3.1";
+  const gptOss = "openai.gpt-oss-120b-1:0";
+  const claude = "anthropic.claude-sonnet-4-6";
+  const denied = null;
+  const marker = "reasoning_content";
+  const native = { reasoningContent: { reasoningText: { text: "private notes" } } };
+  const signed = {
+    reasoningContent: { reasoningText: { text: "private notes", signature: "sig" } },
+  };
+  let replayProfileCount = 0;
+  async function captureReplay(
+    provider: Awaited<ReturnType<typeof registerWithConfig>>,
+    model: ReturnType<typeof bedrockModel>,
+    authorId: string,
+    thinkingSignature: string,
+  ) {
+    let messages: { content?: unknown }[] | undefined;
+    const stream = await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId: model.id,
+      model,
+      streamFn: provider.createStreamFn?.({ model } as never),
+    } as never)?.(
+      model,
+      {
+        messages: [
+          {
+            ...replayAssistant(authorId, [
+              { type: "thinking", thinking: "private notes", thinkingSignature },
+              { type: "text", text: "visible" },
+            ]),
+            stopReason: "stop",
+            timestamp: 0,
+          },
+        ],
+      } as never,
+      {
+        onPayload: (payload) => {
+          messages = (payload as { messages: typeof messages }).messages;
+          throw new Error("captured");
+        },
+      },
+    );
+    await stream?.result();
+    return messages;
+  }
+
+  const names = ["Production deployment", "Claude migration backup", "US Claude Fable 5.1"];
+  it.each<[string[] | null, string, string | undefined, unknown[]]>([
+    [[gptOss], "", undefined, []],
+    [["amazon.nova-pro-v1:0"], "", undefined, []],
+    [["deepseek.r1-v1:0"], "", undefined, []],
+    [[kimi, gptOss], "", undefined, []],
+    [[kimi, claude], "", undefined, []],
+    [[kimi], "", undefined, [native]],
+    [[kimi], marker, undefined, [native]],
+    [[claude], "sig", undefined, [signed]],
+    [[claude], "", undefined, [wireText("private notes")]],
+    [[claude], marker, undefined, []],
+    [denied, "", undefined, []],
+    [denied, marker, undefined, []],
+    [denied, "sig", undefined, [signed]],
+    [denied, "", kimi, [native]],
+    [[gptOss], "", kimi, []],
+    [[claude], "", "claude-opus-4-8", [wireText("private notes")]],
+    [[gptOss], "", "claude-opus-4-8", []],
+    [denied, "", "claude-opus-4-8", []],
+    [denied, "sig", "claude-opus-4-8", [signed]],
+  ])(
+    "replays reasoning for backing %j, signature %j, configured %s under any name",
+    async (backing, thinkingSignature, canonicalModelId, expected) => {
+      const provider = await registerWithConfig();
+      for (const name of names) {
+        inferenceProfileGetResults.length = 0;
+        inferenceProfileGetResults.push(
+          backing ? profileTargets(...backing) : { error: new Error("AccessDeniedException") },
+        );
+        const modelId = profileArn(`replay-${replayProfileCount++}`);
+        const model = bedrockModel({ id: modelId, name, params: { canonicalModelId } });
+        const messages = await captureReplay(provider, model, modelId, thinkingSignature);
+        expect(messages?.[0]?.content, name).toEqual([...expected, wireText("visible")]);
+        const skipsLookup = canonicalModelId?.startsWith("claude-") && thinkingSignature;
+        expect(inferenceProfileGetResults).toHaveLength(skipsLookup ? 1 : 0);
+      }
+    },
+  );
+
+  it.each([
+    { canonicalModelId: "claude-sonnet-4", authorId: undefined, lookups: 1 },
+    { canonicalModelId: "claude-opus-4-8", authorId: undefined, lookups: 1 },
+    { canonicalModelId: "claude-opus-4-8", authorId: kimi, lookups: 0 },
+  ])(
+    "makes $lookups denied lookups for $canonicalModelId with thinking from $authorId",
+    async ({ canonicalModelId, authorId, lookups }) => {
+      inferenceProfileGetResults.push(
+        { error: new Error("AccessDeniedException") },
+        { error: new Error("AccessDeniedException") },
+      );
+      const id = profileArn(`replay-${replayProfileCount++}`);
+      const model = bedrockModel({ id, params: { canonicalModelId } });
+      const messages = await captureReplay(await registerWithConfig(), model, authorId ?? id, "");
+      expect(messages?.[0]?.content).toEqual(
+        authorId ? [wireText("private notes"), wireText("visible")] : [wireText("visible")],
+      );
+      expect(inferenceProfileGetResults).toHaveLength(2 - lookups);
+    },
+  );
 
   it("keeps an unparsed profile name out of the fallback identity", async () => {
     inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });

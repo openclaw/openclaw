@@ -1,5 +1,6 @@
 import {
   resolveClaudeFable5ModelIdentity,
+  resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
@@ -34,6 +35,41 @@ export function isAmazonErgoModel(model: Pick<ProviderRuntimeModel, "id" | "para
     .at(-1)
     ?.replace(/^(?:us|global)\./, "");
   return id === AMAZON_ERGO_ID || model.params?.canonicalModelId === AMAZON_ERGO_ID;
+}
+
+export type BedrockReasoningReplay = "claude" | "native" | "omit" | "unknown";
+
+const REASONING_REPLAY_OMITTED = /\bnova-(?:micro|lite|pro|premier)\b|deepseek[.-]r1|gpt-oss/iu;
+
+function classifyReasoningReplay(modelId: string): BedrockReasoningReplay {
+  if (REASONING_REPLAY_OMITTED.test(modelId)) {
+    return "omit";
+  }
+  const namesModel = modelId.split("/").at(-1)?.includes(".") === true;
+  if (!namesModel && /^arn:/iu.test(modelId)) {
+    return "unknown";
+  }
+  if (resolveClaudeModelIdentity({ id: modelId }).startsWith("claude-")) {
+    return "claude";
+  }
+  return namesModel ? "native" : "unknown";
+}
+
+export function resolveBackingReasoningReplay(modelIds: string[]): BedrockReasoningReplay {
+  const [first = "unknown", ...others] = new Set(modelIds.map(classifyReasoningReplay));
+  return others.length === 0 ? first : [first, ...others].includes("omit") ? "omit" : "unknown";
+}
+
+export function resolveReasoningReplay(
+  model: Pick<ProviderRuntimeModel, "id" | "params">,
+): BedrockReasoningReplay {
+  const byId = classifyReasoningReplay(model.id);
+  const canonicalModelId = model.params?.canonicalModelId;
+  if (byId !== "unknown" || typeof canonicalModelId !== "string") {
+    return byId;
+  }
+  const configured = classifyReasoningReplay(canonicalModelId);
+  return configured === "claude" ? "unknown" : configured;
 }
 
 export function isClaude5BedrockModel(model: Pick<ProviderRuntimeModel, "id" | "params">): boolean {

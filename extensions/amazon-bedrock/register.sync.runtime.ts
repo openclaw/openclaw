@@ -29,6 +29,7 @@ import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockTopP,
   resolveModelProfileClasses,
+  type BedrockOptions,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
@@ -36,9 +37,12 @@ import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapte
 import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
+  resolveBackingReasoningReplay,
   resolveBedrockNativeThinkingLevelMap,
   resolveBedrockThinkingProfile,
+  resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
+  type BedrockReasoningReplay,
 } from "./thinking-policy.js";
 
 type GuardrailConfig = {
@@ -97,6 +101,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
+  reasoningReplay?: BedrockReasoningReplay;
   acceptsTopP: boolean;
   canonicalModelId?: string;
 };
@@ -139,6 +144,7 @@ async function resolveAppProfileTraits(
             : "claude"
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
+      reasoningReplay: resolveBackingReasoningReplay(modelArns),
       acceptsTopP: modelArns.length > 0 && modelArns.every(acceptsBedrockTopP),
     };
     const canonicalModelIds = new Set(
@@ -409,21 +415,14 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         resolveBedrockRegion(config, provider) ??
         extractRegionFromBaseUrl(model?.baseUrl) ??
         currentPluginConfig?.discovery?.region;
-      const mayNeedCacheInjection =
-        isBedrockAppInferenceProfile(modelId) && !resolveBedrockPromptCachePolicy(modelRef);
+      const isAppProfile = isBedrockAppInferenceProfile(modelId);
+      const mayNeedCacheInjection = isAppProfile && !resolveBedrockPromptCachePolicy(modelRef);
       const shouldOmitTemperature = requiresClaudeDefaultSampling(modelRef);
       const shouldPatchMaxThinking = supportsNativeMax && thinkingLevel === "max";
       const shouldPatchPayload = shouldOmitTemperature || shouldPatchMaxThinking;
-      const needsProfileIdentity =
-        isBedrockAppInferenceProfile(modelId) && !canonicalModelId.startsWith("claude-");
+      const needsProfileIdentity = isAppProfile && !canonicalModelId.startsWith("claude-");
 
-      if (
-        !region &&
-        !mayNeedCacheInjection &&
-        !needsProfileIdentity &&
-        !shouldOmitTemperature &&
-        !shouldPatchMaxThinking
-      ) {
+      if (!region && !isAppProfile && !shouldOmitTemperature && !shouldPatchMaxThinking) {
         return wrapped;
       }
 
@@ -474,40 +473,54 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           }
           return originalOnPayload?.(payload, payloadModel);
         };
+        let pendingTraits: Promise<BedrockAppProfileTraits> | undefined;
+        const loadTraits = () =>
+          (pendingTraits ??= resolveAppProfileTraits(
+            modelId,
+            region,
+            merged.signal,
+            streamModel.name,
+          ));
+        const replayFor = ({ reasoningReplay }: BedrockAppProfileTraits) =>
+          reasoningReplay && reasoningReplay !== "unknown"
+            ? reasoningReplay
+            : resolveReasoningReplay(streamModel);
+        const withReplay = (reasoningReplay: BedrockOptions["reasoningReplay"]) => ({
+          ...merged,
+          reasoningReplay,
+        });
         if (needsProfileIdentity) {
-          return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
-            (traits) => {
-              const topP = traits.acceptsTopP ? resolveBedrockTopP(merged) : undefined;
-              if (mayNeedCacheInjection || traits.omitTemperature || topP !== undefined) {
-                merged.onPayload = (payload, payloadModel) =>
-                  patchPayload(payload, payloadModel, traits, topP);
-              } else if (shouldPatchPayload) {
-                merged.onPayload = patchPayload;
-              }
-              return underlying(
-                traits.canonicalModelId
-                  ? {
-                      ...streamModel,
-                      params: { ...streamModel.params, canonicalModelId: traits.canonicalModelId },
-                    }
-                  : streamModel,
-                context,
-                merged,
-              );
-            },
-          );
+          return loadTraits().then((traits) => {
+            const topP = traits.acceptsTopP ? resolveBedrockTopP(merged) : undefined;
+            if (mayNeedCacheInjection || traits.omitTemperature || topP !== undefined) {
+              merged.onPayload = (payload, payloadModel) =>
+                patchPayload(payload, payloadModel, traits, topP);
+            } else if (shouldPatchPayload) {
+              merged.onPayload = patchPayload;
+            }
+            return underlying(
+              traits.canonicalModelId
+                ? {
+                    ...streamModel,
+                    params: { ...streamModel.params, canonicalModelId: traits.canonicalModelId },
+                  }
+                : streamModel,
+              context,
+              withReplay(replayFor(traits)),
+            );
+          });
         }
         if (mayNeedCacheInjection) {
           merged.onPayload = async (payload, payloadModel) =>
-            patchPayload(
-              payload,
-              payloadModel,
-              await resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name),
-            );
+            patchPayload(payload, payloadModel, await loadTraits());
         } else if (shouldPatchPayload) {
           merged.onPayload = patchPayload;
         }
-        return underlying(streamModel, context, merged);
+        return underlying(
+          streamModel,
+          context,
+          isAppProfile ? withReplay(async () => replayFor(await loadTraits())) : merged,
+        );
       };
     },
     matchesContextOverflowError: ({ errorMessage }) =>
