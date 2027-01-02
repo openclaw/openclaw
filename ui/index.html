@@ -714,11 +714,13 @@
         .content--new-session .lazy-view-state--route
       ) {
         & .loading-skeleton {
-          padding-top: calc(clamp(44px, 5vh, 52px) + clamp(20px, 4vh, 40px));
-          padding-inline: 36px;
+          gap: 0;
+          min-height: 0;
+          padding: calc(clamp(44px, 5vh, 52px) + clamp(20px, 4vh, 40px)) 50px 0;
         }
 
         & .loading-skeleton__header {
+          flex: none;
           flex-direction: column;
           gap: 12px;
           height: auto;
@@ -735,46 +737,34 @@
         & .loading-skeleton__title {
           width: 160px;
           height: 30px;
+          margin-block: 7px;
         }
 
         & .loading-skeleton__messages {
-          flex: none;
-          gap: 0;
-          margin-top: 6px;
-        }
-
-        & .loading-skeleton__message--user {
-          display: grid;
-          align-self: center;
-          width: 100%;
-          justify-items: center;
-          gap: 44px;
-        }
-
-        & .loading-skeleton__message--user > :first-child {
-          width: min(100%, 280px);
-          height: 20px;
-        }
-
-        & .loading-skeleton__message--user > :last-child {
-          width: 100%;
-          height: 32px;
-        }
-
-        & .loading-skeleton__message:not(.loading-skeleton__message--user) {
           display: none;
         }
 
         & .loading-skeleton__composer {
-          height: 144px;
+          width: min(100%, 48rem);
+          height: 112px;
+          margin: 44px auto 0;
           border-radius: 12px;
+        }
+
+        @media (min-width: 769px) and (max-width: 900px) and (min-height: 501px) {
+          & .connect-splash__main {
+            padding: 58px 20px 0;
+          }
         }
 
         @media (max-width: 768px),
           (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
           & .loading-skeleton {
-            justify-content: center;
-            padding: 76px 18px 24px;
+            padding: 70px 16px 10px;
+          }
+
+          & .loading-skeleton__header {
+            margin-block: auto;
           }
 
           & .loading-skeleton__header .loading-skeleton__avatar {
@@ -784,10 +774,12 @@
 
           & .loading-skeleton__title {
             height: 24px;
+            margin-block: 10px;
           }
 
-          & .loading-skeleton__message--user {
-            gap: 24px;
+          & .loading-skeleton__composer {
+            height: 92px;
+            margin-top: 98px;
           }
         }
 
@@ -807,8 +799,8 @@
             height: 36px;
           }
 
-          & .loading-skeleton__message--user > :first-child {
-            display: none;
+          & .loading-skeleton__composer {
+            margin-top: 8px;
           }
         }
       }
@@ -1447,12 +1439,7 @@
                 <div class="skeleton loading-skeleton__avatar"></div>
                 <div class="skeleton skeleton-line loading-skeleton__title"></div>
               </div>
-              <div class="loading-skeleton__messages" aria-hidden="true">
-                <div class="loading-skeleton__message loading-skeleton__message--user">
-                  <div class="skeleton skeleton-line"></div>
-                  <div class="skeleton skeleton-line"></div>
-                </div>
-              </div>
+              <div class="loading-skeleton__messages" aria-hidden="true"></div>
               <div class="skeleton loading-skeleton__composer">
                 <textarea
                   id="openclaw-boot-composer"
