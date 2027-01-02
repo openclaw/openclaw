@@ -177,6 +177,22 @@ describe("media store", () => {
     },
   );
 
+  it("keeps hardlink failures opaque for both media-store SDK readers", async () => {
+    const sdk = await import("openclaw/plugin-sdk/media-store");
+    const subdir = "sdk-hardlinks";
+    const saved = await store.saveMediaBuffer(Buffer.from("source bytes"), "text/plain", subdir);
+    await fs.link(saved.path, `${saved.path}.link`);
+
+    for (const method of ["resolveMediaBufferPath", "readMediaBuffer"] as const) {
+      const failure = sdk[method](saved.id, subdir);
+      await expect(failure).rejects.toMatchObject({
+        constructor: Error,
+        message: `${method}: media ID does not resolve to a file: ${JSON.stringify(saved.id)}`,
+      });
+      await expect(failure).rejects.not.toHaveProperty("code");
+    }
+  });
+
   it.each([
     { contents: "source bytes", maxBytes: undefined },
     { contents: "too large", maxBytes: 3 },
