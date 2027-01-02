@@ -207,7 +207,8 @@ struct ChatSentMessageTests {
     }
 
     enum Resend: CaseIterable {
-        case delivered, unchecked, noChat, resentElsewhere, answerLost, refused, refusedUnchecked
+        case delivered, unchecked, noChat, resentElsewhere, answerLost, refused, refusedUnchecked, gatewayRefused,
+             archived
     }
 
     @Test(arguments: Resend.allCases)
@@ -240,6 +241,14 @@ struct ChatSentMessageTests {
                     await refresh?()
                     #expect(!model.canResend(sent))
                 }
+                if kind == .archived || kind == .gatewayRefused {
+                    throw GatewayResponseError(
+                        method: "chat.send",
+                        code: "INVALID_REQUEST",
+                        message: kind == .gatewayRefused ? "The chat is full." :
+                            "Session \"agent:main:other\" is archived. Restore it before starting new work.",
+                        details: nil)
+                }
                 if kind != .refused, kind != .refusedUnchecked { resent = true }
                 if kind != .delivered { throw URLError(.timedOut) }
             }),
@@ -260,11 +269,13 @@ struct ChatSentMessageTests {
         #expect(messages.allSatisfy {
             $0.sessionKey == Self.target && $0.sessionID == "s9" && $0.text == "Pick the toast fix"
         })
-        let isOpen = [.unchecked, .noChat, .refused, .refusedUnchecked].contains(kind)
+        let isOpen = [.unchecked, .noChat, .refused, .refusedUnchecked, .gatewayRefused, .archived].contains(kind)
         #expect(model.recipient(of: sent).sentTitle == (isOpen ? "Message not sent" : "Queued message"))
         #expect(model.canResend(sent) == isOpen)
         #expect((model.errorText != nil) == isOpen)
-        #expect((model.errorText == "Couldn’t send the message. Try again.") == (kind == .refused))
+        #expect((model.errorText == "Couldn’t send the message. Try again.")
+            == [.refused, .gatewayRefused].contains(kind))
+        #expect((model.errorText == "That chat is archived. Restore it, then send again.") == (kind == .archived))
         guard isOpen else { return }
         await model.resend(sent, sentAt: 1_795_640_001_000, access: access)
         #expect(messages.map(\.runID) == Array(repeating: "r1:resend", count: isSent ? 2 : 1))

@@ -932,6 +932,31 @@ describe("refreshChat", () => {
     expectItems(host.chatQueue, restoredQueue[0]);
     expect(host.sessionsResult?.sessions[0]).toMatchObject(expectedSession);
   });
+
+  it("hands a restored follow-up to the Gateway after a refresh while the agent works", async () => {
+    const sessionKey = "agent:main:dashboard";
+    const working = row(sessionKey, { hasActiveRun: true, status: "running", updatedAt: 10 });
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.history": { messages: [], sessionInfo: working },
+        "chat.send": (params: unknown) => sendAck(params, "send payload", "started", 1),
+      },
+      sessionKey,
+      chatQueue: [queuedMessage("queued-1", "after active run", { queueMode: "followup" })],
+      sessionsResult: createSessionsResult([working]),
+    });
+    onTestFinished(() => host.sessions.dispose());
+    admitHostQueueItems(host);
+    chatOutboxOwner(host).syncHost(host);
+
+    await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
+
+    await vi.waitFor(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+      message: "after active run",
+      queueMode: "followup",
+    });
+  });
 });
 
 function installPairClientPresentationCommand() {
