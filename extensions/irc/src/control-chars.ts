@@ -13,3 +13,11 @@ export function stripIrcControlChars(value: string): string {
   }
   return out;
 }
+
+const IRC_FORMATTING_PATTERN =
+  // oxlint-disable-next-line no-control-regex -- IRC formatting codes are control characters.
+  /\x03(?:\d{1,2}(?:,\d{1,2})?)?|\x04(?:[0-9a-f]{6}(?:,[0-9a-f]{6})?)?|[\x02\x0f\x11\x16\x1d-\x1f]/gi;
+
+export function stripIrcFormatting(value: string): string {
+  return value.replace(IRC_FORMATTING_PATTERN, "");
+}

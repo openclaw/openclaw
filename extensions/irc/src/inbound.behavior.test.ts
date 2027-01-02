@@ -335,9 +335,16 @@ describe("irc inbound behavior", () => {
       text: "prefix[Claw]: hello",
       mentioned: false,
     },
+    {
+      label: "colored nick",
+      nick: "Claw",
+      text: "\u000304,01Claw\u0003: \u0002say\u0002 \u0004ff8800hi\u000f, room 101",
+      mentioned: true,
+      body: "Claw: say hi, room 101",
+    },
   ])(
     "recognizes only complete IRC nickname mentions: $label",
-    async ({ nick, text, mentioned }) => {
+    async ({ nick, text, mentioned, body = text }) => {
       const coreRuntime = createPluginRuntimeMock();
       const runtime = createRuntimeEnv();
       setIrcRuntime(coreRuntime as never);
@@ -365,7 +372,11 @@ describe("irc inbound behavior", () => {
       });
 
       expect(coreRuntime.channel.inbound.dispatch).toHaveBeenCalledTimes(mentioned ? 1 : 0);
-      if (!mentioned) {
+      if (mentioned) {
+        expect(
+          vi.mocked(coreRuntime.channel.inbound.buildContext).mock.calls[0]?.[0].message,
+        ).toMatchObject({ bodyForAgent: body, commandBody: body });
+      } else {
         expect(runtime.log).toHaveBeenCalledWith("irc: drop channel #ops (missing-mention)");
       }
     },
