@@ -220,7 +220,7 @@ async function closeCurrentDurableTab(
 
 export async function closeDurableTab(
   candidate: DurableTab,
-  params: CloseParams,
+  params: CloseParams & { capRecheck?: () => Promise<boolean> },
   now: number,
   cleanupKind: CleanupKind,
 ): Promise<number> {
@@ -238,23 +238,31 @@ export async function closeDurableTab(
     ...params.authority,
     runtime: params.authority?.runtime ?? getBrowserStateRuntime(),
   };
-  const tab = await claimCleanup(candidate, now, cleanupKind, {
-    ...authority,
-    sessionEntryCurrent: params.sessionEntryCurrent,
-    assertCurrent: () => {
-      authority.assertCurrent?.();
-      if (params.isCurrent?.() === false) {
-        throw new Error("Browser tab cleanup caller changed");
-      }
-    },
-  });
+  const capRecheck = params.capRecheck;
+  const tab = capRecheck
+    ? candidate
+    : await claimCleanup(candidate, now, cleanupKind, {
+        ...authority,
+        sessionEntryCurrent: params.sessionEntryCurrent,
+        assertCurrent: () => {
+          authority.assertCurrent?.();
+          if (params.isCurrent?.() === false) {
+            throw new Error("Browser tab cleanup caller changed");
+          }
+        },
+      });
   if (!tab) {
     return 0;
   }
   const closeIfCurrent: CloseIfCurrent = async (dispatch) =>
     (await dispatchBrowserSessionTabIfCurrent(
       tab.storageKey,
-      (current) => matchesCleanupAttempt(parseBrowserSessionTabRecord(current), tab),
+      async (current) => {
+        const record = parseBrowserSessionTabRecord(current);
+        return capRecheck
+          ? Boolean(record && sameBrowserSessionTabRecord(record, tab)) && (await capRecheck())
+          : matchesCleanupAttempt(record, tab);
+      },
       dispatch,
       authority,
     )) ?? { status: "cancelled" };

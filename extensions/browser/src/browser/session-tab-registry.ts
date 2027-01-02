@@ -66,12 +66,18 @@ function selectStaleTrackedTabs(params: {
   maxTabsPerSession?: number;
   sessionFilter?: (sessionKey: string) => boolean;
   capSessionFilter?: (sessionKey: string) => boolean;
+  capTrackedSince?: number;
 }): TrackedTab[] {
   const selected = new Map<string, TrackedTab>();
   const activeBySession = new Map<string, TrackedTab[]>();
   const nativeIdentityCounts = new Map<string, number>();
   const observedNativeActivity = new Map<string, number>();
+  const firstTrackedAt = new Map<string, number>();
   for (const tab of params.tabs) {
+    firstTrackedAt.set(
+      tab.sessionKey,
+      Math.min(firstTrackedAt.get(tab.sessionKey) ?? tab.trackedAt, tab.trackedAt),
+    );
     if (tab.kind !== "durable" || tab.interactionTargetKind !== "native") {
       continue;
     }
@@ -108,7 +114,8 @@ function selectStaleTrackedTabs(params: {
     const capEligible = params.capSessionFilter
       ? params.capSessionFilter(tab.sessionKey)
       : idleEligible;
-    const recountDeferred = tab.cleanupKind !== "lifecycle" && !idleEligible && capEligible;
+    const recountDeferred =
+      tab.kind === "durable" && tab.cleanupKind !== "lifecycle" && !idleEligible && capEligible;
     if (
       tab.kind === "durable" &&
       tab.cleanupAttemptToken &&
@@ -142,7 +149,11 @@ function selectStaleTrackedTabs(params: {
     const first = tabs[0];
     const sessionIdle = !first || !params.sessionFilter || params.sessionFilter(first.sessionKey);
     const sessionCap =
-      !first || (params.capSessionFilter ? params.capSessionFilter(first.sessionKey) : sessionIdle);
+      !first ||
+      ((params.capSessionFilter ? params.capSessionFilter(first.sessionKey) : sessionIdle) &&
+        (sessionIdle ||
+          params.capTrackedSince === undefined ||
+          (firstTrackedAt.get(first.sessionKey) ?? 0) >= params.capTrackedSince));
     const limit = sessionCap ? params.maxTabsPerSession : undefined;
     let remaining = tabs.length;
     for (const tab of tabs) {
@@ -298,7 +309,11 @@ async function performVolatileCleanup(
 
 async function closeTrackedTabs(
   tabs: TrackedTab[],
-  params: CloseParams & { cleanupKind: CleanupKind; now?: number },
+  params: CloseParams & {
+    cleanupKind: CleanupKind;
+    now?: number;
+    capRecheck?: (tab: DurableTab) => (() => Promise<boolean>) | undefined;
+  },
 ): Promise<number> {
   let closed = 0;
   const now = params.now ?? Date.now();
@@ -308,7 +323,12 @@ async function closeTrackedTabs(
     }
     closed +=
       tab.kind === "durable"
-        ? await closeDurableTab(tab, params, now, params.cleanupKind)
+        ? await closeDurableTab(
+            tab,
+            { ...params, capRecheck: params.capRecheck?.(tab) },
+            now,
+            params.cleanupKind,
+          )
         : await performVolatileCleanup(tab, params, params.cleanupKind, now);
   }
   return closed;
@@ -399,6 +419,7 @@ export async function sweepTrackedBrowserTabs(
     ordinaryCleanup?: boolean;
     sessionFilter?: (sessionKey: string) => boolean;
     capSessionFilter?: (sessionKey: string) => boolean;
+    capTrackedSince?: number;
   },
 ): Promise<number> {
   const params = {
@@ -416,23 +437,44 @@ export async function sweepTrackedBrowserTabs(
       return dashboardClosed;
     }
     const lifecycleOnly = params.ordinaryCleanup === false;
+    const select = (candidates: TrackedTab[]) =>
+      selectStaleTrackedTabs({
+        tabs: candidates,
+        authority: params.authority,
+        now,
+        idleMs: params.idleMs,
+        maxTabsPerSession: params.maxTabsPerSession,
+        sessionFilter: params.sessionFilter,
+        capSessionFilter: params.capSessionFilter,
+        capTrackedSince: params.capTrackedSince,
+      });
     const tabs = lifecycleOnly
       ? durable.filter((tab) => !tab.dashboard && tab.cleanupKind === "lifecycle")
-      : selectStaleTrackedTabs({
-          tabs: [...durable, ...volatile],
-          authority: params.authority,
-          now,
-          idleMs: params.idleMs,
-          maxTabsPerSession: params.maxTabsPerSession,
-          sessionFilter: params.sessionFilter,
-          capSessionFilter: params.capSessionFilter,
-        });
+      : select([...durable, ...volatile]);
+    const capRecheck = (tab: DurableTab) =>
+      !params.sessionFilter ||
+      params.sessionFilter(tab.sessionKey) ||
+      tab.cleanupKind === "lifecycle"
+        ? undefined
+        : async () => {
+            const current = await readDurableTabs(params.onWarn, params.authority, {
+              readOnly: true,
+            });
+            const sessionTabs = [
+              ...current.filter((entry) => entry.sessionKey === tab.sessionKey),
+              ...(readVolatileTabs(new Set([tab.sessionKey])).get(tab.sessionKey) ?? []),
+            ];
+            return select(sessionTabs).some(
+              (entry) => entry.kind === "durable" && entry.storageKey === tab.storageKey,
+            );
+          };
     return (
       dashboardClosed +
       (await closeTrackedTabs(tabs, {
         ...params,
         now,
         cleanupKind: lifecycleOnly ? "lifecycle" : "sweep",
+        ...(lifecycleOnly ? {} : { capRecheck }),
       }))
     );
   });

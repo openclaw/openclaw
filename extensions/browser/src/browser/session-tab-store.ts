@@ -304,13 +304,13 @@ export async function withBrowserSessionTabOperation<T>(
 
 export async function dispatchBrowserSessionTabIfCurrent<T>(
   key: string,
-  predicate: (current: unknown) => boolean,
+  predicate: (current: unknown) => boolean | Promise<boolean>,
   dispatch: () => Promise<T>,
   authority: BrowserSessionTabAuthority = {},
 ): Promise<T | undefined> {
   const captured = { ...authority, runtime: authority.runtime ?? getBrowserStateRuntime() };
   const dispatched = await withBrowserSessionTabOperation(key, captured, async (store) => {
-    if (!predicate(await store.lookup(key))) {
+    if (!(await predicate(await store.lookup(key)))) {
       return undefined;
     }
     assertBrowserSessionTabAuthority(captured);

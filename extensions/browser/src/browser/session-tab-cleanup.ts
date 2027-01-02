@@ -44,6 +44,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
 }): () => Promise<void> {
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
+  const capTrackedSince = Date.now();
   let running: Promise<unknown> | null = null;
 
   const schedule = () => {
@@ -71,6 +72,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
         ordinaryCleanup: cleanup.enabled,
         sessionFilter: isPrimaryTrackedBrowserSessionKey,
         capSessionFilter: isCapTrackedBrowserSessionKey,
+        capTrackedSince,
         ...params,
       });
     })()

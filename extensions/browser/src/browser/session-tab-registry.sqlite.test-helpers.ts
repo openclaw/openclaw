@@ -67,6 +67,7 @@ export type RegistryModule = {
       ordinaryCleanup?: boolean;
       sessionFilter?: (sessionKey: string) => boolean;
       capSessionFilter?: (sessionKey: string) => boolean;
+      capTrackedSince?: number;
     },
   ): Promise<number>;
 };
