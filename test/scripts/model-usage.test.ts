@@ -66,6 +66,60 @@ const report = {
 };
 
 describe("bundled model-usage helper", () => {
+  // Compatibility runs supply an absolute PYTHON path. The default suite needs no interpreter.
+  const python = process.env.PYTHON;
+  it.runIf(python && path.isAbsolute(python))(
+    "runs a saved Python report without JavaScript on PATH",
+    () => {
+      const cwd = createTempDir("saved report ");
+      const script = path.join(cwd, "model_usage.py");
+      fs.copyFileSync(path.join(path.dirname(reader), "model_usage.py"), script);
+      const file = path.join(cwd, "saved cost.json");
+      const saved = JSON.stringify([report]);
+      fs.writeFileSync(file, saved);
+      const read = (args: string[], input = "") =>
+        spawnSync(python!, ["-I", "-B", "-X", "utf8", script, ...args], {
+          cwd,
+          env: { ...process.env, PATH: cwd },
+          encoding: "utf8",
+          input,
+        });
+      const args = ["--provider", "claude", "--input", file, "--format", "json"];
+      const current = read(args);
+      expect(current.status, current.stderr).toBe(0);
+      expect(JSON.parse(current.stdout)).toEqual(JSON.parse(run(args).stdout));
+      expect(fs.readFileSync(file, "utf8")).toBe(saved);
+      const all = read(
+        ["--input", "-", "--mode", "all"],
+        JSON.stringify({
+          daily: [
+            {
+              modelBreakdowns: [
+                { modelName: "tiny", cost: 0.000021234 },
+                { modelName: "refund", cost: -0.004987 },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(all.status, all.stderr).toBe(0);
+      expect(all.stdout.trim().split(/\r?\n/u)).toEqual([
+        "Provider: codex",
+        "Models:",
+        "- tiny: $0.0000212",
+        "- refund: $-0.00499",
+      ]);
+      for (const [input, status] of [
+        ["{", 1],
+        ["{}", 2],
+      ] as const) {
+        const result = read(["--input", "-"], input);
+        expect(result.status).toBe(status);
+        expect(result.stdout).toBe("");
+        expect(result.stderr.trim()).not.toBe("");
+      }
+    },
+  );
   it.each([
     { bins: ["codexbar", "node"], eligible: true },
     { bins: ["codexbar", "bun"], eligible: true },
