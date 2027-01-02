@@ -409,10 +409,8 @@ If a loaded model still shows those values and you did not set them, remove its 
 from `models.providers.llama-cpp.models`, then refresh. Rerunning setup alone keeps
 them.
 
-Once a model is loaded, its thinking levels are the efforts the server accepts for its
-chat template. `off` appears only when the template can turn thinking off. Without
-effort support, a template that supports `enable_thinking` offers `off` (the default)
-and `low` (on).
+Thinking levels follow the efforts a loaded server reports. Without effort support, a
+template that supports `enable_thinking` offers `off` (the default) and `low` (on).
 
 `models.providers.llama-cpp.request.allowPrivateNetwork: true` lets discovery and
 inference reach a link-local server, such as a Podman host gateway. It also permits

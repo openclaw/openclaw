@@ -366,6 +366,16 @@ it("fills missing reasoning efforts on configured rows without replacing authore
       compat: { supportedReasoningEfforts: ["high"] },
     }),
     modelConfig({
+      id: "authored-map",
+      reasoning: true,
+      compat: { reasoningEffortMap: { medium: "max" } },
+    }),
+    modelConfig({
+      id: "authored-level-map",
+      reasoning: true,
+      thinkingLevelMap: { minimal: "off" },
+    }),
+    modelConfig({
       id: "authored-switch",
       reasoning: true,
       compat: { thinkingFormat: "qwen-chat-template" },
@@ -387,6 +397,8 @@ it("fills missing reasoning efforts on configured rows without replacing authore
       expect(rows.map(({ id, compat }) => [id, compat?.supportedReasoningEfforts])).toEqual([
         ["plain", ["low", "high", "xhigh"]],
         ["authored-efforts", ["high"]],
+        ["authored-map", undefined],
+        ["authored-level-map", undefined],
         ["authored-switch", undefined],
       ]);
     },

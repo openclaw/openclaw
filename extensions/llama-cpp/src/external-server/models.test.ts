@@ -228,51 +228,23 @@ it.each([
   }
 });
 
-const gatedEffort =
+const indirectSwitch =
   "{%- set enable_thinking = enable_thinking | default(none) -%}" +
-  "{%- if enable_thinking is none or enable_thinking -%}{%- set effort = reasoning_effort -%}" +
-  "{%- else -%}{%- set effort = 'off' -%}{%- endif -%}" +
-  "{{- '<think></think>' if effort == 'off' else '<think>' -}}";
+  "{%- if enable_thinking is none -%}{%- set effort = reasoning_effort -%}" +
+  "{%- elif enable_thinking -%}{%- set effort = reasoning_effort -%}" +
+  "{%- else -%}{%- if reasoning_effort -%}{{ raise_exception('conflict') }}{%- endif -%}" +
+  "{%- set effort = 'off' -%}{%- endif -%}" +
+  "{{- '<think>' -}}{%- if effort == 'off' -%}{{- '</think>' -}}{%- endif -%}";
 
-it.each([
-  {
-    name: "offers the accepted efforts and none for a switch that works through another variable",
-    levels: ["low", "high", "xhigh"],
-    rejected: ["minimal", "medium", "max"],
-    template: gatedEffort,
-    efforts: ["none", "low", "high", "xhigh"],
-  },
-  {
-    name: "keeps accepted efforts that the server lists only under an equivalent name",
-    levels: ["low", "high"],
-    rejected: [],
-    template: "{{ reasoning_effort }}",
-    efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
-  },
-  {
-    name: "keeps a none level that the server lists",
-    levels: ["none", "high"],
-    rejected: ["minimal", "low", "medium", "xhigh", "max"],
-    template: "{{ reasoning_effort }}",
-    efforts: ["none", "high"],
-  },
-  {
-    name: "declares nothing when the server does not report rejected efforts",
-    levels: ["low", "high"],
-    rejected: undefined,
-    template: gatedEffort,
-    efforts: undefined,
-  },
-  {
-    name: "declares nothing when the server lists no efforts",
-    levels: [],
-    rejected: [],
-    template: gatedEffort,
-    efforts: undefined,
-  },
-])("$name", ({ levels, rejected, template, efforts }) => {
+function effortsFor(
+  template: string,
+  levels: string[],
+  rejected?: string[],
+  extra: Record<string, unknown> = {},
+) {
   const config = mapProps({
     chat_template: template,
+    ...extra,
     chat_template_caps: {
       supports_reasoning_effort: true,
       reasoning_effort_levels: levels,
@@ -280,38 +252,106 @@ it.each([
     },
   })?.config;
   expect(config?.reasoning).toBe(true);
-  expect(config?.compat?.supportedReasoningEfforts).toEqual(efforts);
   expect(config?.compat?.thinkingLevels).toBeUndefined();
+  return config?.compat?.supportedReasoningEfforts;
+}
+
+it("offers only efforts that the template honors", () => {
+  const ignoresAboveHigh =
+    "{% set strengths = {'minimal': 1, 'low': 16, 'medium': 64, 'high': 256} %}" +
+    "{% if reasoning_effort in strengths %}{{ strengths[reasoning_effort] }}{% endif %}";
+  expect(effortsFor(ignoresAboveHigh, ["minimal", "low", "medium", "high"], [])).toEqual([
+    "minimal",
+    "low",
+    "medium",
+    "high",
+  ]);
+  const rejectsOthers = ["minimal", "medium", "max"];
+  expect(effortsFor("{{ reasoning_effort }}", ["low", "high", "xhigh"], rejectsOthers)).toEqual([
+    "low",
+    "high",
+    "xhigh",
+  ]);
 });
 
 it.each([
-  ["an expression", "{{ '<think>' if enable_thinking else '<think></think>' }}", undefined, true],
-  ["no template code", "{{ 'Strength: ' ~ reasoning_effort }}", undefined, false],
+  ["medium renders like the template default", ["low", "high"], []],
+  ["minimal renders like the template default", ["low", "medium", "high"], []],
+  ["high is listed only as its alias max", ["low", "medium", "max"], ["minimal"]],
+  ["the server does not report rejected efforts", ["low", "high"], undefined],
+  ["the server lists no efforts", [], ["low", "medium", "high"]],
+  ["the server lists only none", ["none"], ["low", "medium", "high"]],
+])("leaves efforts unchanged when %s", (_name, levels, rejected) => {
+  expect(effortsFor(indirectSwitch, levels, rejected)).toBeUndefined();
+});
+
+it("leaves efforts unchanged when tools use another template", () => {
+  const all = ["minimal", "low", "medium", "high"];
+  const extra = { chat_template_tool_use: indirectSwitch };
+  expect(effortsFor(indirectSwitch, all, [], extra)).toBeUndefined();
+});
+
+it.each([
+  ["a marker branch", "{% if enable_thinking %}<think>{% endif %}", true],
+  ["a value that closes the marker", indirectSwitch, true],
+  ["validation only", "{% if enable_thinking is boolean %}{% endif %}<think>", false],
   [
-    "a template that overwrites it",
-    "{% set enable_thinking = true %}" + gatedEffort,
-    undefined,
+    "a value that is replaced",
+    indirectSwitch.replace("{{- '<think>'", "{% set effort = 'low' %}{{- '<think>'"),
     false,
   ],
-  ["a namespace field", "{% if ns.enable_thinking %}<think>{% endif %}", undefined, false],
-  ["a comment", "{# enable_thinking #}", undefined, false],
-  ["raw text", "{% raw %}{{ enable_thinking }}{% endraw %}", undefined, false],
-  ["only the chat template", gatedEffort, "{{ messages }}", false],
-])("decides on none when the thinking switch is read by %s", (_name, template, tools, none) => {
-  const config = mapProps({
-    chat_template: template,
-    ...(tools ? { chat_template_tool_use: tools } : {}),
-    chat_template_caps: {
-      supports_reasoning_effort: true,
-      reasoning_effort_levels: ["low", "high"],
-      reasoning_effort_rejected: ["minimal", "medium", "xhigh", "max"],
-    },
-  })?.config;
-  expect(config?.compat?.supportedReasoningEfforts).toEqual([
-    ...(none ? ["none"] : []),
+  [
+    "a value also used when on",
+    indirectSwitch.replace("elif enable_thinking", "elif tools"),
+    false,
+  ],
+  [
+    "a value set after an unrelated condition",
+    indirectSwitch.replace("if enable_thinking is none", "if tools"),
+    false,
+  ],
+  ["a value that leaves the marker open", indirectSwitch.replace("'</think>'", "'brief'"), false],
+  ["an overwritten choice", "{% set enable_thinking = true %}" + indirectSwitch, false],
+  [
+    "a value replaced with another",
+    indirectSwitch.replace(
+      "{{- '<think>'",
+      "{% set effort, budget = reasoning_effort, 512 %}{{- '<think>'",
+    ),
+    false,
+  ],
+  [
+    "a value replaced by a block",
+    indirectSwitch.replace("{{- '<think>'", "{% set effort %}low{% endset %}{{- '<think>'"),
+    false,
+  ],
+  [
+    "a value hidden by a loop variable",
+    indirectSwitch.replace("{{- '<think>'", "{% for effort in efforts %}{% endfor %}{{- '<think>'"),
+    false,
+  ],
+  [
+    "a value that closes only past turns",
+    indirectSwitch.replace(
+      "{%- if effort == 'off'",
+      "{% for m in messages %}{%- if effort == 'off'",
+    ) + "{% endfor %}<think>",
+    false,
+  ],
+  [
+    "a marker branch for past turns",
+    "{% for m in messages %}{% if enable_thinking %}<think>{% endif %}{% endfor %}<think>",
+    false,
+  ],
+  ["a listed none without a switch", "<think>{{ reasoning_effort }}", false],
+])("offers none only when false disables thinking: %s", (_name, template, disables) => {
+  const rejected = ["minimal", "medium"];
+  expect(effortsFor(template, ["low", "high"], rejected)).toEqual([
+    ...(disables ? ["none"] : []),
     "low",
     "high",
   ]);
+  expect(effortsFor(template, ["none", "low", "high"], rejected)).toEqual(["low", "high"]);
 });
 
 it("rejects malformed and non-model rows", () => {

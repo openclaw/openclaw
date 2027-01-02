@@ -22,7 +22,7 @@ import {
   resolveLlamaServerEndpoint,
 } from "./endpoint.js";
 
-const LLAMA_SERVER_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const UNDECLARED_REASONING_EFFORTS = ["minimal", "low", "medium", "high"];
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -180,12 +180,51 @@ function preservesThinkingChoice(statement: string): boolean {
   return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
 }
 
-function hasThinkingSwitch(template: unknown, requireMarker = true): boolean {
+type TemplateBlock = "scope" | "other" | "unset" | "on" | "off";
+
+function trackOffValue(
+  statement: string,
+  blocks: TemplateBlock[],
+  offValues: Map<string, string>,
+): boolean {
+  const [, keyword = "", rest = ""] = /^(\w+)\s*(.*)$/su.exec(statement) ?? [];
+  const block = blocks.at(-1);
+  if (keyword === "if") {
+    blocks.push(
+      rest === "enable_thinking" ? "on" : rest === "enable_thinking is none" ? "unset" : "other",
+    );
+    const [, name, value] = /^(\w+)\s*==\s*(["'][^"']*["'])$/u.exec(rest) ?? [];
+    return name !== undefined && !blocks.includes("scope") && offValues.get(name) === value;
+  }
+  if (keyword === "elif") {
+    blocks[blocks.length - 1] = block === "unset" && rest === "enable_thinking" ? "on" : "other";
+  } else if (keyword === "else") {
+    blocks[blocks.length - 1] = block === "on" ? "off" : "other";
+  } else if (keyword.startsWith("end")) {
+    blocks.pop();
+  } else if (/^(?:set|for|macro|with|call|filter|generation)$/u.test(keyword)) {
+    const assigned = keyword === "set" && rest.includes("=");
+    for (const name of (assigned ? rest.slice(0, rest.indexOf("=")) : rest).match(/\w+/gu) ?? []) {
+      offValues.delete(name);
+    }
+    const [, name, value] = /^(\w+)\s*=\s*(["'][^"']*["'])$/u.exec(rest) ?? [];
+    if (!assigned) {
+      blocks.push("scope");
+    } else if (name && value && blocks.length === 1 && block === "off") {
+      offValues.set(name, value);
+    }
+  }
+  return false;
+}
+
+function hasThinkingSwitch(template: unknown, forEfforts = false): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
   }
   let found = false;
   let raw = false;
+  const blocks: TemplateBlock[] = [];
+  const offValues = new Map<string, string>();
   const tags = /\{([#%{])/gu;
   for (let tag; (tag = tags.exec(template));) {
     const close = tag[1] === "{" ? "}}" : tag[1] + "}";
@@ -195,13 +234,10 @@ function hasThinkingSwitch(template: unknown, requireMarker = true): boolean {
     }
     const start = tags.lastIndex;
     tags.lastIndex = end + 2;
-    const statement = template.slice(start, end).replace(/^-|-$/gu, "").trim();
-    const readsSwitch =
-      !requireMarker && /(?<![.\w])enable_thinking\b(?!\s*=(?!=))/u.test(statement);
     if (tag[1] !== "%") {
-      found ||= tag[1] === "{" && !raw && readsSwitch;
       continue;
     }
+    const statement = template.slice(start, end).replace(/^-|-$/gu, "").trim();
     if (statement === "raw" || statement === "endraw") {
       raw = statement === "raw";
     } else if (!raw) {
@@ -211,40 +247,45 @@ function hasThinkingSwitch(template: unknown, requireMarker = true): boolean {
       ) {
         return false;
       }
-      found ||= readsSwitch && !/^set\s+enable_thinking\b/u.test(statement);
+      const closesThinking = trackOffValue(statement, blocks, offValues);
+      found ||=
+        forEfforts &&
+        closesThinking &&
+        /^\s*(?:\{\{-?\s*["'][^"'<]*)?<\/think>/u.test(template.slice(tags.lastIndex));
       if (
         /^(?:if|elif)\s+(?:enable_thinking\s+is\s+defined\s+and\s+)?(?:not\s+)?enable_thinking(?:\s+is\s+(?:true|false))?$/u.test(
           statement,
         )
       ) {
-        found ||= /^\s*(?:\{\{-?\s*["'][^"']*)?<(?:\/?think>|\|think\|>)/u.test(
-          template.slice(tags.lastIndex),
-        );
+        found ||=
+          !(forEfforts && blocks.includes("scope")) &&
+          /^\s*(?:\{\{-?\s*["'][^"']*)?<(?:\/?think>|\|think\|>)/u.test(
+            template.slice(tags.lastIndex),
+          );
       }
     }
   }
   return found;
 }
 
-function supportsThinkingSwitch(props: LlamaServerPropsWire | undefined, requireMarker = true) {
-  return (
-    hasThinkingSwitch(props?.chat_template, requireMarker) &&
-    (props?.chat_template_tool_use === undefined ||
-      hasThinkingSwitch(props.chat_template_tool_use, requireMarker))
-  );
-}
-
 function resolveReasoningEfforts(props: LlamaServerPropsWire | undefined): string[] | undefined {
   const caps = props?.chat_template_caps;
-  const listed = normalizeUniqueTrimmedStringList(caps?.reasoning_effort_levels);
-  if (listed.length === 0 || !Array.isArray(caps?.reasoning_effort_rejected)) {
+  const honored = normalizeUniqueTrimmedStringList(caps?.reasoning_effort_levels);
+  const known = new Set([
+    ...honored,
+    ...normalizeUniqueTrimmedStringList(caps?.reasoning_effort_rejected),
+  ]);
+  const efforts = honored.filter((effort) => effort !== "none");
+  if (
+    efforts.length === 0 ||
+    props?.chat_template_tool_use !== undefined ||
+    !UNDECLARED_REASONING_EFFORTS.every((effort) => known.has(effort))
+  ) {
     return undefined;
   }
-  const rejected = new Set(normalizeUniqueTrimmedStringList(caps.reasoning_effort_rejected));
-  const accepted = LLAMA_SERVER_REASONING_EFFORTS.filter((effort) => !rejected.has(effort));
-  return listed.includes("none") || supportsThinkingSwitch(props, false)
-    ? ["none", ...accepted]
-    : accepted;
+  return !known.has("none") && hasThinkingSwitch(props?.chat_template, true)
+    ? ["none", ...efforts]
+    : efforts;
 }
 
 function hasLlamaServerRuntime(row: LlamaServerModelWire) {
@@ -330,7 +371,9 @@ export function mapLlamaServerModel(
   const binaryThinking =
     !compat.supportsReasoningEffort &&
     !configuredModelIds?.has(id) &&
-    supportsThinkingSwitch(props);
+    hasThinkingSwitch(props?.chat_template) &&
+    (props?.chat_template_tool_use === undefined ||
+      hasThinkingSwitch(props.chat_template_tool_use));
   const reasoningEfforts = compat.supportsReasoningEffort
     ? resolveReasoningEfforts(props)
     : undefined;
@@ -411,7 +454,11 @@ export function buildLlamaServerProviderConfig(params: {
           })()
         : (configured.inference ?? discovered.inference);
     const discoveredCompat = { ...discovered.compat };
-    if (configured.compat?.thinkingFormat !== undefined) {
+    if (
+      configured.thinkingLevelMap !== undefined ||
+      configured.compat?.thinkingFormat !== undefined ||
+      configured.compat?.reasoningEffortMap !== undefined
+    ) {
       delete discoveredCompat.supportedReasoningEfforts;
     }
     const merged = Object.assign({}, discovered, configured, {
