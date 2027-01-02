@@ -85,6 +85,16 @@ describe("projectMcpCallToolResult", () => {
     ]);
   });
 
+  it("canonicalizes nested unsorted keys and drops compact mirrors", () => {
+    const result = projectMcpCallToolResult({
+      content: [{ type: "text", text: '{"z":1,"a":[{"b":2,"a":1}]}' }],
+      structuredContent: { z: 1, a: [{ b: 2, a: 1 }] },
+    });
+    expect(result.content).toEqual([
+      { type: "text", text: 'structuredContent:\n{"a":[{"a":1,"b":2}],"z":1}' },
+    ]);
+  });
+
   it("keeps text that is not a JSON mirror of structured content", () => {
     const result = projectMcpCallToolResult({
       content: [

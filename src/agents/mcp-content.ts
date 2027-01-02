@@ -139,14 +139,101 @@ function mcpContentBlockToAgentContent(block: unknown): McpAgentContentBlock {
   return { type: "text", text: stringifyMcpContent(block) };
 }
 
+const NON_PLAIN_JSON = Symbol("non-plain-json");
+
+function isPlainJsonRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function canonicalizePlainJson(value: unknown, stack: WeakSet<object>): unknown {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : NON_PLAIN_JSON;
+  }
+  if (typeof value !== "object") {
+    return NON_PLAIN_JSON;
+  }
+  if (stack.has(value)) {
+    return NON_PLAIN_JSON;
+  }
+  stack.add(value);
+  try {
+    if (Array.isArray(value)) {
+      let changed = false;
+      const out: unknown[] = [];
+      for (const item of value) {
+        const normalized = canonicalizePlainJson(item, stack);
+        if (normalized === NON_PLAIN_JSON) {
+          return NON_PLAIN_JSON;
+        }
+        if (normalized !== item) {
+          changed = true;
+        }
+        out.push(normalized);
+      }
+      return changed ? out : value;
+    }
+    if (!isPlainJsonRecord(value)) {
+      return NON_PLAIN_JSON;
+    }
+    const keys = Object.keys(value);
+    let alreadySorted = true;
+    for (let i = 1; i < keys.length; i += 1) {
+      if (keys[i - 1]! > keys[i]!) {
+        alreadySorted = false;
+        break;
+      }
+    }
+    const orderedKeys = alreadySorted
+      ? keys
+      : keys.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+    let changed = !alreadySorted;
+    const normalizedValues: unknown[] = [];
+    for (const key of orderedKeys) {
+      const raw = value[key];
+      const normalized = canonicalizePlainJson(raw, stack);
+      if (normalized === NON_PLAIN_JSON) {
+        return NON_PLAIN_JSON;
+      }
+      if (normalized !== raw) {
+        changed = true;
+      }
+      normalizedValues.push(normalized);
+    }
+    if (!changed) {
+      return value;
+    }
+    const sortedRecord: Record<string, unknown> = Object.create(null);
+    for (let i = 0; i < orderedKeys.length; i += 1) {
+      sortedRecord[orderedKeys[i]!] = normalizedValues[i];
+    }
+    return sortedRecord;
+  } finally {
+    stack.delete(value);
+  }
+}
+
 function projectMcpCallToolResultContent(
   sourceContent: unknown[],
   structuredContent: unknown,
 ): { content: AgentToolResult<unknown>["content"]; unprojectable?: true } {
   if (isRecord(structuredContent)) {
     try {
-      const isStructuredMirror = createMcpStructuredContentMirrorMatcher(structuredContent);
-      const structuredJson = JSON.stringify(JSON.parse(stableStringify(structuredContent)));
+      const canonical = canonicalizePlainJson(structuredContent, new WeakSet());
+      const structuredJson =
+        canonical !== NON_PLAIN_JSON
+          ? JSON.stringify(canonical)
+          : JSON.stringify(JSON.parse(stableStringify(structuredContent)));
+      const isStructuredMirror = createMcpStructuredContentMirrorMatcher(
+        structuredContent,
+        canonical !== NON_PLAIN_JSON ? structuredJson : undefined,
+      );
       const structuredText = `structuredContent:\n${structuredJson}`;
       return {
         content: [
