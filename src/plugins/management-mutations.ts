@@ -9,6 +9,7 @@ import {
   replaceConfigFile,
 } from "../config/config.js";
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
+import { materializeSkillWorkshopPlugin } from "../config/skill-workshop-plugin-migration.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { isDefaultClawHubBaseUrl, resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { reportClawHubPluginInstallTelemetry } from "../infra/clawhub-packages.js";
@@ -366,8 +367,11 @@ export async function mutateManagedPluginEnabled(
     if (!preserveAllowlist) {
       await resolveConsent();
     }
-    let next = snapshot.config;
     let policyPluginId = normalizePluginId(pluginId);
+    let next =
+      policyPluginId === "skill-workshop"
+        ? materializeSkillWorkshopPlugin(snapshot.config).config
+        : snapshot.config;
     if (params.enabled) {
       if (!preserveAllowlist && (next.plugins?.allow?.length ?? 0) > 0) {
         next = ensurePluginAllowlisted(next, pluginId);
