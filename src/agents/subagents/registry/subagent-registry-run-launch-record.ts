@@ -41,6 +41,9 @@ export type RegisterSubagentRunParams = {
   requesterOrigin?: SubagentRunRecord["requesterOrigin"];
   progressOrigin?: SubagentRunRecord["progressOrigin"];
   requesterDisplayKey: string;
+  permissionCeiling?: NonNullable<
+    SubagentRunRecord["requesterOperatorSource"]
+  >["permissionCeiling"];
   task: string;
   taskName?: string;
   requesterAgentId?: string;

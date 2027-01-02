@@ -605,7 +605,7 @@ export async function terminateLiveSubagentsForShutdown(
 export function findRestartRetainedSubagentRun(childSessionKey: string, interruptedRunId?: string) {
   const entry = latestSubagentRun(
     getSubagentRunsForChildSession(childSessionKey),
-    (run) => interruptedRunId === undefined || run.runId === interruptedRunId,
+    (run) => !interruptedRunId || isSameSubagentRunOwner(subagentRuns.get(interruptedRunId), run),
   );
   if (!entry) {
     return undefined;

@@ -272,11 +272,11 @@ export function handleQuestionPromptEvent(
     return true;
   }
   if (event.event === "sessions.changed") {
-    const change = isRecord(event.payload) ? event.payload : {};
+    const { sessionKey, catalogChanged } = isRecord(event.payload) ? event.payload : {};
     const asked = [...state.prompts.values()].some(
-      (prompt) => prompt.status === "pending" && prompt.sessionKey === change.sessionKey,
+      (prompt) => prompt.status === "pending" && (!sessionKey || prompt.sessionKey === sessionKey),
     );
-    if (state.client && asked && change.reason === "patch") {
+    if (state.client && asked && (catalogChanged || !sessionKey)) {
       invalidateQuestionList(state.client);
       refreshPendingQuestionsWithRetry(state, state.client);
     }

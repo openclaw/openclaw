@@ -373,6 +373,7 @@ it.each([
   ["interrupted", "independent"],
   ["earlier", "independent"],
   ["interrupted", "handed-over"],
+  ["interrupted", "taken-back"],
 ] as const)(
   "resumes a crashed session beside the registry row of its %s run (%s)",
   (rowRun, kind) =>
@@ -394,7 +395,9 @@ it.each([
               createdIndependently: true as const,
               spawnedBy: "agent:main:dashboard:creator",
             }
-          : { $sidebarParentKey: "agent:main:dashboard:creator", $reportsToParent: true as const }),
+          : kind === "handed-over"
+            ? { $sidebarParentKey: "agent:main:dashboard:creator", $reportsToParent: true as const }
+            : {}),
       });
       if (rowRun === "earlier") {
         replaceSessionEntrySync(worker, {
@@ -410,12 +413,12 @@ it.each([
           childAgentId: "main",
           childSessionIdentity: { sessionId: "independent" },
           requesterSessionKey: "agent:main:dashboard:creator",
-          ...(kind === "handed-over" ? { controllerSessionKey: worker.sessionKey } : {}),
+          ...(kind === "independent" ? {} : { controllerSessionKey: worker.sessionKey }),
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
       );
-      if (kind === "handed-over") {
+      if (kind !== "independent") {
         subagentRuns.set(
           "waiting-follow-up",
           createSubagentRunRecord({

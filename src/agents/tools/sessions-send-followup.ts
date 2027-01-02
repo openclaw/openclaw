@@ -211,6 +211,7 @@ export async function dispatchSessionsSendFollowup(
               sessionEntry: options.targetSession,
               childAgentId: params.sessionStoreTarget.agentId,
               ...(options.reportsHere ? { controllerSessionKey: childSessionKey } : {}),
+              permissionCeiling: params.senderPermissionMode,
               requesterSessionKey: options.requesterSessionKey,
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,

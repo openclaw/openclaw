@@ -41,7 +41,7 @@ export async function prepareReplySubagentContinuation(
       entry?.spawnedBy ||
       entry?.subagentRole ||
       (entry?.spawnDepth ?? 0) > 0 ||
-      (restart && entry?.$reportsToParent)
+      (restart && provenance.runId)
     )
   ) {
     return;

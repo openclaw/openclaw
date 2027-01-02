@@ -374,7 +374,11 @@ export async function prepareAgentRunDispatch(
           delivery?.oneWay === true &&
           controlUiVisible &&
           !params.delivery.deliver &&
-          params.sessionEntry?.spawnedBy !== delivery.source.sessionKey,
+          params.sessionEntry?.spawnedBy !== delivery.source.sessionKey &&
+          !(
+            params.sessionEntry?.$reportsToParent &&
+            params.sessionEntry.$sidebarParentKey === delivery.source.sessionKey
+          ),
         lifecycleGeneration: params.lifecycleGeneration,
         ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
         !params.request.deliver &&

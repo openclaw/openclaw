@@ -42,13 +42,13 @@ it("rereads an open question when its chat is handed over or taken back", async 
   const requester = () =>
     [...questionPromptState.prompts.values()].map((prompt) => prompt.requesterSessionKey);
   expect(requester()).toEqual([undefined]);
-  for (const next of [supervisor.key, undefined]) {
+  for (const [next, change] of [
+    [supervisor.key, { sessionKey: asker.key, reason: "patch", catalogChanged: true }],
+    [undefined, { sessionKey: asker.key, reason: "goal", catalogChanged: true }],
+    [supervisor.key, { reason: "update" }],
+  ] as const) {
     requesterSessionKey = next;
-    emitGatewayEvent("sessions.changed", {
-      sessionKey: asker.key,
-      agentId: "main",
-      reason: "patch",
-    });
+    emitGatewayEvent("sessions.changed", { agentId: "main", ...change });
     await vi.waitFor(() => expect(requester()).toEqual([next]));
   }
 });

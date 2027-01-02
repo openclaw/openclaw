@@ -110,6 +110,24 @@ it.each([
   expect(retiredPage.textContent).not.toContain("Alpine");
 });
 
+it("opens the list of chats to hand over to on a phone", async () => {
+  const { menu } = await menuFixture(true);
+  menu.session = {
+    ...menu.session,
+    row: {
+      key: "agent:main:dashboard:source",
+      kind: "direct",
+      sessionId: "session-123",
+    },
+  };
+  await menu.updateComplete;
+  flush();
+  menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("No matching chats"));
+  expect(menu.querySelector('[value="mobile-copy"]')).toBeNull();
+});
+
 it.each([false, undefined])(
   "uses explicit desktop presentation for the palette delta: %s",
   async (mobile) => {
