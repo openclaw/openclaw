@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { chmodSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -76,7 +77,6 @@ describe("plugin build manifest publication", () => {
     "creates a manifest under isolated umask $mask",
     async ({ mask, expectedMode }) => {
       const rootDir = tempDirs.make("openclaw-build-manifest-");
-      // umask is process-wide; keep it out of the shared Vitest worker.
       const stdout = execNodeEvalSync(
         `import fs from "node:fs/promises";
 import { writePluginBuildManifest } from ${JSON.stringify(new URL("./plugins-control-ui-build.ts", import.meta.url).href)};
@@ -247,7 +247,6 @@ export function mount(container: HTMLElement, context: { props: { label: string 
 export { flush };
 `,
     );
-    // A plain TS entry must also discover TSX modules imported by the plugin.
     await write(project.rootDir, project.source, 'export * from "./view.tsx";');
     const declaration = await buildPluginControlUi(project);
     const dom = new JSDOM("<body><main></main></body>");
@@ -326,6 +325,23 @@ export { flush };
     expect(await buildPluginControlUi(project)).toEqual(first);
     expect(await buildPluginControlUi({ ...project, check: true })).toEqual(first);
     const generation = path.join(project.rootDir, path.dirname(first.entry));
+    const build = (check = false) => buildPluginControlUi({ ...project, check });
+    const expectModified = (entry: string) => {
+      const directory = path.posix.dirname(entry);
+      const message = `An immutable Control UI build was modified. Remove ${directory} and rebuild.`;
+      return assert.rejects(build(), { message, humanOutput: message });
+    };
+    for (const added of ["extra.js", "index.css/child.js", null]) {
+      if (added !== "extra.js") {
+        await fs.unlink(path.join(generation, "index.css"));
+      }
+      await writeFiles(generation, added ? { [added]: "" } : {});
+      await assert.rejects(build(true), { humanOutput: /missing or stale/ });
+      await expectModified(first.entry);
+      await fs.rm(generation, { recursive: true });
+      expect(await build()).toEqual(first);
+      expect(await build(true)).toEqual(first);
+    }
     const chunks = (await fs.readdir(generation)).filter((name) => name.startsWith("chunk-"));
     expect(chunks.length).toBeGreaterThan(0);
     const admitted = await readPluginControlUiAssets(project.rootDir, first);
@@ -344,7 +360,8 @@ export { flush };
       "updated dependency",
       "glob dependency",
     ]);
-    // A fresh process must still resolve the previous generation's relative chunks.
+    await fs.unlink(path.join(project.rootDir, changedChunk.entry));
+    await expectModified(changedChunk.entry);
     expect(
       JSON.parse(
         execNodeEvalSync(
@@ -440,7 +457,6 @@ export { flush };
       await fs.chmod(stylesheet, 0o600);
       await fs.chmod(script, 0o600);
     }
-    // CSS sorts before JavaScript; reject the later mismatch before normalizing either file.
     await fs.writeFile(script, "export const tampered = true;");
     await expect(buildPluginControlUi(project)).rejects.toThrow(
       "immutable Control UI build was modified",
@@ -462,13 +478,10 @@ export { flush };
     expect(sleep).not.toHaveBeenCalled();
   });
 
-  // Windows chmod only toggles the read-only attribute, so exact POSIX mode bits
-  // are asserted where the Gateway can actually run as a different UID.
   it.skipIf(process.platform === "win32")(
     "normalizes fresh and validated browser generation permissions",
     async () => {
       const project = await fixture();
-      // A restrictive umask on the build host leaves the parent owner-only as well.
       const generations = path.join(project.rootDir, "dist/control-ui");
       await fs.mkdir(generations, { recursive: true, mode: 0o700 });
       const first = await buildPluginControlUi(project);
@@ -483,8 +496,12 @@ export { flush };
       const assets = (await fs.readdir(generation)).map((name) => path.join(generation, name));
       const originalAssets = await Promise.all(assets.map((file) => fs.readFile(file)));
       expect(await Promise.all(assets.map(modeOf))).toEqual(assets.map(() => "644"));
+      if (process.getuid?.() !== 0) {
+        await fs.chmod(stylesheet, 0o000);
+        const failed = buildPluginControlUi(project).finally(() => chmodSync(stylesheet, 0o644));
+        await assert.rejects(failed, { code: "EACCES" });
+      }
 
-      // A generation published by an earlier build stays reusable and is normalized in place.
       await fs.chmod(generations, 0o700);
       await fs.chmod(generation, 0o700);
       await Promise.all(assets.map((file) => fs.chmod(file, 0o600)));

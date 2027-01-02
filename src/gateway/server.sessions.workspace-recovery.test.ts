@@ -82,7 +82,6 @@ test.each([
     scenario === "stale pending environment" ||
     scenario === "stale pending epoch"
   ) {
-    // Retained rows from another owner must never offer destructive recovery.
     executeSqliteQuerySync(
       database.db,
       getNodeSqliteKysely<Pick<StateDatabase, "worker_workspace_pending_results">>(database.db)

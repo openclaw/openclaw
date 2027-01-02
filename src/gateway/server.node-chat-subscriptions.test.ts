@@ -38,6 +38,34 @@ async function pairNode(name: string) {
   return paired.identity;
 }
 
+async function pairCompanion(name: string) {
+  const identity = await pairNode(name);
+  await pairDeviceIdentity({
+    name,
+    role: "operator",
+    scopes: ["operator.read"],
+    clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+    clientMode: GATEWAY_CLIENT_MODES.NODE,
+  });
+  return identity;
+}
+
+function connectReader(
+  port: number,
+  deviceIdentity: Awaited<ReturnType<typeof pairNode>>,
+  scopes = ["operator.read"],
+) {
+  return connectGatewayClient({
+    url: `ws://127.0.0.1:${port}`,
+    token: "secret",
+    role: "operator",
+    scopes,
+    clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
+    mode: GATEWAY_CLIENT_MODES.NODE,
+    deviceIdentity,
+  });
+}
+
 function connectNode(
   port: number,
   deviceIdentity: Awaited<ReturnType<typeof pairNode>>,
@@ -96,8 +124,78 @@ function chatEvents(events: ReceivedNodeEvent[], runId: string) {
 }
 
 describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (getStarted) => {
+  test("refuses a connected same-device operator without session read scope", async () => {
+    const name = "node-chat-no-read-principal";
+    const identity = await pairNode(name);
+    await pairDeviceIdentity({
+      name,
+      role: "operator",
+      scopes: ["operator.pairing"],
+      clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      clientMode: GATEWAY_CLIENT_MODES.NODE,
+    });
+    const reader = await connectReader(getStarted().port, identity, ["operator.pairing"]);
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => reader.stopAndWait());
+    const node = await connectNode(getStarted().port, identity, () => {});
+    cleanup.defer(() => node.stopAndWait());
+    await expect(subscribe(node, "main")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  test("requires a connected same-device reader and refuses it after operator revocation", async () => {
+    const name = "node-chat-read-principal";
+    const identity = await pairNode(name);
+    const events: ReceivedNodeEvent[] = [];
+    const admin = await connectGatewayClient({
+      url: `ws://127.0.0.1:${getStarted().port}`,
+      token: "secret",
+      role: "operator",
+      scopes: ["operator.admin"],
+    });
+    const node = await connectNode(getStarted().port, identity, (event) => events.push(event));
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => node.stopAndWait());
+    cleanup.defer(() => admin.stopAndWait());
+    await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
+    await pairDeviceIdentity({
+      name,
+      role: "operator",
+      scopes: ["operator.read"],
+      clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+      clientMode: GATEWAY_CLIENT_MODES.NODE,
+    });
+    await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
+    const reader = await connectReader(getStarted().port, identity);
+    cleanup.defer(() => reader.stopAndWait());
+    await expect(subscribe(node, "main")).resolves.toMatchObject({ handled: true });
+    emitCompletedSessionRun("same-device-reader-allowed", "agent:main:main");
+    await expectNodeChatEvent(events, "same-device-reader-allowed");
+    await reader.stopAndWait();
+    await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
+    const reconnectedReader = await connectReader(getStarted().port, identity);
+    cleanup.defer(() => reconnectedReader.stopAndWait());
+    await expect(subscribe(node, "main")).resolves.toMatchObject({ handled: true });
+    await expect(admin.request("device.pair.list", {})).resolves.toMatchObject({
+      pending: expect.not.arrayContaining([
+        expect.objectContaining({ deviceId: identity.deviceId }),
+      ]),
+    });
+    emitCompletedSessionRun("same-device-reader-reconnected", "agent:main:main");
+    await expectNodeChatEvent(events, "same-device-reader-reconnected");
+    await admin.request("device.token.revoke", {
+      deviceId: identity.deviceId,
+      role: "operator",
+    });
+    await expect(subscribe(node, "main")).rejects.toThrow(/connected operator.*read the session/);
+    await expect(node.request("node.event", { event: "unrelated.probe" })).resolves.toMatchObject({
+      handled: false,
+      reason: "unsupported_event",
+    });
+  });
+
   test("delivers canonical chat events across reconnect and stops after an alias unsubscribe", async () => {
-    const identity = await pairNode("canonical-chat-subscription-reconnect");
+    const identity = await pairCompanion("canonical-chat-subscription-reconnect");
+    const reader = await connectReader(getStarted().port, identity);
     const firstEvents: ReceivedNodeEvent[] = [];
     const reconnectEvents: ReceivedNodeEvent[] = [];
     let first: GatewayClient | undefined;
@@ -106,6 +204,7 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     const recordDisconnection = devicePairingNode.recordPairedNodeDisconnection;
     const disconnectHistory = vi.spyOn(devicePairingNode, "recordPairedNodeDisconnection");
     await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => reader.stopAndWait());
     cleanup.defer(() => reconnected?.stopAndWait());
     cleanup.defer(() => first?.stopAndWait());
     cleanup.defer(() => disconnectHistory.mockRestore());
@@ -133,7 +232,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     emitCompletedSessionRun("canonical-node-reconnect", "agent:main:main");
     await expectNodeChatEvent(reconnectEvents, "canonical-node-reconnect");
 
-    // Completing the old connection's history must not retire its replacement's observer.
     disconnectHistoryPending.resolve();
     await disconnectHistory.mock.results[0]?.value;
     emitCompletedSessionRun("canonical-node-after-disconnect-history", "agent:main:main");
@@ -142,8 +240,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     await subscribe(reconnected, "other");
     await subscribe(reconnected, "  Main  ", "chat.unsubscribe");
 
-    // The other subscribed session is an ordered live-transport barrier:
-    // receiving its event proves the unsubscribed main event was not queued.
     emitCompletedSessionRun("canonical-node-unsubscribed", "agent:main:main");
     emitCompletedSessionRun("canonical-node-other", "agent:main:other");
     await expectNodeChatEvent(reconnectEvents, "canonical-node-other", "agent:main:other");
@@ -152,7 +248,8 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
   });
 
   test("delivers final and error terminals through one canonical node subscription", async () => {
-    const identity = await pairNode("canonical-chat-terminal-fanout");
+    const identity = await pairCompanion("canonical-chat-terminal-fanout");
+    const reader = await connectReader(getStarted().port, identity);
     const events: ReceivedNodeEvent[] = [];
     let node: GatewayClient | undefined = undefined;
     let operator: GatewayClient | undefined;
@@ -161,6 +258,7 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     let runId = finalRunId;
     let terminal = createDeferred<Record<string, unknown>>();
     await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => reader.stopAndWait());
     cleanup.defer(() => node?.stopAndWait());
     cleanup.defer(() => operator?.stopAndWait());
     cleanup.defer(() => {
@@ -205,7 +303,6 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
           idempotencyKey: runId,
         }),
       ).toMatchObject({ runId, status: "started" });
-      // Admission precedes detached dispatch and terminal effects.
       await requestExecution.waitForCompletion(runId);
       const payload = await withTestTimeout(
         terminal.promise,

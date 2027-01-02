@@ -1,5 +1,5 @@
 import { logWarn } from "../../logger.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { reportPlacementTransition } from "./placement-record.js";
@@ -10,7 +10,12 @@ import type {
 } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
+import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import type { WorkerEnvironmentService } from "./service.js";
+import {
+  hasUnfinishedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { releaseClaimIfOwned, type WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
@@ -47,9 +52,28 @@ export class WorkerWorkspaceReconciliationError extends Error {
   override name = "WorkerWorkspaceReconciliationError";
 }
 
-// Journal-terminal launches get a short cleanup grace before failure is surfaced.
-// This never limits a live launch or a turn still holding its claim.
-const TERMINAL_WORKER_CLEANUP_GRACE_MS = 30_000;
+async function releaseFailedWorkspaceSave(
+  options: Pick<WorkerTurnAdmissionOptions, "placements"> & {
+    environments: Pick<WorkerTurnEnvironmentService, "get">;
+  },
+  placement: ActiveWorkerPlacement,
+  claim: WorkerSessionTurnClaim,
+  pending: WorkerWorkspacePendingResult,
+  error: unknown,
+): Promise<void> {
+  if (
+    holdsUnsavedDeviceWorkspace(
+      options.environments.get(placement.environmentId),
+      placement,
+      pending,
+    ) &&
+    !(await hasUnfinishedWorkspaceSave(options.placements, pending))
+  ) {
+    await options.placements.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" });
+  } else {
+    await options.placements.failWorkspaceResultAndReleaseTurn(pending, error);
+  }
+}
 
 export async function prepareWorkerTurnFailure(
   options: WorkerTurnAdmissionOptions & { environments: WorkerTurnEnvironmentService },
@@ -75,11 +99,9 @@ export async function prepareWorkerTurnFailure(
   }
   const pendingWorkspaceResult = await findPendingWorkerWorkspaceResult(placements, claim);
   if (pendingWorkspaceResult) {
-    if (claim.owner.kind === "local") {
-      // Record terminal reconciliation before teardown releases the claim.
-      await placements.failWorkspaceResultAndReleaseTurn(pendingWorkspaceResult, error);
+    if (claim.owner.kind === "local" && !isGatewayRestartDraining()) {
+      await releaseFailedWorkspaceSave(options, placement, claim, pendingWorkspaceResult, error);
     } else {
-      // Recovery owns the live claim and its durably fenced file results.
       await placements.handoffWorkspaceResultRecovery(claim);
     }
     if (!nodeLoss || !partialWritten) {
@@ -120,10 +142,6 @@ export async function failHandedOffTurn(params: {
   placement: ActiveWorkerPlacement;
   turnClaim: WorkerSessionTurnClaim;
   error: unknown;
-  terminal?: {
-    observedAtMs: number;
-    registerRecovery(recover: (assertCurrent?: () => void) => Promise<string | undefined>): void;
-  };
 }): Promise<void> {
   const failures = [boundedWorkerError(params.error)];
   let drained: WorkerSessionPlacementRecord;
@@ -147,12 +165,8 @@ export async function failHandedOffTurn(params: {
       current.activeOwnerEpoch === params.placement.activeOwnerEpoch &&
       params.placements.validateTurnClaim(params.turnClaim);
     if (exactDrainOwner) {
-      // Another lifecycle owner already closed admission for this exact turn.
-      // Release its claim without stealing that owner's reconciliation or teardown.
       await releaseClaimIfOwned(params.placements, params.turnClaim);
     }
-    // A different drain owner may belong to a replacement placement. Never
-    // tear down an environment after losing the exact source-generation CAS.
     return;
   }
   if (drained.state !== "draining") {
@@ -170,75 +184,6 @@ export async function failHandedOffTurn(params: {
       current.turnClaim === null
     );
   };
-  // Cleanup and diagnostic recovery join the same write, including an unknown outcome.
-  let recordingFailure: Promise<string | undefined> | undefined;
-  const recordFailure = (assertCurrent?: () => void): Promise<string | undefined> => {
-    if (recordingFailure) {
-      return recordingFailure;
-    }
-    const operation = recordFailureOnce(assertCurrent);
-    recordingFailure = operation;
-    void operation.then(
-      () => {
-        recordingFailure = undefined;
-      },
-      (error: unknown) => {
-        if (!(error instanceof AcceptedWorkspacePublicationIndeterminateError)) {
-          recordingFailure = undefined;
-        }
-      },
-    );
-    return operation;
-  };
-  const recordFailureOnce = async (assertCurrent?: () => void): Promise<string | undefined> => {
-    if (!isCurrentDrain()) {
-      return undefined;
-    }
-    try {
-      const reconciling = await params.placements.startReconcile(
-        {
-          sessionId: draining.sessionId,
-          environmentId: draining.environmentId,
-          ownerEpoch: draining.activeOwnerEpoch,
-          expectedGeneration: draining.generation,
-        },
-        assertCurrent,
-      );
-      const recoveryError = failures.join("; ");
-      const failed = await params.placements.fail(
-        {
-          sessionId: reconciling.sessionId,
-          expectedGeneration: reconciling.generation,
-          recoveryError,
-        },
-        assertCurrent,
-      );
-      reportPlacementTransition(undefined, failed);
-      return recoveryError;
-    } catch (error) {
-      if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
-        throw error;
-      }
-      // Leave the durable draining or reconciling row for startup reconciliation.
-      return undefined;
-    }
-  };
-  const terminalRecovery = params.terminal ? createDeferredCore() : undefined;
-  if (params.terminal && terminalRecovery) {
-    const observedAtMs = params.terminal.observedAtMs;
-    params.terminal.registerRecovery(async (assertCurrent) => {
-      if (Date.now() - observedAtMs < TERMINAL_WORKER_CLEANUP_GRACE_MS) {
-        return undefined;
-      }
-      const recorded = await recordFailure(assertCurrent);
-      if (recorded !== undefined) {
-        terminalRecovery.resolve();
-      }
-      return recorded;
-    });
-  }
-  const waitForCleanup = (operation: Promise<unknown>) =>
-    terminalRecovery ? Promise.race([operation, terminalRecovery.promise]) : operation;
   for (const [label, cleanup] of [
     [
       "tunnel stop",
@@ -246,16 +191,34 @@ export async function failHandedOffTurn(params: {
     ],
     ["environment destroy", () => params.environments.destroy(draining.environmentId)],
   ] as const) {
-    // Recovery or replacement may have closed this drain while cleanup awaited.
     if (!isCurrentDrain()) {
-      await recordingFailure;
       return;
     }
     try {
-      await waitForCleanup(cleanup());
+      await cleanup();
     } catch (error) {
       failures.push(`${label}: ${boundedWorkerError(error)}`);
     }
   }
-  await recordFailure();
+  if (!isCurrentDrain()) {
+    return;
+  }
+  try {
+    const reconciling = await params.placements.startReconcile({
+      sessionId: draining.sessionId,
+      environmentId: draining.environmentId,
+      ownerEpoch: draining.activeOwnerEpoch,
+      expectedGeneration: draining.generation,
+    });
+    const failed = await params.placements.fail({
+      sessionId: reconciling.sessionId,
+      expectedGeneration: reconciling.generation,
+      recoveryError: failures.join("; "),
+    });
+    reportPlacementTransition(undefined, failed);
+  } catch (error) {
+    if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
+      throw error;
+    }
+  }
 }

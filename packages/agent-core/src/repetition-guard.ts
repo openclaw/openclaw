@@ -5,6 +5,15 @@ const FIRST_CHECK_CHARS = 16_000;
 const TAIL_CHARS = 64_000;
 const WINDOW_CHARS = 60;
 const MIN_REPEATS = 5;
+const WHITESPACE_RUN_CHARS = 4096;
+
+export function trailingWhitespaceRun(delta: string, previous: number, limit: number): number {
+  let tail = 0;
+  while (tail < delta.length && tail < limit && /\s/u.test(delta.charAt(delta.length - 1 - tail))) {
+    tail += 1;
+  }
+  return tail === delta.length ? previous + tail : tail;
+}
 
 function isRepetitionDominated(
   text: string,
@@ -20,7 +29,6 @@ function isRepetitionDominated(
       lineCount++;
     }
   }
-  // Similar prefixes in distinct records are not a loop, even when their windows repeat.
   if (lineCount >= MIN_REPEATS && counts.size > lineCount / 2) {
     return false;
   }
@@ -76,7 +84,6 @@ function isRepetitionDominated(
     windows.set(window, { count, end: start + WINDOW_CHARS });
   }
 
-  // Sample exact periods as well: a long repeated unit can have few equal 60-char windows.
   const lastStart = text.length - WINDOW_CHARS;
   const step = Math.max(1, Math.ceil(lastStart / 31));
   for (let sample = 0; sample <= 31; sample++) {
@@ -109,12 +116,12 @@ function isRepetitionDominated(
   return false;
 }
 
-/** Hermes-inspired long-output guard, scoped to one visible-text or reasoning block. */
 export class RepetitionWatch {
   private parts: string[] = [];
   private chars = 0;
   private nextCheck = FIRST_CHECK_CHARS;
   private stopped = false;
+  private whitespaceRun = 0;
   private readonly mode: AgentLoopConfig["repetitionGuard"];
 
   constructor(mode: AgentLoopConfig["repetitionGuard"] = "standard") {
@@ -123,6 +130,11 @@ export class RepetitionWatch {
 
   feed(delta: string): boolean {
     if (this.stopped) {
+      return true;
+    }
+    this.whitespaceRun = trailingWhitespaceRun(delta, this.whitespaceRun, WHITESPACE_RUN_CHARS);
+    if (this.whitespaceRun >= WHITESPACE_RUN_CHARS) {
+      this.stopped = true;
       return true;
     }
     let offset = 0;

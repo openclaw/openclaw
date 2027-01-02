@@ -11,11 +11,6 @@ type ReleaseFixture = Pick<
   "prefix" | "globalRoot" | "slot"
 >;
 
-/**
- * A verified candidate installed into its own release prefix, as npm leaves it.
- * With `stagePrefix` it is instead the stage of a prefix that keeps no releases,
- * which the package swap installs.
- */
 export async function stagePackageRelease(
   fixture: ReleaseFixture,
   version: string,

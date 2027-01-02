@@ -44,7 +44,6 @@ export async function resolveDelegatedAccessToken(params: {
     }
   }
   if (!tokens) {
-    // A stranded claim stays fenced; only this caller's exact live owner can be joined.
     return state && "refreshClaim" in state && state.callerKey === callerKey
       ? await active.get(state.requestKey)
       : undefined;
@@ -96,7 +95,6 @@ export async function resolveDelegatedAccessToken(params: {
         }
         return undefined;
       }
-      // A failed publication returns no access; the retained Microsoft grant remains safely reusable.
       return (await claim.settle({ ...tokens, ...refreshed })) ? refreshed.accessToken : undefined;
     } catch {
       return undefined;

@@ -56,10 +56,8 @@ export function createSkillsMutationPresentation(deps: {
           }
         });
       }
-      // Installs and credentials can also change Gateway-owned eligibility facts.
       affects(view.rows);
     }
-    // Presentation retirement releases the route, never the admitted write.
     yield Promise.race([pending, retired]);
     if (isCurrent(view, retired)) {
       yield refresh(view.rows);
@@ -101,16 +99,12 @@ export function createSkillsMutationPresentation(deps: {
           return;
         }
         if (expected && isCurrent(view, retired)) {
-          // The owner admitted this toggle synchronously. Present its saving state
-          // before the deferred optimistic action, including its inventory refresh.
           intent = {
             view,
             intent: { skillKey: expected.skillKey, operation: deps.state.skillOperation },
           };
           setToggle(intent);
         }
-        // Let owner publication and any just-opened dialog settle before joining.
-        // Retirement can dispose an owned caller before that callback fires.
         await Promise.race([
           new Promise<void>((resolve) => {
             onSettled(resolve);

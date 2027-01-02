@@ -1,4 +1,3 @@
-// Imported after the shared Gateway harness installs its model-boundary mocks.
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -228,7 +227,6 @@ describe("visitor access admitted caller", () => {
                       const revokeSource = () => {
                         const ownerBefore = hasAgentRunContextExecutionOwner(runId);
                         invalidateGatewayDeviceRevocation(context, deviceId, "operator");
-                        // Native admission catches callback errors; assert after settlement.
                         revocationState = {
                           ownerBefore,
                           callerCurrent: caller.isCurrent(),
@@ -471,7 +469,6 @@ describe("visitor access admitted caller", () => {
       });
       try {
         const grants = createVisitorGrantStore(state.env);
-        // Invalid policy configuration is unavailable, not a decision to revoke this visitor.
         expect(() =>
           resolveGatewayOperatorAccessAuthority(unassigned.id, restrictedConfig),
         ).toThrow(GatewayOperatorAccessUnavailableError);
@@ -531,7 +528,6 @@ describe("visitor access admitted caller", () => {
             }
             return { text: block.text, details: isRecord(output) ? output.details : undefined };
           };
-          // Listing joins the service queue after the background startup sweep.
           const { text: listing, details: listedDetails } = await invoke("visitor_list");
           expect(provider.emails()).toEqual([active.email, retainedGuest.email, unmanaged]);
           expect(provider.writes).toEqual(["PUT"]);
@@ -583,8 +579,8 @@ describe("visitor access admitted caller", () => {
           expect(listing).not.toContain(expired.email);
           const freshEmail = "fresh-visitor@example.test";
           const { text: guidance } = await invoke("visitor_invite", { email: freshEmail }, true);
-          expect(guidance).toContain("an explicit modelPolicy");
-          expect(guidance).toContain("modelPolicy: {}");
+          expect(guidance).toContain("Set modelPolicy explicitly.");
+          expect(guidance).toContain("Use {} for the source agent's primary and fallback models");
           expect(guidance).toContain("configure exclusions before enabling guest access");
           expect(await grants.lookup(freshEmail)).toBeUndefined();
           expect(await grants.lookup(retainedGuest.email)).toEqual(qualifiedGuest);

@@ -1,6 +1,12 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
-import { isImageMediaFact, type MediaFact } from "../../../media/media-facts.js";
+import {
+  isImageMediaFact,
+  type MediaFact,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../../media/media-facts.js";
+import { readPersistedMediaImageLayout } from "../../../media/prompt-image-input.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 
 type ImageResolution = {
@@ -10,14 +16,12 @@ type ImageResolution = {
 };
 type ImageDecision = {
   media: Map<number, MediaFact>;
-  /** Hashes of the sanitized images the model received, per media part. */
   hashes: Map<number | null, Set<string>>;
   includedCount: number;
+  attachedBytes: number;
   failedMediaCount: number;
 };
 
-// Only identities and hashes survive a request, never image bytes. Restarting the
-// Gateway or LRU eviction recomputes decisions once; disappearing sources can still miss cache.
 const MAX_IMAGE_DECISION_SESSIONS = 1_000;
 const sessions = new Map<string, Map<string, ImageDecision>>();
 
@@ -39,7 +43,37 @@ function imageHash(image: ImageContent): string {
   return sha256Hex(`${image.mimeType}\0${image.data}`);
 }
 
-/** Pin inclusion per session, user identity, and media part without transcript writes. */
+function countAttachedBytes(
+  images: readonly ImageContent[],
+  storedImages: readonly ImageContent[],
+): number {
+  const count = (list: readonly ImageContent[]) =>
+    list.reduce((bytes, image) => bytes + image.data.length, 0);
+  return Math.max(0, count(images) - count(storedImages));
+}
+
+function decisionKey(
+  message: UserMessage,
+  media: readonly MediaFact[],
+  messageIndex?: number,
+): string {
+  return JSON.stringify([
+    Reflect.get(message, "idempotencyKey") ?? [
+      message.timestamp ?? messageIndex,
+      media.map((fact) => fact.url ?? fact.path ?? null),
+    ],
+    readPersistedMediaImageLayout(message)?.suppressedFactIndexes ?? [],
+  ]);
+}
+
+/** Size of the images a request loaded for this message beyond those stored in it. */
+export function readAttachedImageBytes(sessionKey: string, message: UserMessage): number {
+  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
+  return media?.length
+    ? (sessions.get(sessionKey)?.get(decisionKey(message, media))?.attachedBytes ?? 0)
+    : 0;
+}
+
 export async function resolvePromptImageDecisions(params: {
   sessionKey: string;
   message: UserMessage;
@@ -48,12 +82,7 @@ export async function resolvePromptImageDecisions(params: {
   existingImages: ImageContent[];
   load: (media: readonly MediaFact[], existingImages: ImageContent[]) => Promise<ImageResolution>;
 }): Promise<ImageResolution> {
-  const key = JSON.stringify([
-    Reflect.get(params.message, "idempotencyKey") ?? [
-      params.message.timestamp ?? params.messageIndex,
-      params.media.map((fact) => fact.url ?? fact.path ?? null),
-    ],
-  ]);
+  const key = decisionKey(params.message, params.media, params.messageIndex);
   const decisions = sessions.get(params.sessionKey) ?? new Map<string, ImageDecision>();
   sessions.delete(params.sessionKey);
   sessions.set(params.sessionKey, decisions);
@@ -76,8 +105,6 @@ export async function resolvePromptImageDecisions(params: {
             : fact,
         )
       : params.media,
-    // Inline blocks can be resized again on every request, so pinned output
-    // hashes cannot filter these raw inputs. The comparison below owns replay.
     params.existingImages,
   );
   if (!previous) {
@@ -97,6 +124,7 @@ export async function resolvePromptImageDecisions(params: {
       media,
       hashes,
       includedCount: result.images.length,
+      attachedBytes: countAttachedBytes(result.images, params.existingImages),
       failedMediaCount: result.failedMediaCount,
     });
     return result;
@@ -110,16 +138,13 @@ export async function resolvePromptImageDecisions(params: {
       imageFactIndexes.push(part);
     }
   });
-  // Once an included source is unavailable or changed, pin its omission too.
-  // Otherwise both context hydration and provider replay retry it on every call.
+  previous.attachedBytes = countAttachedBytes(images, params.existingImages);
   const retainedParts = new Set(imageFactIndexes);
   for (const part of previous.hashes.keys()) {
     if (!retainedParts.has(part)) {
       previous.hashes.delete(part);
     }
   }
-  // Pinned omissions are already counted; only a previously included image that
-  // is now missing or changed is a new failure.
   return {
     images,
     imageFactIndexes,

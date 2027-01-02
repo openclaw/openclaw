@@ -22,7 +22,6 @@ vi.mock(
   "../plugins/provider-hook-runtime.js",
   async () =>
     await history.createSanitizeSessionHistoryProviderHookRuntimeMock({
-      // Owning plugins suppress transport fallback; defaults already leave IDs untouched.
       resolveProviderRuntimePlugin: vi.fn(({ provider }: { provider?: string }) =>
         provider === "openai" || provider === "openrouter"
           ? { buildReplayPolicy: () => ({}) }

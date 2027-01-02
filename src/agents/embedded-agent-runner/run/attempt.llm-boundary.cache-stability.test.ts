@@ -581,8 +581,6 @@ describe("prompt-cache boundary regressions", () => {
           sessionId: `failed-replay-${api}`,
         });
         const replayed = await validateReplayTurns({ messages: sanitized, modelApi: api, policy });
-        // Observation uses this sequence before provider encoding, so it must be
-        // stable even when the transport omits an empty failed assistant.
         expect(
           convertToLlm(normalizeMessagesForLlmBoundary(replayed, boundaryOptions)).slice(
             0,

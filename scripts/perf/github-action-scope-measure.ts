@@ -1,22 +1,3 @@
-/**
- * Compare GitHub action owners with synthetic GitHub I/O and real authority/storage.
- * Freeze once with local-workspace-checkpoint-measure.ts --freeze-source <capsule>
- * --revision <base>, then run this script with --capsule <capsule> --output <new-dir>.
- * --counts records work; --allocation samples allocation separately from timing.
- * --control-pairs 0 reuses completed A/A controls for a follow-up A/B campaign.
- * --publication measures the durable publication coordinator and real local Git.
- * Baseline and candidate function bodies come from Git and the working tree. Both
- * execute in the same process, interleaved A/A then A/B, through the registered
- * action handler or publication coordinator. Observers do not change authority.
- * --lineage records baseline A/A at depth 1/4/16/64 through real principal and
- * admitted-run owners. --large-fixture <root> reflinks a completed synthetic
- * database and workspace/ into the isolated test fixture (requires btrfs or APFS).
- * --team-fixture imports the agent roster from team-shape-fixture.ts output.
- * --compare-role-selection compares the role lookup owner within lineage calls.
- * --prepare-pr --compare-assertion-chains advances --changed-files entries through
- * PR preparation, comparing retained source, target preparation and Git configuration assertions.
- * This is boundary/owner evidence, not a running Gateway transport measurement.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -164,7 +145,6 @@ for (const [relative, name, end] of variants) {
       candidate.slice(b.finish),
   );
 }
-// Candidate's optional prepared-index parameter preserves the baseline's full-index path.
 const query = "src/agents/subagents/registry/subagent-registry-queries.ts";
 fs.writeFileSync(path.join(capsule, query), readSource(query));
 const counters: [string, string, string][] = [
@@ -303,7 +283,6 @@ fs.writeFileSync(
         )
     : retrySource,
 );
-// Remove observers from earlier uses of this capsule.
 fs.writeFileSync(path.join(capsule, "src/infra/git-exec.ts"), readSource("src/infra/git-exec.ts"));
 
 for (const relative of [

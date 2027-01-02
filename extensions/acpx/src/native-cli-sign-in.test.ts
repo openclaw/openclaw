@@ -11,8 +11,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Behaves like `agy acp --login`: prints the link in two writes (split mid-URL), reads one
-// pasted line, exits 0 only for the valid code. It also fails when a Gateway secret reaches it.
 function fakeCli() {
   const dir = tempDirs.make("openclaw-acpx-cli-sign-in-");
   const pidFile = path.join(dir, "pid");
@@ -111,7 +109,6 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")("stops the CLI when the dialog closes", async () => {
   const { cli, pidFile } = fakeCli();
   const controller = new AbortController();
-  // Like the setup dialog's prompt, closing the dialog aborts and rejects the pending question.
   const ctx = context(async () => {
     controller.abort(new Error("dialog closed"));
     throw controller.signal.reason;
@@ -127,9 +124,7 @@ it.skipIf(process.platform === "win32")("stops the CLI when the dialog closes", 
 it.skipIf(process.platform === "win32")(
   "retires the code question when the login exits while the person is in the browser",
   async () => {
-    // The fake login exits right after printing its link, like a CLI-side timeout.
     const { cli } = fakeCli();
-    // Like the setup dialog's prompt: pending until answered or its signal aborts.
     const ctx = {
       ...context(async () => ""),
       prompt: vi.fn(async (_message: string, signal?: AbortSignal) => {

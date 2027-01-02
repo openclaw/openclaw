@@ -36,7 +36,6 @@ const testStateDirs = useAutoCleanupTempDirTracker((cleanup) => {
     cleanup();
   });
 });
-// Each test gets clean SQLite state; reopen cases retain it within that test.
 const testStateDir = testStateDirs.make(
   "openclaw-synology-media-",
   resolvePreferredOpenClawTmpDir(),
@@ -167,7 +166,6 @@ describe("Synology Chat hosted outbound media", () => {
   });
 
   afterEach(() => {
-    // Native worker drains use setImmediate after exit, including during afterAll cleanup.
     vi.useRealTimers();
   });
 

@@ -15,6 +15,7 @@ import {
   ownChild,
   runCommand,
   summarizeScenarioCommand,
+  summarizeScenarioCompletion,
   watchChildCompletion,
   writeConfig,
 } from "./run-mock-sut-user-e2e.mjs";
@@ -37,18 +38,18 @@ const test = (name, run) =>
       { timeout: TEST_TIMEOUT_MS },
     );
     let expectedFailure;
-    const outcome = withTelegramRun(async (runScope) => {
-      scope = runScope;
-      expectedFailure = await run(context);
-    }).then(
-      () => ({}),
-      (error) => ({ error }),
-    );
-    const result = await outcome;
+    const outcome = Promise.allSettled([
+      withTelegramRun(async (runScope) => {
+        scope = runScope;
+        expectedFailure = await run(context);
+      }),
+    ]);
+    const [result] = await outcome;
     if (expectedFailure) {
-      assert.equal(result.error, expectedFailure);
-    } else if (result.error) {
-      throw result.error;
+      assert.equal(result.status, "rejected");
+      assert.equal(result.reason, expectedFailure);
+    } else if (result.status === "rejected") {
+      throw result.reason;
     }
   });
 
@@ -102,7 +103,7 @@ function exited(child) {
 
 function withinTest(work, signal) {
   return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
+    const abort = () => reject(new Error("Telegram test interrupted", { cause: signal.reason }));
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) {
       abort();
@@ -232,6 +233,26 @@ test("value-taking options reject a missing value before acquiring credentials",
     assert.equal(result.status, 1);
     assert.ok(result.stderr.includes(`Missing value for ${flag}.`), result.stderr);
   }
+});
+
+test("only a clean recorder and completed gateway actions can certify a scenario", () => {
+  const done = [{ status: "completed" }];
+  assert.deepEqual(summarizeScenarioCompletion(0, undefined, done), {
+    exitCode: 0,
+    completed: true,
+  });
+  assert.deepEqual(summarizeScenarioCompletion(0, undefined, [{ status: "failed" }]), {
+    exitCode: 1,
+    completed: false,
+  });
+  assert.deepEqual(summarizeScenarioCompletion(null, undefined, done), {
+    exitCode: 1,
+    completed: false,
+  });
+  assert.deepEqual(summarizeScenarioCompletion(3, { status: "failed" }, done), {
+    exitCode: 3,
+    completed: false,
+  });
 });
 
 test("config patches restart before releasing their scenario barrier", async (context) => {

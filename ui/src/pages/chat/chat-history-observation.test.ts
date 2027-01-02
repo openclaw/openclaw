@@ -1,12 +1,12 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import type { RouteId } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -17,10 +17,12 @@ import {
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
 import type { ChatHistoryResponse } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -35,7 +37,12 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import { disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import {
+  disposeChatView,
+  renderChatInto,
+  renderChatPropsInto,
+  renderChatView,
+} from "./chat-view.test-helpers.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
   installTranscriptDomMocks,
@@ -47,6 +54,7 @@ import {
   cacheChatSessionSnapshot,
   observeChatCache,
   resolveChatSnapshotKey,
+  type ChatMessageCache,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
@@ -316,9 +324,7 @@ describe("history descriptor observation order", () => {
     expect(h.reads).toHaveLength(1);
     expect(h.reads[0]!.method).toBe(method);
     h.reads[0]!.pending.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "session history is rebuilding; retry shortly",
+      gatewayRequestError("UNAVAILABLE", "session history is rebuilding; retry shortly", {
         details: { method },
         retryable: true,
         retryAfterMs: 250,
@@ -439,9 +445,7 @@ describe("history descriptor observation order", () => {
     expect(h.reads[0]!.method).toBe("chat.startup");
     expect(h.reads[0]!.params).toMatchObject({ sessionKey: key });
     h.reads[0]!.pending.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "session history is rebuilding; retry shortly",
+      gatewayRequestError("UNAVAILABLE", "session history is rebuilding; retry shortly", {
         details: { method: "chat.startup" },
         retryable: true,
         retryAfterMs: 250,
@@ -471,6 +475,50 @@ describe("history descriptor observation order", () => {
     expect.soft(h.managedRow()?.label).toBe(startupRow.label);
     expect.soft(h.sessions.state.result?.sessions.some((row) => row.key === key)).toBe(true);
   });
+});
+
+it("clears the mounted Retry after a late final and matching history without another event", async () => {
+  installTranscriptDomMocks();
+  onTestFinished(resetTranscriptTestDom);
+  const h = await fixture();
+  const state = h.makeState();
+  state.currentSessionId = initial.sessionId;
+  state.chatRunId = "live-run";
+  state.chatMessages = [{ role: "user", content: "Question" }];
+  const loading = loadChatHistory(state, { deferBranches: true });
+  expectDefined(h.reads[0], "Initial read").pending.reject(
+    new GatewayProtocolRequestTimeoutError({
+      method: "chat.history",
+      timeoutMs: 30_000,
+      requestSent: true,
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(60_000);
+  await loading;
+  const props = { historyState: state, sessionKey: key };
+  const container = renderChatView({ ...props, messages: state.chatMessages });
+  expect(container.querySelector(".chat-history-error button")?.textContent?.trim()).toBe("Retry");
+  const message = { role: "assistant", content: "Finished" };
+  handleChatGatewayEvent(state, {
+    sessionKey: key,
+    runId: "live-run",
+    state: "final",
+    seq: 1,
+    message,
+  });
+  expect(state.chatMessages.at(-1)).toMatchObject(message);
+  renderChatInto(container, { ...props, messages: state.chatMessages });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(container.querySelector(".chat-history-error button")?.textContent?.trim()).toBe("Retry");
+  expect(container.textContent).toContain("Finished");
+  expectDefined(h.reads[1], "Sent retry").pending.resolve({
+    sessionInfo: { ...initial, status: "done", lastRunId: "live-run" },
+    messages: [message],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(container.querySelector(".chat-history-error")).toBeNull();
+  expect(container.textContent).toContain("Finished");
+  expect(h.reads).toHaveLength(2);
 });
 
 it.each([false, true])(
@@ -562,24 +610,37 @@ it.each([false, true])(
   },
 );
 
+function observeSnapshotBroadcasts(cache: ChatMessageCache) {
+  const store = new SessionSnapshotStore(cache);
+  store.connect();
+  observeChatCache(cache, store);
+  onTestFinished(async () => {
+    store.disconnect();
+    await store.whenIdle();
+    await clearStoredChatSnapshots();
+  });
+
+  const writes = vi.spyOn(localStorage, "setItem");
+  function replayInvalidation() {
+    const storageKey = "openclaw.control.chatSnapshots.invalidate.v1";
+    const newValue = expectDefined(
+      writes.mock.calls.findLast(([name]) => name === storageKey)?.[1],
+      "Snapshot invalidation broadcast",
+    );
+    window.dispatchEvent(new StorageEvent("storage", { key: storageKey, newValue }));
+  }
+  return { store, replayInvalidation };
+}
+
 it("keeps an authoritative empty startup committed when its cache entry is evicted", async () => {
   vi.useRealTimers();
   vi.stubGlobal("indexedDB", new IDBFactory());
   const h = await fixture(initial, false);
   const state = h.makeState();
   state.sessionKey = "agent:main:empty";
-  const store = new SessionSnapshotStore(state.chatMessagesBySession);
-  store.connect();
-  observeChatCache(state.chatMessagesBySession, store);
-  const stop = subscribeChatPaneSnapshotInvalidation(() => state);
-  onTestFinished(async () => {
-    stop();
-    store.disconnect();
-    await store.whenIdle();
-    await clearStoredChatSnapshots();
-  });
+  const { store, replayInvalidation } = observeSnapshotBroadcasts(state.chatMessagesBySession);
+  onTestFinished(subscribeChatPaneSnapshotInvalidation(() => state));
 
-  const broadcasts = vi.spyOn(localStorage, "setItem");
   const loading = h.begin(state, true);
   expect(getChatHistoryLoadState(state).phase).toBe("in-flight");
   expectDefined(h.reads[0], "Startup request").pending.resolve({ messages: [] });
@@ -590,18 +651,7 @@ it("keeps an authoritative empty startup committed when its cache entry is evict
   expect(state.currentSessionId).toBeNull();
   const snapshotKey = resolveChatSnapshotKey(state, { sessionKey: state.sessionKey });
   expect(await store.read(snapshotKey)).toBeNull();
-  const eviction = expectDefined(
-    broadcasts.mock.calls.findLast(
-      ([name]) => name === "openclaw.control.chatSnapshots.invalidate.v1",
-    )?.[1],
-    "Cache eviction broadcast",
-  );
-  window.dispatchEvent(
-    new StorageEvent("storage", {
-      key: "openclaw.control.chatSnapshots.invalidate.v1",
-      newValue: eviction,
-    }),
-  );
+  replayInvalidation();
   expect(getChatHistoryLoadState(state).phase).toBe("committed");
   await store.delete(snapshotKey);
   expect(getChatHistoryLoadState(state).phase).toBe("idle");
@@ -662,6 +712,8 @@ it.each([
         sessionInfo: row,
       };
     });
+    const writerCache: ChatMessageCache = new Map();
+    const { replayInvalidation } = observeSnapshotBroadcasts(writerCache);
     const mounted = createMountedPanes(rows, "main", undefined, {
       "chat.history": readHistory,
       "chat.startup": readHistory,
@@ -672,21 +724,14 @@ it.each([
     const writer = mounted.mount(row.key);
     await Promise.all([follower, writer].map(refreshPane));
     follower.state.chatMessage = "unsent follower draft";
+    for (const pane of [follower, writer]) {
+      pane.state.chatRunError = { runId: "abandoned-run", summary: "Abandoned run failed" };
+    }
     await follower.loadOlderMessages();
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
-    writer.state.chatMessagesBySession = new Map();
-    const store = new SessionSnapshotStore(writer.state.chatMessagesBySession);
-    store.connect();
-    observeChatCache(writer.state.chatMessagesBySession, store);
-    onTestFinished(async () => {
-      store.disconnect();
-      await store.whenIdle();
-      await clearStoredChatSnapshots();
-    });
-    const broadcast = vi.spyOn(localStorage, "setItem");
+    writer.state.chatMessagesBySession = writerCache;
     const emitChange = async () => {
-      // Canonical list admission establishes the replacement physical session.
       await mounted.sessions.refresh({ agentId: "main", force: true });
       mounted.emitGatewayEvent("sessions.changed", {
         sessionKey: row.key,
@@ -720,18 +765,7 @@ it.each([
         ),
       ).not.toBeNull();
     }
-    const invalidation = expectDefined(
-      broadcast.mock.calls.findLast(
-        ([name]) => name === "openclaw.control.chatSnapshots.invalidate.v1",
-      )?.[1],
-      "History invalidation broadcast",
-    );
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: "openclaw.control.chatSnapshots.invalidate.v1",
-        newValue: invalidation,
-      }),
-    );
+    replayInvalidation();
     if (eventOrder === "after") {
       await emitChange();
     }
@@ -739,5 +773,7 @@ it.each([
     expect(follower.state.currentSessionId).toBe("new-session");
     expect(follower.state.chatMessage).toBe("unsent follower draft");
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
+    expect(writer.state.chatRunError).toBeNull();
+    expect(follower.state.chatRunError).toBeNull();
   },
 );

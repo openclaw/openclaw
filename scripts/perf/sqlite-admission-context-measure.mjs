@@ -1,11 +1,3 @@
-/**
- * SQLite admission context dispatch, without database I/O or model work.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-admission-context-measure.mjs
- *   [--owner /absolute/baseline.ts] [--iterations 2000] [--batch 64] [--worker]
- * Run baseline/candidate serially in ABBA order, >=5 samples each plus A/A controls.
- * Counts, CPU, and sampled allocation use separate passes. Worker mode uses real
- * transferred MessagePorts; micro mode queues identical messages on this thread.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
@@ -64,7 +56,6 @@ let counting = false;
 let snapshots = 0;
 let entries = 0;
 let copies = 0;
-// Instrument only the count pass. Recreate the admission for uninstrumented timings.
 function instrument() {
   AsyncLocalStorage.snapshot = function () {
     const captured = originalSnapshot.call(this);
@@ -217,8 +208,6 @@ async function run(count, measure) {
 }
 
 try {
-  // Receipt delivery measures the drain alone; admission requests need distinct
-  // decision words, so use --batch 1 for their single-message microbenchmark.
   assert(values.receipts || batch === 1, "Use --receipts for multi-message batches");
   instrument();
   counting = true;

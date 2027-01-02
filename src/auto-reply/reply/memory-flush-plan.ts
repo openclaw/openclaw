@@ -6,10 +6,12 @@ import { parseNonNegativeByteSize } from "../../config/byte-size.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  isMemoryFlushPlanNativeProviderOwned,
   resolveMemoryFlushPlan,
   type MemoryFlushPlanResolution,
   type MemoryFlushToolsPlan,
 } from "../../plugins/memory-state.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { ReplyPayload } from "../types.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
@@ -46,7 +48,6 @@ function resolveMemoryFlushTiming(params: {
     asNonNegativeFiniteNumber(params.contextWindowTokens) ?? 0,
   );
   if (contextWindowTokens > 0) {
-    // Small model windows cap both reserved compaction space and the earlier flush margin.
     reserveTokensFloor = resolveEffectiveCompactionReserveTokens({
       contextTokenBudget: contextWindowTokens,
       reserveTokens: reserveTokensFloor,
@@ -64,15 +65,13 @@ function resolveMemoryFlushTiming(params: {
   };
 }
 
-/** Narrow the provider-tool persistence arm; file plans never name persistence tools. */
 export function isToolsMemoryFlushPlan<Plan extends MemoryFlushPlanResolution["plan"]>(
   plan: Plan,
 ): plan is Extract<Plan, MemoryFlushToolsPlan> {
   return plan.persistenceToolNames !== undefined;
 }
 
-/** Admit file plans and only the selected slot owner's tool plans for execution. */
-export function resolveMemoryFlushPlanForRun(
+function resolveMemoryFlushPlanForRun(
   params: Parameters<typeof resolveMemoryFlushPlan>[0],
 ): MemoryFlushPlanForRunResolution | null {
   const timing = resolveMemoryFlushTiming(params);
@@ -103,7 +102,6 @@ export function resolveMemoryFlushPlanForRun(
       return null;
     }
   }
-  // Providers own content and persistence; defined timing values deliberately override the host.
   return {
     ...resolution,
     plan: {
@@ -116,7 +114,39 @@ export function resolveMemoryFlushPlanForRun(
   };
 }
 
-/** Recognize deliberate silence only in the final assistant output. */
+type ChatMemoryFlushParams = Parameters<typeof resolveMemoryFlushPlanForRun>[0] & {
+  sessionKey?: string;
+  incognito?: boolean;
+  writable: boolean;
+};
+
+/** The notes plan for one chat, or null when no notes may be saved for it. */
+export function resolveChatMemoryFlushPlan({
+  sessionKey,
+  incognito,
+  writable,
+  ...params
+}: ChatMemoryFlushParams): MemoryFlushPlanForRunResolution | null {
+  if (
+    incognito ||
+    isIncognitoSessionKey(sessionKey) ||
+    (!writable && !isMemoryFlushPlanNativeProviderOwned())
+  ) {
+    return null;
+  }
+  const resolution = resolveMemoryFlushPlanForRun(params);
+  return resolution && (writable || isToolsMemoryFlushPlan(resolution.plan)) ? resolution : null;
+}
+
+/** An unreadable plan counts as no notes here; the notes run itself reports it. */
+export function savesMemoryNotes(params: ChatMemoryFlushParams): boolean {
+  try {
+    return resolveChatMemoryFlushPlan(params) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function memoryFlushResultIsSilent(result: {
   payloads?: readonly ReplyPayload[];
   meta?: { terminalReply?: AgentRunTerminalReplySnapshot };

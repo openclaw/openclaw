@@ -63,7 +63,6 @@ export async function setClawHubArchiveEntryMode(
   while (bytes.readUInt32LE(offset) === 0x02014b50) {
     const nameLength = bytes.readUInt16LE(offset + 28);
     if (bytes.subarray(offset + 46, offset + 46 + nameLength).toString() === entryName) {
-      // Encode physical type bits directly; JSZip coerces some unsupported types to directories.
       bytes[offset + 5] = 3;
       bytes.writeUInt32LE(mode * 0x10000, offset + 38);
       await fs.writeFile(archivePath, bytes);

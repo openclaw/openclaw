@@ -33,8 +33,6 @@ type TelegramLoginDeviceCode = Parameters<
   NonNullable<Parameters<typeof runProviderChannelLoginFlow>[0]["sendDeviceCode"]>
 >[0];
 
-// Telegram's inline-code entity provides the tap-to-copy affordance needed for
-// short-lived device codes; plain text and literal backticks do not.
 function formatTelegramLoginDeviceCode(params: TelegramLoginDeviceCode): string {
   return [
     `<b>${escapeHtml(params.title)}</b>`,
@@ -145,14 +143,12 @@ export async function executeTelegramLoginCommand(params: {
     signInActionWasDelivered = true;
     signInActionDelivered.resolve();
   };
-  // Sign-in action delivery releases Telegram's serialized chat lane. The
-  // reservation and account signal still own polling through completion.
   const completion = (async () => {
     let terminalMessage: string;
     try {
       const targetSessionEntryAtStart = await dispatch.nativeCommandRuntime.getSessionEntryAsync({
         agentId: dispatch.route.agentId,
-        sessionKey: dispatch.targetSessionKey,
+        sessionKey: dispatch.transcript.sessionKey,
         storePath: resolveStorePath(dispatch.runtimeCfg.session?.store, {
           agentId: dispatch.route.agentId,
         }),
@@ -189,7 +185,8 @@ export async function executeTelegramLoginCommand(params: {
         let adoptionDecision: ReturnType<typeof decideProviderLoginSessionAdoption> | undefined;
         try {
           const persisted = await prepareSessionEntryPatch({
-            sessionKey: dispatch.targetSessionKey,
+            agentId: dispatch.route.agentId,
+            sessionKey: dispatch.transcript.sessionKey,
             storePath,
             requireWriteSuccess: true,
             skipMaintenance: true,

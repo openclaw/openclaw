@@ -10,6 +10,7 @@ import {
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as authRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import {
   jsonResponse,
   mockPinnedHostnameResolution,
@@ -40,12 +41,16 @@ beforeEach(() => {
   );
 });
 afterEach(async () => {
-  resetPluginStateStoreForTests();
-  for (const directory of directories.splice(0)) {
-    await rm(directory, { recursive: true, force: true });
+  try {
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+    for (const directory of directories.splice(0)) {
+      await rm(directory, { recursive: true, force: true });
+    }
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   }
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 async function fixture(
@@ -120,7 +125,6 @@ async function fixture(
     policy: registration[2],
     async request(request: unknown) {
       const respond = vi.fn();
-      // The host prepares authority; this fixture exercises the registered plugin boundary.
       await registration[1]({
         req: { type: "req", id: "research-fixture", method: "google.research.v1" },
         client: null,
@@ -137,6 +141,57 @@ async function fixture(
       return respond.mock.calls[0]?.[1];
     },
   };
+}
+
+function sessionRefreshing(): never {
+  throw Object.assign(new Error("Session access is refreshing"), {
+    name: "SessionMutationAuthorizationChangedError",
+    error: {
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { code: "SESSION_ACCESS_REFRESHING" },
+    },
+  });
+}
+
+function completedReport(id: string, text: string) {
+  return jsonResponse({
+    id,
+    status: "completed",
+    steps: [{ type: "model_output", content: [{ type: "text", text }] }],
+  });
+}
+
+async function startInteraction(
+  interactionId: string,
+  options: { singleResponse?: boolean; retireBeforeLookup?: boolean } = {},
+) {
+  mockPinnedHostnameResolution();
+  const auth = mockResearchAuth();
+  const pending = () => jsonResponse({ id: interactionId, status: "in_progress" });
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  if (options.singleResponse) {
+    fetch.mockResolvedValue(pending());
+  } else {
+    fetch.mockImplementation(async () => pending());
+  }
+  vi.stubGlobal("fetch", fetch);
+  const config = { enabled: true, profileId: "google:research" };
+  const entry = await fixture(
+    config,
+    undefined,
+    undefined,
+    options.retireBeforeLookup
+      ? () => {
+          void entry.dispose();
+        }
+      : undefined,
+  );
+  expect(await entry.request({ version: 1, action: "start", question: "River" })).toMatchObject({
+    ok: true,
+  });
+  const handle = { interactionId, profileId: "google:research" };
+  return { entry, config, handle, fetch, auth };
 }
 
 describe("registered Google managed-research RPC", () => {
@@ -229,11 +284,7 @@ describe("registered Google managed-research RPC", () => {
         entry.current.mockImplementation(() => {
           throw new Error("retired");
         });
-        return jsonResponse({
-          id: "research-fixture",
-          status: "completed",
-          steps: [{ type: "model_output", content: [{ type: "text", text: "Do not publish." }] }],
-        });
+        return completedReport("research-fixture", "Do not publish.");
       }),
     );
     const response = await entry.request({ version: 1, action: "start", question: "River" });
@@ -247,18 +298,10 @@ describe("registered Google managed-research RPC", () => {
   it.each(["poll", "cancel"] as const)(
     "keeps a known %s retryable when the provider fence fails at entry",
     async (action) => {
-      mockPinnedHostnameResolution();
-      mockResearchAuth();
-      const fetch = vi
-        .fn()
-        .mockResolvedValue(jsonResponse({ id: "known-interaction", status: "in_progress" }));
-      vi.stubGlobal("fetch", fetch);
-      const entry = await fixture({ enabled: true, profileId: "google:research" });
-      expect(await entry.request({ version: 1, action: "start", question: "River" })).toMatchObject(
-        { ok: true },
-      );
+      const { entry, fetch, handle } = await startInteraction("known-interaction", {
+        singleResponse: true,
+      });
       await entry.dispose();
-      const handle = { interactionId: "known-interaction", profileId: "google:research" };
       expect(await entry.request({ version: 1, action, handle })).toMatchObject({
         ok: false,
         state: "indeterminate",
@@ -272,22 +315,8 @@ describe("registered Google managed-research RPC", () => {
   it("keeps a transient pre-HTTP start refusal retryable without a receipt", async () => {
     const entry = await fixture({ enabled: true, profileId: "google:research" });
     vi.spyOn(authRuntime, "resolveApiKeyForProvider").mockImplementationOnce(async () => {
-      entry.current.mockImplementation(() => {
-        throw Object.assign(new Error("Session access is refreshing"), {
-          name: "SessionMutationAuthorizationChangedError",
-          error: {
-            code: "UNAVAILABLE",
-            retryable: true,
-            details: { code: "SESSION_ACCESS_REFRESHING" },
-          },
-        });
-      });
-      return {
-        mode: "api-key",
-        apiKey: "synthetic-google-key",
-        profileId: "google:research",
-        source: "profile",
-      };
+      entry.current.mockImplementation(sessionRefreshing);
+      return { ...researchAuth };
     });
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -300,32 +329,16 @@ describe("registered Google managed-research RPC", () => {
   it.each(["poll", "cancel"] as const)(
     "keeps a known %s retryable when membership refreshes during credential preparation",
     async (action) => {
-      mockPinnedHostnameResolution();
-      const resolve = mockResearchAuth();
-      const fetch = vi
-        .fn()
-        .mockImplementation(async () =>
-          jsonResponse({ id: "prepared-interaction", status: "in_progress" }),
-        );
-      vi.stubGlobal("fetch", fetch);
-      const entry = await fixture({ enabled: true, profileId: "google:research" });
-      expect(await entry.request({ version: 1, action: "start", question: "River" })).toMatchObject(
-        { ok: true },
-      );
+      const {
+        entry,
+        fetch,
+        handle,
+        auth: resolve,
+      } = await startInteraction("prepared-interaction");
       resolve.mockImplementationOnce(async () => {
-        entry.current.mockImplementationOnce(() => {
-          throw Object.assign(new Error("Session access is refreshing"), {
-            name: "SessionMutationAuthorizationChangedError",
-            error: {
-              code: "UNAVAILABLE",
-              retryable: true,
-              details: { code: "SESSION_ACCESS_REFRESHING" },
-            },
-          });
-        });
+        entry.current.mockImplementationOnce(sessionRefreshing);
         return researchAuth;
       });
-      const handle = { interactionId: "prepared-interaction", profileId: "google:research" };
       expect(await entry.request({ version: 1, action, handle })).toMatchObject({
         ok: false,
         state: "indeterminate",
@@ -343,34 +356,13 @@ describe("registered Google managed-research RPC", () => {
   it.each(["poll", "cancel"] as const)(
     "does not retry a known %s after permanent session revocation during HTTP",
     async (action) => {
-      mockPinnedHostnameResolution();
-      mockResearchAuth();
-      const fetch = vi
-        .fn()
-        .mockImplementation(async () =>
-          jsonResponse({ id: "revoked-interaction", status: "in_progress" }),
-        );
-      vi.stubGlobal("fetch", fetch);
-      const entry = await fixture({ enabled: true, profileId: "google:research" });
-      expect(await entry.request({ version: 1, action: "start", question: "River" })).toMatchObject(
-        { ok: true },
-      );
+      const { entry, fetch, handle } = await startInteraction("revoked-interaction");
       fetch.mockImplementationOnce(async () => {
         entry.current.mockImplementation(() => {
           throw new Error("Session deleted");
         });
-        return jsonResponse({
-          id: "revoked-interaction",
-          status: "completed",
-          steps: [
-            {
-              type: "model_output",
-              content: [{ type: "text", text: "Revoked report must not publish." }],
-            },
-          ],
-        });
+        return completedReport("revoked-interaction", "Revoked report must not publish.");
       });
-      const handle = { interactionId: "revoked-interaction", profileId: "google:research" };
       const response = await entry.request({ version: 1, action, handle });
       expect(response).toMatchObject({ ok: false, state: "blocked", handle });
       expect(response).not.toHaveProperty("retryAfterMs");
@@ -382,32 +374,11 @@ describe("registered Google managed-research RPC", () => {
   it.each(["poll", "cancel"] as const)(
     "keeps a known %s retryable after provider retirement during HTTP",
     async (action) => {
-      mockPinnedHostnameResolution();
-      mockResearchAuth();
-      const fetch = vi
-        .fn()
-        .mockImplementation(async () =>
-          jsonResponse({ id: "revoked-interaction", status: "in_progress" }),
-        );
-      vi.stubGlobal("fetch", fetch);
-      const entry = await fixture({ enabled: true, profileId: "google:research" });
-      expect(await entry.request({ version: 1, action: "start", question: "River" })).toMatchObject(
-        { ok: true },
-      );
+      const { entry, fetch, handle } = await startInteraction("revoked-interaction");
       fetch.mockImplementationOnce(async () => {
         await entry.dispose();
-        return jsonResponse({
-          id: "revoked-interaction",
-          status: "completed",
-          steps: [
-            {
-              type: "model_output",
-              content: [{ type: "text", text: "Revoked report must not publish." }],
-            },
-          ],
-        });
+        return completedReport("revoked-interaction", "Revoked report must not publish.");
       });
-      const handle = { interactionId: "revoked-interaction", profileId: "google:research" };
       const response = await entry.request({ version: 1, action, handle });
       expect(response).toMatchObject({
         ok: false,
@@ -424,24 +395,10 @@ describe("registered Google managed-research RPC", () => {
   it.each(["poll", "cancel"] as const)(
     "keeps a known %s retryable after provider retirement at the binding lookup boundary",
     async (action) => {
-      mockPinnedHostnameResolution();
-      mockResearchAuth();
-      const fetch = vi
-        .fn()
-        .mockResolvedValue(jsonResponse({ id: "lookup-retirement", status: "in_progress" }));
-      vi.stubGlobal("fetch", fetch);
-      const entry = await fixture(
-        { enabled: true, profileId: "google:research" },
-        undefined,
-        undefined,
-        () => {
-          void entry.dispose();
-        },
-      );
-      expect(await entry.request({ version: 1, action: "start", question: "River" })).toMatchObject(
-        { ok: true },
-      );
-      const handle = { interactionId: "lookup-retirement", profileId: "google:research" };
+      const { entry, fetch, handle } = await startInteraction("lookup-retirement", {
+        singleResponse: true,
+        retireBeforeLookup: true,
+      });
       expect(await entry.request({ version: 1, action, handle })).toMatchObject({
         ok: false,
         state: "indeterminate",
@@ -457,16 +414,7 @@ describe("registered Google managed-research RPC", () => {
     mockResearchAuth();
     const entry = await fixture({ enabled: true, profileId: "google:research" });
     const fetch = vi.fn().mockImplementation(async () => {
-      entry.current.mockImplementationOnce(() => {
-        throw Object.assign(new Error("Session access is refreshing"), {
-          name: "SessionMutationAuthorizationChangedError",
-          error: {
-            code: "UNAVAILABLE",
-            retryable: true,
-            details: { code: "SESSION_ACCESS_REFRESHING" },
-          },
-        });
-      });
+      entry.current.mockImplementationOnce(sessionRefreshing);
       return jsonResponse({ id: "research-fixture", status: "in_progress" });
     });
     vi.stubGlobal("fetch", fetch);
@@ -492,20 +440,7 @@ describe("registered Google managed-research RPC", () => {
 
 describe("native interaction ownership at the registered RPC", () => {
   it("rejects foreign sessions and reset/deleted generations before read or cancel, but resumes the same owner after restart", async () => {
-    mockPinnedHostnameResolution();
-    mockResearchAuth();
-    const fetch = vi
-      .fn<typeof globalThis.fetch>()
-      .mockImplementation(async () =>
-        jsonResponse({ id: "bound-interaction", status: "in_progress" }),
-      );
-    vi.stubGlobal("fetch", fetch);
-    const config = { enabled: true, profileId: "google:research" };
-    const owner = await fixture(config);
-    expect(await owner.request({ version: 1, action: "start", question: "River" })).toMatchObject({
-      ok: true,
-    });
-    const handle = { interactionId: "bound-interaction", profileId: "google:research" };
+    const { entry: owner, config, fetch, handle } = await startInteraction("bound-interaction");
     const other = await fixture(config, owner.directory);
     other.authority.target.sessionKey = "agent:main:another-session";
     expect(await other.request({ version: 1, action: "poll", handle })).toMatchObject({
@@ -538,18 +473,7 @@ describe("native interaction ownership at the registered RPC", () => {
 });
 
 it("keeps the selected profile/account fixed and fences late completion after provider reload", async () => {
-  mockPinnedHostnameResolution();
-  const auth = mockResearchAuth();
-  const fetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockImplementation(async () => jsonResponse({ id: "account-bound", status: "in_progress" }));
-  vi.stubGlobal("fetch", fetch);
-  const config = { enabled: true, profileId: "google:research" };
-  const owner = await fixture(config);
-  expect(await owner.request({ version: 1, action: "start", question: "River" })).toMatchObject({
-    ok: true,
-  });
-  const handle = { interactionId: "account-bound", profileId: "google:research" };
+  const { entry: owner, config, fetch, handle, auth } = await startInteraction("account-bound");
   const switched = await fixture({ enabled: true, profileId: "google:another" }, owner.directory);
   expect(await switched.request({ version: 1, action: "poll", handle })).toMatchObject({
     ok: false,
@@ -568,11 +492,7 @@ it("keeps the selected profile/account fixed and fences late completion after pr
   expect(fetch).toHaveBeenCalledTimes(1);
   fetch.mockImplementationOnce(async () => {
     await owner.dispose();
-    return jsonResponse({
-      id: "account-bound",
-      status: "completed",
-      steps: [{ type: "model_output", content: [{ type: "text", text: "Late private report." }] }],
-    });
+    return completedReport("account-bound", "Late private report.");
   });
   const late = await owner.request({ version: 1, action: "poll", handle });
   expect(late).toMatchObject({ ok: false });

@@ -64,8 +64,8 @@ export function runSpawnAccessFixture({ requestLog, outcome, version }) {
         sendResult({
           data: [
             {
-              id: "gpt-6.1-sol",
-              model: "gpt-6.1-sol",
+              id: "synthetic-access-model",
+              model: "synthetic-access-model",
               displayName: "Synthetic model",
               description: "Synthetic",
               hidden: false,
@@ -73,12 +73,11 @@ export function runSpawnAccessFixture({ requestLog, outcome, version }) {
               defaultReasoningEffort: "low",
               supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }],
               inputModalities: ["text"],
-              availableAccessPrograms: {
-                cyber:
-                  outcome === "unavailable"
-                    ? ["standard"]
-                    : ["standard", "daybreakBlue", "daybreakRed"],
-              },
+              ...(outcome === "unavailable"
+                ? {}
+                : {
+                    availableAccessPrograms: { cyber: ["standard", "daybreakBlue", "daybreakRed"] },
+                  }),
             },
           ],
           nextCursor: null,

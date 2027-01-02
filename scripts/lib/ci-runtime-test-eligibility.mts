@@ -22,8 +22,6 @@ function resolvePrExemptChangedTargets(changedPaths: readonly string[], cwd: str
     return cached;
   }
   const paths = [...changedPaths];
-  // Explicit source owners cover spawned processes and filename readers;
-  // transitive imports cover subjects reached through shared integration fixtures.
   const targets = new Set(
     [
       ...resolvePolicyTestTargets(paths, { cwd }),
@@ -42,7 +40,7 @@ function resolvePrExemptChangedTargets(changedPaths: readonly string[], cwd: str
         resolveAliases: true,
         runtimeOnly: true,
       }),
-    ].filter(isPrExemptRuntimeTestFile),
+    ].filter((file) => isPrExemptRuntimeTestFile(file, cwd)),
   );
   if (!byCwd) {
     byCwd = new Map();
@@ -59,7 +57,8 @@ export function isRuntimeTestFileIncluded(
 ): boolean {
   const releaseOnly =
     options.includeReleaseOnlyRuntimeTests === false && isReleaseOnlyRuntimeTestFile(file);
-  const prExempt = options.includePrExemptRuntimeTests === false && isPrExemptRuntimeTestFile(file);
+  const prExempt =
+    options.includePrExemptRuntimeTests === false && isPrExemptRuntimeTestFile(file, cwd);
   if (!releaseOnly && !prExempt) {
     return true;
   }

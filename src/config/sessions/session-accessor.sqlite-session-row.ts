@@ -13,7 +13,6 @@ import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
 import { resolveSessionWindowCreatedAt } from "./session-window-created-at.js";
 import type { SessionEntry } from "./types.js";
 
-/** Doctor carries only numeric fields it converted; unrelated indexed facts stay untouched. */
 export function bindSessionEntryNumericChanges(changes: SessionEntryNumericSnapshot) {
   return {
     node: {
@@ -78,7 +77,6 @@ export function bindSessionWindowEntryProjection(params: {
   };
 }
 
-/** Project canonical hot facts into the logical-node query columns. */
 export function bindSessionNode(params: {
   entry: SessionEntry;
   entryJson: string;
@@ -117,7 +115,6 @@ export function bindSessionNode(params: {
   };
 }
 
-/** Session facts a usage source keeps, also after the session is deleted. */
 export function bindSessionUsageSourceFacts(
   sessionKey: string,
   entry: Pick<SessionEntry, "createdActor" | "visibility" | "usageFamilyKey">,
@@ -149,7 +146,7 @@ function normalizeSqliteCreatedActorType(value: unknown) {
   return value === "human" || value === "agent" || value === "system" ? value : null;
 }
 
-function resolveSqliteSessionScope(
+export function resolveSqliteSessionScope(
   entry: Pick<SessionEntry, "chatType">,
   sessionKey: string,
 ): "conversation" | "shared-main" | "group" | "channel" {

@@ -60,7 +60,6 @@ async function runChutesOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthRes
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
 
-    // The link step ended the progress line before the paste prompt opened.
     progress.stop();
     ctx.runtime.log("Chutes OAuth complete");
 
@@ -103,8 +102,6 @@ export default definePluginEntry({
           hint: "Browser sign-in",
           kind: "oauth",
           matchesSharedAccount: (credential, existing) => {
-            // Chutes login stores the subject from its fixed, authenticated UserInfo endpoint.
-            // These credentials have no explicit issuer; do not adopt one from another source.
             return (
               credential.type === "oauth" &&
               existing.type === "oauth" &&

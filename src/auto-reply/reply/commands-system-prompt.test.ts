@@ -2,9 +2,8 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.async.js";
 import { makeBootstrapWarn, resolveBootstrapContextForRun } from "../../agents/bootstrap-files.js";
-import type { resolveRuntimeChannelPromptContext } from "../../agents/runtime-capabilities.js";
+import { resolveAgentRuntimePrompt } from "../../agents/runtime-prompt.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
-import { buildSystemPromptParams } from "../../agents/system-prompt-params.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -24,29 +23,12 @@ const { createOpenClawCodingToolsAsyncMock, logWarnMock, makeBootstrapWarnMock }
   }),
 );
 
-// mock-isolation: Fix channel prompt facts without loading live channel plugin state.
-vi.mock("../../agents/runtime-capabilities.js", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  resolveRuntimeChannelPromptContext: vi.fn<typeof resolveRuntimeChannelPromptContext>(() => ({
-    runtimeChannel: "telegram",
-    runtimeCapabilities: ["voice"],
-    reactionGuidance: { level: "minimal", channel: "Telegram" },
-    messageToolHints: ["Use the message tool."],
+// mock-isolation: Keep host and channel discovery in the runtime prompt suite.
+vi.mock("../../agents/runtime-prompt.js", () => ({
+  resolveAgentRuntimePrompt: vi.fn(async () => ({
+    runtimeInfo: { host: "unknown", os: "unknown", arch: "unknown", node: process.version },
   })),
 }));
-
-// mock-isolation: Keep shell discovery independent of the host running the prompt fixture.
-vi.mock("../../agents/shell-utils.js", () => ({
-  resolveRuntimeShell: vi.fn(async () => "zsh"),
-}));
-
-// mock-isolation: Use a fixed machine label without reading host identity.
-vi.mock("../../infra/machine-name.js", () => ({
-  getMachineDisplayName: vi.fn(async () => "test-host"),
-}));
-
-// mock-isolation: Use a fixed OS label without reading the host platform.
-vi.mock("../../infra/os-summary.js", () => ({ resolveRuntimeOsLabel: vi.fn(() => "TestOS 1.0") }));
 
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const createLogger = (subsystem: string): SubsystemLogger => ({
@@ -87,18 +69,6 @@ vi.mock("../../skills/runtime/session-snapshot.js", async (importOriginal) => ({
   resolveReusableWorkspaceSkillSnapshot: vi.fn(() => ({
     snapshot: { prompt: "", skills: [], resolvedSkills: [] },
     shouldRefresh: false,
-  })),
-}));
-
-vi.mock("../../agents/model-selection.js", () => ({
-  resolveDefaultModelForAgent: vi.fn(() => ({ provider: "openai", model: "gpt-5" })),
-}));
-
-// mock-isolation: Keep host discovery outside command prompt fixtures.
-vi.mock("../../agents/system-prompt-params.js", () => ({
-  resolveSystemPromptRepoRoot: async () => undefined,
-  buildSystemPromptParams: vi.fn(() => ({
-    runtimeInfo: { host: "unknown", os: "unknown", arch: "unknown", node: process.version },
   })),
 }));
 
@@ -216,7 +186,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
     expect(vi.mocked(ensureSandboxWorkspaceForSession)).not.toHaveBeenCalled();
   });
 
-  it("records bootstrap exclusions for generated command prompts", async () => {
+  it("records bootstrap warnings for generated command prompts", async () => {
     await resolveCommandsSystemPromptBundle(makeParams());
 
     expect(vi.mocked(makeBootstrapWarn)).toHaveBeenCalledWith({
@@ -227,8 +197,8 @@ describe("resolveCommandsSystemPromptBundle", () => {
     const bootstrapParams = firstArg(vi.mocked(resolveBootstrapContextForRun));
     const warn = bootstrapParams.warn as ((message: string) => void) | undefined;
     expect(warn).toEqual(expect.any(Function));
-    warn?.("excluding automatic memory context");
-    expect(logWarnMock).toHaveBeenCalledWith("excluding automatic memory context");
+    warn?.("bootstrap context warning");
+    expect(logWarnMock).toHaveBeenCalledWith("bootstrap context warning");
   });
 
   it("prefers the target session entry for bootstrap and tool metadata", async () => {
@@ -250,11 +220,9 @@ describe("resolveCommandsSystemPromptBundle", () => {
       sessionId: "target-session",
       agentId: "target",
     });
-    expect(firstArg(vi.mocked(buildSystemPromptParams))).toMatchObject({
-      runtime: {
-        sessionKey: "agent:target:telegram:direct:target-session",
-        sessionId: "target-session",
-      },
+    expect(firstArg(vi.mocked(resolveAgentRuntimePrompt))).toMatchObject({
+      sessionKey: "agent:target:telegram:direct:target-session",
+      sessionId: "target-session",
     });
     expect(firstArg(vi.mocked(createOpenClawCodingToolsAsync))).toMatchObject({
       agentId: "target",
@@ -399,4 +367,87 @@ describe("resolveCommandsSystemPromptBundle", () => {
       toolNames: ["sessions_spawn"],
     });
   });
+  it.each([
+    ["docker", "rw", "/workspace", "/workspace/.openclaw/sandbox-skills"],
+    ["docker", "ro", "/agent", "/openclaw"],
+    ["podman", "ro", "/agent", "/openclaw"],
+    ["openshell", "ro", "/agent", "/agent"],
+  ] as const)(
+    "reports bound skills on %s with %s access to %s",
+    async (backendId, workspaceAccess, containerWorkdir, expectedRoot) => {
+      const fs = await import("node:fs/promises");
+      const os = await import("node:os");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "command-bound-selection-"));
+      try {
+        const workspaceDir = path.join(root, "workspace");
+        const skillsWorkspaceDir = path.join(root, "materialized");
+        const readyPath = path.join(skillsWorkspaceDir, "skills", "ready", "SKILL.md");
+        const retainedPath = path.join(skillsWorkspaceDir, "skills", "retained", "SKILL.md");
+        for (const [file, name, description] of [
+          [readyPath, "ready", "Selected ready helper"],
+          [retainedPath, "retained", "Retained but unselected helper"],
+        ] as const) {
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, `---\nname: ${name}\ndescription: ${description}\n---\n`);
+        }
+        const sourcePath = path.join(root, "host", "ready", "SKILL.md");
+        const source = {
+          name: "ready",
+          description: "Host source must not replace delivered bytes",
+          filePath: sourcePath,
+          baseDir: path.dirname(sourcePath),
+          source: "openclaw-bundled",
+          sourceInfo: createSyntheticSourceInfo(sourcePath, { source: "openclaw-bundled" }),
+          disableModelInvocation: false,
+        };
+        const snapshot: SkillSnapshot = {
+          prompt: formatSkillsForPromptCore([source]),
+          skills: [{ name: "ready" }],
+          resolvedSkills: [source],
+        };
+        const params = makeParams({
+          workspaceDir,
+          cfg: { agents: { defaults: { sandbox: { mode: "all" } } } },
+        });
+        const pending = "Unavailable skill-creator: Repair this OpenClaw installation.";
+        vi.mocked(ensureSandboxWorkspaceForSession).mockResolvedValue({
+          workspaceDir,
+          backendId,
+          containerWorkdir,
+          skillsWorkspaceDir,
+          workspaceAccess,
+          skillsSelectionBound: true,
+          skillsPending: pending,
+          skillUsagePaths: [
+            {
+              skillName: "ready",
+              skillFile: sourcePath,
+              readPath: readyPath,
+              skillSource: "bundled",
+            },
+          ],
+          skillsEligibility: {
+            remote: {
+              platforms: ["linux"],
+              hasBin: () => true,
+              hasAnyBin: () => true,
+              note: "sandbox",
+            },
+          },
+        });
+        vi.mocked(resolveReusableWorkspaceSkillSnapshot).mockResolvedValue({
+          snapshot,
+          shouldRefresh: false,
+        });
+        const result = await resolveCommandsSystemPromptBundle(params);
+        expect(result.skillsPrompt).toContain(`${expectedRoot}/skills/ready/SKILL.md`);
+        expect(result.skillsPrompt).toContain("Selected ready helper");
+        expect(result.skillsPrompt).not.toContain("Retained but unselected helper");
+        expect(result.skillsPrompt).toContain(pending);
+        expect(firstArg(vi.mocked(buildAgentSystemPrompt)).skillsPrompt).toBe(result.skillsPrompt);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

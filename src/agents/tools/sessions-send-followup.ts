@@ -22,7 +22,6 @@ import {
 import type { AgentStepSession } from "./sessions-send-tool.types.js";
 import { jsonResult } from "./tool-results.js";
 
-/** Reconcile only the original admission; an uncertain ACK never starts a replacement. */
 export async function startSessionsSendFollowup(
   request: FollowupRequest | undefined,
   params: Parameters<typeof startSessionsSendAgentRun>[0],
@@ -36,8 +35,6 @@ export async function startSessionsSendFollowup(
   const completion = request?.completion;
   if (!start.ok) {
     if (completion?.accepted && request) {
-      // The live owner proves acceptance even when its transport ACK was lost.
-      // Preserve that one result obligation; never dispatch another target run.
       await startSessionsSendReplyFlow({
         ...replyContext,
         runId: request.runId,
@@ -73,10 +70,6 @@ export async function startSessionsSendFollowup(
   return { start, completion };
 }
 
-/**
- * The target run keeps its dispatch assertion for as long as it lives. A closed admission can only
- * refuse, so it drops the sender's checks instead of keeping the sending turn reachable.
- */
 function openChildFollowupAdmission(assertCurrent: () => void, assertDispatchCurrent?: () => void) {
   let checks: { assertCurrent: () => void; assertDispatchCurrent?: () => void } | undefined = {
     assertCurrent,
@@ -96,7 +89,6 @@ function openChildFollowupAdmission(assertCurrent: () => void, assertDispatchCur
   };
 }
 
-/** Eligible followups retain their accepted result through the existing completion owner. */
 export async function dispatchSessionsSendFollowup(
   params: Parameters<typeof startSessionsSendAgentRun>[0],
   replyContext: Parameters<typeof startSessionsSendFollowup>[2],
@@ -105,6 +97,7 @@ export async function dispatchSessionsSendFollowup(
     ownChild: boolean;
     persistentChildAccess?: boolean;
     nativeChild: boolean;
+    reportsHere?: boolean;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
@@ -116,21 +109,20 @@ export async function dispatchSessionsSendFollowup(
   const instance = caller?.operationalRunInstance;
   const sameRequester = replyContext.requesterSessionKey === options.requesterSessionKey;
   const isCronRequester = isCronRunSessionKey(options.requesterSessionKey);
+  const returnsResult = options.ownChild || options.reportsHere === true;
   const requesterTurn =
     (!params.expectedSessionId || options.persistentChildAccess) &&
-    options.nativeChild &&
+    (options.nativeChild || options.reportsHere) &&
     sameRequester &&
-    options.ownChild
+    returnsResult
       ? options.requesterTurnRunId
       : undefined;
   if (requesterTurn && !replyContext.requesterSession) {
     throw new Error("Child followup completion requires its original requester session.");
   }
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
-  const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
+  const registryTurn = returnsResult && !("ok" in active) ? requesterTurn : undefined;
   const completionTurn = isCronRequester ? undefined : registryTurn;
-  // A queued self-send has no separate recipient to observe it with operator.write.
-  // Keep the original run's result, without registering the session as its own child.
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
     options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
@@ -140,7 +132,7 @@ export async function dispatchSessionsSendFollowup(
     !("ok" in active) &&
     (registryTurn ||
       ownSessionCompletion ||
-      (replyContext.replyMode === "one-way" && options.ownChild)) &&
+      (replyContext.replyMode === "one-way" && returnsResult)) &&
     sameRequester
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
@@ -171,11 +163,19 @@ export async function dispatchSessionsSendFollowup(
           replyContext,
         );
   try {
+    if (start.ok && start.steeredRunId && returnsResult && sameRequester) {
+      const { announceSteeredSubagentRun } =
+        await import("../subagents/registry/subagent-registry-requester-yield.js");
+      await announceSteeredSubagentRun({
+        runId: start.steeredRunId,
+        requesterSessionKey: options.requesterSessionKey,
+        requesterAgentId: options.requesterAgentId,
+      });
+    }
     if (start.ok && registryTurn) {
       const { registerSubagentRun, adoptSubagentRunForRequesterTurn } =
         await import("../subagents/registry/subagent-registry.js");
       const claim = async () => {
-        // Acceptance already owns the input; retained custody owns recording its result obligation.
         assertCurrent();
         const childSessionKey = start.a2aSessionKey ?? params.sessionStoreTarget.canonicalKey;
         let accepted: AcceptedSessionSpawn | undefined;
@@ -210,18 +210,19 @@ export async function dispatchSessionsSendFollowup(
               childSessionKey,
               sessionEntry: options.targetSession,
               childAgentId: params.sessionStoreTarget.agentId,
+              ...(options.reportsHere ? { controllerSessionKey: childSessionKey } : {}),
+              permissionCeiling: params.senderPermissionMode,
               requesterSessionKey: options.requesterSessionKey,
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,
               requesterTurnRunId: registryTurn,
               requesterOrigin: replyContext.requesterOrigin,
               task: options.message,
-              // The completion receipt names the child as its session does.
               label: options.targetSession?.label,
               cleanup: "keep",
               spawnMode: "session",
               expectsCompletionMessage: Boolean(completionTurn),
-              completionTarget: completionTurn ? "parent" : undefined,
+              completionTarget: completionTurn && !options.reportsHere ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,
               completionRequesterLifecycleRevision:
                 replyContext.requesterSession?.lifecycleRevision,
@@ -282,7 +283,6 @@ export async function dispatchSessionsSendFollowup(
     return {
       start: {
         ok: false as const,
-        // Only an accepted start reaches this catch, so it is never a retainable refusal.
         selfHeld: undefined,
         result: jsonResult({
           runId: start.ok ? start.runId : params.runId,

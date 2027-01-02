@@ -1,7 +1,11 @@
 import { MessageReferenceType } from "discord-api-types/v10";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "../internal/discord.js";
-import { resolveMediaList, resolveReferencedReplyMediaList } from "./message-media.js";
+import {
+  resolveDiscordMessageBatchMedia,
+  resolveMediaList,
+  resolveReferencedReplyMediaList,
+} from "./message-media.js";
 
 const saveRemoteMediaMock = vi.fn();
 
@@ -28,10 +32,18 @@ const attachment = {
   content_type: "image/png",
 };
 
-function asReferencedMessage(referenceType: MessageReferenceType): Message {
+function asReferencedMessage(referenceType: MessageReferenceType, forwarded = false): Message {
   return asMessage({
     messageReference: { type: referenceType },
-    referencedMessage: asMessage({ attachments: [attachment] }),
+    referencedMessage: asMessage(
+      forwarded
+        ? {
+            attachments: [],
+            messageReference: { type: MessageReferenceType.Forward },
+            rawData: { message_snapshots: [{ message: { attachments: [attachment] } }] },
+          }
+        : { attachments: [attachment] },
+    ),
   });
 }
 
@@ -39,11 +51,28 @@ function mockDownload(filename: string) {
   saveRemoteMediaMock.mockResolvedValueOnce({ path: `/tmp/${filename}`, contentType: "image/png" });
 }
 
+it("distinguishes forwarded attachments from the sender's own media in a batch", async () => {
+  mockDownload("sender.png");
+  mockDownload("forward.png");
+  const messages = [
+    asMessage({ id: "1", attachments: [attachment] }),
+    asMessage({
+      id: "2",
+      attachments: [],
+      rawData: { message_snapshots: [{ message: { attachments: [attachment] } }] },
+    }),
+  ];
+  const [sender, forward] = await resolveDiscordMessageBatchMedia(messages, 512, {});
+  expect(sender?.forwarded).toBeUndefined();
+  expect(sender?.messageId).toBe("1");
+  expect(forward).toMatchObject({ forwarded: true, messageId: "2" });
+});
+
 describe("resolveReferencedReplyMediaList", () => {
-  it("downloads referenced reply attachments", async () => {
+  it.each([false, true])("downloads reply attachments (forwarded=%s)", async (forwarded) => {
     mockDownload("reply-image.png");
     const result = await resolveReferencedReplyMediaList(
-      asReferencedMessage(MessageReferenceType.Default),
+      asReferencedMessage(MessageReferenceType.Default, forwarded),
       512,
     );
 

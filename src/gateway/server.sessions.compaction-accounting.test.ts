@@ -8,13 +8,13 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import { embeddedRunMock, rpcReq } from "./test-helpers.js";
 import {
   seedLinearSessionTranscript,
   sessionStoreEntry,
   setupGatewaySessionsTestHarness,
 } from "./test/server-sessions.test-helpers.js";
-// Load after the fixture mocks, during collection rather than the first RPC deadline.
 import "./server-methods/sessions-compact.js";
 
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
@@ -105,3 +105,43 @@ test.each([55, undefined])(
     }
   },
 );
+
+test.each([
+  ["an ACP session key", "agent:main:acp:28be091c"],
+  [
+    "a dashboard bound to an ACP session",
+    "agent:main:dashboard:11111111-1111-4111-8111-111111111111",
+  ],
+])("sessions.compact leaves %s uncompacted instead of reporting success", async (_, sessionKey) => {
+  const { storePath } = await createSessionStoreDir();
+  const scope = { agentId: "main", sessionId: "sess-acp-compact", sessionKey, storePath };
+  await upsertSessionEntryCore(scope, sessionStoreEntry(scope.sessionId, initial));
+  await seedLinearSessionTranscript({ ...scope, contents: ["Harness turn", "Harness reply"] });
+  if (!sessionKey.includes(":acp:")) {
+    await getSessionBindingService().bind({
+      targetSessionKey: "agent:claude:acp:22222222-2222-4222-8222-222222222222",
+      targetKind: "session",
+      placement: "current",
+      conversation: { channel: "webchat", accountId: "default", conversationId: sessionKey },
+    });
+  }
+  embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({ ok: true, compacted: true });
+
+  const { ws } = await openClient();
+  try {
+    const response = await rpcReq(ws, "sessions.compact", { key: sessionKey });
+    expect(response, JSON.stringify(response)).toMatchObject({
+      ok: true,
+      payload: {
+        ok: false,
+        compacted: false,
+        reason:
+          "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+      },
+    });
+    expect(embeddedRunMock.compactEmbeddedAgentSession).not.toHaveBeenCalled();
+    expect(loadSessionEntry({ ...scope, readConsistency: "latest" })).toMatchObject(initial);
+  } finally {
+    ws.close();
+  }
+});

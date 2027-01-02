@@ -70,8 +70,6 @@ async function requestCode(page: Page) {
   return code;
 }
 
-// This composition is deliberately a real HTTP + WebSocket boundary: a mock Gateway
-// cannot prove withdrawal of the server request or consumption of the browser token.
 suite.define(() => {
   it("withdraws codes, retains offline requests, and connects after administrator approval", async ({
     signal,
@@ -136,8 +134,6 @@ suite.define(() => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         await openPairing(page, instance.url.replace("ws:", "http:"));
         const code = await requestCode(page);
-        // Hold only the polling transport: the real owner approves before the real
-        // signed Cancel reaches it, making the approval-wins outcome deterministic.
         await page.route("**/browser-pair/collect", (route) => route.abort());
         const approval = await instance.cli(["pair", code, "--yes"]);
         expect(approval.code, approval.stderr).toBe(0);

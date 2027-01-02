@@ -17,6 +17,10 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
+import {
+  admittedSessionSnapshot,
+  forceKillWithSnapshot,
+} from "../session-force-kill.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import * as sessionUtils from "../session-utils.js";
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
@@ -65,7 +69,6 @@ async function createFixture() {
     ...owner,
     connect: { ...owner.connect, scopes: ["operator.admin"] },
   };
-  // Keep the configured role ceiling consistent with the admin test connection.
   expectDefined(cfg.gateway?.roles?.definitions.write, "writer role").scopes.push("operator.admin");
   await upsertSessionEntryCore(scope, {
     sessionId: scope.sessionId,
@@ -188,7 +191,6 @@ async function withWorkerTransport(
     registerWorkerInferenceSessionControl(context.workerEnvironmentService, manager);
     await run({
       frames,
-      // An ordered wire barrier observes all frames sent before this call, not a timed absence.
       flush: async () => {
         const pong = once(socket, "pong");
         socket.ping();
@@ -226,6 +228,29 @@ async function withWorkerTransport(
     await listener.claim.release();
   }
 }
+
+it("force-kill spares a worker in another chat with the same transcript ID", () =>
+  withAbortFixture(async ({ context }) => {
+    await withWorkerTransport(context, async (worker) => {
+      const signal = await worker.start("worker");
+      const kill = async (sessionKey: string) => {
+        const { cleanup } = await forceKillWithSnapshot({
+          context,
+          sessionKey,
+          snapshot: admittedSessionSnapshot({
+            ...scope,
+            sessionKey,
+            storePath: "fixture-worker-store",
+          }),
+        });
+        await cleanup;
+      };
+      await kill("agent:main:other");
+      expect(signal.aborted).toBe(false);
+      await kill(scope.sessionKey);
+      expect(signal.aborted).toBe(true);
+    });
+  }));
 
 it("fences worker Stop across revoked admission and unreadable session facts, retaining unfenced best effort", () =>
   withAbortFixture(async (f) => {
@@ -273,7 +298,6 @@ it("fences worker Stop across revoked admission and unreadable session facts, re
       const stopped = ["worker", scope.sessionId, { type: "error", reason: "cancelled" }];
       expect(terminals()).toMatchObject([stopped]);
 
-      // The old owners survive the exact stop and must also survive unreadable fenced requests.
       using _ = vi.spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker").mockRejectedValue(
         Object.assign(new Error("Synthetic session read failed"), {
           code: "ERR_SQLITE_ERROR",
@@ -291,7 +315,6 @@ it("fences worker Stop across revoked admission and unreadable session facts, re
       expect(local.input.abortSignal.aborted).toBe(false);
       expect(original.aborted).toBe(false);
       expect(terminals()).toMatchObject([stopped]);
-      // Without the opt-in fence, the captured owner still stops before the read error returns.
       for (const runId of ["old-local", "old-worker"]) {
         expect((await f.abort({ runId }))[0]).toBe(false);
       }

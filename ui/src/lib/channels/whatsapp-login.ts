@@ -4,10 +4,8 @@ import { formatUiError } from "../format-error.ts";
 import { isSetupAdmissionBusyError } from "../gateway-errors.ts";
 import type { ChannelGatewayClient, ChannelsState } from "./state.ts";
 
-// A QR login lives three minutes, so one wait covers it unless the code rotates.
 const WHATSAPP_QR_LOGIN_LIFETIME_MS = 180_000;
 
-/** Owns WhatsApp QR login for the channels capability: start, scan watch, wait and logout. */
 export function createWhatsAppLogin(owner: {
   state: ChannelsState;
   run: <T>(task: () => Promise<T>) => Promise<T | undefined>;
@@ -29,7 +27,6 @@ export function createWhatsAppLogin(owner: {
       }
     });
 
-  /** A passive request neither waits for nor blocks other WhatsApp actions; it stays current while `passive` holds. */
   async function runWhatsAppRequest<T>(
     request: (client: ChannelGatewayClient, signal: AbortSignal) => Promise<T>,
     onResult: (result: T) => void,
@@ -98,7 +95,6 @@ export function createWhatsAppLogin(owner: {
         ),
       (res) => {
         state.whatsappLoginSessionKey = res.connected ? null : (res.sessionKey ?? null);
-        // A shown code speaks for itself; only an outcome without one needs the Gateway's words.
         state.whatsappLoginExpired = false;
         state.whatsappLoginMessage =
           res.code === "signed-out"
@@ -137,7 +133,6 @@ export function createWhatsAppLogin(owner: {
           { signal },
         ),
       (res) => {
-        // Our wait spans the entire QR lifetime; a timeout here also needs a new code.
         state.whatsappLoginExpired = res.code === "qr-expired" || res.code === "wait-timeout";
         state.whatsappLoginMessage = state.whatsappLoginExpired
           ? t("channels.setup.whatsappShowNewCode")
@@ -150,7 +145,6 @@ export function createWhatsAppLogin(owner: {
         if (res.connected) {
           state.whatsappLoginSessionKey = null;
         }
-        // Without a link or a fresh code, the shown code has expired or failed.
         state.whatsappLoginQrDataUrl = res.connected ? null : (res.qrDataUrl ?? null);
       },
       () => {
@@ -161,13 +155,9 @@ export function createWhatsAppLogin(owner: {
     );
   }
 
-  // The phone can be scanned whenever the code shows. Waiting at once lets the Gateway see the
-  // link, start the channel and report it here, without a separate wait action. The wait is
-  // passive, so Relink and Logout stay usable while the code shows.
   async function watchWhatsAppLogin(accountId?: string): Promise<void> {
     const watch = ++whatsappWatch;
     const watching = () => whatsappWatch === watch;
-    // Read through a call: each wait updates the shared state while this loop is suspended.
     const linked = () => state.whatsappLoginConnected === true;
     while (watching() && state.whatsappLoginQrDataUrl && !linked()) {
       if (!(await run(() => waitWhatsAppLogin(accountId, watching)))) {
@@ -204,7 +194,6 @@ export function createWhatsAppLogin(owner: {
 
   return {
     retireWhatsAppRequests,
-    /** Resolves once a code shows; watching it for a scan continues in the background. */
     async startWhatsApp(force: boolean, accountId?: string) {
       if (state.whatsappBusy) {
         return;
@@ -216,7 +205,6 @@ export function createWhatsAppLogin(owner: {
       }
     },
     waitWhatsApp: (accountId?: string) => runWhatsApp(() => waitWhatsAppLogin(accountId)),
-    /** Stops watching the shown code; a scan the Gateway is already waiting on still links. */
     stopWhatsAppLogin() {
       retireWhatsAppRequests();
       state.whatsappBusy = false;
@@ -231,7 +219,6 @@ export function createWhatsAppLogin(owner: {
       if (state.whatsappBusy) {
         return;
       }
-      // A logout ends the pending wait; a code that is still shown afterwards is watched again.
       whatsappWatch += 1;
       await runWhatsApp(() => logoutWhatsApp(accountId));
       void watchWhatsAppLogin(accountId);

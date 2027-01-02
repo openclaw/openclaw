@@ -15,12 +15,10 @@ import {
 const directories = useSqliteTempDirs();
 const aged = new Date(Date.now() - 60_000);
 
-/** Each test owns a scope; nothing here can outlive it. */
 function reusing(name: string, body: () => void | Promise<void>) {
   it(name, () => withSqliteSnapshotReuse(async () => body()));
 }
 
-/** A settled source plus one image, with the producer's retirement observable. */
 function seed() {
   const root = directories.make("sqlite-snapshot-reuse-");
   const source = path.join(root, "source.sqlite");
@@ -54,7 +52,6 @@ reusing("retires instead of lending once a commit changes the source", () => {
   const { source, retire, lease } = seed();
   fs.writeFileSync(`${source}-wal`, "frame");
   expect(leaseReusableSqliteSnapshot(source)).toBeUndefined();
-  // The image stays until its current reader leaves.
   expect(retire).not.toHaveBeenCalled();
   lease.cleanup();
   lease.cleanup();
@@ -77,7 +74,6 @@ reusing("refuses reuse across a replaced main file and a rollback journal", () =
 
 reusing("ignores changes that leave committed bytes alone", () => {
   const { source } = seed();
-  // Readers can leave an empty WAL and an index behind.
   fs.writeFileSync(`${source}-wal`, "");
   fs.writeFileSync(`${source}-shm`, "index");
   expect(leaseReusableSqliteSnapshot(source)).toBeDefined();
@@ -99,7 +95,6 @@ reusing("keeps lending when root SQLite fchowns the WAL on open", () => {
     { location },
     vi.fn(),
   );
-  // A same-mode chmod changes ctime alone, as fchown does.
   fs.chmodSync(`${source}-wal`, fs.statSync(`${source}-wal`).mode);
   expect(leaseReusableSqliteSnapshot(source)).toBeDefined();
 });
@@ -113,9 +108,7 @@ reusing("sees commits and restores through an alias and preserved timestamps", a
   expect(leaseReusableSqliteSnapshot(alias)).toBeUndefined();
 
   const restored = seed();
-  // Clear the filesystem's timestamp tick so the restore below is observable.
   await delay(50);
-  // An in-place restore can keep size and mtime; only the main file's ctime moves.
   fs.writeFileSync(restored.source, "MAIN");
   fs.utimesSync(restored.source, aged, aged);
   expect(leaseReusableSqliteSnapshot(restored.source)).toBeUndefined();
@@ -172,7 +165,6 @@ reusing("keeps a single-flight image under its producer's observation, not a lat
   const location = path.join(root, "image.sqlite");
   fs.writeFileSync(location, "image");
   bindReusableSqliteSource(location, captureReusableSqliteSource(source));
-  // A commit lands while the producer is still copying and a waiter joins.
   fs.writeFileSync(`${source}-wal`, "frame");
   fs.utimesSync(`${source}-wal`, aged, aged);
   const retire = vi.fn();

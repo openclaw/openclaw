@@ -6,9 +6,7 @@ import {
   resolveAttemptFsWorkspaceOnly,
   setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
-import { composeSessionTranscriptWriteAssertion } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { isTerminalTurnStatus } from "./attempt-notifications.js";
@@ -100,8 +98,6 @@ export function activateCodexAttemptTurn(
     thread.preserveNativeModel && thread.model && thread.modelProvider
       ? { provider: thread.modelProvider, model: thread.model }
       : undefined;
-  // Native preparation may replace the cached model. Attribute this turn to its
-  // ready thread, not the outer route or the pre-resume binding snapshot.
   const projectionParams = runtimeModelSelection
     ? {
         ...dynamicToolParams,
@@ -182,6 +178,7 @@ export function activateCodexAttemptTurn(
         (params.toolsAllow === undefined ||
           toolBridge.callableTools.some((tool) => tool.name === "message")),
       onAsyncDelivery: async (delivery) => {
+        await projectorRef.current?.transcriptCheckpoint.flush();
         return await codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort({
           params: projectionParams.onBlockReply
             ? {
@@ -202,6 +199,7 @@ export function activateCodexAttemptTurn(
           cwd: effectiveCwd,
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
+          omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
           ...delivery,
         });
       },
@@ -275,7 +273,6 @@ export function activateCodexAttemptTurn(
     try {
       if (resourceState.turnRoute) {
         try {
-          // Bind receipt ownership immediately; ordered projection still waits for its user row.
           await Promise.race([
             resourceState.turnRoute.bindTurn(activeTurnId, {
               beforeNotifications: promptMirrorPromise,
@@ -350,11 +347,9 @@ export function activateCodexAttemptTurn(
     withCurrent: connection.withCurrent,
     withPreparedCurrent: connection.authority.withPreparedCurrent,
     prepareMessage: async (text, options, assertMessageCurrent) => {
-      // Model input carries the steer's inbound context like turn/start; the
-      // transcript message and image references stay the user text alone.
-      const inputText = prependCurrentInboundContext(text, options.currentInboundContext);
-      const attachmentNote = await connection.prepareInputAttachments({
-        maxChars: Math.max(0, CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - inputText.length - 2),
+      const maxNoteUtf16Units = 2 * CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
+      const attachment = await connection.prepareInputAttachments({
+        maxChars: maxNoteUtf16Units,
         turn: {
           media: options.media,
           userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
@@ -382,10 +377,18 @@ export function activateCodexAttemptTurn(
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
       return {
-        input: buildCodexUserInput(
-          attachmentNote ? `${inputText}\n\n${attachmentNote}` : inputText,
-          result.images,
-        ),
+        attachmentNote: attachment?.required ? undefined : attachment?.text,
+        buildInput: () => {
+          const inboundContext = options.currentInboundContext;
+          const currentText = prependCurrentInboundContext(
+            text,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
+          );
+          return buildCodexUserInput(
+            attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,
+            result.images,
+          );
+        },
         message: {
           ...source,
           role: "user",
@@ -401,9 +404,15 @@ export function activateCodexAttemptTurn(
         },
       };
     },
+    onConsumed: (items) => {
+      for (const item of items) {
+        const message = item.userTurnTranscriptRecorder?.getPersistedMessage?.();
+        if (message && (item.isInboundUserReply ?? item.isInboundUserMessage) !== false) {
+          attemptTools.toolState.consumedUserMessages.push(message);
+        }
+      }
+    },
     beforeSubmit: async (items) => {
-      // User input owns transcript custody before dispatch. Internal guidance
-      // is recorded only once Codex accepts it, so a rejected steer cannot replay.
       const transcriptItems = items.filter(
         (item) =>
           (item.isInboundUserReply ?? item.isInboundUserMessage) === true ||
@@ -415,28 +424,8 @@ export function activateCodexAttemptTurn(
       await projectionReady;
       await notifications.drainNotificationQueue();
       assertSteeringActive();
-      const messages = activeProjector.buildSteeringTranscriptPrefix();
-      if (params.sessionTarget && messages.length > 0) {
-        await codexTranscriptMirrorRuntime.mirror({
-          assertCurrent: composeSessionTranscriptWriteAssertion([
-            connection.assertLegacyCurrent,
-            createNativeSessionBindingScope(assertSteeringActive).assertLegacyCurrent,
-          ]),
-          agentId: sessionAgentId,
-          sessionKey: contextSessionKey,
-          sessionId: params.sessionId,
-          storePath: params.sessionTarget.storePath,
-          cwd: effectiveCwd,
-          messages,
-          idempotencyScope: `codex-app-server:${resourceState.thread.threadId}`,
-          runId: params.runId,
-          runMirrorIdentityPrefix: `${activeTurnId}:`,
-          onAssistantMessageOwned: (identity) =>
-            activeProjector.markSteeringTranscriptMessagePersisted(identity),
-          config: params.config,
-        });
-        assertSteeringActive();
-      }
+      activeProjector.saveAnswers(true);
+      await activeProjector.transcriptCheckpoint.flushForSteer(assertSteeringActive);
       for (const item of transcriptItems) {
         if ((item.isInboundUserReply ?? item.isInboundUserMessage) === false) {
           continue;
@@ -451,6 +440,8 @@ export function activateCodexAttemptTurn(
           throw new Error("Codex steering requires a persisted user turn before submission");
         }
       }
+      assertSteeringActive();
+      activeProjector.acceptSteer();
     },
   });
   steeringQueueRef.current = activeSteeringQueue;
@@ -458,7 +449,6 @@ export function activateCodexAttemptTurn(
     params.sessionKey ?? params.sessionId,
     assertSteeringActive,
   );
-  // V1 retains backend-only authority; V2 requires a host assertion.
   const queueMessage = async (
     text: string,
     optionsLocal?: CodexSteeringQueueOptions,
@@ -480,8 +470,6 @@ export function activateCodexAttemptTurn(
         preparation,
       )
     ) {
-      // A question claim is already consumption. Closing the run during its
-      // response must not turn that answer into a rejected, replayable steer.
       optionsLocal?.onQueueAccepted?.(true);
       optionsLocal?.onQueueSettled?.();
       return undefined;
@@ -495,7 +483,6 @@ export function activateCodexAttemptTurn(
         if (error instanceof Error && error.name === "QuestionDispatchRefusedError") {
           throw error;
         }
-        // Cleanup failure must not drop the user's image turn.
         embeddedAgentLog.warn("failed to cancel codex gateway question before image steering", {
           error,
         });
@@ -525,15 +512,21 @@ export function activateCodexAttemptTurn(
         return {
           transcriptCommit: "unconfirmed" as const,
           errorMessage: formatErrorMessage(error),
+          cause: error,
         };
       }
     }
     return unconfirmed
-      ? { transcriptCommit: "unconfirmed" as const, errorMessage: formatErrorMessage(unconfirmed) }
+      ? {
+          transcriptCommit: "unconfirmed" as const,
+          errorMessage: formatErrorMessage(unconfirmed),
+          cause: unconfirmed,
+        }
       : undefined;
   };
   const messageInjection = {
     version: 2 as const,
+    supportsDeferredContext: true,
     isAvailable: isSteeringAvailable,
     queueMessage,
     claimPendingUserInputAnswer,
@@ -571,8 +564,6 @@ export function activateCodexAttemptTurn(
     isAbortable: () =>
       !terminalState.terminalOutcomeFrozen || terminalState.sharedAbortAllowedAfterTerminalOutcome,
     isCompacting: () => projectorRef.current?.isCompacting() ?? false,
-    // Transcript-waiting calls await Codex's steered userMessage completion.
-    // Queue-only calls retain receiver custody after acknowledging acceptance.
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: params.model.input.includes("image"),
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
@@ -581,7 +572,6 @@ export function activateCodexAttemptTurn(
     abort: () => abortExplicitly("aborted"),
   };
   let activeRunAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
-  // Return cleanup ownership before callbacks or backend publication can fail.
   const projectionReady = Promise.resolve().then(async () => {
     runAbortController.signal.addEventListener("abort", abortListener, { once: true });
     if (runAbortController.signal.aborted) {

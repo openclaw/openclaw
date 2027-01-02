@@ -254,7 +254,6 @@ describe("OAuth refresh generation fence", () => {
       }),
     );
     await drain;
-    // A peer may have read the fence before rotation; drive its poll, not microtask ordering.
     await vi.advanceTimersByTimeAsync(25);
     await expect(peer).resolves.toMatchObject({ apiKey: "serialized-rotated-access" });
     expect(drainedBeforeSettlement).toBe(0);
@@ -607,7 +606,6 @@ describe("OAuth refresh generation fence", () => {
         return credential.access;
       },
       refreshCredential: async () => {
-        // The provider result is fresh at publication, not at table collection.
         saveCredential(
           profileId,
           createCredential({ ...candidate, expires: Date.now() + 600_000 }),

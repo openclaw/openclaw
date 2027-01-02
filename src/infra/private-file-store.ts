@@ -9,8 +9,6 @@ import { readExistingStateRootMode, tightenPrivateDirRootSync } from "./private-
 
 const PRIVATE_STORE_DIR_MODE = 0o700;
 
-// fs-safe 0.8 leaves existing root modes unchanged; OpenClaw tightens its own roots.
-/** Create an async private file store rooted at `rootDir`. */
 export function privateFileStore(rootDir: string): FileStore {
   tightenPrivateDirRootSync(rootDir, PRIVATE_STORE_DIR_MODE);
   return fileStore({
@@ -20,7 +18,6 @@ export function privateFileStore(rootDir: string): FileStore {
   });
 }
 
-/** Create a sync private file store rooted at `rootDir`. */
 export function privateFileStoreSync(rootDir: string): FileStoreSync {
   tightenPrivateDirRootSync(rootDir, PRIVATE_STORE_DIR_MODE);
   return fileStoreSync({
@@ -30,7 +27,6 @@ export function privateFileStoreSync(rootDir: string): FileStoreSync {
   });
 }
 
-/** Root-level state files stay private without treating the shared root as a private store. */
 export function writePrivateTextFileAtomicSync(
   filePath: string,
   content: string,

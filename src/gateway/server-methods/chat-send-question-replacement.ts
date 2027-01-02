@@ -13,7 +13,6 @@ import {
 import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** The composer can answer one ordinary question; other prompts yield to the new instruction. */
 export async function prepareChatSendQuestionReplacement(
   options: GatewayRequestHandlerOptions,
   request: NormalizedChatSendRequest,
@@ -24,6 +23,7 @@ export async function prepareChatSendQuestionReplacement(
   if (
     !grant?.questionReplace ||
     !runId ||
+    request.goalStart ||
     isChatSendTextCommand(request) ||
     (request.p.queueMode !== undefined && request.p.queueMode !== "steer") ||
     !request.rawMessage.trim()
@@ -51,7 +51,6 @@ export async function prepareChatSendQuestionReplacement(
   );
   for (const question of questions) {
     const observation = manager.observe(question.id, question);
-    // Host decisions and MCP forms keep their own input/consent contracts.
     if (
       !observation?.requesterRun ||
       observation.authorizeClient ||

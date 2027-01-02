@@ -76,10 +76,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Admission previews only core Doctor migrations, so core owns the Workshop settings move.
 it.each([
   ["alone", {}],
-  // A 2026.10.9 base config also carries the retired heartbeat key core projects.
   ["with a retired heartbeat", { agents: { defaults: { heartbeat: { every: "0m" } } } }],
 ])(
   "admits retired skills.workshop settings %s for candidate Doctor without rewriting config",

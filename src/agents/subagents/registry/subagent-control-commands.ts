@@ -9,7 +9,6 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
-/** Native admission may create its request owner after the initial Stop selection. */
 export function captureSubagentCommands(entry: SubagentRunRecord, session?: SubagentKillSession) {
   const captured = session && captureSubagentExecution({ entry, session });
   const sessionId =

@@ -12,6 +12,7 @@ import type { RuntimeAuthMaterialization } from "./auth-profiles/runtime-materia
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
 import type { ModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 
 export type PreparedModelRuntimeAuth = Readonly<{
@@ -22,9 +23,7 @@ export type PreparedModelRuntimeAuth = Readonly<{
 export type PreparedModelCatalogAuth = PreparedModelRuntimeAuth &
   Readonly<{
     providerAuthLabels: ModelCatalogAuthLabels;
-    /** Unconditional OAuth refresh hooks observed by the catalog discovery owner. */
     oauthRefreshProviders?: readonly string[];
-    /** Unobserved discovery credentials cannot authorize account-inventory retention. */
     credentials?: Readonly<AuthStorageData>;
   }>;
 
@@ -33,7 +32,6 @@ export type PreparedModelRuntimeAuthScope = Readonly<{
   profileIds?: readonly string[];
 }>;
 
-/** Inventory follows identified accounts; credential use still follows the current auth owner. */
 export function preparedModelCatalogAuthIdentity(
   source: Pick<PreparedModelCatalogAuth, "authStore" | "credentials">,
   includesProvider: (provider: string) => boolean = () => true,
@@ -45,11 +43,8 @@ export function preparedModelCatalogAuthIdentity(
     ([, profile]) =>
       profile.type === "oauth" &&
       hasOAuthIdentity(profile) &&
-      // A pending fence is the same sign-in mid-refresh; a failed one has ended.
       (!isOAuthRefreshFence(profile) || isPendingOAuthRefreshFence(profile)),
   );
-  // The usable credential map omits a fenced profile, so its account still owns the
-  // provider until the refresh owner settles or fails the claim.
   const refreshingProviders = new Map<string, string[]>();
   for (const [id, profile] of identifiedOAuth) {
     const provider = normalizeProviderId(profile.provider);
@@ -67,7 +62,6 @@ export function preparedModelCatalogAuthIdentity(
         if (profile.type !== "oauth" || !identifiedOAuth.some(([key]) => key === id)) {
           return [id, profile];
         }
-        // A refresh fence drops token-bound fields; the account identity stays.
         const {
           access: _access,
           refresh: _refresh,
@@ -131,13 +125,22 @@ export type ModelServiceTierObservation = {
   responseTier?: string;
 };
 
-/** Selected-account inventory belongs to the prepared generation, not an RPC projector. */
+export type SelectedAccountCatalogOutcome = ProviderCatalogOutcome & {
+  listedEntries?: readonly ModelCatalogEntry[];
+  listingRetryAt?: number;
+};
+
 export type PreparedAccountCatalogAccess = {
+  invalidateAt: (at: number) => void;
   reconcileAuth: (
     authStore: AuthProfileStore,
     includesProvider: (provider: string) => boolean,
     profileIds?: readonly string[],
   ) => void;
+  readPublishedOutcomes: (
+    profileId: string,
+    credential: AuthProfileCredential,
+  ) => readonly SelectedAccountCatalogOutcome[] | undefined;
   readServiceTierObservations: (params: {
     identityKey: string;
     modelId: string;
@@ -154,18 +157,15 @@ export type PreparedAccountCatalogAccess = {
     credential: AuthProfileCredential;
     allowDiscovery: boolean;
     refresh?: boolean;
-    load: (assertCurrent: () => void) => Promise<readonly ProviderCatalogOutcome[]>;
+    load: (assertCurrent: () => void) => Promise<readonly SelectedAccountCatalogOutcome[]>;
   }) => Promise<{
-    outcomes: readonly ProviderCatalogOutcome[];
-    /** Distinguishes an authoritative empty publication from a cold private catalog. */
+    outcomes: readonly SelectedAccountCatalogOutcome[];
     hasPublishedCatalog: boolean;
     isCurrent: () => boolean;
   }>;
 };
 
-/** Private auth facts owned by an immutable prepared model generation. */
 type RuntimeAuthBinding = {
-  /** Host-only admission binding; never exposed on public model snapshots. */
   readPolicyConfig?: () => OpenClawConfig;
   store?: AuthProfileStore;
   readUsage?: (store: AuthProfileStore) => AuthProfileStore;
@@ -182,7 +182,6 @@ const authByFullCatalog = new WeakMap<
   }
 >();
 
-// Secret-bearing state stays lifecycle-owned without becoming part of the public snapshot shape.
 export function bindPreparedModelRuntimeAuth(snapshot: object, binding: RuntimeAuthBinding): void {
   runtimeAuth.set(snapshot, { ...runtimeAuth.get(snapshot), ...binding });
 }
@@ -206,7 +205,6 @@ export function getPreparedModelRuntimeAuthLabels(snapshot: object): ModelCatalo
   return labels;
 }
 
-// Auth bindings can outlive publication; do not retain the catalog access scope.
 export function createPreparedModelCatalogUsageReader(
   isCurrent: () => boolean,
   readUsage: (store: AuthProfileStore) => AuthProfileStore,

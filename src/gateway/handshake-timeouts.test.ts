@@ -1,5 +1,3 @@
-// Handshake timeout tests document env/config/default precedence and supported
-// clamping for pre-auth and connect-challenge timeouts.
 import { describe, expect, test } from "vitest";
 import {
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
@@ -39,7 +37,6 @@ describe("gateway handshake timeouts", () => {
     try {
       process.env.OPENCLAW_CONNECT_CHALLENGE_TIMEOUT_MS = "5000";
       expect(resolveConnectChallengeTimeoutMs()).toBe(5_000);
-      // Explicit value still takes precedence over env
       expect(resolveConnectChallengeTimeoutMs(3_000)).toBe(3_000);
       process.env.OPENCLAW_CONNECT_CHALLENGE_TIMEOUT_MS = "";
       process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";

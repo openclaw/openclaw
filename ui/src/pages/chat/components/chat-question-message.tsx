@@ -4,7 +4,6 @@ const MarkdownHtml = lazy(() => import("../../../components/solid/markdown-html.
   export: "MarkdownHtml",
 });
 
-// Formatting must not delay the panel controls or their initial keyboard focus.
 export function QuestionMessage(props: { message?: string; class?: string }) {
   return (
     <Show when={props.message}>

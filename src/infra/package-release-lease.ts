@@ -3,13 +3,13 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { ignoreMissingPath } from "./errno.js";
+import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import {
   PACKAGE_RELEASES_DIR,
   packageReleasePrefixOfRoot,
-  resolvePackageReleaseSlotForRootSync,
+  readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
 
-/** Lease files name `<pid>-<process start>` under `releases/.leases/<release id>/`. */
 export function packageReleaseLeaseDir(releasesDir: string, id: string): string {
   return path.join(releasesDir, ".leases", id);
 }
@@ -31,7 +31,6 @@ export function readPackageReleaseLeases(
   for (const name of names) {
     const match = /^(\d+)-(\d+|unknown)-[0-9a-f]+$/u.exec(name);
     const pid = match ? Number(match[1]) : Number.NaN;
-    // An unreadable lease name or start time keeps the release.
     const startedAt = match?.[2] === "unknown" ? null : Number(match?.[2]);
     if (!match || !isPidDefinitelyDead(pid)) {
       const current = match ? getFileLockProcessStartTime(pid) : null;
@@ -45,19 +44,32 @@ export function readPackageReleaseLeases(
   return { live, stale };
 }
 
-/**
- * A process that keeps loading files from its release holds it. The returned
- * function releases the lease; a lease left by a dead process is ignored.
- */
-export function acquirePackageReleaseLease(runningRoot: string): () => void {
-  const releasePrefix = packageReleasePrefixOfRoot(fsSync.realpathSync.native(runningRoot));
-  // Only a release that a package link has selected; other `releases/` trees have their own owners.
-  if (!releasePrefix || !resolvePackageReleaseSlotForRootSync(runningRoot)) {
-    return () => {};
+const NO_LEASE = () => {};
+
+function retainedReleasePrefix(runningRoot: string): string | null {
+  const root = fsSync.realpathSync.native(runningRoot);
+  const releasePrefix = packageReleasePrefixOfRoot(root);
+  if (!releasePrefix || path.basename(releasePrefix).startsWith(".")) {
+    return null;
+  }
+  const releasesDir = path.dirname(releasePrefix);
+  const prefix = path.dirname(releasesDir);
+  const slot = readPackageReleaseSlotSync(path.join(prefix, path.relative(releasePrefix, root)));
+  return slot &&
+    path.join(slot.prefix, PACKAGE_RELEASES_DIR) === releasesDir &&
+    path.join(releasePrefix, path.relative(slot.prefix, slot.slot)) === root &&
+    fsSync.statSync(releasePrefix).uid === fsSync.statSync(slot.prefix).uid
+    ? releasePrefix
+    : null;
+}
+
+function acquirePackageReleaseLease(runningRoot: string): () => void {
+  const releasePrefix = retainedReleasePrefix(runningRoot);
+  if (!releasePrefix) {
+    return NO_LEASE;
   }
   const releasesDir = path.dirname(releasePrefix);
   const dir = packageReleaseLeaseDir(releasesDir, path.basename(releasePrefix));
-  // One process can register more than once; each registration owns its own file.
   const lease = path.join(
     dir,
     `${process.pid}-${getFileLockProcessStartTime(process.pid) ?? "unknown"}-${randomBytes(4).toString("hex")}`,
@@ -65,4 +77,27 @@ export function acquirePackageReleaseLease(runningRoot: string): () => void {
   fsSync.mkdirSync(dir, { recursive: true });
   fsSync.writeFileSync(lease, "");
   return () => fsSync.rmSync(lease, { force: true });
+}
+
+export function holdPackageReleaseLeaseForModule(moduleUrl: string): void {
+  try {
+    const root = resolveOpenClawPackageRootSync({ moduleUrl });
+    if (root) {
+      holdPackageReleaseLease(root);
+    }
+  } catch {}
+}
+
+export function holdPackageReleaseLease(runningRoot: string): void {
+  try {
+    const release = acquirePackageReleaseLease(runningRoot);
+    if (release === NO_LEASE) {
+      return;
+    }
+    process.once("exit", () => {
+      try {
+        release();
+      } catch {}
+    });
+  } catch {}
 }

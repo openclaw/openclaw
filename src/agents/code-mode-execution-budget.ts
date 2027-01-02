@@ -1,29 +1,25 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
+import { isSteeringWait } from "../../packages/agent-core/src/tool-interruption.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { raceWithAbortSignal } from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
-import {
-  CODE_MODE_RESUME_MARGIN_MS,
-  type CodeModeConfig,
-  type CodeModeSettlementMode,
-} from "./code-mode-runtime.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
+import { CODE_MODE_RESUME_MARGIN_MS, type CodeModeSettlementMode } from "./code-mode-runtime.js";
 import {
   pendingBridgeStatesForSettlement,
   waitForPendingBridgeSettlement,
   type PendingBridgeState,
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
+import type { ToolSearchToolContext } from "./tool-search-types.js";
 
-export type CodeModeCallBudget = { deadlineMs: number };
+export type CodeModeCallBudget = { deadlineMs: number; steeredCommandEndMs?: number };
 
 export function usableResumeBudgetMs(
   deadlineMs: number,
   config: CodeModeConfig,
 ): number | undefined {
-  // VM restore costs tens of ms and counts against the guest interrupt budget;
-  // resuming with less than this floor converts an otherwise successful run
-  // into an immediate interrupt timeout, so callers park the snapshot instead.
   const minimum = Math.min(
     CODE_MODE_RESUME_MARGIN_MS,
     Math.max(1, Math.floor(config.timeoutMs / 2)),
@@ -44,40 +40,64 @@ export function isCodeModePendingReady(
   );
 }
 
-/** Ordinary input can release a parked shell observer, never the cell or the shell. */
 export async function waitForRequiredCodeModePending(
   pending: readonly PendingBridgeState[],
   mode: CodeModeSettlementMode,
   params: {
     signal: AbortSignal;
     owner: CodeModeRunOwner;
+    budget: CodeModeCallBudget;
+    ctx: Pick<ToolSearchToolContext, "config" | "runtimeConfig">;
     catalogProjection: CodeModeCatalogProjection;
   },
   reserveForSteering: () => boolean,
 ): Promise<boolean> {
   const input = getAgentToolExecutionContext()?.pendingInput;
   const yieldWait = new AbortController();
+  let commandGrace: ReturnType<typeof setTimeout> | undefined;
   const onInput = () => {
-    if (yieldWait.signal.aborted || !input?.hasPending()) {
+    if (yieldWait.signal.aborted) {
       return;
     }
+    if (!input?.hasPending("wait")) {
+      params.budget.steeredCommandEndMs = undefined;
+      return;
+    }
+    const commandEndMs = (params.budget.steeredCommandEndMs ??=
+      performance.now() +
+      resolveTimeoutMs(
+        "code-mode.steered-command",
+        3_000,
+        params.ctx.runtimeConfig ?? params.ctx.config,
+      ));
+    const commandGraceMs = input.hasPending() ? 0 : commandEndMs - performance.now();
     const outstanding = pending.filter((entry) => !entry.settled);
+    let commandHoldsInput = false;
     if (
-      outstanding.length &&
-      outstanding.every((entry) => {
+      !outstanding.length ||
+      !outstanding.every((entry) => {
         if (entry.method !== "callValue" || typeof entry.args[0] !== "string") {
           return false;
         }
-        const id = params.catalogProjection.byCallableName.get(entry.args[0])?.id;
-        return (
-          id === "openclaw:core:exec" ||
-          (id === "openclaw:core:process" &&
-            isRecord(entry.args[1]) &&
-            entry.args[1].action === "poll")
-        );
-      }) &&
-      reserveForSteering()
+        const tool = params.catalogProjection.byCallableName.get(entry.args[0]);
+        if (!tool || tool.id !== `openclaw:core:${tool.name}`) {
+          return false;
+        }
+        if (tool.name === "exec") {
+          commandHoldsInput ||= commandGraceMs > 0;
+          return true;
+        }
+        return isSteeringWait(tool.name, entry.args[1]);
+      })
     ) {
+      return;
+    }
+    if (commandHoldsInput) {
+      clearTimeout(commandGrace);
+      commandGrace = setTimeout(onInput, Math.ceil(commandGraceMs) + 1);
+      return;
+    }
+    if (reserveForSteering()) {
       yieldWait.abort();
     }
   };
@@ -95,6 +115,7 @@ export async function waitForRequiredCodeModePending(
     );
     return yieldWait.signal.aborted && !params.signal.aborted;
   } finally {
+    clearTimeout(commandGrace);
     unsubscribe?.();
   }
 }
@@ -107,8 +128,6 @@ export async function waitForCodeModePending(
   signal?: AbortSignal,
   registerAwaiting?: CodeModeRunOwner["registerAwaiting"],
 ): Promise<boolean> {
-  // Abort wins even over already-settled requests: callers treat `false` as
-  // "do not resume the guest", which is what a cancelled exec/wait needs.
   if (signal?.aborted) {
     return false;
   }
@@ -129,7 +148,6 @@ export async function waitForCodeModePending(
     };
     approvalWait.onChange = (approvalPending) => {
       if (approvalPending) {
-        // Preserve the unused guest budget while its owning approval remains inline.
         clearTimeout(timer);
         remainingMs = Math.max(1, remainingMs - (performance.now() - resumedAtMs));
       } else {
@@ -143,8 +161,6 @@ export async function waitForCodeModePending(
     return !waitSignal.aborted;
   } finally {
     settlement.abort();
-    // Credit only approval time actually spent blocked here. A live sibling
-    // approval must not refund guest computation, worker restore, or parked time.
     budget.deadlineMs += Math.max(0, approvalWait.pausedMs - pausedAtMs);
     if (timer) {
       clearTimeout(timer);

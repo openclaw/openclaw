@@ -26,7 +26,15 @@ export async function readGitTargetSchemaVersions(params: {
   let result: Awaited<ReturnType<CommandRunner>>;
   try {
     result = await params.runCommand(
-      ["git", "-C", params.root, "show", `${params.revision}:package.json`],
+      [
+        "git",
+        "-C",
+        params.root,
+        "-c",
+        "maintenance.auto=false",
+        "show",
+        `${params.revision}:package.json`,
+      ],
       { cwd: params.root, timeoutMs: params.timeoutMs },
     );
   } catch (error) {

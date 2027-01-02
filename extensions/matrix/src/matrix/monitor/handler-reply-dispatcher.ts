@@ -1,3 +1,4 @@
+import { formatReasoningMessage } from "openclaw/plugin-sdk/agent-runtime";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
@@ -30,7 +31,7 @@ import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
-import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
+import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY } from "../send/types.js";
 import type {
   createMatrixDraftController,
   MatrixReplyDispatchInfo,
@@ -112,6 +113,7 @@ export function createMatrixReplyDispatcher(config: {
   replyToEventId?: string;
   accountId: string;
   mediaLocalRoots: readonly string[];
+  reasoningPayloadsEnabled?: boolean;
   logVerboseMessage: (message: string) => void;
 }) {
   const {
@@ -130,11 +132,11 @@ export function createMatrixReplyDispatcher(config: {
     replyToEventId,
     accountId,
     mediaLocalRoots,
+    reasoningPayloadsEnabled,
     logVerboseMessage,
   } = config;
   const quietDraftStreaming = streaming === "quiet" || streaming === "progress";
   const progressDraftStreaming = streaming === "progress";
-  // Tool, block, and final payloads are delivered separately but share one first-reply slot.
   let hasReplied = false;
   const resolveReplyTargets = (reply: ReplyPayload) => {
     const explicitReplyToId =
@@ -150,7 +152,6 @@ export function createMatrixReplyDispatcher(config: {
     };
   };
   const durable: ChannelInboundTurnPlan["delivery"]["durable"] = (payload, info) => {
-    // A preview finalizes an existing event; only ordinary finals need a new durable send.
     if (
       info.kind !== "final" ||
       draftStream ||
@@ -204,19 +205,16 @@ export function createMatrixReplyDispatcher(config: {
       return accepted.result();
     }
     const { replyToId: replyToIdForReply, fallbackReplyToId } = resolveReplyTargets(reply);
-    const onDeliveryResult = (result: MatrixSendResult) => {
-      // A concrete event consumes the first-reply slot even when a later event fails.
-      accepted.add({ receipt: result.receipt }, result.content);
+    const onDeliveryResult = () => {
       if (replyToIdForReply) {
         hasReplied = true;
       }
     };
-    // The reply's own event fields ride its first event, not a later chunk.
     const extraContent = resolveMatrixExtraContent(reply);
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
     try {
       for (const [index, mediaUrl] of targets.entries()) {
-        await sendMessageMatrix(roomId, index === 0 ? (visibleText ?? "") : "", {
+        const result = await sendMessageMatrix(roomId, index === 0 ? (visibleText ?? "") : "", {
           client,
           cfg,
           ...(mediaUrl !== undefined
@@ -234,6 +232,9 @@ export function createMatrixReplyDispatcher(config: {
           extraContent: index === 0 ? extraContent : undefined,
           onDeliveryResult,
         });
+        if (result.receipt.parts.length > 0) {
+          accepted.add({ receipt: result.receipt }, result.content);
+        }
       }
     } catch (error: unknown) {
       throw toMatrixPartialDeliveryError(error, [accepted.result()]);
@@ -245,8 +246,6 @@ export function createMatrixReplyDispatcher(config: {
   const beginNextBlockDraft = (
     boundary: ReturnType<MatrixDraftController["captureDraftBlockBoundary"]>,
   ) => {
-    // Each block owns a new draft generation; prior retained/consumed state must not
-    // suppress settlement or cleanup for the next provider-visible event.
     draftController.beginDraftGeneration();
     draftController.advanceDraftBlockBoundary(boundary);
     draftStream?.reset();
@@ -263,6 +262,10 @@ export function createMatrixReplyDispatcher(config: {
       onIdle: typingCallbacks.onIdle,
     },
     deliverReply: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+      if (payload.isReasoning === true && reasoningPayloadsEnabled) {
+        const text = formatReasoningMessage(payload.text ?? "");
+        return await deliverPayload({ ...payload, text, isReasoning: undefined });
+      }
       const createDraftReceipt = (id: string): MessageReceipt =>
         createPreviewMessageReceipt({
           id,
@@ -295,7 +298,6 @@ export function createMatrixReplyDispatcher(config: {
           : payload;
       const { hasMedia } = resolveSendableOutboundReplyParts(payload);
       const payloadText = payload.text ?? ttsSupplement?.spokenText;
-      // Capture before transport can yield to a newer assistant message.
       const blockBoundary =
         info.kind === "block" && !payload.isCompactionNotice
           ? draftController.captureDraftBlockBoundary(payloadText, info)
@@ -309,7 +311,6 @@ export function createMatrixReplyDispatcher(config: {
       let deliveryResult: MatrixReplyDeliveryResult | undefined;
       try {
         const result = await previewLifecycle.deliver<{ text: string }>({
-          // Matrix block events are durable finals of their own draft generation.
           kind: payload.isCompactionNotice ? "tool" : info.kind === "block" ? "final" : info.kind,
           payload,
           isError: payload.isError,
@@ -324,8 +325,6 @@ export function createMatrixReplyDispatcher(config: {
                     ? { text: payloadText }
                     : undefined,
                 editFinal: async (draftEventId, edit) => {
-                  // A flush can discover a single-event limit, and mentions require a
-                  // fresh event because draft mentions are deliberately inert.
                   if (
                     draftStream.mustDeliverFinalNormally() ||
                     (await matrixTextWouldActivateMentions(client, edit.text))
@@ -408,7 +407,6 @@ export function createMatrixReplyDispatcher(config: {
           previewLifecycle.retainPreview();
         }
         if (blockBoundary) {
-          // A retained cumulative preview already shows its suffix. Do not replay it.
           beginNextBlockDraft(
             retainedDraftDelivery
               ? {

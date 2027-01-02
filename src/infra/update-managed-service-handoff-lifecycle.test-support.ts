@@ -151,7 +151,6 @@ export function registerManagedSystemdHandoffConvergenceTests(
     activeState: string,
     overrides: Omit<ManagedSystemdPostExitState, "activeState"> = {},
   ): ManagedSystemdPostExitState => ({ activeState, mainPid: "none", ...overrides });
-  // KillMode=mixed can leave the exact parked identity in ActiveState=failed.
   const parkedFailure = postExit("failed", { generation: "parked", invocation: "parked" });
   itUnix.each([
     ["deactivating stop job", [postExit("deactivating"), postExit("inactive")], 100],
@@ -427,7 +426,6 @@ export function createManagedServiceUpdaterFixtureScript(params: {
           },
         })
       : null;
-  // The child publishes this row; the Gateway decodes it from the typed columns.
   const notificationRow = notification
     ? buildRestartSentinelRow(notification, notification.ts, "current")
     : null;
@@ -537,8 +535,6 @@ export async function prepareManagedServiceTriageClockPreload(
 ): Promise<NodeJS.ProcessEnv> {
   const preloadPath = path.join(params.root, "triage-clock-preload.cjs");
   const commandArgv = [...triageCommandArgv, "--update-result", triageInputPath];
-  // Only the generated helper advances its diagnostic timer. The installed
-  // command, its descendant, recovery, and lease clocks stay native.
   const source = `if (process.argv[1] === ${JSON.stringify(params.scriptPath)}) {
     const fs = require("node:fs");
     const children = require("node:child_process");
@@ -598,9 +594,6 @@ export function createManagedServiceLaunchdClockPreload(params: {
     "const actualSpawn = children.spawn;",
     "const actualSetTimeout = global.setTimeout;",
     "const startedAt = Date.now();",
-    // The recovery budget is elapsed (monotonic) time, so simulated command work
-    // must also advance performance.now(); a wall-clock-only step would leave the
-    // recovery budget unconsumed. Wall-clock steps stay separately injectable.
     "const performanceStartedAt = performance.now();",
     "let elapsed = 0;",
     "Date.now = () => startedAt + elapsed;",
@@ -621,10 +614,8 @@ export function createManagedServiceLaunchdClockPreload(params: {
     `    elapsed += Math.min(${params.clockEachCommandMs}, timeoutMs);`,
     `    timedOut = ${params.clockEachCommandMs} > timeoutMs;`,
     "  }",
-    // Expired simulated work must not execute the manager's completed side effect.
     '  const child = timedOut ? actualSpawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options) : actualSpawn(command, args, options);',
     '  if (timedOut) child.once("spawn", () => child.kill("SIGKILL"));',
-    // Advance only when the exact guarded restart closes, before the helper resumes.
     `  if (command === ${JSON.stringify(params.recoveryCommandArgv[0])} && (args.at(-1) === ${JSON.stringify(JSON.stringify(params.recoveryCommandArgv))} || JSON.stringify(args.slice(-${params.recoveryCommandArgv.length - 1})) === ${JSON.stringify(JSON.stringify(params.recoveryCommandArgv.slice(1)))})) {`,
     `    child.once("close", () => { elapsed += ${params.recoveryClockAdvanceMs ?? 0}; });`,
     "  }",

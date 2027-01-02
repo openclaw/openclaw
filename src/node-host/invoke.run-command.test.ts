@@ -35,7 +35,6 @@ describe("runCommand", () => {
         }
       },
     );
-    // The canonical node runner spawns synchronously before returning its promise.
     allowed = false;
     await expect(pending).resolves.toMatchObject({ success: true, stdout: "completed" });
   });
@@ -89,7 +88,6 @@ describe("runCommand", () => {
         vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
           run(argv, {
             ...(typeof options === "number" ? { timeoutMs: options } : options),
-            // Hold stdin until the parent has admitted the spawned process.
             beforeInput: () => {},
             onOutputChunk: () => controller.abort(),
           }),

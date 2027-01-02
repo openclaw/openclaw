@@ -27,9 +27,9 @@ export type PlacementSessionIdentityProbe = {
   agentId: string;
   sessionId: string;
   sessionKey: string;
+  ignoredSessionKey?: string;
 };
 
-/** Memory evidence is read once after durable discovery, without opening or acquiring an owner. */
 export async function readPlacementSessionIdentityEvidence(
   cfg: OpenClawConfig,
   probes: readonly PlacementSessionIdentityProbe[],
@@ -235,9 +235,15 @@ export async function readPlacementSessionIdentityEvidence(
               assertCurrent();
               for (const [offset, evidenceResult] of evidence.entries()) {
                 const resultIndex = expectDefined(group.indexes[offset], "evidence subject");
+                const ignoredSessionKey = probes[resultIndex]?.ignoredSessionKey;
                 if (
                   results[resultIndex]?.status !== "current" &&
-                  evidenceResult.status !== "absent"
+                  evidenceResult.status !== "absent" &&
+                  !(
+                    evidenceResult.status === "current" &&
+                    ignoredSessionKey !== undefined &&
+                    evidenceResult.sessionKey === normalizeStoreSessionKey(ignoredSessionKey)
+                  )
                 ) {
                   results[resultIndex] = evidenceResult;
                 }

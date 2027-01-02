@@ -45,7 +45,6 @@ it("separates shared queries while leaving local listing to its existing client-
     call("sessions.catalog.list", { catalogId: "shared", profileRelation }, config),
   );
   try {
-    // A coalesced request can finish without starting the second provider call.
     await Promise.race([allListsStarted.promise, Promise.all(pending)]);
     expect(list).toHaveBeenCalledTimes(2);
   } finally {

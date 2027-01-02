@@ -54,13 +54,16 @@ describe.skipIf(process.platform === "win32")("private package recovery permissi
         fs.chmodSync(file, 0o664);
         const observed = fs.lstatSync(file, { bigint: true });
         if (change === "same-mode chmod") {
+          observed.ctimeNs -= 1n;
           fs.chmodSync(file, 0o664);
+          expect(fs.lstatSync(file, { bigint: true }).ctimeNs).not.toBe(observed.ctimeNs);
         } else if (change === "extra hard link") {
           fs.linkSync(file, path.join(root, "alias.js"));
+          expect(fs.lstatSync(file, { bigint: true }).nlink).toBe(observed.nlink + 1n);
         } else {
           fs.appendFileSync(file, "more");
+          expect(fs.lstatSync(file, { bigint: true }).size).toBe(observed.size + 4n);
         }
-        expect(fs.lstatSync(file, { bigint: true }).ctimeNs).not.toBe(observed.ctimeNs);
         const repair = () => repairPackagePermissions(file, observed, 0o644);
         if (refused) {
           expect(repair).toThrow("object changed before permission repair");

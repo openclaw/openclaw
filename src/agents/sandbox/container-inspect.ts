@@ -1,4 +1,3 @@
-/** Read-only inspection of engine-owned container identities, state, labels and ports. */
 import { get, type IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -13,7 +12,6 @@ function isStoppedContainerState(state: unknown): boolean {
   return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
 }
 
-/** Check for a stopped sandbox without changing its Docker target. */
 export async function dockerSandboxIsStopped(
   engine: SandboxContainerEngine,
   id: string,
@@ -26,7 +24,6 @@ export async function dockerSandboxIsStopped(
     });
     return isStoppedContainerState(JSON.parse(result.stdout));
   }
-  // The captured Unix endpoint lets the warm path use Docker's inspect API directly.
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     get(
       {
@@ -49,7 +46,6 @@ export async function dockerSandboxIsStopped(
   return isStoppedContainerState(inspected.State);
 }
 
-/** Termination proof is stricter than provisioning's best-effort existence probe. */
 export async function containerHasTerminated(
   engine: SandboxContainerEngine,
   id: string,
@@ -148,9 +144,8 @@ export async function dockerContainerState(name: string) {
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
-  options: { strict?: boolean; includePaused?: boolean } = {},
+  options: { strict?: boolean; includePaused?: boolean; signal?: AbortSignal } = {},
 ) {
-  // .ID keeps Docker's typed template path; raw JSON can omit an empty Tmpfs field.
   const result = await execContainer(
     engine,
     [
@@ -159,7 +154,7 @@ export async function containerState(
       '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
       name,
     ],
-    { allowFailure: true },
+    { allowFailure: true, signal: options.signal },
   );
   if (result.code !== 0) {
     if (
@@ -198,8 +193,6 @@ export async function containerState(
 }
 
 function isPodmanContainerNotFound(stderr: string): boolean {
-  // Target changes are destructive only after Podman confirms absence. Treat
-  // connection and authorization failures as unknown so the old runtime stays registered.
   return (
     /no such container/iu.test(stderr) ||
     /no container with name or id .* found/iu.test(stderr) ||

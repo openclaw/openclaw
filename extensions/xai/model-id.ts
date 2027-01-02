@@ -1,13 +1,7 @@
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
-// A Grok release id: plain, `-latest`, or a dated snapshot (grok-4.7, grok-5, grok-4.8-0115).
-// Other suffixes (fast, mini, reasoning variants) name models with their own contracts.
 const XAI_GROK_RELEASE_ID = /^grok-(\d+)(?:\.(\d+))?(?:-(?:latest|\d{4}))?$/u;
 
-/**
- * xAI documents reasoning effort from Grok 4.5 and xhigh "on grok-4.6 and later", so
- * compare release numbers: new Grok releases work before the manifest lists them.
- */
 export function isXaiGrokReleaseAtLeast(id: string, minimum: readonly [number, number]): boolean {
   const match = XAI_GROK_RELEASE_ID.exec(normalizeXaiModelId(id.trim().toLowerCase()));
   if (!match) {
@@ -15,14 +9,13 @@ export function isXaiGrokReleaseAtLeast(id: string, minimum: readonly [number, n
   }
   const major = Number(match[1]);
   const minor = Number(match[2] ?? 0);
-  // Grok 4.20 predates Grok 4.3 despite its number and has no reasoning effort control.
   if (major === 4 && minor === 20) {
     return false;
   }
   return major > minimum[0] || (major === minimum[0] && minor >= minimum[1]);
 }
 
-export function isXaiXhighModelId(id: string): boolean {
+function isXaiXhighModelId(id: string): boolean {
   return isXaiGrokReleaseAtLeast(id, [4, 6]);
 }
 
@@ -30,31 +23,75 @@ export function isXaiFrontierModelId(id: string): boolean {
   return isXaiGrokReleaseAtLeast(id, [4, 5]);
 }
 
-// Ascending strength; "none" means the model can turn reasoning off.
-export const XAI_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+export const XAI_REASONING_EFFORTS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 export type XaiReasoningEffort = (typeof XAI_REASONING_EFFORTS)[number];
+export const XAI_GROK_5_BETA = "grok-5-beta";
+export const XAI_GROK_5_SUBSCRIPTION_WINDOW = 256000;
 
-/** Keep the efforts xAI defines, in ascending strength. */
+export function isXaiDiscoveryOnlyModel(id: string): boolean {
+  return manifest.modelSupport.discoveryOnlyModelIds.includes(
+    id
+      .trim()
+      .toLowerCase()
+      .replace(/^xai\//u, ""),
+  );
+}
+
 export function normalizeXaiReasoningEfforts(values: readonly unknown[]): XaiReasoningEffort[] {
   return XAI_REASONING_EFFORTS.filter((effort) => values.includes(effort));
+}
+
+export function resolveXaiReasoningEfforts(
+  id: string,
+  compat?: {
+    supportsReasoningEffort?: boolean;
+    supportedReasoningEfforts?: readonly string[] | null;
+  } | null,
+  subscriptionWindow?: number,
+): XaiReasoningEffort[] {
+  if (compat?.supportsReasoningEffort === false) {
+    return [];
+  }
+  const listed = compat?.supportedReasoningEfforts;
+  const bundled = resolveXaiIdReasoningEfforts(id);
+  const efforts = listed ? normalizeXaiReasoningEfforts(listed) : bundled;
+  if (id !== XAI_GROK_5_BETA || subscriptionWindow === undefined) {
+    return efforts;
+  }
+  return efforts.filter(
+    (effort) =>
+      bundled.includes(effort) && (effort !== "max" || (listed && subscriptionWindow >= 576000)),
+  );
 }
 
 export function isXaiGrok43ModelId(id: string): boolean {
   return id === "grok-latest" || id === "grok-4.3" || id.startsWith("grok-4.3-");
 }
 
-/** Efforts the model-ID rules grant a reasoning model, for rows without a listing. */
 export function resolveXaiIdReasoningEfforts(id: string): XaiReasoningEffort[] {
-  if (!isXaiGrok43ModelId(id) && !isXaiFrontierModelId(id)) {
+  if (isXaiGrok43ModelId(id)) {
+    return ["none", "low", "medium", "high"];
+  }
+  const normalized = normalizeXaiModelId(id);
+  if (normalized === XAI_GROK_5_BETA) {
+    return ["low", "medium", "high", "max"];
+  }
+  const entry = manifest.modelCatalog.providers.xai.models.find((row) => row.id === normalized);
+  if (entry?.compat?.thinkingLevels) {
+    return normalizeXaiReasoningEfforts(entry.compat.thinkingLevels);
+  }
+  if (!isXaiFrontierModelId(id)) {
     return [];
   }
-  return [
-    ...(isXaiGrok43ModelId(id) ? (["none"] as const) : []),
-    "low",
-    "medium",
-    "high",
-    ...(isXaiXhighModelId(id) ? (["xhigh"] as const) : []),
-  ];
+  return ["low", "medium", "high", ...(isXaiXhighModelId(id) ? (["xhigh"] as const) : [])];
 }
 
 const XAI_MODEL_ALIASES = new Map<string, string>([

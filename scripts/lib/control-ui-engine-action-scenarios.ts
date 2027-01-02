@@ -219,7 +219,6 @@ declare global {
   }
 }
 
-/** Fixed work spans WebKit's coarse CPU samples; probes also count hot-path operations. */
 export function createEngineActionScenarios(): readonly EngineScenario[] {
   const cron = interactionScenarios.find(({ id }) => id === "cron-search-typing-pending");
   const cronSearch = interactionScenarios.find(({ id }) => id === "cron-search");

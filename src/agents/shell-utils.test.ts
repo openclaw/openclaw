@@ -17,7 +17,6 @@ import {
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  // Whole-module autospy mutates native ChildProcess prototypes across shared-worker files.
   return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
 });
 
@@ -60,7 +59,6 @@ describe("sanitizeBinaryOutput", () => {
     [["\u001b]unterminated"], "\\x1b]unterminated"],
     [["before\u009b31;"], "before\\x9b31;"],
     [["\u001b[", "Ksecret"], "\\x1b[Ksecret"],
-    // SOH executes independently, then "d" terminates CSI as its final byte.
     [["\u009b\u0001done"], "\\x01one"],
     [["\u009b31\u0018done"], "done"],
     [["\u001b[31\u001adone"], "done"],
@@ -137,7 +135,6 @@ describe("getShellConfig", () => {
       process.env.PATH = binDir;
       const shell = binaries.includes(expected) ? path.join(binDir, expected) : expected;
       expect(await getShellConfig()).toEqual({ shell, args, commandTransport: "argv" });
-      // The runtime prompt line names exactly the shell exec runs.
       expect(await resolveRuntimeShell()).toBe(path.basename(shell));
     },
   );
@@ -342,8 +339,6 @@ it.each([
   }
   if (inaccessibleAlias) {
     const alias = path.join(root, "aliases/pwsh.exe");
-    // Windows AppExecLinks pass access(X_OK), but stat fails with EACCES and
-    // activating the alias from S4U can fail while its app runs in another session.
     fs.accessSync(alias, fs.constants.X_OK);
     const stat = fsp.stat;
     vi.spyOn(fsp, "stat").mockImplementation(async (candidate, options) => {

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDevInstallGitBranch } from "../infra/dev-install-branch.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
@@ -21,6 +22,26 @@ type ControlUiBootstrapRequestOptions = Partial<GatewayHttpRequestAuthOptions> &
   config?: OpenClawConfig;
   agentId?: string;
 };
+
+/**
+ * Mirrors the diagnostics-otel service's config trace gate; the plugin still refuses relays it
+ * cannot export. Accepted edge case: an OTEL_TRACES_SAMPLER env that samples nothing is plugin-owned,
+ * so the browser loads telemetry once and turns it off when its first export is refused.
+ */
+function resolveControlUiBrowserTelemetry(
+  config: OpenClawConfig | undefined,
+): Pick<ControlUiBootstrapConfig, "browserTelemetry"> {
+  const otel = config?.diagnostics?.otel;
+  if (
+    config?.diagnostics?.enabled === false ||
+    otel?.enabled !== true ||
+    otel.traces === false ||
+    otel.controlUi !== true
+  ) {
+    return {};
+  }
+  return { browserTelemetry: { sampleRate: otel.sampleRate ?? 1 } };
+}
 
 export async function prepareControlUiBootstrapConfig(
   req: IncomingMessage,
@@ -77,9 +98,8 @@ export async function prepareControlUiBootstrapConfig(
         requestAuth.operatorScopes,
       ).allowed
         ? import("./control-ui-plugin-assets.js").then(({ listControlUiPluginCatalog }) =>
-            listControlUiPluginCatalog().then(
+            listControlUiPluginCatalog(basePath).then(
               ({ plugins }) => plugins,
-              // The post-connect plugins.controlUi.list RPC owns user-visible catalog errors.
               () => [],
             ),
           )
@@ -100,6 +120,11 @@ export async function prepareControlUiBootstrapConfig(
   const { identity, agentId: assistantAgentId, avatarProjection } = assistant;
   const avatarMeta = controlUiAvatarResolutionMeta(avatarProjection.resolution);
   const bootstrapConfig = {
+    chatTimeouts: {
+      idleMs: resolveTimeoutMs("control-ui.idle-socket", 33_000, config),
+      historyMs: resolveTimeoutMs("control-ui.opening-history", 30_000, config),
+      replyProbeMs: resolveTimeoutMs("control-ui.reply-probe", 15_000, config),
+    },
     preferences,
     basePath,
     assistantName: identity.name,
@@ -117,6 +142,7 @@ export async function prepareControlUiBootstrapConfig(
     ...resolveControlUiBootstrapPresentation(config),
     terminalEnabled,
     cliAgentsEnabled: config?.gateway?.cliAgents?.enabled !== false,
+    ...resolveControlUiBrowserTelemetry(config),
     pluginAssetsRequireAuth: opts?.auth !== undefined && opts.auth.mode !== "none",
     pluginControlUiModules,
     pluginFrameGrants: pluginFrameGrants.map(({ pluginId, path: grantPath, match }) => ({

@@ -51,7 +51,6 @@ Designed to be called from workflow engines (for example, Lobster via
         "config": {
           "defaultProvider": "openai",
           "defaultModel": "gpt-6-astra",
-          "defaultAuthProfileId": "main",
           "maxTokens": 800,
           "timeoutMs": 30000
         }

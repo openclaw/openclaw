@@ -1,8 +1,5 @@
 import { spawnSync } from "node:child_process";
 
-// GHSA patch performs multiple sequential GitHub API reads and writes. Keep enough
-// headroom for GitHub latency while preventing one stalled request from blocking
-// the maintainer command indefinitely.
 export const GHSA_COMMAND_TIMEOUT_MS = 60_000;
 
 interface GhCommandParams {

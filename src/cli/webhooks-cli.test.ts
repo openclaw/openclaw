@@ -68,6 +68,16 @@ describe("webhooks cli", () => {
     expect(mocks.runGmailService).not.toHaveBeenCalled();
   });
 
+  it.each(["", "   "])(
+    "rejects --account %j before starting the saved Gmail watch",
+    async (account) => {
+      await expect(parse("run", ["--account", account])).rejects.toThrow(
+        "--account must not be blank",
+      );
+      expect(mocks.runGmailService).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { command: "setup", mode: "human", json: false },
     { command: "setup", mode: "JSON", json: true },
@@ -86,6 +96,71 @@ describe("webhooks cli", () => {
     const output = [...mocks.runtimeLogs, ...mocks.runtimeErrors].join("\n");
     for (const privateValue of [error.name, secret]) {
       expect(output).not.toContain(privateValue);
+    }
+  });
+
+  it.each(["", "help"])("prints help for webhooks %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerWebhooksCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(subcommand ? ["webhooks", subcommand] : ["webhooks"], {
+        from: "user",
+      });
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw webhooks [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(mocks.runGmailSetup).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
+  it.each(["", "help"])("prints help for webhooks gmail %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerWebhooksCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["webhooks", "gmail", subcommand] : ["webhooks", "gmail"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw webhooks gmail [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(mocks.runGmailSetup).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
     }
   });
 
@@ -113,6 +188,7 @@ describe("webhooks cli", () => {
       [],
       { account: undefined, port: undefined, includeBody: undefined, tailscale: undefined },
     ],
+    ["run", ["--account", " work+mail@example.invalid "], { account: "work+mail@example.invalid" }],
     ["run", ["--tailscale", "off"], { tailscale: "off" }],
     [
       "setup",

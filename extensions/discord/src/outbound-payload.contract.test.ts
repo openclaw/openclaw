@@ -1,4 +1,4 @@
-import { ChannelType, MessageType } from "discord-api-types/v10";
+import { ChannelType, ComponentType, MessageType } from "discord-api-types/v10";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordError } from "./internal/rest-errors.js";
@@ -41,12 +41,37 @@ describe("Discord starter reply delivery", () => {
     },
     { name: "forum starter", type: MessageType.Default, replyToId: "789", quoted: true },
     {
+      name: "unavailable system starter",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "789",
+      quoted: false,
+      lookupFails: true,
+      parentType: ChannelType.GuildText,
+    },
+    {
+      name: "unavailable forum starter",
+      type: MessageType.Default,
+      replyToId: "789",
+      quoted: true,
+      lookupFails: true,
+      parentType: ChannelType.GuildForum,
+    },
+    {
+      name: "unavailable forum starter and parent",
+      type: MessageType.Default,
+      replyToId: "789",
+      quoted: true,
+      lookupFails: true,
+      parentLookupFails: true,
+    },
+    {
       name: "existing message",
       type: MessageType.ThreadStarterMessage,
       replyToId: "456",
       quoted: true,
     },
-  ])("delivers an answer targeting a $name", async ({ type, replyToId, quoted }) => {
+  ])("delivers an answer targeting a $name", async (scenario) => {
+    const { type, replyToId, quoted, lookupFails, parentType, parentLookupFails } = scenario;
     const stored: Record<string, unknown>[] = [];
     const text = "x".repeat(2100);
     let starterReads = 0;
@@ -56,11 +81,16 @@ describe("Discord starter reply delivery", () => {
       if (request.method === "GET") {
         if (url.pathname.endsWith("/messages/789")) {
           starterReads += 1;
-          return starterReads === 1
+          return starterReads === 1 && !lookupFails
             ? Response.json({ id: "789", channel_id: "789", type })
             : Response.json({ message: "Message lookup unavailable" }, { status: 403 });
         }
-        return Response.json({ id: "789", type: ChannelType.PublicThread });
+        if (url.pathname.endsWith("/channels/parent")) {
+          return parentLookupFails
+            ? Response.json({ message: "Channel lookup unavailable" }, { status: 403 })
+            : Response.json({ id: "parent", type: parentType });
+        }
+        return Response.json({ id: "789", type: ChannelType.PublicThread, parent_id: "parent" });
       }
       const body = JSON.parse(await request.text());
       if (
@@ -162,9 +192,22 @@ describe("Discord forum outbound payload ownership", () => {
     {
       label: "embedded forum attachments",
       channelData: { embeds: [{ description: "forum embed" }] },
+      starterKind: "card",
+    },
+    {
+      label: "media channel attachments with native components",
+      channelType: ChannelType.GuildMedia,
+      channelData: { components: [{ type: ComponentType.TextDisplay, content: "Media details" }] },
+      starterKind: "card",
+    },
+    {
+      label: "forum attachments with empty components",
+      channelData: { components: [], embeds: [] },
+      starterKind: "text",
     },
     {
       label: "classic text components downgraded to forum messages",
+      starterKind: "text",
       channelData: {
         presentationComponents: {
           text: "one forum conversation",
@@ -186,7 +229,11 @@ describe("Discord forum outbound payload ownership", () => {
         threadId: "thread1",
         platformMessageIds: ["starter1", "media1", "media2"],
         primaryPlatformMessageId: "starter1",
+        parts: [{ kind: params.starterKind }, { kind: "media" }, { kind: "media" }],
       },
+    });
+    expect(delivery.onDeliveryResult.mock.calls[0]?.[0]).toMatchObject({
+      receipt: { parts: [{ kind: params.starterKind }] },
     });
     expect(
       delivery.onDeliveryResult.mock.calls.map(([progressResult]) => progressResult.messageId),

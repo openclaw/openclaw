@@ -4,12 +4,17 @@ import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
   SKILL_LIBRARY_MAX_FILE_BYTES,
   SKILL_LIBRARY_MAX_FILES,
+  SKILL_LIBRARY_MAX_SELECTIONS,
 } from "../skill-library-limits.js";
 import { closedObject } from "./closed-object.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-export { SKILL_LIBRARY_MAX_BUNDLE_BYTES, SKILL_LIBRARY_MAX_FILE_BYTES, SKILL_LIBRARY_MAX_FILES };
-export const SKILL_LIBRARY_MAX_SELECTIONS = 64;
+export {
+  SKILL_LIBRARY_MAX_BUNDLE_BYTES,
+  SKILL_LIBRARY_MAX_FILE_BYTES,
+  SKILL_LIBRARY_MAX_FILES,
+  SKILL_LIBRARY_MAX_SELECTIONS,
+};
 const id = Type.String({ pattern: "^[a-f0-9-]{36}$" });
 const revision = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const slug = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,62}$" });
@@ -24,7 +29,6 @@ export const SkillLibraryFileSchema = closedObject({
 export const SkillLibrarySelectionSchema = closedObject({
   skillId: id,
   revision,
-  /** Persisted command identity: library collisions never shadow workspace names. */
   name: Type.String({ minLength: 1, maxLength: 128 }),
   ownerProfileId: Type.Union([Type.String({ maxLength: 128 }), Type.Null()]),
 });
@@ -45,7 +49,6 @@ export const SkillsLibrarySaveParamsSchema = closedObject({
   files: Type.Optional(
     Type.Array(SkillLibraryFileSchema, { maxItems: SKILL_LIBRARY_MAX_FILES - 1 }),
   ),
-  /** Existing support files from this skill's exact expectedRevision; no uploaded bytes. */
   retainFiles: Type.Optional(
     Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
       maxItems: SKILL_LIBRARY_MAX_FILES - 1,

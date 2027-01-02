@@ -37,11 +37,11 @@ const cases = [
   {
     plugin: nace,
     provider: "nace",
-    model: "drex-max-v1.1",
-    served: "drex-max-v1.1",
+    model: "drex-max-v2.5",
+    served: "drex-max-v2.5",
     url: "https://console.nace.ai/v1/decisions",
     format: "openai",
-    maxScore: 255,
+    maxScore: 10,
     maxQuestions: 400,
   },
   {
@@ -108,7 +108,6 @@ function reply(row: (typeof cases)[number]) {
 }
 const fetch = vi.fn<typeof globalThis.fetch>();
 beforeEach(() => {
-  // Only external DNS/fetch are fixtures; registration, codecs, auth assembly and HTTP guard are real.
   mockPinnedHostnameResolution();
   for (const key of [
     "HTTP_PROXY",

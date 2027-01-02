@@ -1,7 +1,7 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { resolveModelRefFromString } from "../../agents/model-selection-shared.js";
@@ -11,7 +11,13 @@ import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycl
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
   buildGetReplyCtx as buildCtx,
@@ -52,7 +58,7 @@ const { resolveModelRefFromString: modelResolver } =
   await import("../../agents/model-selection.js");
 const resolveModel = vi.mocked(modelResolver);
 const defaultImplementation = defaultModel.getMockImplementation();
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "get-reply-session-");
 const defaultSessionKey = "agent:main:telegram:123";
 const primary = { provider: "openai", model: "gpt-5.5" };
 const fallback = { provider: "anthropic", model: "claude-fallback" };
@@ -82,10 +88,7 @@ beforeEach(() => {
     defaultModel.mockImplementation(defaultImplementation);
   }
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function seedSession(
   entry: InternalSessionEntry,
@@ -95,7 +98,7 @@ async function seedSession(
     body,
   }: { sessionKey?: string; snapshot?: boolean; body?: string } = {},
 ) {
-  const storePath = path.join(tempDirs.make("get-reply-session-"), "sessions.json");
+  const storePath = path.join(tempDirs.make(), "sessions.json");
   await replaceSessionEntry({ sessionKey, storePath }, entry);
   const sessionEntryHandle = createReplySessionEntryHandle({ sessionEntry: entry, sessionKey });
   const fixture = sessionState({
@@ -224,15 +227,29 @@ describe("getReplyFromConfig configOverride", () => {
     expect(runState.preRunRejection).toBe("session-directive-rejected");
     expect(runReply).not.toHaveBeenCalled();
   });
-  it("rethrows baseline work-start invalidation before reply execution", async () => {
-    const { ctx } = await prepareBaselineClaimSession("invalidated-get-reply");
+  it("rethrows baseline work-start invalidation before the first tool", async () => {
+    const { ctx, sessionKey } = await prepareBaselineClaimSession("invalidated-get-reply");
+    const tool = vi.fn();
+    mockFallbackDirectiveResult(sessionKey);
+    mocks.handleInlineActions.mockResolvedValue({
+      kind: "continue",
+      directives: {},
+      cleanedBody: "hello",
+      abortedLastRun: false,
+    });
+    runReply.mockImplementationOnce(async (params) => {
+      await params.opts?.awaitSessionDiffBaseline?.();
+      tool();
+      return { text: "ok" };
+    });
     mocks.captureBaseline.mockRejectedValueOnce(
       new SessionWorkStartInvalidatedError("session changed during baseline capture"),
     );
     await expect(getReplyFromConfig(ctx, undefined, {})).rejects.toBeInstanceOf(
       SessionWorkStartInvalidatedError,
     );
-    expect(runReply).not.toHaveBeenCalled();
+    expectCallCounts(1, runReply);
+    expect(tool).not.toHaveBeenCalled();
   });
   it("uses the admitted catalog through the native SDK resolver", async () => {
     const preparedRuntime = createPreparedDispatchRuntime();
@@ -263,6 +280,56 @@ describe("getReplyFromConfig configOverride", () => {
         preparedModelCatalog: preparedRuntime.modelCatalog,
       }),
     );
+  });
+  it("recognizes normalized commands from the published workspace and registry without freezing paths", async () => {
+    const root = tempDirs.make();
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const workspaceDir = path.join(root, "workspace");
+    const skillDir = path.join(workspaceDir, "skills", "launchskill");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: launchskill\ndescription: Published workspace skill.\nuser-invocable: true\n---\nRead the request.\n",
+    );
+    const session = await seedSession({ sessionId: "published-workspace", updatedAt: Date.now() });
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, other: {} },
+      },
+      commands: { native: false, text: true },
+      session: { store: session.storePath },
+      skills: { allowBundled: [] },
+    };
+    const runtime = await import("../../agents/prepared-model-runtime.js");
+    const inboundPluginRegistry = createEmptyPluginRegistry();
+    const handler = vi.fn(async () => ({ text: "not executed" }));
+    expect(
+      registerPluginCommandInRegistry(inboundPluginRegistry, "published-command", {
+        name: "launchplugin",
+        description: "Published workspace command",
+        handler,
+      }),
+    ).toEqual({ ok: true });
+    vi.spyOn(runtime, "loadPublishedGatewayReplyDispatchRuntime").mockResolvedValue(
+      createPreparedDispatchRuntime({ config: cfg, workspaceDir, inboundPluginRegistry }),
+    );
+    const options = {
+      channel: "telegram",
+      agentId: "main",
+      skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
+    };
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      await expect(hasExecutableCommand("/help\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchplugin\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
+      await expect(
+        hasExecutableCommand("/tmp\\nis the working directory", cfg, options),
+      ).resolves.toBe(false);
+      await expect(hasExecutableCommand("/tmp/cache\\n/status", cfg, options)).resolves.toBe(false);
+    });
+    expect(handler).not.toHaveBeenCalled();
   });
   it("rejects a prepared dispatch runtime that crosses the admitted session agent", async () => {
     const preparedRuntime = createPreparedDispatchRuntime({
@@ -349,6 +416,33 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       }),
     );
     runReply.mockResolvedValue({ text: "ok" });
+  });
+  it("finishes a reply without tools while the baseline capture continues", async ({ signal }) => {
+    const { ctx, sessionKey, storePath } = await prepareBaselineClaimSession("text-only-baseline");
+    const capture = createDeferred<Awaited<ReturnType<CaptureSessionDiffBaseline>>>();
+    const captureStarted = createDeferred();
+    const sessionDiff = await import("../../sessions/session-diff.js");
+    vi.spyOn(sessionDiff, "captureSessionDiffBaseline").mockImplementationOnce(() => {
+      captureStarted.resolve();
+      return capture.promise;
+    });
+    mockFallbackDirectiveResult(sessionKey);
+    runReply.mockImplementationOnce(async () => {
+      await captureStarted.promise;
+      return { text: "ok" };
+    });
+    const reply = getReplyFromConfig(ctx, undefined, makeReasoningModelConfig());
+    try {
+      await expect(withinTest(reply, signal)).resolves.toEqual({ text: "ok" });
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+    } finally {
+      capture.resolve(baseline("text-only-baseline"));
+      await reply.catch(() => undefined);
+    }
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
+      sessionDiffBaseline: { sessionId: "text-only-baseline" },
+    });
   });
   it("starts the model before baseline capture and settles it before tools and cleanup", async ({
     signal,

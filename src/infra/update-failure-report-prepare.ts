@@ -1,4 +1,3 @@
-/** Sanitizes and prepares one explicitly reviewed update-failure report. */
 import { isIP } from "node:net";
 import { constants } from "node:os";
 import { valid as validSemver } from "semver";
@@ -52,9 +51,6 @@ export type PreparedUpdateFailureReport = PreparedGithubIssue & {
 type UpdateFailureReportContext = SupportRedactionContext;
 
 function redactDiagnosticLines(value: string): string {
-  // An unquoted final path component and trailing prose are grammatically
-  // indistinguishable. Treat only the physical line containing a path as
-  // private instead of guessing at a filename boundary.
   const privatePathLine =
     /\$OPENCLAW_STATE_DIR[\\/]|(?:^|[^\p{L}\p{N}._~-])(?:\/+|\\+|[A-Za-z]:[\\/]|~[\\/])/u;
   return value
@@ -66,8 +62,6 @@ function redactDiagnosticLines(value: string): string {
       if (privatePathLine.test(line)) {
         return "[redacted-path]";
       }
-      // Scalar codes/refs are useful evidence; arbitrary prose or shell syntax
-      // can contain a command and private arguments from any executable.
       return /[\s"'`;$|&<>(){}[\]*?\\]/u.test(line.trim()) ? "[redacted-command]" : line;
     })
     .join("");
@@ -94,7 +88,6 @@ function sanitizeFactIdentifier(value: string, context: UpdateFailureReportConte
   if (stepId) {
     return stepId;
   }
-  // DNS names are not check/reason/plugin identifiers. Numeric versions remain public facts.
   return isIP(value) ||
     (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) && !validSemver(value))
     ? "[redacted-host]"
@@ -120,8 +113,6 @@ function resolveFailedSteps(input: UpdateRunRecord): ReportedFailedStep[] {
     }));
 }
 
-// Fork versions, custom tags and build IDs can name private projects or hosts; publish the
-// release shapes OpenClaw writes and a placeholder otherwise.
 function publicCommit(value: string): string {
   return /^[0-9a-f]{7,64}$/u.test(value) ? value : "[redacted-sha]";
 }
@@ -159,7 +150,6 @@ function publicTargetFailure(input: UpdateRunRecord): string | undefined {
     case "No update target: HTTP 404":
       return "The package registry returned HTTP 404 (not found) for the requested release.";
   }
-  // Git names the remote in the first line. Recognize the failure without copying its text.
   if (
     /^No update target: fatal: '[^\r\n]+' does not appear to be a git repository\r?\nfatal: Could not read from remote repository\.(?:\r?\n|$)/u.test(
       detail,
@@ -195,7 +185,6 @@ async function renderBoundedDiagnostics(
   if (input.reason === UPDATE_FOREIGN_DESTINATION_REASON) {
     diagnostics.push(`Next step: ${UPDATE_DESTINATION_RECOVERY}`);
   }
-  // Reviewed identity facts also bind consent when the run ID stays the same.
   for (const [label, identity] of [
     ["Before", input.before],
     ["After", input.after],
@@ -292,7 +281,6 @@ async function renderBoundedDiagnostics(
     diagnostics.push(...formatNpmFailureFacts(facts));
     diagnostics.push(
       ...publicFacts
-        // Projection can rename the check; npm facts are already summarized above.
         .filter((_fact, index) => facts[index]?.check !== "npm" && facts[index]?.check !== "bun")
         .map(formatUpdateFailureFact),
     );
@@ -308,7 +296,6 @@ async function renderBoundedDiagnostics(
   return diagnostics;
 }
 
-/** Builds the exact sanitized body the user must review before submission. */
 export async function prepareUpdateFailureReport(
   input: UpdateRunRecord,
   options: { env?: NodeJS.ProcessEnv; stateDir?: string } = {},
@@ -328,7 +315,6 @@ export async function prepareUpdateFailureReport(
     env,
     stateDir,
     redactConfigPathSegment: (parentParts, segment) => {
-      // Runtime admission reports the package's engine field, outside the config schema.
       if (
         (parentParts.length === 0 && segment === "engines") ||
         (parentParts.length === 1 && parentParts[0] === "engines" && segment === "node")
@@ -365,7 +351,6 @@ export async function prepareUpdateFailureReport(
     `- Failed phase: ${phase}`,
     ...(rollback
       ? [
-          // The reason can carry a restore error's text; it stays in the local record.
           `- Rollback outcome: ${{ "not-needed": "not needed", "not-attempted": "not attempted", succeeded: "attempted; succeeded", failed: "attempted; failed" }[rollback.status]}`,
         ]
       : []),

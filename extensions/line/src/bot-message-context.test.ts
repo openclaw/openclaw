@@ -26,9 +26,6 @@ const getUserProfileMock = vi.hoisted(() =>
 );
 const getLineGroupNameMock = vi.hoisted(() => vi.fn(async () => undefined as string | undefined));
 
-// Names are LINE API reads; the context under test only cares what it does with
-// the answers, so the two lookups are stubbed and the default answer is "unknown",
-// which is what an unreachable or unauthorized LINE account produces.
 vi.mock("./send.js", () => ({
   getUserProfile: getUserProfileMock,
   getLineGroupName: getLineGroupNameMock,
@@ -225,10 +222,6 @@ describe("buildLineMessageContext", () => {
   });
 
   it("projects a sticker webhook LINE actually sent", async () => {
-    // Observed payload from a real LINE sticker message (tokens redacted).
-    // Its package id is one the deleted table claimed to know, and LINE's own
-    // keywords identify the sticker as a different character than that entry
-    // named — so the shipped shape, not a hand-made one, pins this projection.
     const context = await buildMessageContext(
       stickerEvent({
         id: "629316390784598646",
@@ -324,34 +317,39 @@ describe("buildLineMessageContext", () => {
   it.each([
     ["group", ["triage"]],
     ["room", []],
-  ] as const)(
-    "resolves prefixed-only %s config through the inbound context",
-    async (kind, skills) => {
-      const id = `${kind}-1`;
-      const agentId = `line-${kind}-agent`;
-      const systemPrompt = `Use the prefixed ${kind} config`;
-      const source: MessageEvent["source"] =
-        kind === "group"
-          ? { type: kind, groupId: id, userId: "user-1" }
-          : { type: kind, roomId: id, userId: "user-1" };
-      const context = await buildMessageContext(createMessageEvent(source), {
-        cfg: {
-          ...cfg,
-          agents: { entries: { main: {}, [agentId]: {} } },
-          bindings: [{ agentId, match: { channel: "line", peer: { kind: "group", id } } }],
-        },
-        account: {
-          ...account,
-          config: { groups: { [`${kind}:${id}`]: { systemPrompt, skills: [...skills] } } },
-        },
-      });
-      expect(context).toMatchObject({
-        ctxPayload: { GroupSystemPrompt: systemPrompt },
-        skillFilter: skills,
-        route: { agentId, matchedBy: "binding.peer" },
-      });
-    },
-  );
+  ] as const)("resolves prefixed-only %s config", async (kind, skills) => {
+    const id = `${kind}-1`;
+    const agentId = `line-${kind}-agent`;
+    const systemPrompt = `Use the prefixed ${kind} config`;
+    const groups = { [`${kind}:${id}`]: { systemPrompt, skills: [...skills] } };
+    const source: MessageEvent["source"] =
+      kind === "group"
+        ? { type: kind, groupId: id, userId: "user-1" }
+        : { type: kind, roomId: id, userId: "user-1" };
+    const context = await buildMessageContext(createMessageEvent(source), {
+      cfg: {
+        ...cfg,
+        agents: { entries: { main: {}, [agentId]: {} } },
+        bindings: [{ agentId, match: { channel: "line", peer: { kind: "group", id } } }],
+      },
+      account: {
+        ...account,
+        config: { groups },
+      },
+    });
+    expect(context).toMatchObject({
+      skillFilter: skills,
+      route: { agentId, matchedBy: "binding.peer" },
+    });
+    expect(
+      linePlugin.groups?.resolveSystemPrompt?.({
+        cfg: { channels: { line: { groups } } },
+        chatType: "group",
+        recorded: false,
+        groupId: id,
+      }),
+    ).toBe(systemPrompt);
+  });
 
   const postbackSelectionCases: {
     name: string;
@@ -386,7 +384,6 @@ describe("buildLineMessageContext", () => {
       const context = await buildPostbackContext(event);
 
       expect(context?.ctxPayload.BodyForAgent).toBe(expected);
-      // The callback token stays verbatim so command gating keeps matching on it.
       expect(context?.ctxPayload.RawBody).toBe(postback.data);
       expect(context?.ctxPayload.CommandBody).toBe(postback.data);
       expect(context?.ctxPayload.CommandAuthorized).toBe(true);
@@ -528,7 +525,6 @@ describe("buildLineMessageContext", () => {
     expect(context?.ctxPayload.SenderName).toBe("Sora");
     expect(context?.ctxPayload.GroupSubject).toBe("Release Squad");
     expect(context?.ctxPayload.ConversationLabel).toBe("Release Squad");
-    // The envelope the agent reads names the speaker rather than their raw id.
     expect(context?.ctxPayload.Body).toContain("Sora");
     expect(context?.ctxPayload.Body).not.toContain("user:U47f0bbc534dc503c4e4cadc86e619b63");
   });

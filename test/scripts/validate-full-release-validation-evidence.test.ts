@@ -43,7 +43,6 @@ it("reads delayed piped run metadata before enforcing the CLI consumer boundary"
   child.stdin.on("error", (error) => inputErrors.push(error));
   try {
     child.stdin.write('{"id":');
-    // Model gh api delivering a later chunk while the nonblocking pipe stays open.
     await delay(250);
     child.stdin.end("123}");
     const [code] = await exited;

@@ -103,7 +103,6 @@ function rejectCronRowWrite(jobId: string) {
   return () => database.exec("DROP TRIGGER IF EXISTS reject_cadence_row");
 }
 
-/** Seed the released split-write crash: terminal history exists, job remains active. */
 async function finishWithPendingCronRow(
   harness: Harness,
   options: {

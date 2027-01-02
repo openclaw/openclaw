@@ -1,12 +1,8 @@
-// A device sign-in for a connection whose browser the issuer cannot redirect to, such as a
-// personal sign-in over Tailscale: the Gateway starts the grant and polls the issuer while
-// this tab shows the user code. Loaded only with the device sign-in dialog, off the boot path.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { listen } from "../reactive/listener.ts";
 import { keepOpenClawIdDeviceSignIn, readOpenClawIdSignOutGeneration } from "./account.ts";
 import type { OpenClawIdSignedIn } from "./types.ts";
 
-/** A device sign-in the Gateway started: the code to show and where to enter it. */
 export type OpenClawIdDeviceSignIn = {
   state: string;
   userCode: string;
@@ -14,11 +10,9 @@ export type OpenClawIdDeviceSignIn = {
   verificationUriComplete: string | null;
   expiresAt: number;
   interval: number;
-  /** This origin's sign-out marker when the attempt began; a later sign-out retires it. */
   signOutGeneration: string | null | undefined;
 };
 
-/** Starts a device sign-in; the browser shows its code while `finishOpenClawIdDeviceSignIn` polls. */
 export async function beginOpenClawIdDeviceSignIn(
   client: GatewayBrowserClient,
 ): Promise<OpenClawIdDeviceSignIn> {
@@ -33,7 +27,6 @@ export async function beginOpenClawIdDeviceSignIn(
   return { ...started, signOutGeneration };
 }
 
-// Resolves after `ms`, or rejects as soon as `signal` aborts.
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -56,7 +49,6 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** What linking the signed-in account to this profile did (Settings → Profile → Identity). */
 export type OpenClawIdLinkOutcome =
   | "linked"
   | "linked_elsewhere"
@@ -65,12 +57,6 @@ export type OpenClawIdLinkOutcome =
   | "profile_changed"
   | "owner_profile";
 
-/**
- * Asks the Gateway to poll the device sign-in until the user approves it, then keeps the
- * account like a popup sign-in. With `link`, the Gateway also links the account to this
- * connection's profile and reports the outcome. Rejects on denial, expiry, sign-out or
- * `signal` abort.
- */
 export async function finishOpenClawIdDeviceSignIn(params: {
   client: GatewayBrowserClient;
   started: OpenClawIdDeviceSignIn;

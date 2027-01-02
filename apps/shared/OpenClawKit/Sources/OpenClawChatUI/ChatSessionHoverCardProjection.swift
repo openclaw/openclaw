@@ -249,12 +249,7 @@ enum ChatSessionHoverCardProjection {
               let steps = card.steps,
               let step = steps.first(where: { $0.status == .inProgress }) ?? steps
                   .first(where: { $0.status == .pending }) else { return nil }
-        let active = !session
-            .isArchived && (session.status == nil || ["running", "queued"].contains(session.status ?? "")) &&
-            (session.hasActiveRun ?? [
-                "running",
-                "queued",
-            ].contains(session.status ?? ""))
+        let active = !session.isArchived && session.isRunStateActive
         return HeadsUp(
             step: step.step,
             completed: steps.count { $0.status == .completed },

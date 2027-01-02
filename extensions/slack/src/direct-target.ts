@@ -3,10 +3,6 @@ import { resolveSlackAccount } from "./accounts.js";
 import { getSlackInstallationTeamId } from "./installation-identity-state.js";
 import { formatSlackTarget, parseSlackTarget } from "./target-parsing.js";
 
-/**
- * Slack sends to `user:<id>` open the user's DM conversation. `teamId`
- * qualifies the target when the id does not already name a workspace.
- */
 export function resolveSlackDirectTarget(params: {
   senderId: string;
   teamId?: string;
@@ -26,7 +22,6 @@ export function resolveSlackDirectTarget(params: {
   };
 }
 
-/** Direct target in the account's connected workspace; malformed ids map to nothing. */
 export const resolveSlackAccountDirectTarget: NonNullable<
   ChannelMessagingAdapter["resolveDirectTarget"]
 > = ({ cfg, accountId, senderId }) => {

@@ -1,8 +1,3 @@
-// Admission lifetime probe with real native streams and synthetic callbacks.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/provider-rate-limit-retention.ts
-// Optional: --turns 1100 --payload-bytes 32768 (100 turns per lifecycle scenario).
-// Run unchanged on both revisions; late result reads still prove 429 admission.
-// Forced-GC heap deltas are context; weak references count retained fixture bytes.
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -181,7 +176,6 @@ async function completedRateLimitContext(index: number) {
       assert.equal((await output.result()).stopReason, "error");
     },
   );
-  // No stream handle remains; only the shared gate's recovery timer survives.
   return new WeakRef(payload);
 }
 const before = await settledHeap();
@@ -212,7 +206,6 @@ for (const [index, entry] of held.entries()) {
     assert.equal(await entry.stream.result(), entry.terminal);
   }
   if (entry.mode === 7) {
-    // Closing iteration must not discard a 429 observed by a later result reader.
     await assert.rejects(
       admitProviderRateLimitStream(
         model,

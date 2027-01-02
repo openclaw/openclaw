@@ -2,6 +2,7 @@
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
@@ -18,6 +19,11 @@ function sessionsWith(...sessions: GatewaySessionRow[]) {
 }
 
 function createStopFixture(scopes = ["operator.write"], useSessionOwner = false) {
+  const gatewayHello = (nextScopes = scopes) => {
+    const hello = sessionMutationGatewayHello(nextScopes);
+    hello.features = { ...hello.features, capabilities: [SESSION_ABORT_KEEPS_QUEUE] };
+    return hello;
+  };
   const request = vi.fn(async (_method: string, _params?: unknown): Promise<unknown> => ({
     aborted: true,
   }));
@@ -49,7 +55,7 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
   state.sessionsResult = sessionsWith(session);
   let snapshot: ApplicationGatewaySnapshot = {
     ...pane.context.gateway.snapshot,
-    hello: sessionMutationGatewayHello(scopes),
+    hello: gatewayHello(),
   };
   state.hello = snapshot.hello;
   const onDenied = vi.fn();
@@ -59,7 +65,6 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
       state,
       sessionParticipationBlocked,
       onDenied,
-      onAbort: () => void handleAbortChat(state, { preserveDraft: true }),
       onRewind: vi.fn(async () => true),
       onFork: vi.fn(async () => {}),
     });
@@ -68,7 +73,7 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
     pane.applyGatewaySnapshot(snapshot);
   };
   const reconnect = (nextScopes = scopes, methods?: string[], recoveryScope?: string) => {
-    const hello = sessionMutationGatewayHello(nextScopes);
+    const hello = gatewayHello(nextScopes);
     if (hello.auth && recoveryScope !== undefined) {
       hello.auth.recoveryScope = recoveryScope;
     }
@@ -117,22 +122,134 @@ describe("chat pane compact intent", () => {
 });
 
 describe("chat pane Stop intent", () => {
-  it("lets a send participant stop an exact run without session-wide authority", async () => {
-    const fixture = createStopFixture(["operator.sessions.read"]);
-    Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
+  it("stops the session like /stop even with a local run and keeps the draft", async () => {
+    const fixture = createStopFixture();
+    fixture.request.mockResolvedValueOnce({ status: "no-active-run", abortedRunId: null });
+    fixture.state.refreshCurrentChat = vi.fn(async () => "refreshed" as const);
+    fixture.state.sessionsResult = sessionsWith();
+    fixture.callbacks().onAbort?.();
+    expect(fixture.state.chatStopIntent?.runId).toBe("original-run");
+    fixture.state.sessionsResult = sessionsWith(fixture.session);
+    await handleAbortChat(fixture.state, { scope: "session", preserveDraft: true });
+    await vi.waitFor(() => expect(fixture.state.lastError).toContain("no active reply"));
+    expect(fixture.state.chatStopIntent).toBeUndefined();
+    expect(fixture.state.refreshCurrentChat).toHaveBeenCalledWith({ awaitHistory: true });
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+      key: fixture.session.key,
+      userInitiated: true,
+    });
+    expect(fixture.state.chatMessage).toBe("keep this draft");
+    fixture.request.mockResolvedValueOnce({ status: "no-active-run", abortedRunId: null });
+    fixture.state.refreshCurrentChat = async () => ({ error: "History unavailable" });
+    await handleAbortChat(fixture.state, { scope: "session", preserveDraft: true });
+    expect(fixture.state.lastError).toBe("History unavailable");
+  });
+
+  it("stops a replacement roster turn while the first Stop is still pending", async () => {
+    const { state, session, request, callbacks } = createStopFixture();
+    state.chatRunId = null;
+    session.activeRunIds = ["original-run", "finishing-run"];
+    state.chatQueue = [
+      { id: "pending", text: "Wait", createdAt: 1, sendState: "sending", sendRunId: "pending" },
+    ];
+    callbacks().onAbort?.();
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledOnce();
+    state.chatQueue = [];
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledOnce();
+    session.activeRunIds = ["original-run"];
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledOnce();
+    state.chatRunId = "original-run";
+    session.activeRunIds = ["replacement-run"];
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledTimes(2);
+    session.activeRunIds = ["original-run"];
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(state.chatStopIntent).toBeUndefined());
+  });
+
+  it("allows a broader session Stop while an exact Stop is pending", async () => {
+    const { state, session, request } = createStopFixture();
+    const exact = handleAbortChat(state, { preserveDraft: true });
+    session.activeRunIds = ["original-run", "second-run"];
+    const stop = () => handleAbortChat(state, { scope: "session", preserveDraft: true });
+    await Promise.all([exact, stop(), stop()]);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["chat.abort", "sessions.abort"]);
+  });
+
+  it("replays the exact offline Stop even while another turn is stopping", async () => {
+    const fixture = createStopFixture();
+    fixture.disconnect();
+    fixture.callbacks().onAbort?.();
+    fixture.reconnect();
+    fixture.state.chatRunId = "new-run";
+    fixture.session.activeRunIds = ["new-run"];
+    fixture.callbacks().onAbort?.();
+    await replayPendingChatAbort(fixture.state);
+    expect(fixture.request.mock.calls).toEqual([
+      ["sessions.abort", { key: fixture.session.key, userInitiated: true }],
+      [
+        "chat.abort",
+        { sessionKey: fixture.session.key, runId: "original-run", userInitiated: true },
+      ],
+    ]);
+  });
+
+  it("does not fall back to exact Stop when session Stop becomes unavailable", () => {
+    const fixture = createStopFixture();
     const stop = fixture.callbacks().onAbort;
-    expect(stop).toBeTypeOf("function");
+    fixture.reconnect(undefined, ["chat.abort"]);
     stop?.();
-    await vi.waitFor(() =>
+    expect(fixture.request).not.toHaveBeenCalled();
+    expect(fixture.onDenied).toHaveBeenCalledOnce();
+  });
+
+  it("keeps exact Stop when a reconnect loses the queue-preservation guarantee", () => {
+    const fixture = createStopFixture();
+    const stop = fixture.callbacks().onAbort;
+    fixture.reconnect();
+    if (!fixture.state.hello?.features) {
+      throw new Error("Expected reconnected Gateway features");
+    }
+    fixture.state.hello.features.capabilities = [];
+    stop?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
+  });
+
+  it.each(["operator.sessions.read", "operator.write"])(
+    "keeps send invitations on exact Stop even with %s",
+    async (scope) => {
+      const fixture = createStopFixture([scope]);
+      Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
+      fixture.callbacks().onAbort?.();
       expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
         sessionKey: fixture.session.key,
         runId: "original-run",
         userInitiated: true,
-      }),
-    );
-    expect(fixture.state.chatMessage).toBe("keep this draft");
-    fixture.state.chatRunId = null;
-    expect(fixture.callbacks().onAbort).toBeUndefined();
+      });
+      expect(fixture.state.chatMessage).toBe("keep this draft");
+      fixture.state.chatRunId = null;
+      expect(fixture.callbacks().onAbort).toBeUndefined();
+    },
+  );
+
+  it("keeps the subagent confirmation bound to the displayed child run", () => {
+    const fixture = createStopFixture();
+    fixture.state.sessionKey = "agent:main:subagent:child";
+    Object.assign(fixture.session, { key: fixture.state.sessionKey, classification: "subagent" });
+    fixture.callbacks().onAbort?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      sessionKey: fixture.session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
   });
 
   it.each(["read", "suggest", undefined] as const)(

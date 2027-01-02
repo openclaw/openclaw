@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import {
+  getDatabaseProcessRole,
+  isOneShotCliWorker,
+} from "../infra/database-engine/admission-scope.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
 import {
   throwSqliteLifecycleErrors,
@@ -33,7 +38,6 @@ const liveStateReads = resolveGlobalSingleton(
   () => new AsyncLocalStorage<"runtime" | "startup-config">(),
 );
 
-/** Select live runtime state bytes without changing an inspection's side-effect policy. */
 export function withLiveStateReads<T>(operation: () => T, options?: { startupConfig: true }): T {
   return liveStateReads.run(options?.startupConfig ? "startup-config" : "runtime", operation);
 }
@@ -46,26 +50,40 @@ export function isStartupConfigStateRead(): boolean {
   return liveStateReads.getStore() === "startup-config";
 }
 
-/** Capture startup's wait policy before admission runs on a queued worker turn. */
-export function prepareStateReadAdmission<T>(
-  databasePath: string,
-  signal: AbortSignal,
-  prepare: () => Promise<T>,
-): () => Promise<T> {
-  return isStartupConfigStateRead()
-    ? () =>
-        withStateDatabaseColdAdmissionAsync(
-          { databasePath, signal, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-          prepare,
-        )
-    : prepare;
+export function cliStateReadTimeoutMs(): number | undefined {
+  const role = getDatabaseProcessRole();
+  return role === "cli-oneshot" || (role === undefined && isOneShotCliWorker())
+    ? resolveTimeoutMs("cli-state-read", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)
+    : undefined;
 }
 
-/**
- * `agentDatabases` makes every agent-database read a private whole-file copy. It is for
- * offline inspection (Doctor, update checks). Gateway requests read live databases through
- * their owner; a copy of a multi-GB agent database blocks writers for minutes.
- */
+export const CLI_ADMISSION_BUDGET_REQUEST = "state.read.cliAdmissionBudget";
+
+export function remainingStateReadAdmissionMs(deadlineNs: bigint | undefined): number {
+  return deadlineNs === undefined
+    ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS
+    : Math.max(0, Math.ceil(Number(deadlineNs - process.hrtime.bigint()) / 1_000_000));
+}
+
+export function prepareStateReadAdmission<T>(
+  databasePath: string,
+  { signal, cliAdmissionDeadlineNs }: { signal: AbortSignal; cliAdmissionDeadlineNs?: bigint },
+  prepare: () => Promise<T>,
+): () => Promise<T> {
+  if (cliAdmissionDeadlineNs === undefined && !isStartupConfigStateRead()) {
+    return prepare;
+  }
+  return () =>
+    withStateDatabaseColdAdmissionAsync(
+      {
+        databasePath,
+        signal,
+        busyTimeoutMs: remainingStateReadAdmissionMs(cliAdmissionDeadlineNs),
+      },
+      prepare,
+    );
+}
+
 export function withArtifactPreservingStateReads<T>(
   operation: () => T,
   options?: { agentDatabases?: true },
@@ -77,7 +95,6 @@ export function withArtifactPreservingStateReads(
   if (isArtifactPreservingStateRead("agent")) {
     return operation();
   }
-  // Mutable maintenance keeps source identities; only inspection opts into all readers.
   const scope = {
     agentDatabases: options.agentDatabases === true,
     readers: new Set<() => void>(),

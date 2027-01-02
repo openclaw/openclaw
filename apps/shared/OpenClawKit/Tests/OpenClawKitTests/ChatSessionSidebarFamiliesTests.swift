@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
+extension ChatSessionSidebarModel.Section {
+    var outline: [(id: String, depth: Int)] {
+        func visit(_ node: ChatSessionSidebarModel.Node, depth: Int) -> [(id: String, depth: Int)] {
+            [(node.id, depth)] + node.children.flatMap { visit($0, depth: depth + 1) }
+        }
+        return self.nodes.flatMap { visit($0, depth: 0) }
+    }
+}
+
 @MainActor
 struct ChatSessionSidebarFamiliesTests {
     private func entry(
@@ -24,8 +33,7 @@ struct ChatSessionSidebarFamiliesTests {
 
     private func outline(_ sections: [ChatSessionSidebarModel.Section]) -> [String] {
         sections.map { section in
-            let rows = ChatSessionSidebarModel.rows(section.nodes, showsChildren: { _ in true })
-            return "\(section.id): " + rows.map { String(repeating: ">", count: $0.depth) + $0.id }
+            "\(section.id): " + section.outline.map { String(repeating: ">", count: $0.depth) + $0.id }
                 .joined(separator: ",")
         }
     }
@@ -51,6 +59,56 @@ struct ChatSessionSidebarFamiliesTests {
             "group:Research: agent:main:parent,>agent:main:child",
             "recent: agent:main:other",
         ])
+    }
+
+    @Test func `a side chat shows on its main chat's row instead of its own`() throws {
+        var main = self.entry("agent:main:main-chat", at: 1, children: ["agent:main:side", "agent:main:fork"])
+        var side = self.entry("agent:main:side", at: 9, category: "Research", parent: main.key)
+        side.createdSurface = "side-chat"
+        side.unread = true
+        side.hasActiveRun = true
+        let fork = self.entry("agent:main:fork", at: 2, parent: main.key)
+        #expect(self.sections([main, side, fork], groups: ["Research"]) == [
+            "recent: agent:main:main-chat,>agent:main:fork",
+        ])
+        let root = ChatSessionSidebarModel.familyTree(from: [main, side, fork], homeKeys: []).first
+        #expect(root?.session.unread == true)
+        #expect(root?.session.hasActiveRun == true)
+        #expect(root?.session.childSessions == [fork.key])
+        #expect(root?.session.hasOwnActiveRun == false)
+        var archivable = try #require(root?.session)
+        archivable.sessionId = "main-chat"
+        #expect(ChatSessionSidebarModel.canArchiveSession(archivable, mainSessionKey: "agent:main:main"))
+        #expect(root?.session.canMarkRead == true)
+        #expect(root?.session.unreadSideChats.map(\.key) == [side.key])
+        var theirs = side
+        theirs.sharingRole = .member
+        let shared = ChatSessionSidebarModel.familyTree(from: [main, theirs], homeKeys: []).first
+        #expect(shared?.session.unread == true)
+        #expect(shared?.session.canMarkRead == false)
+
+        side.archived = true
+        #expect(ChatSessionSidebarModel.familyTree(from: [side], homeKeys: []).map(\.id) == [side.key])
+        main.archived = true
+        let separate = ChatSessionSidebarModel.familyTree(from: [main, side], homeKeys: [])
+        #expect(Set(separate.map(\.id)) == [main.key, side.key])
+        side.archivedWithParent = true
+        let together = ChatSessionSidebarModel.familyTree(from: [main, side], homeKeys: [])
+        #expect(together.map(\.id) == [main.key])
+        #expect(together.flatMap(\.children).map(\.id).isEmpty)
+    }
+
+    @Test func `a side chat moved to the top level gets its own row`() throws {
+        let main = self.entry("agent:main:main-chat", at: 1, children: ["agent:main:side"])
+        var side = self.entry("agent:main:side", at: 9, parent: main.key)
+        side.createdSurface = "side-chat"
+        let event = try JSONDecoder().decode(
+            OpenClawChatSessionEntry.self,
+            from: Data(#"{"key":"agent:main:side","createdSurface":null,"sidebarRoot":true}"#.utf8))
+        let moved = ChatSessionSidebarModel.mergingSessionFields(
+            event, fields: ["createdSurface", "sidebarRoot"], into: side)
+        #expect(moved.createdSurface == nil)
+        #expect(self.sections([main, moved]) == ["recent: agent:main:side,agent:main:main-chat"])
     }
 
     @Test func `a child with its own group or pin is placed on its own`() {
@@ -119,8 +177,8 @@ struct ChatSessionSidebarFamiliesTests {
             self.entry("a", parent: "b"),
             self.entry("b", parent: "a"),
         ], homeKeys: [])
-        let rows = ChatSessionSidebarModel.rows(roots, showsChildren: { _ in true })
-        #expect(rows.map(\.id) == ["a", "b"])
-        #expect(rows.map(\.depth) == [0, 1])
+        #expect(roots.map(\.id) == ["a"])
+        #expect(roots.first?.children.map(\.id) == ["b"])
+        #expect(roots.first?.children.first?.children.isEmpty == true)
     }
 }

@@ -6,6 +6,10 @@ export function normalizeLineMessagingTarget(target: string): string | undefined
   return trimmed.replace(/^line:(group|room|user):/i, "").replace(/^line:/i, "");
 }
 
+export function restoreLineGroupIdCase(groupId: string): string {
+  return groupId.replace(/^[cr](?=[a-f0-9]{32}$)/, (kind) => kind.toUpperCase());
+}
+
 export function inferLineTargetChatType(target: string): "direct" | "group" | undefined {
   const normalized = normalizeLineMessagingTarget(target);
   if (!normalized) {

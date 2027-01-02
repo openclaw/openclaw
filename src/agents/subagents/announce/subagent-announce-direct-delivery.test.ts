@@ -92,7 +92,6 @@ function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
     return (await dispatchDone.promise) as T;
   });
   onTestFinished(async () => {
-    // Revoke, release, and join before restoring shared dependencies.
     controller.abort();
     dispatchDone.resolve({ status: "error", stopReason: "rpc" });
     await Promise.allSettled(ownedDelivery ? [ownedDelivery] : []);
@@ -573,7 +572,6 @@ it.each([
     expect(queueMessage).not.toHaveBeenCalled();
   } else {
     expect(queueMessage).toHaveBeenCalledOnce();
-    // A committed steer is the delivery; only an unconfirmed commit still depends on its owner.
     expect(result).toMatchObject(
       outcome === "accepted"
         ? { delivered: true, path: "steered" }
@@ -676,6 +674,27 @@ it.each([
   expect(sendTyping).toHaveBeenCalledTimes(count);
   expect(clearTyping).toHaveBeenCalledOnce();
 });
+const visibleChat = "agent:main:dashboard:child-chat";
+const hiddenChild = "agent:main:subagent:child";
+it.each([
+  { key: visibleChat, source: "subagent_announce", target: "parent", channel: "webchat" },
+  { key: visibleChat, source: "subagent_settle", target: undefined, channel: "webchat" },
+  { key: hiddenChild, source: "subagent_announce", target: "parent", channel: undefined },
+  { key: hiddenChild, source: "subagent_settle", target: undefined, channel: undefined },
+] as const)(
+  "gives a completion turn a reply channel only where someone reads: $key from $source",
+  async ({ key, source, target, channel }) => {
+    const fixture = setup(source, key);
+    fixture.params.completionTarget = target;
+    fixture.params.requesterIsSubagent = true;
+    fixture.params.directOrigin = { channel: "webchat", to: key };
+    fixture.dispatchDone.resolve(response());
+
+    await fixture.startDelivery();
+
+    expect(fixture.dispatch.mock.calls[0]?.[1]).toMatchObject({ deliver: false, channel });
+  },
+);
 it("reports queue custody for a pending settle response without replay", async () => {
   const fixture = setup();
   fixture.dispatchDone.resolve({ status: "accepted", runId: "pending-requester" });

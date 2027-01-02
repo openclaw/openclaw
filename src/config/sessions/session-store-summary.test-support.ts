@@ -12,7 +12,6 @@ type StoreSummary = SessionTranscriptWorkerValues["session-store-summary"]["summ
 type StoreReadScope = Parameters<typeof withSessionStoreReaderInWorker>[0];
 type SummaryRequest = Parameters<SessionHistoryWorkerDatabase["readStoreSummary"]>[0];
 
-/** Formatting and deadline fixtures supply rows without opening a database or worker. */
 export function createSessionStoreSummaryReaderStub(
   readSummary: (
     scope: StoreReadScope,
@@ -22,7 +21,6 @@ export function createSessionStoreSummaryReaderStub(
   return async (scope, consume) => {
     const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(scope.storePath);
     const agentId = scope.agentId ?? target.agentId ?? scope.defaultAgentId ?? "main";
-    // Synthetic unregistered stores give non-default agents separate physical fixtures.
     const pathname =
       !target.agentId && !target.shared && agentId !== (scope.defaultAgentId ?? "main")
         ? `${target.path.slice(0, -".sqlite".length)}.${agentId}.sqlite`
@@ -47,7 +45,6 @@ export function createSessionStoreSummaryReaderStub(
   };
 }
 
-/** Observe summary reads while retaining the real worker and source-lifetime owners. */
 export function spyOnSessionStoreSummaries() {
   const createReaders = workerReaders.createSessionHistoryWorkerReaders;
   const calls = vi.fn<(read: () => Promise<StoreSummary>) => Promise<StoreSummary>>((read) =>

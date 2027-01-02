@@ -5,6 +5,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { isMainThread, threadId } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
@@ -319,7 +320,6 @@ it.each(["single", "batch"] as const)(
           entered.resolve();
           await requestPrune.promise;
           pruning = workerWrite(options, record("prune"), undefined, undefined, "background");
-          // Let failure cleanup release the synthetic turn without stranding the FIFO.
           await Promise.race([pruning, releaseTurn.promise]);
         });
         await entered.promise;
@@ -380,6 +380,36 @@ it.each([false, true])(
   },
 );
 
+it("gives aged background writes and their remaining cleanup a FIFO place before the queue empties", async () => {
+  const { options, entered, release, order, hold, record } = makeFixture();
+  const held = workerWrite(options, hold);
+  await entered.promise;
+  const budget = { deferredMs: 0 };
+  const backgroundTiming = {};
+  const cleanupTiming = {};
+  const background = workerWrite(
+    options,
+    record("background"),
+    backgroundTiming,
+    undefined,
+    budget,
+  );
+  const early = workerWrite(options, record("early"));
+  try {
+    await delay(5_500);
+    const cleanup = workerWrite(options, record("cleanup"), cleanupTiming, undefined, budget);
+    const late = workerWrite(options, record("late"));
+    release.resolve();
+    await Promise.all([held, early, background, cleanup, late]);
+    expect(order).toEqual(["early", "background", "cleanup", "late"]);
+    expect(backgroundTiming).toHaveProperty("backgroundDeferralMs", budget.deferredMs);
+    expect(cleanupTiming).not.toHaveProperty("backgroundDeferralMs");
+  } finally {
+    release.resolve();
+    await Promise.allSettled([held, early, background]);
+  }
+});
+
 it.each(["write", "replace", "remove"] as const)(
   "revalidates the captured file after an awaited %s",
   async (change) => {
@@ -417,7 +447,6 @@ it("reserves an admitted database without filesystem probes and refuses a replac
   signal,
 }) => {
   const { options } = makeFixture();
-  // Host descriptor custody is intentionally unavailable in an unhosted Vitest worker.
   const result = await runNodeScript(
     createNodeEvalArgs(
       `
@@ -425,6 +454,7 @@ it("reserves an admitted database without filesystem probes and refuses a replac
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { openNodeSqliteDatabase } from ${JSON.stringify(new URL("../infra/node-sqlite.ts", import.meta.url).href)};
+    import { runWithSqliteDatabaseAdmissionTurn } from ${JSON.stringify(new URL("../infra/sqlite-database-admission-turn.ts", import.meta.url).href)};
     import { admitSqliteSchema } from ${JSON.stringify(new URL("../infra/sqlite-schema-facts.ts", import.meta.url).href)};
     import { readDatabasePathIdentitySync } from ${JSON.stringify(new URL("../infra/sqlite-worker-identity.ts", import.meta.url).href)};
     import { runOpenClawAgentPathWriteAdmission, runOpenClawAgentWriteAdmissions, runOpenClawAgentPreparedWriteAdmission } from ${JSON.stringify(new URL("./openclaw-agent-write-admission.ts", import.meta.url).href)};
@@ -433,6 +463,26 @@ it("reserves an admitted database without filesystem probes and refuses a replac
     database.exec("CREATE TABLE proof(value INTEGER)");
     admitSqliteSchema(database);
     const expected = readDatabasePathIdentitySync(pathname);
+    const other = { agentId: "other", path: pathname + ".other" };
+    using otherDatabase = openNodeSqliteDatabase(other.path);
+    otherDatabase.exec("CREATE TABLE proof(value INTEGER)");
+    admitSqliteSchema(otherDatabase);
+    const agent = { agentId: "usage", path: pathname };
+    async function assertFollowerStart(immediate, message) {
+      let started = false;
+      const follower = runWithSqliteDatabaseAdmissionTurn([pathname], async () => {
+        started = true;
+      });
+      assert.equal(started, immediate, message);
+      await follower;
+      assert.ok(started);
+    }
+    const warm = runOpenClawAgentWriteAdmissions([agent, other], () => "warm");
+    await assertFollowerStart(true, "warm batch must not enqueue discovery");
+    assert.equal(await warm, "warm");
+    const explicit = runOpenClawAgentWriteAdmissions([{ ...agent, readIdentity: expected }, other], () => "prepared");
+    await assertFollowerStart(false, "explicit read identity must still enqueue discovery");
+    assert.equal(await explicit, "prepared");
     let calls = 0;
     for (const [owner, name] of [[fs, "statSync"], [fs.realpathSync, "native"]]) {
       const original = owner[name];
@@ -573,6 +623,36 @@ it("releases earlier reservations when a later database path is invalid", async 
   expect(await follower).toBe("released");
 });
 
+it("keeps a worker active when an earlier nested read finishes first", async () => {
+  const { options, hold, entered, release } = makeFixture();
+  const workerEntered = createDeferred();
+  const releaseWorker = createDeferred();
+  await write(options, async () => {
+    const read = writeMany([options], hold);
+    await awaitGateBeforeSettlement(entered.promise, read, "Read did not enter");
+    const worker = workerWrite(options, () => {
+      workerEntered.resolve();
+      return releaseWorker.promise;
+    });
+    try {
+      await awaitGateBeforeSettlement(workerEntered.promise, worker, "Worker did not enter");
+      release.resolve();
+      await read;
+      await expect(writeMany([options], () => "unexpected")).rejects.toThrow(
+        "Session read batch cannot reenter an active SQLite writer admission",
+      );
+    } finally {
+      release.resolve();
+      releaseWorker.resolve();
+      await Promise.all([read, worker]);
+    }
+    const timing = {};
+    await write(options, () => undefined, true, timing);
+    expect(timing).toMatchObject({ holderAtEnqueue: { operation: "direct" } });
+    await expect(writeMany([options], () => "released")).resolves.toBe("released");
+  });
+});
+
 it.each(["worker", "multiple stores"] as const)(
   "identifies the inherited %s admission when refusing a nested session read",
   async (kind) => {
@@ -705,7 +785,6 @@ it.each([
     clock.now = 100;
     const follow = async () => {
       order.push("follower");
-      // The holder's diagnostic continuation may run after the follower starts.
       await releaseFollower.promise;
       clock.now += 25;
       return value;
@@ -736,6 +815,7 @@ it.each([
         warning({
           operation: kind,
           outcome,
+          database: path.basename(options.path),
           writerExecutionMs: 1_600,
           reentrant: false,
           ...(kind === "direct" ? { caller: "session-manager.write" } : {}),
@@ -889,3 +969,108 @@ it.each(["ok", "error"] as const)(
     }
   },
 );
+
+it.each([
+  { parent: "agents", database: "synthetic-agent" },
+  { parent: "clients", database: "openclaw-agent.sqlite" },
+])("names the $parent database without its path in the slow log", async ({ parent, database }) => {
+  const { clock, warnings, root } = fixture();
+  const agentPath = path.join(root, parent, "synthetic-agent", "agent", "openclaw-agent.sqlite");
+  await fsPromises.mkdir(path.dirname(agentPath), { recursive: true });
+  await pathWrite(agentPath, async () => {
+    clock.now += 1_500;
+  });
+  expect(warnings).toEqual([warning({ database, writerExecutionMs: 1_500 })]);
+  expect(JSON.stringify(warnings)).not.toContain(root);
+});
+
+it("lets scoped ordered reads overlap unrelated session writes while preserving per-session FIFO", async ({
+  signal,
+}) => {
+  const { options, order, record } = makeFixture("main");
+  fs.writeFileSync(options.path, "db");
+  const readIdentity = readDatabasePathIdentitySync(options.path);
+  const writerBEntered = createDeferred();
+  const releaseWriterB = createDeferred();
+  const readA1Entered = createDeferred();
+  const releaseReadA1 = createDeferred();
+  const readA2Entered = createDeferred();
+  const releaseReadA2 = createDeferred();
+  let nestedRejection: unknown;
+  const writerB = workerWrite(
+    { ...options, admissionScope: { chatKeys: ["session-b"], sqlite: true } },
+    async () => {
+      writerBEntered.resolve();
+      await releaseWriterB.promise;
+      nestedRejection = await writeMany(
+        [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+        () => "x",
+      ).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      order.push("writer-b");
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "transcript-only",
+  );
+  await writerBEntered.promise;
+  const readA1 = writeMany(
+    [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+    async () => {
+      readA1Entered.resolve();
+      await releaseReadA1.promise;
+      order.push("read-a1");
+    },
+  );
+  const readA2 = writeMany(
+    [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+    async () => {
+      readA2Entered.resolve();
+      await releaseReadA2.promise;
+      order.push("read-a2");
+    },
+  );
+  const readB = writeMany(
+    [{ ...options, readIdentity, readSessionKeys: ["session-b"] }],
+    record("read-b"),
+  );
+  try {
+    await withinTest(Promise.all([readA1Entered.promise, readA2Entered.promise]), signal);
+    const writerATiming: { holderAtEnqueue?: { operation: string; heldMs: number } } = {};
+    const writerA = workerWrite(
+      { ...options, admissionScope: { chatKeys: ["session-a"], sqlite: true } },
+      record("writer-a"),
+      writerATiming,
+    );
+    await withinTest(
+      vi.waitFor(() => {
+        expect(writerATiming.holderAtEnqueue).toBeDefined();
+      }),
+      signal,
+    );
+    const readA3 = writeMany(
+      [{ ...options, readIdentity, readSessionKeys: ["session-a"] }],
+      record("read-a3"),
+    );
+    expect(order).toEqual([]);
+    releaseReadA1.resolve();
+    releaseReadA2.resolve();
+    await Promise.all([readA1, readA2]);
+    await delay(10);
+    expect(order).toEqual(["read-a1", "read-a2"]);
+    releaseWriterB.resolve();
+    await Promise.all([writerB, readB, writerA, readA3]);
+    expect(String(nestedRejection)).toContain("cannot reenter an active SQLite writer admission");
+    expect(order.indexOf("writer-b")).toBeLessThan(order.indexOf("read-b"));
+    expect(order.indexOf("writer-a")).toBeLessThan(order.indexOf("read-a3"));
+  } finally {
+    releaseReadA1.resolve();
+    releaseReadA2.resolve();
+    releaseWriterB.resolve();
+    await Promise.allSettled([writerB, readA1, readA2, readB]);
+  }
+});

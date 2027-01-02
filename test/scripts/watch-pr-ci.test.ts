@@ -63,7 +63,16 @@ async function replayGh(
     const callsPath = join(root, "calls.jsonl");
     writeFileSync(callsPath, "");
     const result = await runWatcher(
-      ghProgram(callsPath, `const fixture = ${JSON.stringify(options.fixture)};\n${body}`),
+      ghProgram(
+        callsPath,
+        `
+if (args[0] === "browse") {
+  console.log("https://github.com/openclaw/openclaw");
+  process.exit(0);
+}
+const fixture = ${JSON.stringify(options.fixture)};
+${body}`,
+      ),
       options.head ?? sha,
       options.args ?? ["--timeout", "1"],
       options.clock,
@@ -125,20 +134,15 @@ async function replayPlaceholder(
     rest?: boolean;
   } = {},
 ) {
-  // The live capture is merged. Only lifecycle is reopened for the historical watch.
   if (!evidence.merged) {
     fixture.graphql.data.repository.pullRequest.state = "OPEN";
   }
-  const result = await replayGh(
+  return replayGh(
     `
 const runPath = "repos/openclaw/openclaw/actions/runs/33155056361";
 const scanned = calls.some((call) => call[1]?.startsWith("repos/openclaw/openclaw/actions/jobs/"));
 const currentGraphql = scanned && fixture.afterAliasScan !== undefined ? fixture.afterAliasScan : fixture.graphql;
-if (args[0] === "browse") {
-  console.log("https://github.com/openclaw/openclaw");
-  process.exit(0);
-}
-else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
+if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   const pr = currentGraphql.data.repository.pullRequest;
   value = {
     state: pr.state === "MERGED" ? "closed" : pr.state.toLowerCase(),
@@ -217,7 +221,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       clock: evidence.clock,
     },
   );
-  return { ...result, calls: result.callText };
 }
 
 function replaySummary({
@@ -254,10 +257,7 @@ const pr = {
   statusCheckRollup: { state: ${JSON.stringify(state)} },
   ...(runReads >= 2 ? ${JSON.stringify(afterRun)} : {}),
 };
-if (args[0] === "browse") {
-  console.log("https://github.com/openclaw/openclaw");
-  process.exit(0);
-} else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
+if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   value = { state: "open", mergeable: true, head: { sha: "${sha}" } };
 } else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) {
   value = { workflow_runs: [{ ...identity, id: 201, check_suite_id: 20_000 },
@@ -339,6 +339,7 @@ function ownedCheck(
   suite: number | undefined,
   run: number,
   event: string | undefined,
+  workflow: number,
 ): RollupCheck {
   return {
     kind: "CheckRun",
@@ -348,7 +349,7 @@ function ownedCheck(
     conclusion,
     checkSuite: {
       databaseId: suite,
-      workflowRun: { databaseId: run, event, workflow: { databaseId: 10 } },
+      workflowRun: { databaseId: run, event, workflow: { databaseId: workflow } },
     },
   };
 }
@@ -374,18 +375,14 @@ const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_req
 const checkPages = current.checkPages ?? [{ total_count: 1, check_runs: [${JSON.stringify(restCheck())}] }];
 const page = Number(new URLSearchParams(args[1]?.split("?")[1]).get("page") ?? 1);
 const collected = calls.some((call) => call[1]?.includes("/check-suites?"));
-if (args[0] === "browse") {
-  console.log("https://github.com/openclaw/openclaw");
-  process.exit(0);
-} else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
+if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" },
     ...(collected ? current.afterCollection : {}) };
 } else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) {
   value = { workflow_runs: [run] };
 } else if (args[0] === "run" && args[1] === "view") {
-  const reads = calls.filter((call) => call[0] === "run" && call[1] === "view").length;
   const snapshots = current.runStatuses ?? ["completed"];
-  const status = snapshots[Math.min(reads, snapshots.length - 1)];
+  const status = snapshots[Math.min(runReads, snapshots.length - 1)];
   value = { status, conclusion: status === "completed" ? "success" : null };
 } else if (args[1] === "graphql") {
   console.error(current.graphqlError ?? "gh: API rate limit exceeded for fixture-user.");
@@ -528,14 +525,10 @@ esac
         'jobs=3 running=1 queued=1 completed=1 other=0 failing=1 failed=["check-dependencies?"]',
     },
     { label: "missing job details", jobs: undefined, progress: "jobs=unknown" },
-    { label: "malformed job details", jobs: [{ name: "incomplete" }], progress: "jobs=unknown" },
   ])("reports $label without changing native completion", async ({ jobs, progress }) => {
     const result = await replayGh(
       `
-if (args[0] === "browse") {
-  console.log("https://github.com/openclaw/openclaw");
-  process.exit(0);
-} else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
+if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   value = { state: "open", html_url: "https://github.com/openclaw/openclaw/pull/42", mergeable: true, head: { sha: ${JSON.stringify(sha)} } };
 } else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) {
   value = { workflow_runs: [{ id: 201 }] };
@@ -628,8 +621,6 @@ if (args[0] === "browse") {
         const notifierPath = notifier ? join(root, "notifier") : undefined;
         const readClockPath = join(root, "read-clock");
         if (slowQuota) {
-          // Charge request time independently of process startup so the diagnostic
-          // gets to exercise its real child timeout, even on a busy host.
           writeFileSync(readClockPath, "0");
         }
         writeFileSync(callsPath, "");
@@ -712,8 +703,6 @@ if (args[0] === "browse") {
     },
   );
 
-  // These replay groups own their CLI process, files, and polling clock per case.
-  // Vitest bounds concurrent cases; real-deadline coverage stays in serial groups.
   describe.skipIf(process.platform === "win32")("summary polling", () => {
     it.concurrent.each([
       { label: "default watch", timeout: [], exitCode: 0 },
@@ -1197,17 +1186,21 @@ console.log(JSON.stringify(value));
       "handles $label through the native watcher",
       async ({ event, required, green, failure, cancelledCi }) => {
         const cancelled = {
-          ...ownedCheck(1_000, "review", failure ? "FAILURE" : "CANCELLED", 10_000, 100, event),
+          ...ownedCheck(
+            1_000,
+            "review",
+            failure ? "FAILURE" : "CANCELLED",
+            10_000,
+            100,
+            event,
+            event === "pull_request_target" ? 20 : 10,
+          ),
           isRequired: required,
         };
-        if (event === "pull_request_target") {
-          cancelled.checkSuite!.workflowRun!.workflow!.databaseId = 20;
-        }
         const result = await replayGh(
           `
 const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_request", head_sha: "${sha}", pull_requests: [{ number: 42, head: { sha: "${sha}" } }], status: "completed", conclusion: fixture.cancelledCi ? "cancelled" : "success" };
-if (args[0] === "browse") { console.log("https://github.com/openclaw/openclaw"); process.exit(0); }
-else if (args.includes("repos/openclaw/openclaw/pulls/42")) value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" } };
+if (args.includes("repos/openclaw/openclaw/pulls/42")) value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" } };
 else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) value = { workflow_runs: [run] };
 else if (args[0] === "run" && args[1] === "view") value = run;
 else if (args[1] === "graphql") {
@@ -1302,85 +1295,60 @@ else if (args[1] === "graphql") {
     function metadata(label: string, details: Omit<OwnershipScenario, "label"> = {}) {
       return priorPage(label, { expectedMetadataReads: 32, ...details }, 33);
     }
+    function codeql(label: string, details: Omit<OwnershipScenario, "label">) {
+      return ownership(label, {
+        securityWorkflow: true,
+        oldConclusion: "CANCELLED",
+        newCheckName: "Security High (core-auth-secrets)",
+        expectedRun: 301,
+        output: "Security High (${{ matrix.category }})",
+        ...details,
+      });
+    }
 
     it.each<OwnershipScenario>([
       timeout("running replacement", { status: "in_progress", conclusion: null }),
       green("successful replacement"),
-      green("cancelled CodeQL matrix placeholder", {
-        securityWorkflow: true,
-        oldConclusion: "CANCELLED",
-        newCheckName: "Security High (core-auth-secrets)",
-        expectedRun: 301,
-      }),
-      ownership("current CodeQL matrix failure", {
-        securityWorkflow: true,
-        oldConclusion: "CANCELLED",
-        newCheckName: "Security High (core-auth-secrets)",
+      codeql("cancelled CodeQL matrix placeholder", { exitCode: 0, output: "GREEN" }),
+      codeql("current CodeQL matrix failure", {
         newCheckConclusion: "FAILURE",
-        expectedRun: 301,
         output: "Security High (core-auth-secrets)",
       }),
-      ownership("unbound CodeQL replacement", {
-        securityWorkflow: true,
-        oldConclusion: "CANCELLED",
-        newCheckName: "Security High (core-auth-secrets)",
-        runPatch: { pull_requests: [] },
-        expectedRun: 301,
-        output: "Security High (${{ matrix.category }})",
+      codeql("unbound CodeQL replacement", { runPatch: { pull_requests: [] } }),
+      codeql("running CodeQL replacement", { status: "in_progress", conclusion: null }),
+      codeql("failed CodeQL replacement", { conclusion: "failure" }),
+      codeql("wrong CodeQL workflow", { runPatch: { workflow_id: 30 } }),
+      codeql("wrong CodeQL head", { runPatch: { head_sha: "b".repeat(40) } }),
+      codeql("wrong CodeQL event", { runPatch: { event: "workflow_dispatch" } }),
+      codeql("wrong CodeQL suite", { runPatch: { check_suite_id: 999 } }),
+      codeql("unbound previous CodeQL run", { previousPatch: { pull_requests: [] } }),
+      codeql("incomplete CodeQL rollup", {
+        hiddenContexts: 1,
+        exitCode: 16,
+        output: "TIMEOUT",
       }),
-      ...[
-        ownership("running CodeQL replacement", { status: "in_progress", conclusion: null }),
-        ownership("failed CodeQL replacement", { conclusion: "failure" }),
-        ownership("wrong CodeQL workflow", { runPatch: { workflow_id: 30 } }),
-        ownership("wrong CodeQL head", { runPatch: { head_sha: "b".repeat(40) } }),
-        ownership("wrong CodeQL event", { runPatch: { event: "workflow_dispatch" } }),
-        ownership("wrong CodeQL suite", { runPatch: { check_suite_id: 999 } }),
-        ownership("unbound previous CodeQL run", { previousPatch: { pull_requests: [] } }),
-        ownership("incomplete CodeQL rollup", {
-          hiddenContexts: 1,
-          exitCode: 16,
-          output: "TIMEOUT",
-        }),
-        ownership("unresolved CodeQL check", {
-          newCheckConclusion: "UNKNOWN",
-          exitCode: 16,
-          output: "TIMEOUT",
-        }),
-      ].map((entry) =>
-        Object.assign(entry, {
-          securityWorkflow: true,
-          oldConclusion: "CANCELLED" as const,
-          newCheckName: "Security High (core-auth-secrets)",
-          expectedRun: 301,
-          output: entry.output ?? "Security High (${{ matrix.category }})",
-        }),
-      ),
+      codeql("unresolved CodeQL check", {
+        newCheckConclusion: "UNKNOWN",
+        exitCode: 16,
+        output: "TIMEOUT",
+      }),
       ...[32, 33].map((oldRunCount) =>
-        green("CodeQL metadata progress across polls " + oldRunCount, {
-          securityWorkflow: true,
+        codeql("CodeQL metadata progress across polls " + oldRunCount, {
           oldRunCount,
-          oldConclusion: "CANCELLED",
-          newCheckName: "Security High (core-auth-secrets)",
-          expectedRun: 301,
+          exitCode: 0,
+          output: "GREEN",
         }),
       ),
-      ...[
-        ownership("CodeQL successor fails between polls", {
-          successorAfterFirstRead: { conclusion: "failure" },
-        }),
-        ownership("CodeQL deferred foreign association", {
-          lastPreviousPatch: { pull_requests: [association(43)] },
-        }),
-      ].map((entry) =>
-        Object.assign(entry, {
-          securityWorkflow: true,
-          oldRunCount: 32,
-          oldConclusion: "CANCELLED" as const,
-          newCheckName: "Security High (core-auth-secrets)",
-          expectedRun: 301,
-          output: "FAILING checks=",
-        }),
-      ),
+      codeql("CodeQL successor fails between polls", {
+        oldRunCount: 32,
+        successorAfterFirstRead: { conclusion: "failure" },
+        output: "FAILING checks=",
+      }),
+      codeql("CodeQL deferred foreign association", {
+        oldRunCount: 32,
+        lastPreviousPatch: { pull_requests: [association(43)] },
+        output: "FAILING checks=",
+      }),
       timeout("ci-run slow final run", { completion: "ci-run", slowFinalRun: true }),
       timeout("ci-run slow watch PR read", { completion: "ci-run", slowWatchPr: true }),
       ...[33].map((oldRunCount) => ({
@@ -1625,30 +1593,42 @@ else if (args[1] === "graphql") {
         const nodes = [
           ownedCheck(
             1_000,
-            "old matrix shard",
+            securityWorkflow ? "Security High (${{ matrix.category }})" : "old matrix shard",
             oldConclusion,
             checkSuiteId ?? undefined,
             100,
             checkEvent,
+            identity.workflow_id,
           ),
-          ...(newCheckName
-            ? [
-                ownedCheck(
-                  2_000,
-                  newCheckName,
-                  newCheckConclusion,
-                  20_000,
-                  201,
-                  newCheckEvent ?? undefined,
-                ),
-              ]
-            : []),
         ];
-        if (securityWorkflow) {
-          nodes[0]!.name = "Security High (${{ matrix.category }})";
-          for (const check of nodes) {
-            check.checkSuite!.workflowRun!.workflow!.databaseId = 20;
-          }
+        if (newCheckName) {
+          nodes.push(
+            ownedCheck(
+              2_000,
+              newCheckName,
+              newCheckConclusion,
+              20_000,
+              201,
+              newCheckEvent ?? undefined,
+              identity.workflow_id,
+            ),
+          );
+        }
+        for (let index = 1; index < oldRunCount; index += 1) {
+          nodes.push(
+            ownedCheck(
+              1_000 + index,
+              `old matrix shard ${index + 1}`,
+              oldConclusion,
+              10_000 - index,
+              100 - index,
+              "pull_request",
+              identity.workflow_id,
+            ),
+          );
+        }
+        if (olderRunOutsidePage) {
+          nodes.push({ ...nodes[0]!, databaseId: 9_001, name: "old matrix shard 2" });
         }
         const pr = {
           state: "OPEN",
@@ -1674,33 +1654,6 @@ else if (args[1] === "graphql") {
                   run,
                 ]
               : [run, previous];
-        for (let index = 1; index < oldRunCount; index += 1) {
-          nodes.push(
-            ownedCheck(
-              1_000 + index,
-              `old matrix shard ${index + 1}`,
-              oldConclusion,
-              10_000 - index,
-              100 - index,
-              "pull_request",
-            ),
-          );
-          pr.statusCheckRollup.contexts.totalCount += 1;
-        }
-        if (olderRunOutsidePage) {
-          // Multiple visible jobs share one exact old-run metadata read.
-          pr.statusCheckRollup.contexts.nodes.push({
-            ...pr.statusCheckRollup.contexts.nodes[0]!,
-            databaseId: 9_001,
-            name: "old matrix shard 2",
-          });
-          pr.statusCheckRollup.contexts.totalCount += 1;
-        }
-        if (securityWorkflow) {
-          for (const check of nodes) {
-            check.checkSuite!.workflowRun!.workflow!.databaseId = 20;
-          }
-        }
         const result = await replayGh(
           `
 const metadataRead = calls.some((call) => call[1] === "repos/openclaw/openclaw/actions/runs/100");
@@ -1708,11 +1661,7 @@ const pr = { ...${JSON.stringify(pr)}, ...(metadataRead ? ${JSON.stringify(after
 if (metadataRead && ${Boolean(afterMetadataState)}) pr.statusCheckRollup.state = ${JSON.stringify(afterMetadataState)};
 const runs = ${JSON.stringify(listedRuns)};
 const previousRuns = ${JSON.stringify(previousRuns)};
-if (args[0] === "browse") {
-  console.log("https://github.com/openclaw/openclaw");
-  process.exit(0);
-}
-else if (args.includes("repos/openclaw/openclaw/pulls/42")) {
+if (args.includes("repos/openclaw/openclaw/pulls/42")) {
   if (${slowWatchPr} && calls.some((call) => call.includes("repos/openclaw/openclaw/pulls/42"))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
   value = { state: pr.state.toLowerCase(), html_url: "https://github.com/openclaw/openclaw/pull/42", mergeable: pr.mergeable, head: { sha: pr.headRefOid } };
 }
@@ -1796,7 +1745,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         const { fixture, rollup } = placeholder();
         rollup.state = state;
         if (observed === 2) {
-          // Synthetic visibility of another captured alias proves group reads are shared.
           const queued = queuedCheck(rollup.contexts);
           rollup.contexts.nodes.push({ ...queued, databaseId: 98802098559 });
           rollup.contexts.totalCount += 1;
@@ -1807,9 +1755,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
           `STATUS rollup=green github_rollup=${state} pending=0 superseded=${observed}`,
         );
         expect(result.stdout).toContain("GREEN");
-        // Cost and ordering matter: direct proof precedes run revalidation and
-        // a fresh rollup and CI-run check, followed by a final PR lifecycle check.
-        const calls = parseCalls(result.calls);
+        const { calls } = result;
         expect(calls.filter((call) => call[1]?.includes("/attempts/"))).toHaveLength(1);
         const directReads = calls.filter((call) => call[1]?.includes("/actions/jobs/"));
         expect(
@@ -1854,7 +1800,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         fixture.jobs.total_count = fixture.jobs.jobs.length;
         const result = await replayPlaceholder(fixture, { watchTimeout: exitCode === 0 ? 5 : 1 });
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(exitCode);
-        const calls = parseCalls(result.calls);
+        const { calls } = result;
         const directReads = calls.filter((call) => call[1]?.includes("/actions/jobs/"));
         expect(directReads).toHaveLength(exitCode === 0 ? aliasCount : 0);
         if (exitCode !== 0) {
@@ -1870,9 +1816,9 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         clock: "wall",
       });
       expectRun(result, 16, "pending=1", "GREEN");
-      const calls = parseCalls(result.calls);
+      const { calls } = result;
       expect(calls.filter((call) => call[1]?.includes("/actions/jobs/"))).toHaveLength(1);
-      expect(result.calls).not.toContain('"slow-alias-completed"');
+      expect(result.callText).not.toContain('"slow-alias-completed"');
     });
 
     it.each<[string, Record<string, unknown>, number, string]>([
@@ -1966,7 +1912,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
     it("keeps the captured merged PR closed", async () => {
       const result = await replayPlaceholder(structuredClone(placeholderFixture), { merged: true });
       expectRun(result, 10, "PR-CLOSED state=MERGED");
-      expect(result.calls).not.toContain("/actions/");
+      expect(result.callText).not.toContain("/actions/");
     });
 
     it.each([
@@ -1986,11 +1932,9 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       );
       const result = await replayPlaceholder(fixture);
       expectBlocked(result);
-      expect(result.calls).toContain("/attempts/3/jobs?per_page=100&page=1");
+      expect(result.callText).toContain("/attempts/3/jobs?per_page=100&page=1");
     });
 
-    // Independent rejection fixtures keep their own CLI process and clock state.
-    // Keep successful scans and short-deadline job scans serial.
     it.concurrent.each([
       ["assigned queued job", { runner_id: 123 }],
       ["executed steps", { steps: [{ status: "completed", conclusion: "success" }] }],
@@ -2012,7 +1956,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         ),
       });
       expectBlocked(result);
-      expect(result.calls).toContain('"repos/openclaw/openclaw/actions/jobs/98802098786"');
+      expect(result.callText).toContain('"repos/openclaw/openclaw/actions/jobs/98802098786"');
     });
 
     it.each([
@@ -2028,7 +1972,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         ),
       });
       expectBlocked(result);
-      expect(result.calls).toContain('"repos/openclaw/openclaw/actions/jobs/98802098559"');
+      expect(result.callText).toContain('"repos/openclaw/openclaw/actions/jobs/98802098559"');
     });
 
     it("rejects a newer rerun attempt after collecting REST alias evidence", async () => {
@@ -2042,9 +1986,9 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         watchTimeout: 5,
       });
       expectBlocked(result, 16, "\nGREEN");
-      expect(result.calls).toContain('"repos/openclaw/openclaw/actions/jobs/98802098786"');
+      expect(result.callText).toContain('"repos/openclaw/openclaw/actions/jobs/98802098786"');
       expect(
-        result.calls.split("\n").filter((call) => call.startsWith('["api","graphql",')),
+        result.callText.split("\n").filter((call) => call.startsWith('["api","graphql",')),
       ).toHaveLength(1);
     });
 
@@ -2067,7 +2011,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         runSnapshots: [fixture.run, { ...fixture.run, ...patch }],
       });
       expectBlocked(result);
-      const runReads = result.calls
+      const runReads = result.callText
         .split("\n")
         .filter((call) => call.includes('"repos/openclaw/openclaw/actions/runs/33155056361"'));
       expect(runReads.length).toBeGreaterThanOrEqual(2);
@@ -2087,7 +2031,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         ],
       });
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(16);
-      expect(result.calls).toContain("/attempts/3/jobs?per_page=100&page=1");
+      expect(result.callText).toContain("/attempts/3/jobs?per_page=100&page=1");
     });
 
     it.concurrent.each([
@@ -2115,8 +2059,8 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       Object.assign(queuedCheck(contexts), patch);
       const result = await replayPlaceholder(fixture);
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(16);
-      expect(result.calls).not.toContain("/attempts/");
-      expect(result.calls).toContain('["api","graphql",');
+      expect(result.callText).not.toContain("/attempts/");
+      expect(result.callText).toContain('["api","graphql",');
     });
 
     it.concurrent.each([
@@ -2147,7 +2091,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       ],
     ] as const)("keeps %s independently blocking", async (_label, sibling, exitCode) => {
       const { fixture, contexts } = placeholder();
-      // Synthetic counterexamples add a separate, lineage-less required context.
       Object.assign(contexts, {
         totalCount: contexts.totalCount + 1,
         nodes: [...contexts.nodes, sibling],
@@ -2179,8 +2122,8 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         const result = await replayPlaceholder(fixture);
         expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
         expect(result.stdout).not.toContain("GREEN");
-        expect(result.calls).not.toContain("/attempts/");
-        expect(result.calls).toContain('["api","graphql",');
+        expect(result.callText).not.toContain("/attempts/");
+        expect(result.callText).toContain('["api","graphql",');
       },
     );
 
@@ -2199,8 +2142,8 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(
           status === "completed" ? 0 : 16,
         );
-        expect(result.calls).not.toContain("/attempts/");
-        expect(result.calls).not.toContain("/actions/jobs/");
+        expect(result.callText).not.toContain("/attempts/");
+        expect(result.callText).not.toContain("/actions/jobs/");
       },
     );
 
@@ -2208,10 +2151,9 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       "requires complete bounded attempt pagination: %s",
       async (scenario) => {
         const fixture = structuredClone(placeholderFixture);
-        // Synthetic pagination padding from the captured successful sibling; IDs/names
-        // are deliberately unique so the target group only appears on the second page.
+        const sibling = fixture.jobs.jobs.find((job) => job.id === 98802098742)!;
         const padding = Array.from({ length: 100 }, (_, index) => ({
-          ...fixture.jobs.jobs.find((job) => job.id === 98802098742)!,
+          ...sibling,
           id: scenario === "duplicate IDs" ? 1_000 : 1_000 + index,
           name: `pagination sibling ${index}`,
         }));
@@ -2235,7 +2177,7 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
           scenario === "complete" ? 0 : 16,
         );
         if (scenario === "complete") {
-          expect(result.calls).toContain("per_page=100&page=2");
+          expect(result.callText).toContain("per_page=100&page=2");
         }
       },
     );

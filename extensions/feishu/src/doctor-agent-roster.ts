@@ -7,7 +7,6 @@ export function collectFeishuDoctorAgentIds(cfg: unknown): string[] {
     const ids = Object.keys(agents.entries).map(normalizeAgentId);
     return [...new Set(ids.length > 0 ? ids : ["main"])].toSorted();
   }
-  // Blocked include migrations can leave a raw roster in Doctor's repair candidate.
   const entries =
     Object.prototype.propertyIsEnumerable.call(agents ?? {}, "list") && Array.isArray(agents?.list)
       ? agents.list.filter(isRecord)

@@ -14,7 +14,6 @@ type EntryState = {
   entry: ReturnType<typeof projectActivitySummaryEntry>;
 };
 
-/** Recap ownership retains eligibility and the saved recap, not unrelated session payloads. */
 export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) {
   return {
     sessionId: entry.sessionId,
@@ -32,7 +31,6 @@ export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) 
   };
 }
 
-/** Refresh tracked recap entries from the same receipts that publish committed session rows. */
 export function subscribeActivitySummaryEntryReceipts<T extends EntryState>(
   states: ReadonlyMap<string, T>,
   drop: (state: T) => void,

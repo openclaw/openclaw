@@ -31,9 +31,6 @@ async function withLockedHeader<T>(
   const trace = path.join(directory, "native-reads.jsonl");
   const observer = path.join(directory, "observe-native-read.cjs");
   await fs.writeFile(trace, "");
-  // Observe genuine OS errors, without injecting errno or changing read results.
-  // Only transient scheduling is controlled: unlock after the first denied read,
-  // before rethrowing that same native exception into the production retry owner.
   await fs.writeFile(
     observer,
     `const fs = require("node:fs");

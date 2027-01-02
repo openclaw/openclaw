@@ -2,7 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "./provider-types.js";
 import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.js";
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
-import type { StreamOptions } from "./types.js";
+import type { StreamOptions, ToolCall } from "./types.js";
 
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
@@ -18,7 +18,6 @@ const measuredRequestPressures = new WeakMap<
   }
 >();
 
-/** Request-local pressure admitted by the host's matched provider-usage owner. */
 export const measuredRequestPressure = {
   set(model: RequestModelIdentity, context: ProviderContext, tokens: number | undefined): void {
     if (tokens === undefined) {
@@ -48,7 +47,106 @@ export const measuredRequestPressure = {
   },
 };
 
-// The host and provider can load different builds of this module. Option spreads retain the symbol.
+type ToolAdmission = (contentIndex: number, pendingId?: string) => boolean;
+
+export type ProviderRequestObservation = {
+  observeOutputTiming?: boolean;
+  onCompletionChunk?: (chunk: unknown) => void;
+  completionEndAt?: number;
+  onEndpoint?: (endpoint: string) => void;
+  onDispatch?: (origin: string) => void;
+  allowsToolTiming?: ToolAdmission;
+  admittedToolAt?: (index: number) => ToolCall | undefined;
+  requireToolAdmission?: boolean;
+  deferredToolIndices?: Set<number>;
+  retainedTextEndAt?: number;
+  toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
+  confirmedSnapshot?: { kind: "initial" | "subsequent"; timestamp: number; ordinal: number };
+  snapshotOrdinal?: number;
+  snapshot?: {
+    contentIndex?: number;
+    kind: "buffered" | "initial" | "subsequent";
+    timestamp: number;
+    projected?: true;
+  };
+};
+
+export function observesOutputTiming(observation: ProviderRequestObservation | undefined) {
+  return observation !== undefined && observation.observeOutputTiming !== false;
+}
+
+const observationKey = Symbol.for("openclaw.providerRequestObservation");
+const admissionsKey = Symbol.for("openclaw.toolAdmissions");
+type ObservationCarrier = object & {
+  [observationKey]?: ProviderRequestObservation;
+  [admissionsKey]?: Pick<ProviderRequestObservation, "allowsToolTiming" | "admittedToolAt">;
+};
+
+export const providerRequestObservation = {
+  timingInterest(options: ObservationCarrier | undefined): boolean | undefined {
+    const observation = options?.[observationKey];
+    return observation && observesOutputTiming(observation);
+  },
+  tracksTextAppends(options: (ObservationCarrier & SnapshotTextCarrier) | undefined): boolean {
+    return observesOutputTiming(options?.[observationKey]) && Boolean(options?.[snapshotTextKey]);
+  },
+  trackToolAdmissions(
+    options: ObservationCarrier,
+    allowsToolTiming: ToolAdmission,
+    admittedToolAt?: ProviderRequestObservation["admittedToolAt"],
+  ): void {
+    options[admissionsKey] = { allowsToolTiming, admittedToolAt };
+  },
+  get(options: ObservationCarrier | undefined): ProviderRequestObservation | undefined {
+    return options?.[observationKey];
+  },
+  attach<T extends ObservationCarrier>(
+    options: T,
+    observation: ProviderRequestObservation | undefined,
+  ): T {
+    if (observation) {
+      if (options[admissionsKey]) {
+        observation.allowsToolTiming = options[admissionsKey].allowsToolTiming;
+        observation.admittedToolAt = options[admissionsKey].admittedToolAt;
+      }
+      options[observationKey] = observation;
+    }
+    return options;
+  },
+};
+
+const snapshotTextKey = Symbol.for("openclaw.providerSnapshotText");
+export type SnapshotTextProjection = (
+  text: string,
+  partEnds?: number[],
+  phase?: "settled",
+) => string | undefined;
+type SnapshotTextCarrier = object & { [snapshotTextKey]?: SnapshotTextProjection };
+
+export const providerSnapshotText = {
+  get(owner: SnapshotTextCarrier | undefined): SnapshotTextProjection | undefined {
+    return owner?.[snapshotTextKey];
+  },
+  withProjection<T extends SnapshotTextCarrier>(owner: T, project: SnapshotTextProjection) {
+    const outer = owner[snapshotTextKey];
+    return {
+      ...owner,
+      [snapshotTextKey]: outer
+        ? (text: string, partEnds?: number[], phase?: "settled") => {
+            const prefix = project(text, partEnds, phase);
+            return prefix === undefined ? undefined : outer(prefix, partEnds, phase);
+          }
+        : project,
+    };
+  },
+  copy(source: SnapshotTextCarrier | undefined, target: SnapshotTextCarrier): void {
+    const project = source?.[snapshotTextKey];
+    if (project) {
+      target[snapshotTextKey] = project;
+    }
+  },
+};
+
 const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
 export type ProviderToolResultObserver = (result: {
   toolName: string;
@@ -119,7 +217,6 @@ export const codeModeToolSurfaceObserver = {
   },
 };
 
-/** Internal output policy for callers that must not recover ambiguous reasoning as visible text. */
 export const reasoningTagTextPolicy = {
   markStrict: markStrictReasoningTagText,
   isStrict: isStrictReasoningTagText,
@@ -132,7 +229,6 @@ export const reasoningTagTextPolicy = {
 
 const PREPARED_REQUEST_SUFFIX = Symbol("preparedRequestSuffix");
 
-/** The caller supplies a captured wire prefix; transport repair must retain its late tool results. */
 export const preparedRequestSuffix = {
   mark(context: object, toolCallIds: ReadonlySet<string>): void {
     Reflect.set(context, PREPARED_REQUEST_SUFFIX, toolCallIds);
@@ -160,64 +256,36 @@ export type AnthropicContextManagementOptions = {
   cacheTtlPruning?: { tools?: { allow?: string[]; deny?: string[] } };
 };
 
-/** Provider options shared by the Anthropic provider and canonical transport. */
 export interface AnthropicOptions extends StreamOptions, AnthropicContextManagementOptions {
-  /**
-   * Called when Anthropic rejected an OAuth request with claude_code_version_too_old
-   * and the transport adopted the version it named. Owners persist it so the next
-   * process starts at that version instead of being rejected again.
-   */
   onClaudeCodeVersionRequired?: (version: string) => void;
-  /**
-   * Called when Anthropic rejected `speed: "fast"` for this model; the transport
-   * already resent the request at standard speed. Owners stop offering fast mode.
-   */
   onFastModeUnsupported?: (modelId: string) => void;
-  /**
-   * Enable extended thinking.
-   * For Opus 4.6+ and Sonnet 4.6: uses adaptive thinking (model decides when/how much to think).
-   * For older models: uses budget-based thinking with thinkingBudgetTokens.
-   */
   thinkingEnabled?: boolean;
-  /**
-   * Token budget for extended thinking (older models only).
-   * Ignored for Opus 4.6+ and Sonnet 4.6, which use adaptive thinking.
-   */
   thinkingBudgetTokens?: number;
-  /**
-   * Effort level for adaptive thinking (Opus 4.6+ and Sonnet 4.6).
-   * Controls how much thinking Claude allocates:
-   * - "max": Always thinks with no constraints (Opus 4.6 only)
-   * - "xhigh": Highest reasoning level (Opus 4.7+)
-   * - "high": Always thinks, deep reasoning (default)
-   * - "medium": Moderate thinking, may skip for simple queries
-   * - "low": Minimal thinking, skips for simple tasks
-   * Ignored for older models.
-   */
   effort?: AnthropicEffort;
-  /**
-   * Controls how thinking content is returned in API responses.
-   * - "summarized": Thinking blocks contain summarized thinking text (default here).
-   * - "omitted": Thinking blocks return an empty thinking field; the encrypted
-   *   signature still travels back for multi-turn continuity. Use for faster
-   *   time-to-first-text-token when your UI does not surface thinking.
-   *
-   * Note: Anthropic's API default for Claude Opus 4.7+ and Claude Mythos Preview
-   * is "omitted". We default to "summarized" here to keep behavior consistent
-   * with older Claude 4 models. Set this explicitly to "omitted" to opt in.
-   */
   thinkingDisplay?: AnthropicThinkingDisplay;
   interleavedThinking?: boolean;
   toolChoice?: "auto" | "any" | "none" | { type: "tool"; name: string };
   /**
-   * Pre-built Anthropic client instance. When provided, skips internal client
-   * construction entirely. Use this to inject alternative SDK clients such as
-   * `AnthropicVertex` that shares the same messaging API.
+   * Builds the SDK client for providers that need another Anthropic SDK class or auth
+   * (for example Vertex or Bedrock Mantle). Core passes its guarded model fetch, so
+   * requests keep proxy, SSRF and redirect policy plus model-fetch tracing.
+   */
+  createClient?: (options: AnthropicClientFactoryOptions) => Anthropic | Promise<Anthropic>;
+  /**
+   * @deprecated Use `createClient`. A prebuilt client bypasses the guarded model fetch
+   * (proxy, SSRF and redirect policy). Kept only so already-published provider plugins
+   * keep working; removed once @openclaw/anthropic-vertex-provider and
+   * @openclaw/amazon-bedrock-mantle-provider ship with `createClient`.
    */
   client?: Anthropic;
 }
 
-/** Options shared by the OpenAI Responses and Completions transports. */
+type AnthropicClientFactoryOptions = {
+  baseURL: string;
+  fetch: typeof globalThis.fetch | undefined;
+  maxRetries: 0;
+};
+
 export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   topP?: number;
   authProfileId?: string;
@@ -230,7 +298,6 @@ export type BaseOpenAIStreamOptions = ProviderStreamOptions & {
   seed?: number;
 };
 
-/** Superset retained under the provider's published compatibility type name. */
 export type OpenAICompletionsOptions = BaseOpenAIStreamOptions & {
   streaming?: boolean;
   toolChoice?: OpenAICompletionsToolChoice;

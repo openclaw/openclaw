@@ -3,7 +3,6 @@ import { expect, onTestFinished, vi } from "vitest";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
-/** Retain server-side connection release independently of the client socket close. */
 export async function observeGatewayConnectionWork(releases: Promise<void>[] = []) {
   const connections = new Set<symbol>();
   let signal: AbortSignal | undefined;
@@ -22,12 +21,12 @@ export async function observeGatewayConnectionWork(releases: Promise<void>[] = [
       const register = kernel.connectionWork.registerConnection.bind(kernel.connectionWork);
       const registration = vi
         .spyOn(kernel.connectionWork, "registerConnection")
-        .mockImplementation((close) => {
+        .mockImplementation((close, connId) => {
           const key = Symbol("gateway connection");
           const released = createDeferredCore();
           connections.add(key);
           releases.push(released.promise);
-          const release = register(close);
+          const release = register(close, connId);
           return () => {
             release();
             connections.delete(key);
@@ -55,7 +54,6 @@ export async function observeGatewayConnectionWork(releases: Promise<void>[] = [
   };
 }
 
-/** Observe the exact work owner; connection scopes also join server-side transport release. */
 export async function observeHeldGatewayWorkDrain(getSignal?: () => AbortSignal | undefined) {
   const observation = vi.spyOn(AsyncWorkScope.prototype, "drain");
   onTestFinished(() => observation.mockRestore());

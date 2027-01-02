@@ -1,5 +1,5 @@
+import type { MediaGenerationNormalizationMetadataInput } from "../../../packages/media-generation-core/src/normalization.js";
 import type { NormalizedUsage } from "../../agents/usage.js";
-import type { ImageGenerationNormalization } from "../../image-generation/types.js";
 
 export type CapabilityTransport = "local" | "gateway";
 
@@ -16,7 +16,7 @@ export type CapabilityEnvelope = {
   attempts: Array<Record<string, unknown>>;
   inputs?: Array<Record<string, unknown>>;
   outputs: Array<Record<string, unknown>>;
-  normalization?: ImageGenerationNormalization;
+  normalization?: MediaGenerationNormalizationMetadataInput;
   ignoredOverrides?: Array<Record<string, unknown>>;
   error?: string;
 };

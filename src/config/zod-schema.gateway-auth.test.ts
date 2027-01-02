@@ -141,6 +141,26 @@ test("validates model source, scoped aliases, empty membership and future-family
   });
 });
 
+test("resolves role model aliases from a mixed-case source agent", () => {
+  const models = {
+    "fixture/fallback": { alias: "backup" },
+    "fixture/blocked": { alias: "blocked" },
+  };
+  const validate = (alias: string) => {
+    const modelPolicy = { sourceAgent: "Shared", allow: [alias], deny: ["blocked"] };
+    return validateConfigObject({
+      agents: { entries: { Shared: { models } } },
+      ...rolesConfig({ definitions: { guest: { ...validRole, modelPolicy } } }),
+    });
+  };
+  const result = validate("backup");
+  expect(result.ok ? [] : result.issues).toEqual([]);
+  expect(validate("nonexistent-alias")).toMatchObject({
+    ok: false,
+    issues: [{ path: "gateway.roles.definitions.guest.modelPolicy.allow.0" }],
+  });
+});
+
 test("accepts only explicit nonstandard Access grants independently of model policy", () => {
   const config = validated(
     rolesConfig({
@@ -255,14 +275,43 @@ test.each([
   ).toBe(expected);
 });
 
+test("keeps session transcript storage optional and accepts only v1 or v2", () => {
+  expect(SessionSchema.parse({})).not.toHaveProperty("transcriptStorage");
+  for (const transcriptStorage of ["v1", "v2"]) {
+    expect(SessionSchema.parse({ transcriptStorage })?.transcriptStorage).toBe(transcriptStorage);
+  }
+  expectSchemaIssue({ session: { transcriptStorage: "v3" } }, ["session", "transcriptStorage"]);
+});
+
 test.each([
   ["preserveRecent", "forever"],
   ["resetArchiveRetention", "0d"],
   ["maxDiskBytes", "big"],
+  ["trajectoryMaxBytes", "big"],
+  ["trajectoryMaxBytes", "0b"],
+  ["trajectoryMaxBytes", -1],
+  ["trajectoryMaxBytes", false],
 ])("reports invalid %s maintenance values", (key, value) => {
   const result = SessionSchema.safeParse({ maintenance: { [key]: value } });
   expect(result.success).toBe(false);
   expect(result.error?.issues[0]?.path).toContain(key);
+});
+
+test.each(["2gb", 2 ** 31])("accepts trajectory byte budgets of %s", (value) => {
+  expect(SessionSchema.parse({ maintenance: { trajectoryMaxBytes: value } })).toEqual({
+    maintenance: { trajectoryMaxBytes: value },
+  });
+});
+
+test("keeps trajectory archive protection opt-in and rejects non-boolean values", () => {
+  expect(
+    SessionSchema.parse({ maintenance: {} })?.maintenance?.trajectoryArchiveGuard,
+  ).toBeUndefined();
+  expect(
+    SessionSchema.parse({ maintenance: { trajectoryArchiveGuard: true } })?.maintenance
+      ?.trajectoryArchiveGuard,
+  ).toBe(true);
+  expect(() => SessionSchema.parse({ maintenance: { trajectoryArchiveGuard: "true" } })).toThrow();
 });
 
 test("rejects inherited realtime provider keys", () => {

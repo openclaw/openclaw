@@ -330,6 +330,32 @@ describe("guarded fetch policy", () => {
 });
 
 describe("redirect boundaries", () => {
+  it.each([301, 302, 303, 307, 308])(
+    "returns a manual %s response without visiting its target",
+    async (status) => {
+      const response = new Response("redirect", {
+        status,
+        headers: { location: "http://127.0.0.1/private" },
+      });
+      const fetchImpl = fetchSequence(response);
+      const result = await guardedRequest(fetchImpl, {
+        returnRedirectResponse: true,
+        maxRedirects: 0,
+      });
+      try {
+        expect(result.finalUrl).toBe(publicUrl);
+        expect(result.response.status).toBe(status);
+        expect(result.response.headers.get("location")).toBe("http://127.0.0.1/private");
+        expect((await readResponseWithLimit(result.response, 32)).toString("utf8")).toBe(
+          "redirect",
+        );
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      } finally {
+        await result.release();
+      }
+    },
+  );
+
   it.each([
     [303, "PUT", false, false, "GET", undefined],
     [308, "POST", true, false, "POST", undefined],
@@ -537,7 +563,6 @@ describe("redirect boundaries", () => {
     );
     const signal = await started.promise;
 
-    // Keep the deadline/cleanup ordering independent of event-loop starvation.
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect(close).toHaveBeenCalledOnce();
