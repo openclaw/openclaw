@@ -16,6 +16,7 @@ import {
   createStatusSummary,
   loadStatusScanModuleForTest,
 } from "./status.scan.test-helpers.js";
+import { baseStatusGatewaySnapshot } from "./status.test-support.ts";
 import { createTestConfigSnapshot } from "./test-runtime-config-helpers.js";
 
 const mocks = {
@@ -275,9 +276,13 @@ describe("status scans", () => {
     expectCall(mocks.getUpdateCheckResult, { fetchGit: false, includeRegistry: false });
   });
 
-  it.each([false, true])(
-    "reports channel config errors only while the local Gateway is down (reachable=%s)",
-    async (gatewayReachable) => {
+  it.each([
+    { gatewayReachable: false, validateOfflineConfig: undefined, fullRead: true },
+    { gatewayReachable: true, validateOfflineConfig: undefined, fullRead: false },
+    { gatewayReachable: false, validateOfflineConfig: false, fullRead: false },
+  ])(
+    "checks channel config when offline unless the report owns validation (reachable=$gatewayReachable, validate=$validateOfflineConfig)",
+    async ({ gatewayReachable, validateOfflineConfig, fullRead }) => {
       const snapshot = createTestConfigSnapshot(cfg, cfg, "/tmp/openclaw.json");
       const issues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
       mocks.readConfigFileSnapshotWithPluginMetadata.mockImplementation(async (options) => ({
@@ -287,21 +292,21 @@ describe("status scans", () => {
         commandName: "status",
         opts: createStatusGatewayProbeBudget(1234),
         showSecrets: false,
+        validateOfflineConfig,
         gatewaySnapshot: {
+          ...baseStatusGatewaySnapshot,
           gatewayConnection: { url, urlSource: "local loopback", message: "" },
-          remoteUrlMissing: false,
           gatewayMode: "local",
-          gatewayProbeAuth: {},
           gatewayProbe: gatewayReachable ? reachableProbe : null,
           gatewayReachable,
           gatewaySelf: null,
         },
       });
       expect(result.configDiagnostics).toEqual(
-        gatewayReachable ? null : { path: "/tmp/openclaw.json", issues },
+        fullRead ? { path: "/tmp/openclaw.json", issues } : null,
       );
       expect(mocks.readConfigFileSnapshotWithPluginMetadata).toHaveBeenCalledTimes(
-        gatewayReachable ? 1 : 2,
+        fullRead ? 2 : 1,
       );
     },
   );

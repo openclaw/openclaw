@@ -12,6 +12,7 @@ import {
   baseStatusOverviewSurface,
   createStatusScanResultFixture,
 } from "../status.test-support.ts";
+import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import {
   mocks,
   runStatusAllReport,
@@ -370,35 +371,26 @@ describe("statusAllCommand report data", () => {
   });
 
   it("reports an offline channel schema issue once", async () => {
-    const stateDir = tempDirs.make("openclaw-status-all-config-");
-    const configPath = path.join(stateDir, "openclaw.json");
-    await fs.writeFile(
-      configPath,
-      JSON.stringify({ gateway: { mode: "local" }, channels: { telegrm: { enabled: true } } }),
-    );
-    const { collectStatusScanOverview } = await vi.importActual<
-      typeof import("../status.scan-overview.js")
-    >("../status.scan-overview.js");
-    const { readConfigFileSnapshot } =
-      await vi.importActual<typeof import("../../config/config.js")>("../../config/config.js");
-    mocks.readConfigFileSnapshot.mockImplementationOnce(readConfigFileSnapshot);
-    mocks.collectStatusScanOverview.mockImplementationOnce(
-      (params: Parameters<typeof collectStatusScanOverview>[0]) =>
-        collectStatusScanOverview({
-          ...params,
-          gatewaySnapshot: {
-            ...baseStatusGatewaySnapshot,
-            ...localGatewaySnapshot,
-            gatewayMode: "local",
-          },
-        }),
-    );
+    mocks.readConfigFileSnapshot.mockResolvedValueOnce({
+      ...createTestConfigSnapshot({}),
+      valid: false,
+      issues: [{ path: "channels.telegrm", message: "unknown channel id: telegrm" }],
+    });
 
-    const output = await withEnvAsync(
-      { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: stateDir },
-      () => reportText(),
-    );
+    const output = await reportText({
+      overview: {
+        gatewaySnapshot: {
+          ...baseStatusGatewaySnapshot,
+          ...localGatewaySnapshot,
+          gatewayMode: "local",
+        },
+      },
+    });
 
+    expect(mocks.collectStatusScanOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ validateOfflineConfig: false }),
+    );
+    expect(mocks.readConfigFileSnapshot).toHaveBeenCalledTimes(1);
     expect(output.split("channels.telegrm: unknown channel id: telegrm")).toHaveLength(2);
   });
 
