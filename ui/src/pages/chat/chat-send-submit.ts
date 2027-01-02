@@ -813,11 +813,17 @@ async function submitChat(
       !requestedEditId &&
       !recoveryRunId;
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
+    const followsOwnReset = host.chatQueue.some(
+      (entry) => entry.localCommandName === "clear" || isChatResetCommand(entry.text),
+    );
     const offlineTarget =
       inlineEdit?.source.offlineTarget === "captured"
         ? inlineEdit.source
         : !host.connected && !connectionBound
-          ? { sessionId: submittedSessionId, expectedLeafEntryId }
+          ? {
+              sessionId: submittedSessionId,
+              expectedLeafEntryId: followsOwnReset ? undefined : expectedLeafEntryId,
+            }
           : undefined;
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),

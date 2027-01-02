@@ -142,7 +142,9 @@ export function isClearedAfterInProjection(
   entryId: string | null,
 ): boolean {
   const entry =
-    entryId === null ? undefined : readActiveTranscriptEntryIdentityInSnapshot(projection, entryId);
+    entryId === null || entryId === projection.state.leafEventId
+      ? undefined
+      : readActiveTranscriptEntryIdentityInSnapshot(projection, entryId);
   if (!entry) {
     return false;
   }
