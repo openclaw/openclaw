@@ -33,10 +33,14 @@ export function genAiOperationName(
   if (!normalized) {
     return "chat";
   }
-  if (normalized === "completions" || normalized.endsWith("-completions")) {
+  if (normalized === "completions") {
     return "text_completion";
   }
-  if (normalized === "generate_content" || normalized.includes("generative-ai")) {
+  if (
+    normalized === "generate_content" ||
+    normalized === "google-vertex" ||
+    normalized.includes("generative-ai")
+  ) {
     return "generate_content";
   }
   return "chat";

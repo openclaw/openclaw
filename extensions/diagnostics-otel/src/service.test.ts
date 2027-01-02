@@ -2452,7 +2452,7 @@ describe("diagnostics-otel service", () => {
     expect(modelCallAttrs[0]).toMatchObject({
       "gen_ai.system": "openai",
       "gen_ai.request.model": "gpt-5.4",
-      "gen_ai.operation.name": "text_completion",
+      "gen_ai.operation.name": "chat",
     });
     expect(modelCallAttrs[1]).toMatchObject({
       "gen_ai.system": "google",
@@ -2535,11 +2535,11 @@ describe("diagnostics-otel service", () => {
     await emitEventAndFlush("model.usage", { usage: { input: 3, output: 2 } }, ["trace"]);
 
     expect(startedSpanOptions("openclaw.model.call")).toBeUndefined();
-    const modelCallOptions = startedSpanOptions("text_completion gpt-5.4");
+    const modelCallOptions = startedSpanOptions("chat gpt-5.4");
     expect(modelCallOptions?.attributes).toMatchObject({
       "gen_ai.provider.name": "openai",
       "gen_ai.request.model": "gpt-5.4",
-      "gen_ai.operation.name": "text_completion",
+      "gen_ai.operation.name": "chat",
     });
     expectAbsent(modelCallOptions?.attributes, "gen_ai.system");
     expect(modelCallOptions?.startTime).toBeTypeOf("number");
@@ -2561,6 +2561,21 @@ describe("diagnostics-otel service", () => {
     });
     expectAbsent(modelUsageOptions?.attributes, "gen_ai.system");
     expect(modelUsageOptions?.startTime).toBeTypeOf("number");
+  });
+
+  test("labels Vertex model calls as Gemini generate_content", async () => {
+    await startServiceFixture(["traces"]);
+
+    await emitEventAndFlush(
+      "model.call.completed",
+      { provider: "google-vertex", model: "gemini-2.5-flash", api: "google-vertex" },
+      ["trace"],
+    );
+
+    expect(startedSpanOptions("openclaw.model.call")?.attributes).toMatchObject({
+      "gen_ai.request.model": "gemini-2.5-flash",
+      "gen_ai.operation.name": "generate_content",
+    });
   });
 
   test("exports trusted context assembly spans without prompt content", async () => {

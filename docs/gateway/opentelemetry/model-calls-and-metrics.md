@@ -19,6 +19,8 @@ read_when:
 
 Do not compare the latency of the two. Filter by this attribute, or by the operation name in `gen_ai.client.operation.duration`.
 
+For requests, `generate_content` covers Gemini generateContent calls on Google AI Studio and Vertex, `text_completion` covers only the legacy Completions API, and every other model API, including OpenAI-compatible Chat Completions, uses `chat`.
+
 For Codex, each provider response inside the turn also appears as an `openclaw.model.response.observed` event on the turn's span, with the token counts Codex reported. These events can be incomplete. Use `openclaw.tokens` for accounting.
 
 ## Request timing
