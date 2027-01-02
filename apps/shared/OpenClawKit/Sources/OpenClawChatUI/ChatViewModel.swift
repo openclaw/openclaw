@@ -248,6 +248,7 @@ public final class OpenClawChatViewModel {
     var goalActivity = ChatGoalActivity()
     let sessionPresence = ChatSessionPresence()
     let displayProfileID: @MainActor () -> String?
+    public var pullRequestCacheCredentialBinding: (@MainActor () -> String?)?
     @ObservationIgnored var pullRequestWatch = ChatPullRequestWatch()
     var progressCardStoreAvailable: Bool?
     var progressCardRefreshAvailable = false

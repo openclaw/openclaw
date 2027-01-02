@@ -10,6 +10,7 @@ struct ChatPRReaderTests {
     private final class Transport: ChatPRReaderTransport, @unchecked Sendable {
         var refreshes: [Bool] = []
         var checkRefreshes: [Bool] = []
+        var pictureCalls = 0
         var overview: @Sendable (String) async throws -> Data? = { Transport.overview($0) }
         var checks: @Sendable (String) async throws -> Data? = { Transport.checks($0) }
         var picture: @Sendable (String) async throws -> Data? = { _ in nil }
@@ -36,7 +37,8 @@ struct ChatPRReaderTests {
         }
 
         func pullRequestAuthorImage(url: String, sessionKey _: String) async throws -> Data? {
-            try await self.picture(url)
+            self.pictureCalls += 1
+            return try await self.picture(url)
         }
     }
 
@@ -211,12 +213,21 @@ struct ChatPRReaderTests {
         }
         self.transport.checks = fail
         await self.load(pr)
-        #expect(self.reader.entries[pr.url]?.checksRead == .failed(failure))
-        #expect(self.reader.failures.isEmpty)
+        if failure.canRetry {
+            #expect(self.reader.entries[pr.url]?.checksRead == .failed(failure))
+            #expect(self.reader.failures.isEmpty)
+        } else {
+            #expect(self.reader.entries[pr.url] == nil)
+            #expect(self.reader.failures[pr.url] == failure)
+        }
         self.transport.overview = fail
         await self.load(pr, after: 31)
         #expect(self.reader.failures[pr.url] == failure)
-        #expect(self.reader.entries[pr.url]?.pullRequest?.title == "Notes 42")
+        if failure.canRetry {
+            #expect(self.reader.entries[pr.url]?.pullRequest?.title == "Notes 42")
+        } else {
+            #expect(self.reader.entries[pr.url] == nil)
+        }
     }
 
     @Test(.testWaitLimit) func `reopening soon reads only what was still missing`() async throws {
@@ -280,5 +291,195 @@ struct ChatPRReaderTests {
         release.open()
         await task.value
         #expect(self.reader.entries.isEmpty)
+    }
+
+    @Test(.testWaitLimit) func `disk cache reopens across restarts and respects revocation`() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pr-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let databases = try OpenClawClientDatabases(directoryURL: dir)
+        let store = databases.store(gatewayID: "gw-1")
+        let diskA = ChatPRReader.DiskCache.sqlite(store: store, credentialBinding: "cred-a", profileID: "user-1")
+        let diskB = ChatPRReader.DiskCache.sqlite(store: store, credentialBinding: "cred-b", profileID: "user-1")
+        let pr = try self.pull(77)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in }.base64EncodedString()
+        let bigBody = String(repeating: "x", count: 4000)
+        self.transport.overview = { url in
+            Data("""
+            {"url":"\(url)","title":"Persisted PR","author":"molty","revision":"r1","body":"\(bigBody)",
+             "imageUrl":"data:image/png;base64,\(png)","badge":{"label":"Open"}}
+            """.utf8)
+        }
+        await self.reader.load(pr, sessionKey: "main", transport: self.transport, diskCache: diskA)
+        for _ in 0..<50
+            where store.cachedPullRequest(url: pr.url, credentialBinding: "cred-a", profileID: "user-1") == nil
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let saved = try #require(store.cachedPullRequest(url: pr.url, credentialBinding: "cred-a", profileID: "user-1"))
+        #expect(saved.document.count < 1000)
+        #expect(saved.avatarData != nil)
+        #expect(store.cachedPullRequest(url: pr.url, credentialBinding: "cred-b", profileID: "user-1") == nil)
+
+        let coldReaderB = ChatPRReader()
+        #expect(!coldReaderB.hydrateFromDisk(pr, diskCache: diskB))
+        let coldReaderA = ChatPRReader()
+        #expect(coldReaderA.hydrateFromDisk(pr, diskCache: diskA))
+        #expect(coldReaderA.entries[pr.url]?.pullRequest?.title == "Persisted PR")
+        #expect(coldReaderA.entries[pr.url]?.image != nil)
+
+        self.transport.overview = { _ in
+            throw GatewayResponseError(
+                method: "github.detail",
+                code: "UNAVAILABLE",
+                message: "GitHub item is unavailable or not public (HTTP 404).",
+                details: [:],
+                retryable: false)
+        }
+        await coldReaderA.load(pr, sessionKey: "main", transport: self.transport, diskCache: diskA)
+        #expect(coldReaderA.entries[pr.url] == nil)
+        #expect(store.cachedPullRequest(url: pr.url, credentialBinding: "cred-a", profileID: "user-1") == nil)
+
+        await store.storePullRequest(saved, credentialBinding: "cred-a", profileID: "user-1")
+        #expect(store.cachedPullRequest(url: pr.url, credentialBinding: "cred-a", profileID: "user-1") != nil)
+        _ = try await databases.clearGatewayCache()
+        #expect(store.cachedPullRequest(url: pr.url, credentialBinding: "cred-a", profileID: "user-1") == nil)
+    }
+
+    @Test(.testWaitLimit) func `concurrent sheet openings coalesce into one overview read`() async throws {
+        let pr = try self.pull(88)
+        let started = AsyncTestGate()
+        let release = AsyncTestGate()
+        self.transport.overview = { url in
+            started.open()
+            await release.wait()
+            return Transport.overview(url)
+        }
+        let first = Task { await self.reader.loadOrJoin(pr, sessionKey: "main", transport: self.transport) }
+        await started.wait()
+        let second = Task { await self.reader.loadOrJoin(pr, sessionKey: "main", transport: self.transport) }
+        release.open()
+        await first.value
+        await second.value
+        #expect(self.transport.refreshes == [false])
+        #expect(self.reader.entries[pr.url]?.pullRequest?.title == "Notes 88")
+    }
+
+    @Test(.testWaitLimit) func `refused checks evict disk cache and retry keeps newer load`() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pr-refused-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let databases = try OpenClawClientDatabases(directoryURL: dir)
+        let store = databases.store(gatewayID: "gw-1")
+        let disk = ChatPRReader.DiskCache.sqlite(store: store, credentialBinding: "cred-a", profileID: "user-1")
+        let pr = try self.pull(79)
+        self.transport.checks = { _ in
+            throw GatewayResponseError(
+                method: "github.detail",
+                code: "UNAVAILABLE",
+                message: "GitHub item is unavailable or not public (HTTP 404).",
+                details: [:],
+                retryable: false)
+        }
+        for offset in 0..<25 {
+            let candidate = try self.pull(100 + offset)
+            await self.reader.loadOrJoin(candidate, sessionKey: "main", transport: self.transport, diskCache: disk)
+            #expect(self.reader.entries[candidate.url] == nil)
+            #expect(self.reader.failures[candidate.url]?.canRetry == false)
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        let reopened = try OpenClawClientDatabases(directoryURL: dir).store(gatewayID: "gw-1")
+        for offset in 0..<25 {
+            let url = try self.pull(100 + offset).url
+            #expect(store.cachedPullRequest(url: url, credentialBinding: "cred-a", profileID: "user-1") == nil)
+            #expect(reopened.cachedPullRequest(url: url, credentialBinding: "cred-a", profileID: "user-1") == nil)
+        }
+
+        let firstStarted = AsyncTestGate()
+        let firstRelease = AsyncTestGate()
+        let secondStarted = AsyncTestGate()
+        let secondRelease = AsyncTestGate()
+        let transport = self.transport
+        let priorRefreshes = transport.refreshes.count
+        transport.checks = { Transport.checks($0) }
+        transport.overview = { url in
+            if transport.refreshes.count == priorRefreshes + 1 {
+                firstStarted.open()
+                await firstRelease.wait()
+            } else {
+                secondStarted.open()
+                await secondRelease.wait()
+            }
+            return Transport.overview(url)
+        }
+        let first = Task { await self.reader.loadOrJoin(pr, sessionKey: "main", transport: self.transport) }
+        await firstStarted.wait()
+        let retried = Task {
+            await self.reader.loadOrJoin(pr, sessionKey: "main", transport: self.transport, retry: true)
+        }
+        await secondStarted.wait()
+        firstRelease.open()
+        await first.value
+        let joined = Task { await self.reader.loadOrJoin(pr, sessionKey: "main", transport: self.transport) }
+        secondRelease.open()
+        await retried.value
+        await joined.value
+        #expect(Array(self.transport.refreshes.dropFirst(priorRefreshes)) == [false, true])
+    }
+
+    @Test(.testWaitLimit) func `linked PR with changing details restarts instead of joining stale read`() async throws {
+        let url = "https://github.com/example/notes/pull/91"
+        func linked(_ passed: Int) throws -> ChatActivityPullRequest {
+            let checksJSON =
+                #"{"state":"pending","total":9,"passed":\#(passed),"failed":0,"running":\#(9 - passed),"skipped":0}"#
+            let checks = try JSONDecoder().decode(
+                OpenClawSessionPullRequestSnapshot.Checks.self,
+                from: Data(checksJSON.utf8))
+            let details = OpenClawSessionPullRequestSnapshot.PullRequest(
+                number: 91,
+                owner: "example",
+                repo: "notes",
+                branch: "b",
+                title: "Notes",
+                url: url,
+                state: "open",
+                checks: checks)
+            return ChatActivityPullRequest(
+                number: 91, owner: "example", repo: "notes", url: url, title: "Notes", branch: "b", details: details)
+        }
+        let prA = try linked(3)
+        let prB = try linked(4)
+        let started = AsyncTestGate()
+        let release = AsyncTestGate()
+        let transport = self.transport
+        transport.overview = { url in
+            if transport.refreshes.count == 1 {
+                started.open()
+                await release.wait()
+            }
+            return Transport.overview(url)
+        }
+        let first = Task { await self.reader.loadOrJoin(prA, sessionKey: "main", transport: self.transport) }
+        await started.wait()
+        first.cancel()
+        let second = Task { await self.reader.loadOrJoin(prB, sessionKey: "main", transport: self.transport) }
+        release.open()
+        await first.value
+        await second.value
+        #expect(self.transport.refreshes.count == 2)
+        #expect(self.reader.entries[prB.url]?.request.details == prB.details)
+    }
+
+    @Test(.testWaitLimit) func `parallel checks carry warm avatar and skip separate preview read`() async throws {
+        let pr = try self.pull(94)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in }.base64EncodedString()
+        self.transport.checks = { url in
+            Data("""
+            {"url":"\(url)","author":"molty","revision":"a1","imageUrl":"data:image/png;base64,\(png)",
+             "checks":{"total":1,"items":[{"name":"build","state":"success"}]}}
+            """.utf8)
+        }
+        await self.load(pr)
+        #expect(self.reader.entries[pr.url]?.image != nil)
+        #expect(self.reader.entries[pr.url]?.pullRequest?.details?.checks?.passed == 1)
+        #expect(self.transport.pictureCalls == 0)
     }
 }
