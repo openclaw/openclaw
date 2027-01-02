@@ -117,6 +117,7 @@ export async function createTelegramQaTransportAdapter(
   const skillRuntime = privateProduction
     ? undefined
     : await loadTelegramUserbotSkillRuntime({ repoRoot: options.repoRoot });
+  await skillRuntime?.prepareRuntime();
   const leasedRuntime = privateProduction
     ? undefined
     : await (async () => {

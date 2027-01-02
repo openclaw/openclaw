@@ -366,7 +366,9 @@ export async function sendMSTeamsMessages(
         { cause: error },
       );
     }
-    const isChannel = params.conversationRef.conversation?.conversationType === "channel";
+    const isChannel =
+      normalizeOptionalLowercaseString(params.conversationRef.conversation?.conversationType) ===
+      "channel";
     const threadActivityId =
       params.replyStyle === "thread" && isChannel
         ? (params.conversationRef.threadId ?? params.conversationRef.activityId)

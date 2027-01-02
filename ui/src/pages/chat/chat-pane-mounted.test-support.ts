@@ -21,6 +21,7 @@ const responseMethods = [
   "models.authStatus",
   "models.list",
   "openclaw.setup.welcome.start",
+  "question.list",
   "sessions.describe",
   "sessions.list",
   "sessions.patch",

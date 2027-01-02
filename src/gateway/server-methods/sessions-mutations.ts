@@ -66,11 +66,12 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
 function filterSidebarParent(
-  entry: { $sidebarParentKey?: string },
+  entry: { $sidebarParentKey?: string; $reportsToParent?: string },
   agentId: string,
   { context, client }: Pick<GatewayRequestHandlerOptions, "context" | "client">,
 ) {
   const parentKey = entry.$sidebarParentKey;
+  delete entry.$reportsToParent;
   if (parentKey) {
     const projection = getSessionRowProjection(context);
     const parent = projection?.sharingTargetState({ key: parentKey, agentId });

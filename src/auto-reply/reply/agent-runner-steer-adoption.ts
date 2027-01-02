@@ -9,6 +9,7 @@ import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { noteReplyOperationJoinedChannelInput } from "../../sessions/reply-operation-steered-input.js";
 import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
@@ -115,6 +116,48 @@ function resolveAcceptedSteerRunId(params: ActiveReplySteerParams): string {
   );
 }
 
+export function isInboundUserFollowup(followupRun: FollowupRun): boolean {
+  return (
+    followupRun.currentInboundEventKind !== "room_event" &&
+    (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user")
+  );
+}
+
+export function recordReplyFollowupAdmission(
+  state: ReplyOperationRunState | undefined,
+  params: {
+    explicitFollowup: boolean;
+    collaborationBlocked: boolean;
+    requesterMismatch: boolean;
+    steeringUnavailableForUser: boolean;
+    queuedBehind: ReplyOperation | undefined;
+    controllerInput: FollowupRun["controllerInput"];
+  },
+): void {
+  if (!state) {
+    return;
+  }
+  state.admission = {
+    status: "accepted",
+    mode: "followup",
+    ...(params.explicitFollowup
+      ? { reason: "explicit-followup" as const }
+      : params.collaborationBlocked
+        ? { reason: "collaborative-steering-disabled" as const }
+        : params.requesterMismatch
+          ? { reason: "requester-mismatch" as const }
+          : params.steeringUnavailableForUser
+            ? { reason: "steering-unavailable" as const }
+            : {}),
+  };
+  if (params.queuedBehind && isReplyOperationCleanupExhausted(params.queuedBehind)) {
+    state.queuedBehindStuckRun = true;
+    if (params.controllerInput) {
+      markSessionControllerInputQueuedBehindStuckRun(params.controllerInput);
+    }
+  }
+}
+
 export function yieldPlanFollowupToQueuedInput(
   followupRun: FollowupRun,
   activeReplyOperation: ReplyOperation | undefined,
@@ -122,9 +165,7 @@ export function yieldPlanFollowupToQueuedInput(
   return (
     activeReplyOperation !== undefined &&
     !followupRun.controllerInput?.withdrawalHolds &&
-    followupRun.currentInboundEventKind !== "room_event" &&
-    (!followupRun.run.inputProvenance ||
-      followupRun.run.inputProvenance.kind === "external_user") &&
+    isInboundUserFollowup(followupRun) &&
     !hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation) &&
     supersedeReplyPlanFollowup(activeReplyOperation)
   );
@@ -143,11 +184,11 @@ export async function runActiveReplySteer(
     touchActiveSessionEntry,
     typingSignals,
   } = params;
-  const isInboundUserMessage =
-    followupRun.currentInboundEventKind !== "room_event" &&
-    (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
+  const isInboundUserMessage = isInboundUserFollowup(followupRun);
   const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   const activeReplyOperation = params.providedReplyOperation;
+  const waitsForAutomation = (runId: string | undefined) =>
+    shouldWaitForAutomation(runId, inputChannel, activeReplyOperation, followupRun);
   const activeReplyKey = activeReplyOperation?.key;
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
@@ -189,25 +230,15 @@ export async function runActiveReplySteer(
     const queueCapRejected =
       replyOperationRunState?.admission?.status === "skipped" &&
       replyOperationRunState.admission.reason === "queue-cap";
-    if (replyOperationRunState && !queueCapRejected) {
-      replyOperationRunState.admission = {
-        status: "accepted",
-        mode: "followup",
-        ...(reason === "collaborative_steering_disabled"
-          ? { reason: "collaborative-steering-disabled" as const }
-          : reason === "requester-mismatch"
-            ? { reason }
-            : isInboundUserMessage
-              ? { reason: "steering-unavailable" as const }
-              : {}),
-      };
-      const queuedBehind = owner ?? activeReplyOperation;
-      if (queuedBehind && isReplyOperationCleanupExhausted(queuedBehind)) {
-        replyOperationRunState.queuedBehindStuckRun = true;
-        if (followupRun.controllerInput) {
-          markSessionControllerInputQueuedBehindStuckRun(followupRun.controllerInput);
-        }
-      }
+    if (!queueCapRejected) {
+      recordReplyFollowupAdmission(replyOperationRunState, {
+        explicitFollowup: false,
+        collaborationBlocked: reason === "collaborative_steering_disabled",
+        requesterMismatch: reason === "requester-mismatch",
+        steeringUnavailableForUser: isInboundUserMessage,
+        queuedBehind: owner ?? activeReplyOperation,
+        controllerInput: followupRun.controllerInput,
+      });
     }
     return queueCapRejected;
   };
@@ -218,10 +249,7 @@ export async function runActiveReplySteer(
     runtimeReason?: MessageInjectionRuntimeReason,
   ): Promise<"handled"> => {
     assertReadCurrent();
-    if (
-      followupRun.controllerInput?.steer &&
-      shouldWaitForAutomation(injectionTarget?.runId, inputChannel, activeReplyOperation)
-    ) {
+    if (followupRun.controllerInput?.steer && waitsForAutomation(injectionTarget?.runId)) {
       followupRun.controllerInput.steer.requestedAtSequence = undefined;
     }
     parked.fallback();
@@ -381,7 +409,7 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
     }
-    if (isInboundUserMessage && shouldWaitForAutomation(injectionTarget.runId, inputChannel)) {
+    if (isInboundUserMessage && waitsForAutomation(injectionTarget.runId)) {
       return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
@@ -479,6 +507,7 @@ export async function runActiveReplySteer(
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
       ...(followupRun.run.typedInChatWindow ? { fromChatWindow: true as const } : {}),
+      ...(params.sessionCtx.MayJoinPeerRun ? { mayJoinPeerRun: true as const } : {}),
       ...(followupRun.userTurnTranscriptRecorder
         ? { userTurnTranscriptRecorder: followupRun.userTurnTranscriptRecorder }
         : {}),
@@ -490,6 +519,9 @@ export async function runActiveReplySteer(
       inboundAudio: followupRun.currentInboundAudio === true,
       onOutcome: (outcome) => {
         replayForbidden = true;
+        if (isInboundUserMessage && outcome !== "indeterminate") {
+          noteReplyOperationJoinedChannelInput(activeReplyOperation);
+        }
         if (replyOperationRunState) {
           replyOperationRunState.admission =
             outcome === "indeterminate"

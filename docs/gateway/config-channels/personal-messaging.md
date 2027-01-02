@@ -73,7 +73,7 @@ WhatsApp starts automatically once an account is linked. See [WhatsApp](/channel
       groups: {
         "*": { requireMention: true },
         "-1001234567890": {
-          allowFrom: ["@admin"],
+          allowFrom: ["tg:987654321"],
           systemPrompt: "Keep answers brief.",
           topics: {
             "99": {

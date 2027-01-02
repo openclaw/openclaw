@@ -85,6 +85,12 @@ async function withTurn<T>(
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
+  overrides: { spawnedBy?: string } & Partial<
+    Pick<
+      Parameters<typeof withPreparedEmbeddedRunToolAuthority>[1],
+      "gatewayUiCommandTarget" | "inputProvenance" | "scheduledToolPolicy"
+    >
+  > = {},
 ) {
   const stop = new AbortController();
   const authority = createTestOperatorAuthority({
@@ -101,6 +107,7 @@ async function withTurn<T>(
       abortSignal: stop.signal,
       messageChannel: "webchat",
       gatewayUiCommandTarget: { connId: `${profileId}-connection`, profileId },
+      ...overrides,
     };
     const operation = createReplyOperation({
       sessionId: input.sessionId,
@@ -466,6 +473,32 @@ it.each([
     }, "webchat-mcp-real-oauth-");
   },
 );
+
+it.each([
+  ["their own finished command", { sourceTool: "exec" }, {}, "ada-profile"],
+  ["a helper's finished command", { sourceTool: "exec" }, { spawnedBy: "agent:main:main" }],
+  [
+    "a scheduled job's finished command",
+    { sourceTool: "exec" },
+    { scheduledToolPolicy: { version: 1, mode: "trusted" } },
+  ],
+  ["another internal event", { sourceTool: "cron" }, {}],
+  ["a message from another chat", { kind: "inter_session", sourceTool: "exec" }, {}],
+] as const)("resolves the person for %s", async (_case, source, overrides, expected?: string) => {
+  await withTurn(
+    "ada-profile",
+    async ({ turn }) => {
+      expect(readWebchatMcpRequester(turn)?.requesterSenderId).toBe(expected);
+    },
+    "visible",
+    true,
+    {
+      gatewayUiCommandTarget: undefined,
+      inputProvenance: { kind: "internal_system", ...source },
+      ...overrides,
+    },
+  );
+});
 
 it("does not borrow a person's credentials for a queued follow-up", async () => {
   await withTurn(

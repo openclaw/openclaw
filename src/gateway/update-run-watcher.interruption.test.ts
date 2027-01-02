@@ -187,6 +187,10 @@ it("keeps an active completion behind its activation notice", async () => {
   recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
   recordUpdateRunPhase(run.runId, "activating");
   const activation = createDeferredCore();
+  const waitForNotice = (phase: "activating" | "finished") =>
+    vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(expect.objectContaining({ phase })),
+    );
   vi.mocked(notifyUpdateRunPhase)
     .mockReset()
     .mockImplementation(async (current) => {
@@ -199,11 +203,7 @@ it("keeps an active completion behind its activation notice", async () => {
   const broadcast = vi.fn();
   watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
   try {
-    await vi.waitFor(() =>
-      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
-        expect.objectContaining({ phase: "activating" }),
-      ),
-    );
+    await waitForNotice("activating");
     finishUpdateRun(run.runId, { status: "succeeded" });
     wakeUpdateRunWatcher(run.runId);
     await vi.waitFor(() =>
@@ -216,11 +216,7 @@ it("keeps an active completion behind its activation notice", async () => {
       vi.mocked(notifyUpdateRunPhase).mock.calls.some(([current]) => current.phase === "finished"),
     ).toBe(false);
     activation.resolve();
-    await vi.waitFor(() =>
-      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
-        expect.objectContaining({ phase: "finished" }),
-      ),
-    );
+    await waitForNotice("finished");
   } finally {
     activation.resolve();
   }
@@ -265,7 +261,8 @@ it("settles a verified abandoned CLI run", async () => {
   });
   watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
   await published.promise;
-  expect(getUpdateRun(runId)).toMatchObject({
+  const settled = getUpdateRun(runId);
+  expect(settled).toMatchObject({
     status: "succeeded",
     reason: null,
     after: { version: "2026.9.4", buildId: "candidate-build" },
@@ -275,7 +272,7 @@ it("settles a verified abandoned CLI run", async () => {
     "update.run.changed",
     expect.objectContaining({ runId, status: "succeeded" }),
   );
-  expect(getUpdateRun(runId)?.steps).toContainEqual(
+  expect(settled?.steps).toContainEqual(
     expect.objectContaining({
       step: "reconcile:settle",
       detail: expect.stringContaining("settle check: settled"),
@@ -388,14 +385,19 @@ it("cancels pending verification at watcher shutdown without publishing a late s
     await stop;
   }
   await vi.advanceTimersByTimeAsync(0);
-  expect(getUpdateRun(runId)?.status).toBe("running");
-  expect(getUpdateRun(runId)?.steps.some((step) => step.step === "reconcile:settle")).toBe(false);
+  const run = getUpdateRun(runId);
+  expect(run?.status).toBe("running");
+  expect(run?.steps.some((step) => step.step === "reconcile:settle")).toBe(false);
   expect(broadcast).not.toHaveBeenCalledWith(
     "update.run.changed",
     expect.objectContaining({ status: "succeeded" }),
   );
   expect(console.warn).not.toHaveBeenCalled();
 });
+
+function expectUpdateHistory(text: string) {
+  expect(note).toHaveBeenCalledWith(expect.stringContaining(text), "Update history");
+}
 
 it.each(["missing-receipt", "read-only", "settle", "repair", "acknowledgement"])(
   "Doctor respects interrupted-update evidence: %s",
@@ -419,25 +421,20 @@ it.each(["missing-receipt", "read-only", "settle", "repair", "acknowledgement"])
         ? { migrateState: evidence === "settle" }
         : {},
     );
-    expect(getUpdateRun(runId)?.status).toBe(evidence === "settle" ? "succeeded" : "failed");
+    const run = getUpdateRun(runId);
+    expect(run?.status).toBe(evidence === "settle" ? "succeeded" : "failed");
     if (evidence === "settle") {
-      expect(note).toHaveBeenCalledWith(
-        expect.stringContaining("recorded succeeded"),
-        "Update history",
-      );
-    } else if (evidence === "missing-receipt") {
-      expect(note).toHaveBeenCalledWith(expect.stringContaining(runId), "Update history");
-      expect(note).toHaveBeenCalledWith(
-        expect.stringContaining("target build was not recorded"),
-        "Update history",
-      );
-      expect(getUpdateRun(runId)?.reason).toBe("abandoned");
-      expect(observation.settle).not.toHaveBeenCalled();
-    } else {
-      expect(observation.settle).not.toHaveBeenCalled();
-      if (evidence === "repair" || evidence === "acknowledgement") {
-        expect(getUpdateRun(runId)).toMatchObject({ status: "failed", reason: "abandoned" });
-      }
+      expectUpdateHistory("recorded succeeded");
+      return;
+    }
+    if (evidence === "missing-receipt") {
+      expectUpdateHistory(runId);
+      expectUpdateHistory("target build was not recorded");
+      expect(run?.reason).toBe("abandoned");
+    }
+    expect(observation.settle).not.toHaveBeenCalled();
+    if (evidence === "repair" || evidence === "acknowledgement") {
+      expect(run?.reason).toBe("abandoned");
     }
   },
 );
@@ -502,16 +499,20 @@ it("does not renew abandonment activity after a recorded probe", async () => {
   ]);
 });
 
+function expectRunningProbe(runId: string, status: "completed" | "failed", detail: string) {
+  const run = getUpdateRun(runId)!;
+  expect(run.status).toBe("running");
+  expect(run.steps.find((step) => step.step === "reconcile:settle")).toMatchObject({
+    status,
+    detail: expect.stringContaining(detail),
+  });
+}
+
 it("records an unmanaged skip when the restart step is skipped", async () => {
   const runId = interruptedRun({ managed: false });
   recordUpdateRunStep(runId, { step: "restarting", status: "skipped" });
   expect(await reconcileInterruptedUpdateRuns()).toEqual([]);
-  const run = getUpdateRun(runId)!;
-  expect(run.status).toBe("running");
-  expect(run.steps.find((step) => step.step === "reconcile:settle")).toMatchObject({
-    status: "completed",
-    detail: expect.stringContaining("skipped-unmanaged after 0 ms during ownership"),
-  });
+  expectRunningProbe(runId, "completed", "skipped-unmanaged after 0 ms during ownership");
   expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("skipped-unmanaged"));
   expect(observation.context).not.toHaveBeenCalled();
   expect(observation.settle).not.toHaveBeenCalled();
@@ -522,12 +523,7 @@ it("records cleanup uncertainty instead of settling an interrupted update", asyn
   const runId = interruptedRun();
   observation.settle.mockRejectedValue(new CommandProcessCleanupError());
   expect(await reconcileInterruptedUpdateRuns()).toEqual([]);
-  const run = getUpdateRun(runId)!;
-  expect(run.status).toBe("running");
-  expect(run.steps.find((step) => step.step === "reconcile:settle")).toMatchObject({
-    status: "failed",
-    detail: expect.stringContaining("cleanup-unknown"),
-  });
+  expectRunningProbe(runId, "failed", "cleanup-unknown");
   expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("cleanup outcome unknown"));
   observation.settle.mockResolvedValue(health());
   expect(await reconcileInterruptedUpdateRuns()).toEqual([]);
