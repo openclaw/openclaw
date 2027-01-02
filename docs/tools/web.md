@@ -174,7 +174,8 @@ Provider-specific fields such as scores and excerpts are dropped; use the provid
 you need them.
 
 Code Mode and hooks can read `externalContent` on results and answers.
-OpenClaw omits this field when it sends a complete result to the model. A shortened Code Mode JSON preview can still show it.
+Direct results sent to the model omit this field.
+Code Mode can show it in a shortened JSON preview or when a later cell returns a saved result.
 The `wrapped` flag stays true for older apps that use it to show sources.
 
 Results share a 20,000-character budget. Cut output sets `truncated: true`.
