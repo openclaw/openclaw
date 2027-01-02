@@ -7,6 +7,7 @@ import {
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry, SessionDiffBaseline } from "../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -154,7 +155,7 @@ export async function ensureSessionDiffBaseline(params: {
         throw new SessionWorkStartChangedError(
           resolveSessionWorkStartError(sessionKey, persisted, {
             expectedSessionId: entry.sessionId,
-          }) ?? `Session "${sessionKey}" changed while starting work. Retry.`,
+          }) ?? formatSessionWorkStartChange(sessionKey, "session replaced or removed"),
         );
       }
       return persisted;

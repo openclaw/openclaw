@@ -45,7 +45,7 @@ import {
 import { recoverGatewayWorkerPlacementWorkspaces } from "./server-worker-placement-workspace-recovery.js";
 import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
 import { createDevicePlacementAuthority } from "./worker-environments/device-placement-eligibility.js";
-import { getNodeBundleTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
+import { getNodeTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
 import {
   createNodeWorkspaceRetainCoordinator,
   type NodeWorkerBundleRetention,
@@ -227,6 +227,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       runnerAvailability,
       resolveDevicePlacementRequirement,
       isCurrentNodePlacement: createDevicePlacementAuthority(() => nodeWorkerSupervisorTransport),
+      waitForDevice: runtimeRefresh.waitForDevice,
       withPreparedRecovery,
       ...reclaimBarriers,
       runLocalBarrier: createGatewayWorkerPlacementLocalDispatchBarrier({
@@ -357,7 +358,8 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     placements: params.placements,
     environments: params.environments,
     forceDestroyEnvironment: dispatchService.forceDestroyEnvironment,
-    createSessionEvidenceResolver: createWorkerPlacementSessionEvidenceResolver,
+    createSessionEvidenceResolver: (placements, signal) =>
+      createWorkerPlacementSessionEvidenceResolver(placements, signal, params.placements),
     reportChanges: publishPlacementChanges,
     warn: params.warn,
   });
@@ -368,6 +370,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     resolveWorkspace,
     reconcileActivePlacement: async (id) => await dispatchService.reconcileActive(id),
     waitForAdmissionNode: runtimeRefresh.wait,
+    observeDeviceWait: runtimeRefresh.observeDeviceWait,
     waitForInitialPlacement: dispatchService.waitForInitialPlacement,
     dispatchChild: dispatchService.dispatch,
     redispatchPlacement,
@@ -479,7 +482,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
                 result.gatewayInstanceId !== params.placements.workspaceResultInstanceId()) &&
               environment?.ownerEpoch === result.ownerEpoch &&
               environment.attachedSessionIds.includes(result.sessionId) &&
-              getNodeBundleTunnelDeviceId(environment) === nodeId
+              getNodeTunnelDeviceId(environment) === nodeId
             ) {
               await dispatchService.reconcileActive(result.environmentId);
               if (

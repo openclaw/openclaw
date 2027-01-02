@@ -201,7 +201,7 @@ export function createSessionsPageMenu(host: {
             }).catch((error: unknown) => host.publishError(scope, error));
           }
           case "fork":
-            return mutations.forkSession(row.key, row.hasActiveRun === true);
+            return mutations.forkSession(row.key, row.hasActiveRun === true, row.agentId);
           case "plugin":
             return mutations.runPluginAction(action.id, menu);
           case "move-to-top-level":
@@ -213,6 +213,18 @@ export function createSessionsPageMenu(host: {
               {
                 sessionScope: true,
               },
+            );
+          case "hand-over":
+            return mutations.patchSession(
+              row.key,
+              {
+                ...expectedSessionPlacement(row),
+                sidebarParentKey: action.parentKey,
+                reportsToParent: true,
+              },
+              undefined,
+              row.sessionId,
+              { sessionScope: true },
             );
           case "move-to-group":
             return groups.assign(row.key, action.category);

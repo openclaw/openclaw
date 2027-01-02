@@ -3,7 +3,7 @@ import { collectProviderApiKeysForExecution } from "openclaw/plugin-sdk/provider
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./provider-policy.js";
 
-function hasGoogleAuthHeader(headers: ModelRequestHeaders | undefined): boolean {
+export function hasGoogleAuthHeader(headers: ModelRequestHeaders | undefined): boolean {
   return Object.keys(headers ?? {}).some((name) => {
     const normalized = name.trim().toLowerCase();
     return normalized === "authorization" || normalized === "x-goog-api-key";

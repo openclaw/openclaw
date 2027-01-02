@@ -511,7 +511,11 @@ it("reclaims on signal even when the process outlives its drain", async () => {
   const signalled = await startCliCapture(false, false, true);
   cleanups.push(signalled.stop);
   exists(signalled.instanceRoot, true);
-  signalled.child.kill("SIGTERM");
+  if (process.platform === "win32") {
+    signalled.child.stdin.write("SIGTERM\n");
+  } else {
+    signalled.child.kill("SIGTERM");
+  }
   expect(await signalled.nextLine()).toBe("drained");
   expect(signalled.child.exitCode).toBeNull();
   exists(signalled.instanceRoot);
@@ -524,6 +528,7 @@ async function startCliCapture(worker: boolean, legacy = false, signal = false) 
       installCliSignalExitHandlers();
       ${childCapture}
       registerSignalExitFinalizer(async () => fs.writeSync(1, "drained\\n"));
+      process.stdin.on("data", () => process.emit("SIGTERM"));
       setInterval(() => {}, 60_000);`
     : `${legacy ? legacyChildCapture : childCapture}
        process.stdin.on("data", () => fs.writeSync(1, fs.readFileSync(capturedFile)));

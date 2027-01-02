@@ -123,6 +123,7 @@ const threadBindingSchema = z
     preserveNativeModel: z.literal(true).optional().catch(undefined),
     pendingSupervisionBranch: pendingSupervisionBranchSchema.optional(),
     pendingResumeConfiguration: z.literal(true).optional(),
+    reasoningEffort: z.string().nullable().optional().catch(undefined),
     modelProvider: z
       .string()
       .transform((value) => value.trim())
@@ -153,6 +154,8 @@ const threadBindingSchema = z
     webSearchThreadConfigFingerprint: optionalStringSchema,
     nativeSkillIsolationFingerprint: optionalStringSchema,
     userMcpServersFingerprint: optionalStringSchema,
+    mcpOAuthIdentityVersion: z.literal(1).optional().catch(undefined),
+    mcpOAuthFingerprint: optionalStringSchema,
     mcpServersFingerprint: optionalStringSchema,
     configuredMcpOwnershipVersion: z.literal(1).optional().catch(undefined),
     ringZeroConfigFingerprint: optionalStringSchema,

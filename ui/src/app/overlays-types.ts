@@ -40,6 +40,7 @@ export type ApplicationUpdateOverlaySnapshot = {
 
 export type ApplicationOverlaySnapshot = ApplicationUpdateOverlaySnapshot & {
   approvalQueue: readonly ExecApprovalRequest[];
+  settledApprovalId?: string;
   approvalBusy: boolean;
   approvalCanGrant: boolean;
   approvalErrors: ReadonlyMap<string, string>;
@@ -67,8 +68,8 @@ export type ApplicationOverlays = {
     decision: ExecApprovalDecision,
     approvalId?: string,
     projectedApproval?: ExecApprovalRequest,
-    note?: string,
   ) => Promise<void>;
+  checkDecision: (approvalId: string) => Promise<void>;
   openDevicePairSetup: () => Promise<boolean>;
   refreshDevicePairSetup: () => Promise<void>;
   setDevicePairSetupAccess: (access: DevicePairSetupAccess) => Promise<void>;

@@ -6,7 +6,9 @@ import SwiftUI
 struct SessionDashboardScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @State private var documentState = AuthenticatedControlUIDocumentState()
     @State private var showsDesktop = false
+    @State private var sharedFile: ChatDownloadedFile?
     @State private var failedAccessBoundaryIdentity: Int?
     let sessionKey: String
     let agentId: String?
@@ -68,18 +70,30 @@ struct SessionDashboardScreen: View {
                     onMainFrameNavigationOutsideScope: {
                         self.dismiss()
                     },
+                    onDownload: { file in
+                        if let file {
+                            self.sharedFile = file
+                        } else {
+                            self.appModel.toasts.post(.failure(String(localized: "Unable to Download File")))
+                        }
+                    },
+                    documentState: self.documentState,
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,
                     accessResponseCheck: authorization?.checkResponse,
                     onAccessCookieBoundaryFailure: { self.failedAccessBoundaryIdentity = webContentIdentity })
-                    .id(webContentIdentity)
                     .ignoresSafeArea(.container, edges: .bottom)
+                    .modifier(DashboardDocumentPresentation(state: self.documentState))
+                    .id(webContentIdentity)
             } else {
                 self.unavailableCard
             }
         }
         .navigationTitle("Dashboard")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: self.$sharedFile) { file in
+            OpenClawChatFileShareSheet(fileURL: file.url, onCompletion: { _ = file })
+        }
         .toolbar {
             OpenClawSheetCloseItem(identifier: "SessionDashboard.Close") { self.dismiss() }
             if self.appModel.isDesktopObserveAvailable {
@@ -126,7 +140,7 @@ struct SessionDashboardScreen: View {
         agentId: String? = nil) -> URL?
     {
         let normalizedSessionKey = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalizedSessionKey.lowercased() == "global" {
+        if ["main", "global"].contains(normalizedSessionKey.lowercased()) {
             let normalizedAgentId = agentId?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() ?? ""
@@ -159,7 +173,7 @@ struct SessionDashboardScreen: View {
             queryItems: [])
     }
 
-    private static func encodedRouteSegment(_ value: String) -> String? {
+    nonisolated static func encodedRouteSegment(_ value: String) -> String? {
         if value == "." {
             return "~dot"
         }

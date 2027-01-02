@@ -1,4 +1,4 @@
-export { openEngineStore } from "../infra/database-engine/open.js";
+export { openPluginEngineStore as openEngineStore } from "../infra/database-engine/open.js";
 export { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 export {
   postgresIndexOrderingMigration,

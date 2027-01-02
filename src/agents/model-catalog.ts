@@ -389,9 +389,28 @@ export async function buildPreparedModelCatalogSnapshot(
   );
   const enrichedManifestModels = manifestModels.map((entry) => {
     const discovered = discoveredByRoute.get(catalogRouteVariantKey(entry, manifestKeyOf(entry)));
-    return discovered?.inference
-      ? Object.assign({}, entry, { inference: discovered.inference })
-      : entry;
+    if (!discovered) {
+      return entry;
+    }
+    const patch: Partial<ModelCatalogEntry> = {};
+    if (discovered.inference) {
+      patch.inference = discovered.inference;
+    }
+    if (discovered.input && entry.input) {
+      if (discovered.inference?.audioInput === false && entry.input.includes("audio")) {
+        const filtered = entry.input.filter((modality) => modality !== "audio");
+        patch.input = filtered.length > 0 ? filtered : ["text"];
+      } else if (
+        discovered.inference?.audioInput !== false &&
+        discovered.inference?.chat !== false &&
+        entry.api !== "anthropic-messages" &&
+        discovered.input.includes("audio") &&
+        !entry.input.includes("audio")
+      ) {
+        patch.input = [...entry.input, "audio"];
+      }
+    }
+    return Object.keys(patch).length > 0 ? Object.assign({}, entry, patch) : entry;
   });
   mergeCatalogEntries(routeVariants.entries, enrichedManifestModels, {
     identityKeyOf: manifestKeyOf,

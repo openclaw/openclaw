@@ -32,7 +32,26 @@ function bareRepository() {
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
   git(["init", "--bare"]);
-  return { root, git };
+  function commitTree(headTree: string) {
+    const head = git(
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit-tree",
+        headTree,
+      ],
+      "fixture\n",
+    );
+    git(["update-ref", "HEAD", head]);
+    return head;
+  }
+  return { root, git, commitTree };
+}
+
+function archiveResponse(archive: Buffer) {
+  return new Response(new Uint8Array(archive));
 }
 
 function fixture(
@@ -125,8 +144,7 @@ function fixture(
     });
   }
   const requests: string[] = [];
-  const fetchImpl: typeof fetch = async (input) => {
-    const url = new URL(input instanceof Request ? input.url : input);
+  function respond(url: URL) {
     requests.push(url.pathname);
     const endpoint = url.pathname.replace(`/repos/${repository}/`, "");
     let body: unknown;
@@ -198,7 +216,7 @@ function fixture(
         body = { ...options.treeResponse, truncated: true };
       }
     } else if (/^actions\/artifacts\/\d+\/zip$/u.test(endpoint)) {
-      return new Response(new Uint8Array(archive));
+      return archiveResponse(archive);
     } else {
       body = artifacts.find((artifact) => endpoint === `actions/artifacts/${artifact.id}`);
       if (!body) {
@@ -206,8 +224,42 @@ function fixture(
       }
     }
     return Response.json(body);
-  };
-  return { fetchImpl, requests, exported, archive, files, artifacts, run };
+  }
+  function fetchWith(override?: (url: URL) => Response | undefined): typeof fetch {
+    return async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      return override?.(url) ?? respond(url);
+    };
+  }
+  return { fetchWith, respond, requests, exported, archive, files, artifacts, run };
+}
+
+async function restoreWithBackoff(artifacts: number, suffix: string, status: number, body: string) {
+  const f = fixture({
+    artifacts,
+    status: "in_progress",
+    conclusion: null,
+    producerJobId: 1000,
+  });
+  let stopped = false;
+  const after: string[] = [];
+  const fetchImpl = f.fetchWith((url) => {
+    if (stopped) {
+      after.push(url.pathname);
+    }
+    if (url.pathname.endsWith(suffix)) {
+      stopped = true;
+      return new Response(body, {
+        status,
+        headers: status >= 429 ? { "retry-after": "60" } : {},
+      });
+    }
+    return undefined;
+  });
+  const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+  expect(stopped).toBe(true);
+  expect(after).toEqual([]);
+  return { bundle, requests: f.requests };
 }
 
 describe("adaptive CI prior restore", () => {
@@ -218,8 +270,7 @@ describe("adaptive CI prior restore", () => {
       ...[24, 23, 22, 21].map((id) => Object.assign({}, f.run, { id })),
       f.run,
     ];
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+    const fetchImpl = f.fetchWith((url) => {
       if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
         const created = url.searchParams.get("created");
         return Response.json({
@@ -235,8 +286,8 @@ describe("adaptive CI prior restore", () => {
       if (/\/actions\/runs\/2[1-4]\/artifacts$/u.test(url.pathname)) {
         return Response.json({ artifacts: [], total_count: 0 });
       }
-      return f.fetchImpl(input, init);
-    };
+      return undefined;
+    });
     expect((await restoreCiAdaptivePriors({ env, fetchImpl })).candidates).toHaveLength(2);
   });
 
@@ -256,7 +307,7 @@ describe("adaptive CI prior restore", () => {
     },
   ])("restores published observations while unrelated jobs finish: %j", async (state) => {
     const f = fixture({ ...state, updatedAt: later, producerJobId: 1000 });
-    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() });
     expect(bundle.candidates).toHaveLength(2);
     expect(bundle.candidates).toEqual([
       expect.objectContaining({ observations: f.exported }),
@@ -267,13 +318,12 @@ describe("adaptive CI prior restore", () => {
 
   it("checks the fresh artifact publication time before downloading its archive", async () => {
     const f = fixture({ status: "in_progress", conclusion: null, producerJobId: 1000 });
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+    const fetchImpl = f.fetchWith((url) => {
       if (url.pathname.endsWith("/artifacts/100")) {
         return Response.json({ ...f.artifacts[0], created_at: cutoff });
       }
-      return f.fetchImpl(input, init);
-    };
+      return undefined;
+    });
     expect((await restoreCiAdaptivePriors({ env, fetchImpl })).candidates).toEqual([]);
     expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
@@ -300,7 +350,9 @@ describe("adaptive CI prior restore", () => {
       producerJobId: 1000,
       producerJob,
     });
-    expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual([]);
+    expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() })).candidates).toEqual(
+      [],
+    );
     expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
 
@@ -319,8 +371,7 @@ describe("adaptive CI prior restore", () => {
             reason === "unfinished" ? later : new Date(Date.parse(earlier) + 10_000).toISOString(),
         },
       });
-      const fetchImpl: typeof fetch = async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : input);
+      const fetchImpl = older.fetchWith((url) => {
         if (url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
           return Response.json({ workflow_runs: [newer.run, older.run] });
         }
@@ -340,12 +391,13 @@ describe("adaptive CI prior restore", () => {
             created_at: new Date(Date.parse(earlier) + 1000).toISOString(),
           });
         }
-        return /\/actions\/(?:runs\/21\/|artifacts\/20[0-2](?:\/|$)|jobs\/100[0-2]$)/u.test(
-          url.pathname,
-        )
-          ? newer.fetchImpl(input, init)
-          : older.fetchImpl(input, init);
-      };
+        if (
+          /\/actions\/(?:runs\/21\/|artifacts\/20[0-2](?:\/|$)|jobs\/100[0-2]$)/u.test(url.pathname)
+        ) {
+          return newer.respond(url);
+        }
+        return undefined;
+      });
       const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
       expect(bundle.candidates).toHaveLength(2);
       expect(bundle.candidates).toMatchObject([{ runId: 20 }, { runId: 20 }]);
@@ -369,8 +421,7 @@ describe("adaptive CI prior restore", () => {
       }));
       artifacts.splice(index, 0, f.artifacts[0]!);
       const pages: number[] = [];
-      const fetchImpl: typeof fetch = async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : input);
+      const fetchImpl = f.fetchWith((url) => {
         if (url.pathname.endsWith("/actions/runs/20/artifacts")) {
           const page = Number(url.searchParams.get("page") ?? 1);
           pages.push(page);
@@ -379,8 +430,8 @@ describe("adaptive CI prior restore", () => {
             total_count: artifacts.length,
           });
         }
-        return f.fetchImpl(input, init);
-      };
+        return undefined;
+      });
       const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
       expect(bundle.candidates).toHaveLength(2);
       expect(bundle.fallbackReasons).toEqual([]);
@@ -396,7 +447,7 @@ describe("adaptive CI prior restore", () => {
       { status: "completed", conclusion: "success", updatedAt: later },
     ]) {
       const f = fixture(state);
-      expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual(
+      expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() })).candidates).toEqual(
         [],
       );
       expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
@@ -404,28 +455,7 @@ describe("adaptive CI prior restore", () => {
   });
 
   it("keeps a verified archive when a later probe requests backoff", async () => {
-    const f = fixture({
-      artifacts: 2,
-      status: "in_progress",
-      conclusion: null,
-      producerJobId: 1000,
-    });
-    let stopped = false;
-    const after: string[] = [];
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      if (stopped) {
-        after.push(url.pathname);
-      }
-      if (url.pathname.endsWith("/artifacts/100")) {
-        stopped = true;
-        return new Response("backoff", { status: 429, headers: { "retry-after": "60" } });
-      }
-      return f.fetchImpl(input, init);
-    };
-    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
-    expect(stopped).toBe(true);
-    expect(after).toEqual([]);
+    const { bundle } = await restoreWithBackoff(2, "/artifacts/100", 429, "backoff");
     expect(bundle.candidates).toHaveLength(2);
     expect(bundle.restoreFailure).toBeNull();
     expect(bundle.fallbackReasons).toContain("restore-unavailable");
@@ -438,16 +468,15 @@ describe("adaptive CI prior restore", () => {
       conclusion: null,
       producerJobId: 1000,
     });
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+    const fetchImpl = f.fetchWith((url) => {
       if (url.pathname.endsWith("/artifacts/101/zip")) {
         f.requests.push(url.pathname);
         const response = new Response("expired", { status: 403 });
         Object.defineProperty(response, "url", { value: "https://storage.example.invalid/blob" });
         return response;
       }
-      return f.fetchImpl(input, init);
-    };
+      return undefined;
+    });
     const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
     expect(bundle.candidates).toHaveLength(2);
     expect(bundle.candidates).toMatchObject([{ artifactId: 100 }, { artifactId: 100 }]);
@@ -462,38 +491,19 @@ describe("adaptive CI prior restore", () => {
     { endpoint: "jobs/1002", status: 429 },
     { endpoint: "artifacts/102", status: 503 },
   ])("stops all probes after backoff from $endpoint ($status)", async ({ endpoint, status }) => {
-    const f = fixture({
-      artifacts: 3,
-      status: "in_progress",
-      conclusion: null,
-      producerJobId: 1000,
-    });
-    let stopped = false;
-    const after: string[] = [];
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      if (stopped) {
-        after.push(url.pathname);
-      }
-      if (url.pathname.endsWith(`/actions/${endpoint}`)) {
-        stopped = true;
-        return new Response("unavailable", {
-          status,
-          headers: status >= 429 ? { "retry-after": "60" } : {},
-        });
-      }
-      return f.fetchImpl(input, init);
-    };
-    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
-    expect(stopped).toBe(true);
-    expect(after).toEqual([]);
+    const { bundle, requests } = await restoreWithBackoff(
+      3,
+      `/actions/${endpoint}`,
+      status,
+      "unavailable",
+    );
     expect(bundle.candidates).toEqual([]);
     expect(bundle.restoreFailure).toEqual({
       stage: "prior-artifact",
       reason: "metadata-unavailable",
       status,
     });
-    expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
+    expect(requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
 
   it.each([false, true])("prefers broader archives (invalid sizes=%s)", async (invalidSizes) => {
@@ -528,14 +538,13 @@ describe("adaptive CI prior restore", () => {
         f.artifacts.push(artifact);
       }
     }
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+    const fetchImpl = f.fetchWith((url) => {
       if (url.pathname.endsWith("/artifacts/100/zip")) {
         f.requests.push(url.pathname);
-        return new Response(new Uint8Array(broad));
+        return archiveResponse(broad);
       }
-      return f.fetchImpl(input, init);
-    };
+      return undefined;
+    });
     const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
     expect(bundle.candidates).toMatchObject([
       { artifactId: 100 },
@@ -553,7 +562,7 @@ describe("adaptive CI prior restore", () => {
     { count: 600, olderPrior: false },
     { count: 600, olderPrior: true },
   ])("$count paths; older=$olderPrior", async ({ count, olderPrior }) => {
-    const { root, git } = bareRepository();
+    const { root, git, commitTree } = bareRepository();
     const blob = git(["hash-object", "-w", "--stdin"], "content");
     const paths = Array.from({ length: count - 6 }, (_, index) => `file-${index}`);
     const entries = [
@@ -567,18 +576,7 @@ describe("adaptive CI prior restore", () => {
     const unchangedTree = git(["mktree"], `100644 blob ${blob}\tuntouched\n`);
     entries.push(`040000 tree ${unchangedTree}\tunchanged`);
     const headTree = git(["mktree", "--missing"], entries.join("\n") + "\n");
-    const head = git(
-      [
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit-tree",
-        headTree,
-      ],
-      "fixture\n",
-    );
-    git(["update-ref", "HEAD", head]);
+    const head = commitTree(headTree);
     expect(() => git(["cat-file", "-e", revision])).toThrow();
     const leaf = (path: string, mode = "100644", type = "blob") => ({
       path,
@@ -615,8 +613,7 @@ describe("adaptive CI prior restore", () => {
           checkoutRevision: head,
         })
       : undefined;
-    const fetchImpl: typeof fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+    const fetchImpl = f.fetchWith((url) => {
       if (older && url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
         f.requests.push(url.pathname);
         return Response.json({ workflow_runs: [f.run, older.run] });
@@ -627,10 +624,10 @@ describe("adaptive CI prior restore", () => {
           url.pathname.includes("/actions/artifacts/200") ||
           url.pathname.includes(`/compare/${older.run.head_sha}...`))
       ) {
-        return older.fetchImpl(input, init);
+        return older.respond(url);
       }
-      return f.fetchImpl(input, init);
-    };
+      return undefined;
+    });
     const bundle = await restoreCiAdaptivePriors({
       env,
       repositoryRoot: root,
@@ -696,20 +693,9 @@ describe("adaptive CI prior restore", () => {
     },
     { padding: "x".repeat(32 * 1024 * 1024) },
   ])("rejects incomplete or invalid large-diff trees ($truncated)", async (change) => {
-    const { root, git } = bareRepository();
+    const { root, git, commitTree } = bareRepository();
     const headTree = git(["mktree"], "");
-    const head = git(
-      [
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit-tree",
-        headTree,
-      ],
-      "fixture\n",
-    );
-    git(["update-ref", "HEAD", head]);
+    const head = commitTree(headTree);
     const restore = async (treeChange: Record<string, unknown> = {}) => {
       const f = fixture({
         artifacts: 2,
@@ -720,7 +706,7 @@ describe("adaptive CI prior restore", () => {
       const bundle = await restoreCiAdaptivePriors({
         env,
         repositoryRoot: root,
-        fetchImpl: f.fetchImpl,
+        fetchImpl: f.fetchWith(),
       });
       expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(2);
       return bundle;
@@ -732,23 +718,23 @@ describe("adaptive CI prior restore", () => {
   it("retains verified observations from a failed workflow without admitting cancelled runs", async () => {
     const failed = fixture({ conclusion: "failure" });
     expect(
-      (await restoreCiAdaptivePriors({ env, fetchImpl: failed.fetchImpl })).candidates,
+      (await restoreCiAdaptivePriors({ env, fetchImpl: failed.fetchWith() })).candidates,
     ).toHaveLength(2);
     const cancelled = fixture({ conclusion: "cancelled" });
     expect(
-      (await restoreCiAdaptivePriors({ env, fetchImpl: cancelled.fetchImpl })).candidates,
+      (await restoreCiAdaptivePriors({ env, fetchImpl: cancelled.fetchWith() })).candidates,
     ).toEqual([]);
     expect(cancelled.requests.some((request) => request.endsWith("/zip"))).toBe(false);
     const changed = fixture({ producerJobId: 1000, freshConclusion: "cancelled" });
     expect(
-      (await restoreCiAdaptivePriors({ env, fetchImpl: changed.fetchImpl })).candidates,
+      (await restoreCiAdaptivePriors({ env, fetchImpl: changed.fetchWith() })).candidates,
     ).toEqual([]);
     expect(changed.requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
 
   it.each([false, true])("restores bounded source-bound archives (compact=%s)", async (compact) => {
     const f = fixture({ artifacts: 3, compact, auditCli: true });
-    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() });
     expect(bundle.consumer).toEqual({
       runId: "30",
       runAttempt: "2",
@@ -788,7 +774,7 @@ describe("adaptive CI prior restore", () => {
     "discards an invalid %s before comparing repository trees",
     async (_name, options, reason) => {
       const f = fixture(options);
-      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() });
       expect(bundle.candidates).toEqual([]);
       expect(bundle.fallbackReasons).toContain("prior-artifact-unavailable");
       expect(bundle.restoreFailure).toEqual({ stage: "prior-artifact", reason, status: null });
@@ -804,16 +790,15 @@ describe("adaptive CI prior restore", () => {
     "reports failed artifacts only without a usable prior (recovers=%s)",
     async (recovers) => {
       const f = fixture({ artifacts: 2 });
-      const fetchImpl: typeof fetch = async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : input);
+      const fetchImpl = f.fetchWith((url) => {
         if (url.pathname.endsWith("/artifacts/101/zip")) {
           throw new SyntaxError(`invalid response containing ${env.GITHUB_TOKEN}`);
         }
         if (!recovers && url.pathname.endsWith("/artifacts/100/zip")) {
           throw new Error(`transport error containing ${env.GITHUB_TOKEN}`);
         }
-        return f.fetchImpl(input, init);
-      };
+        return undefined;
+      });
       const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
       expect(bundle.candidates).toHaveLength(recovers ? 2 : 0);
       expect(bundle.restoreFailure).toEqual(
@@ -844,21 +829,23 @@ describe("adaptive CI prior restore", () => {
     ["invalid comparison path", { comparison: { files: [{ filename: "../outside.ts" }] } }],
   ] as const)("discards a prior with invalid %s", async (_name, options) => {
     const f = fixture(options);
-    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() });
     expect(bundle.candidates).toEqual([]);
     expect(bundle.fallbackReasons).toContain("prior-artifact-unavailable");
   });
 
   it("does not download an artifact created after the current run began", async () => {
     const f = fixture({ createdAt: later });
-    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+    const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() });
     expect(bundle.candidates).toEqual([]);
     expect(f.requests.some((request) => request.endsWith("/zip"))).toBe(false);
   });
 
   it("does not inspect a producer started after the current run began", async () => {
     const f = fixture({ runCreatedAt: later });
-    expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl })).candidates).toEqual([]);
+    expect((await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() })).candidates).toEqual(
+      [],
+    );
     expect(f.requests.some((request) => request.includes("/artifacts"))).toBe(false);
   });
 
@@ -866,7 +853,7 @@ describe("adaptive CI prior restore", () => {
     "rejects another consumer identity",
     async (options) => {
       const f = fixture(options);
-      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchImpl });
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl: f.fetchWith() });
       expect(bundle.candidates).toEqual([]);
       expect(f.requests).toHaveLength(1);
     },
@@ -876,7 +863,7 @@ describe("adaptive CI prior restore", () => {
     const f = fixture();
     const unauthenticated = await restoreCiAdaptivePriors({
       env: { ...env, GITHUB_TOKEN: "" },
-      fetchImpl: f.fetchImpl,
+      fetchImpl: f.fetchWith(),
     });
     expect(unauthenticated.fallbackReasons).toEqual(["restore-context-unavailable"]);
     expect(f.requests).toEqual([]);
@@ -900,7 +887,7 @@ describe("adaptive CI prior restore", () => {
 
   it("distinguishes invalid consumer metadata from transport failure without retaining error text", async () => {
     const invalid = fixture({ wrongConsumer: true });
-    const rejected = await restoreCiAdaptivePriors({ env, fetchImpl: invalid.fetchImpl });
+    const rejected = await restoreCiAdaptivePriors({ env, fetchImpl: invalid.fetchWith() });
     expect(rejected.restoreFailure).toEqual({
       stage: "consumer-run",
       reason: "consumer-run-unavailable",

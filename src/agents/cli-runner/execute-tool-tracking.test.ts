@@ -7,13 +7,18 @@ import {
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
+import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
 
-function createTracking() {
+function createTracking(modelWorkState?: RunModelWorkState) {
   const context = buildPreparedCliRunContext();
+  if (modelWorkState) {
+    context.params.trigger = "cron";
+    context.params.modelWorkState = modelWorkState;
+  }
   context.preparedBackend.mcpClientGrantCapture = {
     transportToken: "test-token",
     adoptProcessToken: vi.fn(),
@@ -183,6 +188,38 @@ describe("CLI conversation delivery evidence", () => {
       }
     },
   );
+});
+
+it.each([0, 1])("settles a cron denial from a loopback exec exit %i", (exitCode) => {
+  const work: RunModelWorkState = {
+    hasModelWork: true,
+    pendingCronExecDenial: {
+      kind: "execution_denied",
+      source: "tool",
+      toolName: "exec",
+      code: "SYSTEM_RUN_DENIED",
+      message: "allowlist miss",
+      fatalForCron: true,
+    },
+  };
+  const tracking = createTracking(work);
+  const call = { toolName: "exec", args: {} };
+  const capture = markMcpLoopbackToolCallStarted({ captureKey: "deadline-test", ...call });
+  if (!capture) {
+    throw new Error("expected captured exec call");
+  }
+  try {
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      ...call,
+      outcome: "completed",
+      result: { details: { status: "completed", exitCode } },
+    });
+    expect(work.pendingCronExecDenial === undefined).toBe(exitCode === 0);
+  } finally {
+    markMcpLoopbackToolCallFinished(capture);
+    tracking.finalizeCapture(() => {});
+  }
 });
 
 it("carries a loopback tool's sign-in button to the CLI reply", () => {
@@ -368,5 +405,37 @@ describe("CLI user message excerpt capture", () => {
 
     const memory = runCase({ trigger: "memory" });
     expect(memory.resolveUserMessageExcerpt?.("encrypted archive bucket")).toBeUndefined();
+  });
+
+  it("keeps the opener quotable after steering and leaves host and unsaved input out", () => {
+    const saved = (content: string) => ({
+      getPersistedMessage: () => ({ role: "user" as const, content, timestamp: 1 }),
+    });
+    const context = buildPreparedCliRunContext();
+    Object.assign(context.params, {
+      trigger: "user",
+      userTurnTranscriptRecorder: saved("Send it from the billing account."),
+    });
+    const activate = vi.fn();
+    context.preparedBackend.mcpClientGrantCapture = {
+      transportToken: "test-token",
+      adoptProcessToken: vi.fn(),
+      revokeProcessToken: vi.fn(),
+      activate,
+      deactivate: vi.fn(),
+    };
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture("steered-excerpt-test", () => {});
+    const { resolveUserMessageExcerpt: quote } = resolveOpenClawPluginToolInputs({
+      options: { getCurrentUserMessages: activate.mock.calls[0]?.[2] },
+    }).context;
+    tracking.onInputSubmitted(saved("Attach the signed copy.") as never);
+    tracking.onInputSubmitted();
+    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+
+    expect(quote?.("Send it from the billing account.")).toBe("Send it from the billing account.");
+    expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");
+    expect(quote?.("Words nobody sent")).toBeUndefined();
+    tracking.finalizeCapture(() => {});
   });
 });

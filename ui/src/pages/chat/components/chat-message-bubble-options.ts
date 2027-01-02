@@ -43,6 +43,7 @@ export type MessageRenderOptions = {
   onOpenReply?: (replyToId: string) => void;
   replyNavigationId?: string | null;
   sessionKey?: string;
+  contextVisibility?: "references" | "hidden";
   presented?: boolean;
   boardProvider?: BoardProvider;
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
@@ -70,6 +71,7 @@ export type MessageRenderOptions = {
   onAssistantAttachmentLoaded?: () => void;
   embedSandboxMode?: EmbedSandboxMode;
   allowExternalEmbedUrls?: boolean;
+  linkFavicons?: boolean;
   fetchLinkFavicon?: LinkFaviconFetcher;
   pluginToolIcons?: PluginToolIcons;
   onOpenWorkspaceFile?: (target: { path: string; line?: number | null }) => void;
@@ -78,7 +80,10 @@ export type MessageRenderOptions = {
 };
 
 export type GroupedMessageOptions = MessageRenderOptions & {
+  markdownKey?: string;
   isStreaming: boolean;
+  isSteering?: boolean;
+  steeringAnnouncement?: boolean;
   isForwarded?: boolean;
   forwardedDescription?: { text: string; disclosureId: string };
   searchResult?: boolean;

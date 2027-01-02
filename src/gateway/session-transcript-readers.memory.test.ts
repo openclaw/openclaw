@@ -3,12 +3,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
 import { registerConversationAddresses } from "../config/sessions/conversation-registry.js";
 import type { SessionActorAuthority } from "../config/sessions/session-actor-contract.js";
+import * as navigation from "../config/sessions/session-actor-memory-history-navigation.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "../config/sessions/session-actor-storage-result.js";
+import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import type { SessionMetadataOperations } from "../config/sessions/session-manager-write-contract.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { readSessionHistorySnapshotAsync } from "./session-history-state.js";
+import { createSessionActorTranscriptReader } from "./session-transcript-memory-reader.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "./session-transcript-preview.js";
 import {
   readRecentSessionMessagesWithStatsAsync as readRecent,
@@ -327,6 +331,75 @@ it("hides out-of-page coordination errors and reveals output after an in-process
     });
     const after = await readSessionHistorySnapshotAsync({ target: scope, limit: 1 });
     expect(messageIds(after.history.messages)).toEqual(["visible-result"]);
+    const reader = createSessionActorTranscriptReader(captureSessionActorTranscriptRead(scope)!);
+    const results = await reader.readSessionMessagesByIdsAsync(scope, {
+      messageIds: ["visible-result", "coordination-error", "answer"],
+      options: { historyVisibility: { requireVisible: true } },
+    });
+    expect(results).toMatchObject([
+      { found: true, message: { content: "Visible result" } },
+      { found: false, historyHidden: true },
+      { found: true, message: { content: "Answer one" } },
+    ]);
+  });
+});
+
+it("prepares one admitted navigation for distinct reply previews and their visibility", async () => {
+  const { run, scope, appendMessage } = await fixture("replies");
+  const ids = Array.from({ length: 24 }, (_, index) => `target-${index}`);
+  for (const [index, id] of ids.entries()) {
+    await appendMessage(id, ids[index - 1] ?? "answer", {
+      role: "assistant",
+      content: index === 0 ? "z".repeat(2 * 1024 * 1024) : `Original ${id}`,
+      __openclaw: { runId: `run-${index}` },
+    });
+  }
+  await run(async () => {
+    const readers = createSessionActorTranscriptReader(captureSessionActorTranscriptRead(scope)!);
+    const targets = [...ids.toReversed(), "missing", "target-3"];
+    const messages = targets.map((replyToId) => ({
+      role: "user",
+      content: "Reply",
+      __openclaw: { replyToId },
+    }));
+    using prepare = vi.spyOn(navigation, "createSessionActorMemoryHistoryNavigation");
+    const enriched = await attachChatHistoryReplyMessages(
+      messages,
+      {
+        sessionAgentId: scope.agentId,
+        canonicalKey: scope.sessionKey,
+        sessionId: scope.sessionId,
+        storePath: scope.storePath,
+        entry: undefined,
+        provider: undefined,
+        max: targets.length,
+        maxHistoryBytes: 100_000,
+        effectiveMaxChars: 10_000,
+        offset: undefined,
+        messageId: undefined,
+      },
+      { readers },
+    );
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(enriched).toMatchObject(
+      targets.map((replyToId) => ({
+        __openclaw: {
+          replyToId,
+          replyToMessage:
+            replyToId === "missing"
+              ? { ok: false, unavailableReason: "not_found" }
+              : {
+                  ok: true,
+                  message: {
+                    content:
+                      replyToId === "target-0"
+                        ? `${"z".repeat(500)}\n...(truncated)...`
+                        : `Original ${replyToId}`,
+                  },
+                },
+        },
+      })),
+    );
   });
 });
 

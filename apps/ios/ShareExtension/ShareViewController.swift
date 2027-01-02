@@ -38,6 +38,7 @@ final class ShareViewController: UIViewController {
     private let composeView = ShareComposeView()
     private var draftTask: Task<Void, Never>?
     private var isSending = false
+    private var sendIdentity = ShareSendIdentity()
     private var pendingAttachments: [ShareAttachment] = []
     private var sharedPayload = SharedContentPayload(title: nil, url: nil, text: nil)
     /// nil while "New Session" is chosen.
@@ -306,7 +307,7 @@ final class ShareViewController: UIViewController {
             var to: String?
             var channel: String?
             var timeoutSeconds: Int?
-            var key: String?
+            var idempotencyKey: String
         }
 
         let deliveryChannel = config.deliveryChannel?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -327,7 +328,7 @@ final class ShareViewController: UIViewController {
             to: canDeliverToRoute ? deliveryTo : nil,
             channel: canDeliverToRoute ? deliveryChannel : nil,
             timeoutSeconds: nil,
-            key: UUID().uuidString)
+            idempotencyKey: self.sendIdentity.key(message: message, sessionKey: sessionKey))
         let data = try JSONEncoder().encode(params)
         let json = String(bytes: data, encoding: .utf8)!
         let eventData = try JSONEncoder().encode(NodeEventParams(event: "agent.request", payloadjson: json))

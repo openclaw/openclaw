@@ -30,6 +30,7 @@ export type DurableChatComposerSnapshot = Omit<
 type RestoreBaseline = {
   scope: DurableComposerDraftScope;
   latestRevision: number;
+  dictationConflict: boolean;
   attachmentVersion?: string;
   signature: string;
 };
@@ -78,7 +79,13 @@ export function captureDurableChatAttachments(
       blob,
       mimeType: attachment.mimeType,
       ...(attachment.origin ? { origin: attachment.origin } : {}),
-      ...(attachment.recordedAudio ? { recordedAudio: true } : {}),
+      ...(attachment.recordedAudio
+        ? {
+            recordedAudio: true,
+            recordingRevision: attachment.recordingRevision,
+            recordingTarget: attachment.recordingTarget,
+          }
+        : {}),
       ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
       ...(typeof attachment.sizeBytes === "number" ? { sizeBytes: attachment.sizeBytes } : {}),
       ...(attachment.browserAnnotation ? { browserAnnotation: attachment.browserAnnotation } : {}),
@@ -206,10 +213,10 @@ export class DurableChatComposerPersistence {
   restore(
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
-      onCurrentWins: (storedRevision: number) => void;
+      onCurrentWins: (storedRevision: number, storedWriteId?: string) => void | Promise<void>;
     },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
-    apply: (draft: RestoredDraft) => void,
+    apply: (draft: RestoredDraft) => void | Promise<void>,
   ) {
     const scopeIdentity = durableComposerScopeIdentity(scope);
     if (this.restoredScopeKey === scopeIdentity) {
@@ -269,9 +276,15 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      if (revision === undefined || (revision < baseline.latestRevision && !sameAttachments)) {
+      if (
+        revision === undefined ||
+        (!baseline.dictationConflict && revision < baseline.latestRevision && !sameAttachments)
+      ) {
         if (isCurrent()) {
-          onCurrentWins(revision ?? 0);
+          await onCurrentWins(
+            revision ?? 0,
+            result.status === "found" ? result.draft.writeId : result.writeId,
+          );
         }
         return;
       }
@@ -295,7 +308,7 @@ export class DurableChatComposerPersistence {
       if (!isCurrent()) {
         return;
       }
-      apply({
+      await apply({
         revision,
         writeId: result.status === "found" ? result.draft.writeId : result.writeId,
         attachmentVersion,

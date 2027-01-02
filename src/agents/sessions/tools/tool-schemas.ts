@@ -155,19 +155,30 @@ export const writeSchema = Type.Object({
   content: Type.String({ description: "File content." }),
 });
 
+const whitespaceWordCount = Type.Optional(
+  Type.Integer({
+    minimum: 0,
+    description: "Raw whitespace-delimited count including Markdown syntax.",
+  }),
+);
+
 export const WriteToolOutputSchema = Type.Union([
-  Type.Object({ changed: Type.Literal(false) }, { additionalProperties: false }),
+  Type.Object(
+    { changed: Type.Literal(false), whitespaceWordCount },
+    { additionalProperties: false },
+  ),
   Type.Object(
     {
       changed: Type.Literal(true),
       created: Type.Literal(false),
       diff: Type.String(),
       firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
+      whitespaceWordCount,
     },
     { additionalProperties: false },
   ),
   Type.Object(
-    { changed: Type.Literal(true), created: Type.Optional(Type.Boolean()) },
+    { changed: Type.Literal(true), created: Type.Optional(Type.Boolean()), whitespaceWordCount },
     { additionalProperties: false },
   ),
 ]);

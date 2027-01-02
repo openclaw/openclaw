@@ -49,6 +49,11 @@ export const ChatHistoryParamsSchema = closedObject({
       pendingInputs: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       sessionInfo: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       commands: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+      messages: Type.Optional(
+        Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+          maxItems: CHAT_HISTORY_MAX_ENTRIES,
+        }),
+      ),
     }),
   ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
@@ -104,6 +109,8 @@ export const ChatPendingInputsPageSchema = closedObject({
       steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
       /** Queued behind a turn whose forced cleanup is exhausted; it runs only if that turn clears. */
       stuck: Type.Optional(Type.Literal(true)),
+      paused: Type.Optional(Type.Literal(true)),
+      order: Type.Optional(Type.Integer()),
       endCause: Type.Optional(
         Type.String({
           enum: [
@@ -129,6 +136,7 @@ export const ChatPendingInputsPageSchema = closedObject({
   ),
   total: Type.Integer({ minimum: 0 }),
   hasQueuedInput: Type.Optional(Type.Boolean()),
+  waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
@@ -357,6 +365,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
@@ -423,6 +432,7 @@ export const ChatSendParamsSchema = closedObject({
   expectedSessionId: Type.Optional(NonEmptyString),
   requireIdle: Type.Optional(Type.Literal(true)),
   retryAbortedAttempt: Type.Optional(NonEmptyString),
+  replacesQueued: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
   appContext: Type.Optional(

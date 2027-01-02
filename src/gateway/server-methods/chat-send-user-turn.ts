@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_IDS,
+  isControlUiClient,
   isNativeAppUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -12,6 +13,7 @@ import {
   formatAudioTranscriptForAgent,
 } from "../../media-understanding/echo-transcript.js";
 import {
+  isRecordedAudioFact,
   readPersistedMediaFacts,
   resolveMediaFactKind,
   type MediaFact,
@@ -36,7 +38,10 @@ import {
 } from "../chat-attachments.js";
 import { transferGatewayLocalUserIngress } from "../local-user-ingress.js";
 import { resolveCreatorSandbox } from "../operator-role-policy.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isReplayedUserInput,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -79,8 +84,10 @@ async function prepareChatUiAudio(params: {
   }
   const captionTargets = new Map<number, number>();
   for (const [factIndex, entry] of params.entries.entries()) {
-    if (entry.fact.nativeAudio && !entry.fact.audioCaption) {
-      const index = sources.findIndex((fact) => fact.nativeAudio && fact.path === entry.path);
+    if (isRecordedAudioFact(entry.fact) && !entry.fact.audioCaption) {
+      const index = sources.findIndex(
+        (fact) => isRecordedAudioFact(fact) && fact.path === entry.path,
+      );
       if (index >= 0) {
         captionTargets.set(index, factIndex);
       }
@@ -207,17 +214,32 @@ function buildChatSendPromptMedia(
         url: ref.mediaRef,
         contentType: ref.mimeType,
         ...(ref.nativeAudio ? { nativeAudio: true } : {}),
+        ...(ref.audioUpload ? { audioUpload: true } : {}),
       });
     }
   }
   if (!attachments.offloadedRefs.length) {
-    for (const { path, url, contentType, nativeAudio } of attachments.mediaPathOffloads) {
+    for (const {
+      path,
+      url,
+      contentType,
+      nativeAudio,
+      audioUpload,
+    } of attachments.mediaPathOffloads) {
       if (nativeAudio) {
-        media.push({ path, url, contentType, nativeAudio });
+        media.push({ path, url, contentType, nativeAudio, audioUpload });
       }
     }
   }
   return media.length > 0 ? media : undefined;
+}
+
+export function isChatWindowClient(clientInfo: NormalizedChatSendRequest["clientInfo"]): boolean {
+  return (
+    isWebchatClient(clientInfo) ||
+    isControlUiClient(clientInfo) ||
+    clientInfo?.id === GATEWAY_CLIENT_IDS.TUI
+  );
 }
 
 export function prepareChatSendUserTurn(params: {
@@ -230,7 +252,7 @@ export function prepareChatSendUserTurn(params: {
     | "systemInputProvenance"
     | "systemProvenanceReceipt"
     | "toolBindings"
-  >;
+  > & { p: Pick<NormalizedChatSendRequest["p"], "useTalkSettings" | "widgetPrompt"> };
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
   admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
@@ -317,6 +339,14 @@ export function prepareChatSendUserTurn(params: {
   const creation = resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
+  const externalInput =
+    !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
+  const typedInChatWindow =
+    isChatWindowClient(request.clientInfo) &&
+    request.p.useTalkSettings !== true &&
+    request.p.widgetPrompt !== true &&
+    !attachments.recordingRevision &&
+    externalInput;
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
     SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
@@ -324,6 +354,12 @@ export function prepareChatSendUserTurn(params: {
       ? { Timestamp: userTurn.baseInput.timestamp }
       : {}),
     InputProvenance: request.systemInputProvenance,
+    ...(typedInChatWindow ? { TypedInChatWindow: true as const } : {}),
+    ...(typedInChatWindow &&
+    request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    !explicitDeliverRoute
+      ? { MayJoinPeerRun: true as const }
+      : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),
@@ -352,6 +388,7 @@ export function prepareChatSendUserTurn(params: {
     MessageSid: session.clientRunId,
     SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
     ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
+    ReplayedUserInput: externalInput && isReplayedUserInput(session.clientRunId, client),
     GatewayRunToolBindings: request.toolBindings,
     TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
@@ -361,8 +398,6 @@ export function prepareChatSendUserTurn(params: {
   }
   const recoveredRequester = readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
   const requester = client?.authenticatedUserProfile;
-  const externalInput =
-    !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
   if (recoveredRequester && externalInput) {
     bindRequesterProfile(ctx, {
       ...recoveredRequester,
@@ -520,6 +555,7 @@ export function prepareChatSendUserTurn(params: {
         if (!retainedEcho) {
           ctx.Transcript = undefined;
         }
+        ctx.MediaUnderstandingTranscriptText = retainedEcho ? text : undefined;
         ctx.BodyForCommands = approvedContext.BodyForCommands;
         ctx.CommandBody = approvedContext.CommandBody;
         ctx.RawBody = approvedContext.RawBody;

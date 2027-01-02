@@ -15,11 +15,17 @@ import {
   loadTranscriptEvents,
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
+import { createSessionTurnHistory } from "../config/sessions/session-turn-history.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, clearAgentRunContext } from "../infra/agent-run-registry.js";
 import * as secureRandom from "../infra/secure-random.js";
+import {
+  createAgentHarnessToolCallMessage,
+  createAgentHarnessToolResultMessage,
+} from "../plugin-sdk/agent-harness-attempt-runtime.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../sessions/user-turn-transcript.test-support.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setAvatar } from "../state/user-profile-writes.worker.js";
@@ -618,6 +624,62 @@ describe("session.message websocket events", () => {
     waitForSessionMessageEvent,
   });
 
+  test.each(["before", "after"])(
+    "publishes steering once when saving the model prompt %s confirmation",
+    async (timing) => {
+      const sessionKey = "agent:main:main";
+      const storePath = await createMainSessionStore();
+      using ws = await openTestSocket();
+      await connectOk(ws, { scopes: ["operator.read"] });
+      await subscribeMessages(ws, sessionKey);
+      const recorder = createUserTurnTranscriptRecorder({
+        target: {
+          agentId: "main",
+          sessionId: "sess-main",
+          sessionKey,
+          storePath,
+          sessionEntry: undefined,
+        },
+        input: { text: "Check the draft", idempotencyKey: "draft:user" },
+      });
+      const append = waitForSessionMessageEvent(ws, sessionKey);
+      await recorder.persistApproved();
+      const initial = await append;
+      using updates = collectEventPayloads(ws, "session.message", { sessionKey });
+      const capture = async () => {
+        const projected = await recorder.captureModelPromptProjection?.(
+          "Check the draft with context",
+          () => {},
+        );
+        expect(projected).toMatchObject({
+          __openclaw: { modelPromptProjection: { text: "Check the draft with context" } },
+        });
+      };
+      if (timing === "before") {
+        await capture();
+      }
+      const confirmed = waitForSessionMessageEvent(ws, sessionKey);
+      await recorder.confirmSteerTargetRunIdForPersistence?.("active-run");
+      expect(messageMetadata(eventMessage(await confirmed))).toMatchObject({
+        id: messageMetadata(eventMessage(initial)).id,
+        steerTargetRunId: "active-run",
+      });
+      if (timing === "after") {
+        await capture();
+      }
+      const reply = onceMessage(
+        ws,
+        matchingEvent("session.message", { sessionKey, messageSeq: 2 }),
+      );
+      const answer = await appendAssistant(storePath, sessionKey, "Checked the draft.");
+      await reply;
+      expect(updates.messages).toMatchObject([
+        { messageId: messageMetadata(eventMessage(initial)).id, messageSeq: 1 },
+        { messageId: answer.messageId, messageSeq: 2 },
+      ]);
+    },
+  );
+
   test("projects same-clock avatar revisions across socket, history, and message reads", async () => {
     const profileState = await createOpenClawTestState({
       label: "session-message-current-profile-display",
@@ -776,6 +838,49 @@ describe("session.message websocket events", () => {
     const replayed = await persistSessionTranscriptTurn(target, committedTurn);
     expect(replayed.messages.filter((m) => m.appended)).toHaveLength(0);
     await expect(Promise.all(duplicateDeliveries)).resolves.toEqual([false, false]);
+  });
+
+  test("delivers a tool call and its result saved together as two messages", async () => {
+    const sessionId = "sess-tool-group";
+    const sessionKey = "agent:main:tool-group";
+    const storePath = await createSessionStore({
+      "tool-group": { sessionId, lifecycleRevision: "revision-1" },
+    });
+    await withOperatorSessionSubscriber(async (ws) => {
+      await subscribeMessages(ws, sessionKey);
+      using events = collectEventPayloads(ws, "session.message", { sessionKey });
+      using reloads = collectEventPayloads(ws, "sessions.changed", { sessionKey });
+      const history = createSessionTurnHistory({
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        storePath,
+        runId: "tool-group-run",
+      });
+      const delivered = onceMessage(
+        ws,
+        (frame) =>
+          matchingEvent("session.message", { sessionKey })(frame) &&
+          eventMessage(frame).role === "toolResult",
+      );
+      const call = { id: "t1", name: "read", arguments: {} };
+      const attribution = { api: "acp", provider: "fixture", modelId: "test-model" };
+      await history.append([
+        { ...createAgentHarnessToolCallMessage(attribution, call, 1), idempotencyKey: "t1:call" },
+        {
+          ...createAgentHarnessToolResultMessage({ ...call, text: "ok", isError: false }, 2),
+          idempotencyKey: "t1:result",
+        },
+      ]);
+      await delivered;
+      expect(
+        events.messages.map((payload) => [payload.messageSeq, eventMessage({ payload }).role]),
+      ).toEqual([
+        [1, "assistant"],
+        [2, "toolResult"],
+      ]);
+      expect(reloads.messages).toEqual([]);
+    });
   });
 
   test("forwards blocked placeholders without requiring a transcript file", async () => {

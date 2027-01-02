@@ -25,8 +25,6 @@ const KNOWLEDGE_CLAIM_KINDS = [
   "event",
   "belief",
 ] as const;
-type KnowledgeClaimKind = (typeof KNOWLEDGE_CLAIM_KINDS)[number];
-const KNOWLEDGE_CLAIM_KIND_SET = new Set<string>(KNOWLEDGE_CLAIM_KINDS);
 const KNOWLEDGE_STORE_FIELDS: readonly MemoryStoreFieldRequirement[] = [
   {
     field: "excerpt",
@@ -221,13 +219,13 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               };
             }
             const rawKind = request.kind?.trim().toLowerCase() ?? "";
-            if (!KNOWLEDGE_CLAIM_KIND_SET.has(rawKind)) {
+            const kind = KNOWLEDGE_CLAIM_KINDS.find((candidate) => candidate === rawKind);
+            if (kind === undefined) {
               return {
                 status: "rejected" as const,
                 reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
               };
             }
-            const kind = rawKind as KnowledgeClaimKind;
             const subject = request.subject?.trim();
             if (subject && subject.length > 200) {
               return {
@@ -290,7 +288,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           capabilities: {
             sources: ["memory"],
             pagination: true,
-            candidates: ["trigger", "project"],
+            candidates: ["trigger"],
             projectFilter: false,
             ...(canStore ? { store: true, storeFields: KNOWLEDGE_STORE_FIELDS } : {}),
           },
@@ -468,8 +466,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     "Automatic recall requires an owner-private memory audience or an owner read grant.",
                   );
                 }
-                if (request.kind !== "trigger" && request.kind !== "project") {
-                  throw new Error("Knowledge candidates kind must be trigger or project.");
+                if (request.kind !== "trigger") {
+                  throw new Error("Knowledge candidates kind must be trigger.");
                 }
                 if (request.activeProjectKeys?.length) {
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
@@ -479,10 +477,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   runtime.vaultId,
                   "memoryCandidates",
                   guarded,
-                  {
-                    kind: request.kind,
-                    limit,
-                  },
+                  { limit },
                 );
                 const result = {
                   hits: candidates.records.map((record) => ({
@@ -543,8 +538,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   }
                   return {
                     status,
-                    message:
-                      "Scoped vault validation; keyword index readiness is checked on search.",
                     details: {
                       records: facts.records,
                       issues: facts.issues,
@@ -559,7 +552,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     ? { status: "ready" as const, message: "Knowledge vault readiness check." }
                     : {
                         status: "ready" as const,
-                        message: "This agent's store is created on first authorized use.",
                         details: {
                           records: 0,
                           issues: 0,

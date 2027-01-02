@@ -12,24 +12,24 @@ import { withAgentDatabaseMaintenanceLease } from "../src/state/openclaw-agent-d
 import { persistAgentSchemaMetadata } from "../src/state/openclaw-agent-db-metadata-write.ts";
 import { ensureOpenClawAgentDatabaseSchema } from "../src/state/openclaw-agent-db-schema.ts";
 import { getOpenClawAgentMigrationSchema } from "../src/state/openclaw-agent-schema-history.ts";
+import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
   SCHEMA_READER_FLOOR_ALLOWLIST_FILES,
   SCHEMA_READER_FLOOR_ENGINE_FILES,
-  SCHEMA_READER_FLOOR_GUARD_FILES,
   SCHEMA_READER_FLOOR_SQL_FILES,
   SCHEMA_READER_FLOOR_STEP_FILES,
   SCHEMA_READER_FLOOR_VERSION_FILE,
 } from "./lib/schema-reader-floor-files.mjs";
 import {
+  LANDING,
   evaluateSchemaReaderFloor,
   type CompatibilityExports,
   type FloorSide,
   type SchemaFamily,
 } from "./lib/schema-reader-floor.mts";
 import { readSqliteSchemaCatalog } from "./lib/sqlite-schema-catalog.mts";
-import { classifyValidationPaths } from "./lib/typecheck-inert.mts";
 
 type Modules = Map<string, Record<string, unknown>>;
 
@@ -180,9 +180,8 @@ async function importBaseModules(
         : []),
     ]),
   ];
-  const copies = new Map(
-    files.map((file) => [file, path.join(directory, file.replace(/\.ts$/u, ".mts"))]),
-  );
+  const copyPath = (file: string) => path.join(directory, file.replace(/\.ts$/u, ".mts"));
+  const copies = new Map(files.map((file) => [file, copyPath(file)]));
   const modules: Modules = new Map();
   for (const file of files) {
     const source =
@@ -198,6 +197,13 @@ async function importBaseModules(
       (_match, lead: string, specifier: string) => {
         const target = path.posix.join(path.posix.dirname(file), specifier);
         const typescript = target.replace(/\.js$/u, ".ts");
+        const inHead = [target, typescript].some((entry) =>
+          fs.existsSync(path.join(repoRoot, entry)),
+        );
+        if (!inHead && !copies.has(typescript)) {
+          files.push(typescript);
+          copies.set(typescript, copyPath(typescript));
+        }
         const resolved =
           copies.get(typescript) ??
           path.join(repoRoot, fs.existsSync(path.join(repoRoot, target)) ? target : typescript);
@@ -329,6 +335,7 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
       }
     });
   } finally {
+    await closeOpenClawStateDatabaseAsync();
     fs.rmSync(directory, { recursive: true, force: true });
   }
   return { messages, seconds: (performance.now() - started) / 1000 };
@@ -360,7 +367,7 @@ export async function checkAgentPortFloorOwners(
       descriptor.writeSqliteMinReader !== writeAgentSqliteMinReader
     ) {
       messages.push(
-        `schema-reader-floor: the agent port descriptor for schema ${version} does not use \`readAgentPortMinReader\` and \`writeAgentSqliteMinReader\` from \`src/infra/database-engine/agent-port-floor.ts\`, so a port could publish the descriptor version as the floor. Reference those two functions. If the change is intended, a maintainer lands this PR by hand.`,
+        `schema-reader-floor: the agent port descriptor for schema ${version} does not use \`readAgentPortMinReader\` and \`writeAgentSqliteMinReader\` from \`src/infra/database-engine/agent-port-floor.ts\`, so a port could publish the descriptor version as the floor. Reference those two functions. ${LANDING}`,
       );
     }
   }
@@ -373,18 +380,12 @@ async function main() {
     throw new Error("Usage: pnpm check:schema-reader-floor <base-ref>");
   }
   const started = performance.now();
-  const { remaining: changedGuardFiles } = classifyValidationPaths(
-    base,
-    SCHEMA_READER_FLOOR_GUARD_FILES,
-    "src/state/openclaw-agent-db-schema-helpers.ts",
-    repoRoot,
-  );
   const baseSides = await readBaseFloorSides(base);
   const headSides = await readHeadFloorSides();
   const simulation = await simulateAgentReaderFloors(baseSides.agent, headSides.agent.version);
   console.log(`schema-reader-floor: agent SQLite simulation (${simulation.seconds.toFixed(3)}s).`);
   const messages = [
-    ...evaluateSchemaReaderFloor({ base: baseSides, head: headSides, changedGuardFiles }),
+    ...evaluateSchemaReaderFloor({ base: baseSides, head: headSides }),
     ...simulation.messages,
     ...(await checkAgentPortFloorOwners()),
   ];

@@ -91,7 +91,7 @@ async function openChannels(page: Page, current: Record<string, unknown> = snaps
   await page.locator(".channels-item").filter({ hasText: "Telegram" }).first().click();
   const detail = page.locator(".channels-detail");
   const token = detail.locator('input[type="password"]').first();
-  await token.waitFor();
+  await page.locator('dialog[data-phase="open"]').locator(token).waitFor();
   return { gateway, detail, token };
 }
 

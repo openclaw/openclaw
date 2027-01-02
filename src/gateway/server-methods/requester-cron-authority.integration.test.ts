@@ -34,6 +34,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import { revokeMcpLoopbackClientGrant } from "../mcp-grant-store.js";
@@ -46,6 +47,7 @@ import {
   createRequestGatewayMethodRegistry,
   handleGatewayRequest,
 } from "../server-methods.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import {
   SESSION,
@@ -428,6 +430,60 @@ describe("requester continuation persisted automation management", () => {
       );
     },
   );
+
+  it("never saves more access than the person had after a sub-agent finishes", async () => {
+    const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
+    setRuntimeConfigSnapshot(config);
+    const fixture = createCronFixture(undefined, config);
+    const scopes = ["operator.read", "operator.write"];
+    const profileId = ensureProfileForEmail("limited-person@example.test").id;
+    const client = createOperatorClient({ profileId, scopes });
+    const captured = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client,
+        context: fixture.context,
+        sourceAuthority: null,
+      }),
+      "limited person",
+    );
+    try {
+      await withSuccessor(
+        false,
+        async (_identity, admitted, creator) => {
+          bindGatewayContextResolver(admitted, () => fixture.context);
+          try {
+            const tools = await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: false,
+            });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+              action: "add",
+              job: {
+                name: "Replacement",
+                enabled: false,
+                schedule: { kind: "every", everyMs: 60000 },
+                sessionTarget: "isolated",
+                payload: { kind: "agentTurn", message: "Check status" },
+                delivery: { mode: "none" },
+              },
+            });
+          } finally {
+            clearGatewayContextResolver(admitted);
+          }
+        },
+        profileId,
+        captured.authority,
+      );
+    } finally {
+      captured.release();
+    }
+    const jobs = await fixture.read();
+    expect(jobs).toHaveLength(1);
+    expect(jobs.map((job) => job.scopeLimit)).toEqual([scopes]);
+  });
 
   it("blocks creation after requester handoff", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };

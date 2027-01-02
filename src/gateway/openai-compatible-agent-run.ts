@@ -17,11 +17,13 @@ import { redactToolPayloadText } from "../logging/redact.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveAssistantResultText } from "./agent-event-assistant-text.js";
+import type { ConversationEntry } from "./agent-prompt.js";
 import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
 import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { resolveOpenAiCompatError, type OpenAiCompatError } from "./openai-compat-errors.js";
 import { prepareGatewayHttpOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureOperatorRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { areGatewayUploadsEnabled, GATEWAY_UPLOADS_DISABLED_MESSAGE } from "./upload-policy.js";
@@ -120,6 +122,7 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
 
 export async function runOpenAiCompatibleAgentCommand(params: {
   message: string;
+  clientConversation?: ConversationEntry[];
   images?: ImageContent[];
   clientTools?: ClientToolDefinition[];
   extraSystemPrompt?: string;
@@ -190,6 +193,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
     const result = await agentCommandFromGatewayIngress(
       {
         message: params.message,
+        clientConversation: params.clientConversation,
         images: params.images?.length ? params.images : undefined,
         clientTools: params.clientTools?.length ? params.clientTools : undefined,
         extraSystemPrompt: params.extraSystemPrompt || undefined,
@@ -201,6 +205,10 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         runId: params.runId,
         deliver: false,
         messageChannel: params.messageChannel,
+        requesterOrigin: captureOperatorRequesterOrigin(
+          params.requestAuth.authenticatedUserProfile,
+          { sessionKey: params.sessionKey },
+        ),
         runContext: mcpRequesterProfileId ? { mcpRequesterProfileId } : undefined,
         senderIsOwner: captured?.authority.grant.owner,
         bestEffortDeliver: false,

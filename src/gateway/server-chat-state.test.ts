@@ -757,6 +757,7 @@ describe("assistant text projection", () => {
       " context\nVisible",
     ],
     ["media directive", "Opening\nMEDIA", ":./model.png\nVisible"],
+    ["speech after publication", "Opening", "[[tts:text]]Spoken only.[[/tts:text]]Done", "Done"],
     ["code literal", "`", "[[reply_to_current]]`", "`"],
     ["media URL", "Opening\nMEDIA:prose ./model.png ", "https://example.com/a.png\n"],
   ])("preserves prepared source for %s", (_name, prefix, suffix, expected = suffix) => {
@@ -777,6 +778,21 @@ describe("assistant text projection", () => {
     expect.soft(projectInFlightRunSnapshot({ chatRunState: state, runId }).text).toBe(expected);
     const final = state.resolveBuffer(runId, { final: true });
     expect(final.displayText ?? final.text).toBe(expected);
+  });
+
+  it.each([
+    { name: "cuts a saved reply", before: "", rest: "Later." },
+    { name: "keeps text that was not saved", before: "Unsaved.\n\n", rest: undefined },
+  ])("$name from the stopped text", ({ before, rest }) => {
+    const text = `${before}Saved.\n\nLater.`;
+    const savedItemId = "item:interim:native:one";
+    const end = before.length + 6;
+    const reply = { key: "native:one", savedItemId, start: before.length, end };
+    const source = { itemId: "item", nativeReplies: new Map([["one", reply]]) };
+    state.updateBuffer("stopped", { itemId: "item", text }, source);
+    const stopped = state.captureStoppedBuffer("stopped")([savedItemId]);
+    expect(stopped.displayText).toBe(rest);
+    expect(state.resolveBuffer("stopped").text).toBe(text);
   });
 
   it("matches terminal receipts by identity, not text", () => {
@@ -1003,6 +1019,11 @@ describe("assistant text projection", () => {
   });
 
   it.each([
+    {
+      name: "speech-only block across updates",
+      frames: ["[[tt", "[[tts:text]]Spoken only.", "[[tts:text]]Spoken only.[[/tts:text]]Done"],
+      visible: ["", "", "Done"],
+    },
     {
       name: "closing backtick",
       frames: ["before `[[reply_to_current]]", `before ${directive} after`],

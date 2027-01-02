@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, lazyModule, onSettled } from "solid-js";
 import {
   isStaleChunkImportError,
   retryControlUiImport,
@@ -12,9 +12,12 @@ import {
   compareMenuElements,
   MENU_FORM_CONTROL_SELECTOR,
   ownsMenuTarget,
+  preventMenuTriggerPointerFocus,
 } from "./menu-form-controls.ts";
 import type { MenuKeySource, PendingMenuHover, PendingMenuIntent } from "./menu-navigation.ts";
 import type { MenuNavigationOptions, MenuRuntime } from "./menu-runtime.ts";
+
+export const menuNavigation = lazyModule(() => import("./menu-navigation.ts"));
 
 export type { MenuNavigationOptions } from "./menu-runtime.ts";
 
@@ -54,6 +57,7 @@ export type MenuBinding = {
   ): Record<string, unknown>;
   trigger(parentBinding?: MenuBinding, disabled?: boolean): Record<string, unknown>;
   content(): Record<string, unknown> & { onKeyDown(event: KeyboardEvent): void };
+  list(): Record<string, unknown>;
   keydown(event: KeyboardEvent): void;
   error(): unknown;
   retry(): void;
@@ -67,6 +71,7 @@ export function useMenuMachine(
   parent?: MenuBinding,
   options: MenuNavigationOptions = {},
 ): MenuBinding {
+  const listId = options.ids?.list ?? `${overlay.id}-list`;
   const { elements: itemNodes, ref: itemRef } = createMenuControls();
   const items = (ordered = true, value?: string) => {
     const connected = [...itemNodes].filter(
@@ -116,7 +121,7 @@ export function useMenuMachine(
     setError(undefined);
     try {
       const { createMenuRuntime, adoptNativeMenuInput, replayMenuIntents } =
-        await retryControlUiImport(() => import("./menu-navigation.ts"));
+        await retryControlUiImport(menuNavigation);
       if (!mounted) {
         return;
       }
@@ -125,6 +130,7 @@ export function useMenuMachine(
         direction,
         loadedParent?.service,
         { ...options, virtualized: () => virtualized },
+        listId,
         items,
         notify,
         onSelect,
@@ -344,15 +350,9 @@ export function useMenuMachine(
         "aria-disabled": disabled ? "true" : undefined,
         "data-disabled": disabled ? "" : undefined,
         onPointerDown: (event: PointerEvent) => {
-          if (
-            disabled ||
-            event.pointerType === "touch" ||
-            event.button === 2 ||
-            (event.button === 0 && event.ctrlKey && /^Mac/i.test(navigator.platform))
-          ) {
-            return;
+          if (!disabled) {
+            preventMenuTriggerPointerFocus(event);
           }
-          event.preventDefault();
         },
         onClick: (event: MouseEvent) => {
           if (disabled || event.defaultPrevented) {
@@ -400,12 +400,23 @@ export function useMenuMachine(
         id: options.ids?.content ?? `${overlay.id}:content`,
         "data-scope": "menu",
         "data-part": "content",
+        "data-menu-content": overlay.id,
         "data-state": overlay.open ? "open" : "closed",
         "aria-labelledby": options.ids?.trigger ?? `${overlay.id}:trigger`,
         tabIndex: -1,
         ...current()?.content(),
         onKeyDown: (event: KeyboardEvent) =>
           runtime ? runtime.content().onKeyDown(event) : deferKey(event, "content"),
+      };
+    },
+    list() {
+      // Zag must find the list immediately when it replays keyboard input after loading.
+      return {
+        id: listId,
+        "data-scope": "menu",
+        "data-part": "list",
+        "data-menu-list": overlay.id,
+        role: "presentation",
       };
     },
   };

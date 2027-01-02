@@ -30,6 +30,7 @@ import {
   projectedContinuationBoundary,
   readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
+import type { ChatRunContinuation } from "./tool-stream-contract.ts";
 
 function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   const details = asRecord(card.details);
@@ -381,18 +382,45 @@ function keepsRowWithToolsHidden(item: ChatItem): boolean {
   );
 }
 
-function projectContinuations(items: ChatItem[]): ChatItem[] {
+function projectContinuations(items: ChatItem[], live?: ChatRunContinuation | null): ChatItem[] {
   let continued: string | undefined | null = null;
+  let wake = live;
+  let answered = false;
+  const openLiveWake = (item: ChatItem) => {
+    const starts = chatItemStartsUserTurn(item);
+    const runId =
+      item.kind === "message"
+        ? transcriptRunId(item.message)
+        : item.kind === "stream" || item.kind === "reading-indicator"
+          ? item.runId
+          : undefined;
+    const reached = !starts && runId !== undefined && runId === wake?.runId ? wake : undefined;
+    const opens =
+      answered &&
+      !(item.kind === "message" && readProjectedContinuation(item.message) !== undefined);
+    if (reached) {
+      wake = null;
+    }
+    answered = starts ? false : answered || item.kind === "message";
+    return opens ? reached : undefined;
+  };
   return items.flatMap<ChatItem>((item) => {
+    const opened = openLiveWake(item);
+    if (opened) {
+      return [projectedContinuationBoundary(item.key, opened.startedAt, opened.source), item];
+    }
     if (item.kind !== "message") {
       return [item];
     }
     const runId = transcriptRunId(item.message);
-    const marked = readProjectedContinuation(item.message) !== undefined;
-    const opens = marked && continued !== runId;
-    continued = marked ? runId : null;
-    return opens
-      ? [projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0), item]
+    const source = readProjectedContinuation(item.message);
+    const opens = continued !== runId;
+    continued = source ? runId : null;
+    return source && opens
+      ? [
+          projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0, source),
+          item,
+        ]
       : [item];
   });
 }
@@ -401,9 +429,10 @@ export function projectSessionsYieldItems(
   items: ChatItem[],
   showToolCalls = true,
   complete?: readonly ChatItem[],
+  live?: ChatRunContinuation | null,
 ): ChatItem[] {
   const shown = showToolCalls ? items : items.filter(keepsRowWithToolsHidden);
-  const projected = scanSessionsYieldItems(projectContinuations(shown), showToolCalls).items;
+  const projected = scanSessionsYieldItems(projectContinuations(shown, live), showToolCalls).items;
   const status = complete?.find(isTurnStatus);
   const completeKeys = complete && new Set(complete.map((item) => item.key));
   const visible = completeKeys

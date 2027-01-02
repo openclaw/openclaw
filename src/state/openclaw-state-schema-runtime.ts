@@ -88,9 +88,15 @@ export function withLegacySessionInbox(schema: string): string {
   return schema.replace(`${inbox}\n\n`, "");
 }
 
+export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
+  const grants = extractSqliteTableSchema(schema, "web_push_subscription_openclaw_id_grants");
+  return schema.replace(`\n${grants}\n`, "");
+}
+
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [42, withLegacyWebPushOpenClawIdGrants],
     [42, withLegacySubagentMaintenanceProtected],
     [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],

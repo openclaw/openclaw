@@ -29,6 +29,7 @@ import { standaloneEmbeddedPathsExpression } from "./lib/bun-standalone-data.mjs
 import { createStandaloneEntrySource } from "./lib/bun-standalone-entry.mjs";
 import {
   assertNoUnrenderedModuleUrls,
+  createStandaloneSdkRequirePlugin,
   createUnrenderedModuleUrlBootstrap,
   rewriteStandaloneImports,
 } from "./lib/bun-standalone-imports.mjs";
@@ -138,6 +139,8 @@ copyStandaloneRuntime(sourceRoot, runtimeRoot);
 const prunedSourceDirs = pruneStandalonePluginDirectories(runtimeRoot, plugins);
 const { preparePackagedWorkerBundle } = await import("./package-worker-bundle.mts");
 await preparePackagedWorkerBundle(runtimeRoot);
+const { preparePackagedSandboxRuntime } = await import("./package-sandbox-runtime.mts");
+await preparePackagedSandboxRuntime(runtimeRoot);
 const declaredPluginAssets = new Set(
   listPackagedStaticExtensionAssetOutputs({ rootDir: runtimeRoot }),
 );
@@ -563,6 +566,7 @@ const buildOptions = {
   },
   metafile: true,
   plugins: [
+    ...(sourceGraph ? [] : [createStandaloneSdkRequirePlugin({ embeddedPaths })]),
     {
       name: "openclaw-standalone-paths",
       setup(build) {
@@ -570,7 +574,7 @@ const buildOptions = {
           build.onResolve({ filter: /.*/ }, async (args) => {
             const file = sourceGraph.files.get(args.importer);
             if (!file) {
-              return sourceGraph.resolve(args);
+              return sourceGraph.resolve(args, { native: reuseSourceLoads });
             }
             if (sourceGraph.isRuntimeImport(args, { native: reuseSourceLoads })) {
               return { path: args.path, external: true };

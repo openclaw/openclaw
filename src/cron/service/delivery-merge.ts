@@ -183,6 +183,25 @@ export function mergeCronDelivery(
         }
       }
       if (patchFd) {
+        if ("mode" in patchFd) {
+          const mode = normalizeOptionalString(patchFd.mode);
+          nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
+          if (
+            existingFd?.mode &&
+            nextFd.mode &&
+            existingFd.mode !== nextFd.mode &&
+            nextFd.to !== undefined
+          ) {
+            delete nextFd.to;
+          }
+          if (existingFd?.mode === "webhook" && nextFd.mode !== "webhook") {
+            for (const field of ["channel", "accountId"] as const) {
+              if (nextFd[field] !== undefined) {
+                delete nextFd[field];
+              }
+            }
+          }
+        }
         for (const field of ["channel", "to", "accountId"] as const) {
           if (field in patchFd) {
             nextFd[field] = normalizeOptionalString(patchFd[field]);
@@ -190,12 +209,11 @@ export function mergeCronDelivery(
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
-        } else if (nextFd.to !== existingFd?.to) {
+        } else if (
+          nextFd.to !== existingFd?.to &&
+          (nextFd.threadId !== undefined || "to" in patchFd)
+        ) {
           delete nextFd.threadId;
-        }
-        if ("mode" in patchFd) {
-          const mode = normalizeOptionalString(patchFd.mode);
-          nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
         }
       }
       const hasFailureDestination =
@@ -250,8 +268,14 @@ export function mergeCronFailureAlert(
   if ("channel" in patch) {
     next.channel = normalizeOptionalString(patch.channel);
   }
+  if ("mode" in patch) {
+    const mode = normalizeOptionalString(patch.mode);
+    next.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
+  }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
+  } else if (base.mode && next.mode && base.mode !== next.mode) {
+    delete next.to;
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
@@ -268,10 +292,6 @@ export function mergeCronFailureAlert(
   if ("includeSkipped" in patch) {
     next.includeSkipped =
       typeof patch.includeSkipped === "boolean" ? patch.includeSkipped : undefined;
-  }
-  if ("mode" in patch) {
-    const mode = normalizeOptionalString(patch.mode);
-    next.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);

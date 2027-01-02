@@ -4,6 +4,11 @@ import OpenClawKit
 import OpenClawProtocol
 
 extension IOSGatewayChatTransport: OpenClawChatImageTransport {
+    @MainActor
+    func imageScope(sessionKey: String) -> OpenClawChatImageScope? {
+        self.imageScopeProvider?(self.sessionTarget(for: sessionKey))
+    }
+
     func displayImage(
         sessionKey: String,
         artifactID: String,
@@ -11,7 +16,7 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
         receive: @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async
     {
         let target = self.sessionTarget(for: sessionKey)
-        let context = await self.imageCacheProvider?()
+        let context = await self.imageCacheProvider?(false)
         @Sendable func key(_ variant: OpenClawChatImageVariant) -> OpenClawChatMediaCacheKey {
             .init(
                 gatewayID: context?.gatewayID ?? "",
@@ -61,7 +66,7 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
                 let update: OpenClawChatImageUpdate? = differs
                     ? await .decoded(media, for: variant, replacing: replacing) : nil
                 guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return false }
-                let current = await self.imageCacheProvider?()
+                let current = await self.imageCacheProvider?(true)
                 guard current?.gatewayID == context?.gatewayID, current?.binding == context?.binding,
                       current?.cache === context?.cache else { return false }
                 if case .unavailable? = update { throw IOSMediaArtifactLoader.LoadError.invalidResponse }

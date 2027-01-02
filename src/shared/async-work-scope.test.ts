@@ -440,3 +440,50 @@ describe("runOutsideRetiredAsyncWorkScope", () => {
     expect(resume(read)?.reason).toBe(reason);
   });
 });
+
+it("avoids per-drain Error.prepareStackTrace allocations on clean close while preserving custom abort reasons", async () => {
+  const originalPrepare = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  let prepareCalls = 0;
+  Error.prepareStackTrace = (err, stack) => {
+    prepareCalls += 1;
+    const original = originalPrepare?.value as
+      | ((err: Error, stack: NodeJS.CallSite[]) => unknown)
+      | undefined;
+    return original ? original.call(Error, err, stack) : String(err);
+  };
+  try {
+    const reasons: DOMException[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      const scope = makeScope();
+      const signal = scope.signal;
+      await scope.drain();
+      expect(signal.aborted).toBe(true);
+      expect(signal.reason).toBeInstanceOf(DOMException);
+      expect(signal.reason).toMatchObject({ name: "AbortError" });
+      reasons.push(signal.reason as DOMException);
+    }
+    expect(prepareCalls).toBe(0);
+    expect(new Set(reasons).size).toBe(50);
+    Object.assign(reasons[0]!, { requestId: "req-1" });
+    expect((reasons[1] as DOMException & { requestId?: string }).requestId).toBeUndefined();
+
+    const lateScope = makeScope();
+    await lateScope.drain();
+    expect(lateScope.signal.reason).toBeInstanceOf(DOMException);
+    expect(lateScope.signal.reason).not.toBe(reasons[0]);
+    expect(prepareCalls).toBe(0);
+
+    const customScope = makeScope();
+    const customSignal = customScope.signal;
+    const customReason = new Error("explicit shutdown");
+    customScope.beginClose(customReason);
+    expect(customSignal.reason).toBe(customReason);
+    await customScope.drain();
+  } finally {
+    if (originalPrepare) {
+      Object.defineProperty(Error, "prepareStackTrace", originalPrepare);
+    } else {
+      Reflect.deleteProperty(Error, "prepareStackTrace");
+    }
+  }
+});

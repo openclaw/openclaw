@@ -64,7 +64,7 @@ operator steering. Do not preserve superseded scope.
 - publish parent: `<run id / URL or none>`
 - publish parent dispatch count + failure classes: `<n dispatches; per run: stale child / approval / completion verify / ...>`
 - children approved (ids): `<npm child run ids approved via pending_deployments; ClawHub never manual>`
-- beta sync run: `<openclaw-npm-dist-tags sync_beta_to_stable run id or pending>`
+- Manual beta promotion (non-blocking): `<owner, status, readback>`
 - Docker release/repair: `<run ids / tag / aliases or none>`
 - GitHub Release: `<public URL / non-Latest readback or none>`
 - GitHub release flipped at: `<UTC timestamp | by parent | by hand>`

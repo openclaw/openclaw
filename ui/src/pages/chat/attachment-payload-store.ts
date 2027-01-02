@@ -156,7 +156,12 @@ export function cloneChatAttachmentsForIndependentOwner(
   return attachments.map((attachment) => {
     const { id: _id, previewUrl: _previewUrl, ...metadata } = attachment;
     const dataUrl = getChatAttachmentDataUrl(attachment);
-    return { ...metadata, id: generateAttachmentId(), ...(dataUrl ? { dataUrl } : {}) };
+    return {
+      ...metadata,
+      id: generateAttachmentId(),
+      imageSize: payloads.get(attachment.id)?.imageSize ?? attachment.imageSize,
+      ...(dataUrl ? { dataUrl } : {}),
+    };
   });
 }
 
@@ -180,7 +185,7 @@ export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachme
     }
     releaseVideoPoster(payload);
     if (payload.previewUrl) {
-      payloads.set(id, { previewUrl: payload.previewUrl });
+      payloads.set(id, { previewUrl: payload.previewUrl, imageSize: payload.imageSize });
     } else {
       payloads.delete(id);
     }

@@ -84,7 +84,53 @@ const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string
       "821333918406aeeb08e0668c11c58b641b32470efe722031db3bea103e3311cc",
       "29c9b8d2f815484d2c9f76c3d83c9e8141cbf36c159c11162797f78d1185166b",
       "af3072ff71b6415d903847a03545b1b66e93f83c5e6c85bf9f1d043d8119044a",
+      "e46a7ef4cd96c0847847fb1ae105999541308ab0b7723c04d4dc4ef56e9429cd",
+      "f28596d4c91e777d88b16cb53f4c757cb9a6082d9d6fdff90ad938932a613a06",
     ],
+  ],
+]);
+
+// These reviews cover only the named plugin's exact packed file, not other copies of a dependency.
+const REVIEWED_PACKED_FILES = new Map<string, { sha256: string; ruleId: string; limit: number }>([
+  [
+    "@openclaw/diffs:node_modules/playwright-core/lib/vite/traceViewer/assets/workbench-B9SN2Xrl.js",
+    {
+      sha256: "a2d1eced444a715405e45df4c4c9465ff8a1c2e762fe531e3fc7a87e9043e67f",
+      ruleId: "dynamic-code-execution",
+      limit: 5,
+    },
+  ],
+  [
+    "@openclaw/llama-cpp-provider:dist/.setup/direct-io-default-Dnz5juhs.mjs",
+    {
+      sha256: "dd8c058c54b4a97e230df65514686f67cb1d638d3049a24e701e0cb103976654",
+      ruleId: "dangerous-exec",
+      limit: 1,
+    },
+  ],
+  [
+    "@openclaw/matrix:node_modules/re2js/build/index.cjs",
+    {
+      sha256: "30264a26082c75b4948a06b0df2025615f7974533c1c2ca3515b9172361413e7",
+      ruleId: "dynamic-code-execution",
+      limit: 4,
+    },
+  ],
+  [
+    "@openclaw/matrix:node_modules/re2js/build/index.js",
+    {
+      sha256: "364ae3d3d6bee0521a3d37f613dd760d329e5a815581dc1ea6338dfed7d0f06f",
+      ruleId: "dynamic-code-execution",
+      limit: 4,
+    },
+  ],
+  [
+    "@openclaw/matrix:node_modules/re2js/build/index.umd.js",
+    {
+      sha256: "6643cae301745d87d9120042d50e3b4de11e20b00a9fca6590ecbea30229be4a",
+      ruleId: "dynamic-code-execution",
+      limit: 4,
+    },
   ],
 ]);
 
@@ -144,6 +190,7 @@ const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
 
 type CriticalFinding = Pick<SkillScanFinding, "line" | "ruleId"> & {
   contentSha256: string;
+  reviewedLimit?: number;
   path: string;
 };
 
@@ -312,10 +359,22 @@ export function scanPluginNpmArtifactSecurity(params: {
       if (scannedFiles > MAX_FILES || scannedBytes > MAX_TOTAL_BYTES) {
         throw new Error("Plugin npm security scan exceeds its artifact limits.");
       }
+      const review = REVIEWED_PACKED_FILES.get(`${params.packageName}:${packedPath}`);
+      let contentSha256: string | undefined;
+      if (review) {
+        contentSha256 = createHash("sha256").update(content).digest("hex");
+        if (contentSha256 !== review.sha256) {
+          throw new Error(
+            `${params.packageName}: reviewed npm artifact content changed: ${packedPath} contentSha256=${contentSha256}`,
+          );
+        }
+      }
       for (const finding of scanSource(Buffer.from(content).toString("utf8"), packedPath)) {
         if (finding.severity === "critical") {
+          contentSha256 ??= createHash("sha256").update(content).digest("hex");
           critical.push({
-            contentSha256: createHash("sha256").update(content).digest("hex"),
+            contentSha256,
+            reviewedLimit: review && (finding.ruleId === review.ruleId ? review.limit : 0),
             line: finding.line,
             path: normalizeFindingPath(packedPath),
             ruleId: finding.ruleId,
@@ -338,9 +397,11 @@ export function scanPluginNpmArtifactSecurity(params: {
       : `${layout}:${params.packageName}:${finding.ruleId}:${finding.path}`;
     const count = (observed.get(key) ?? 0) + 1;
     observed.set(key, count);
-    const reviewedLimit = dependencyPath
-      ? REVIEWED_DEPENDENCY_FINDING_LIMITS.get(key)
-      : REVIEWED_CRITICAL_FINDING_LIMITS.get(key);
+    const reviewedLimit =
+      finding.reviewedLimit ??
+      (dependencyPath
+        ? REVIEWED_DEPENDENCY_FINDING_LIMITS.get(key)
+        : REVIEWED_CRITICAL_FINDING_LIMITS.get(key));
     const reviewedContentSha256 = dependencyPath
       ? undefined
       : REVIEWED_CRITICAL_FINDING_CONTENT_SHA256.get(key);

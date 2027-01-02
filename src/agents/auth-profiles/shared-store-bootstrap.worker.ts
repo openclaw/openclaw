@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../../infra/node-sqlite.js";
+import { lockPostgresSourceSync } from "../../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -76,7 +77,6 @@ export function bootstrapSharedAuthStoreInWorker(
         );
         const relocated =
           ownership.location === "legacy-main" &&
-          emptySource &&
           !hasPendingSharedAuthCleanupInDatabase(db, input.sourcePath);
         const result: AuthProfileBootstrapResult = {
           ownership: relocated ? { location: "state-db" } : ownership,
@@ -130,8 +130,7 @@ export function bootstrapSharedAuthStoreInWorker(
         () => {
           // sqlite-allow-raw -- The source snapshot must include a writer that commits while this lock waits.
           postgres.exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-          // sqlite-allow-raw -- Hold the source writer's existing advisory lock during inspection.
-          postgres.prepare("SELECT pg_advisory_xact_lock(?)").get(postgres.advisoryLockKey);
+          lockPostgresSourceSync(postgres);
           return inspect();
         },
         undefined,

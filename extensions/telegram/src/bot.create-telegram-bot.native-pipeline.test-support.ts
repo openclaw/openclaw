@@ -94,6 +94,7 @@ async function settleUpdates(): Promise<void> {
 export const harness: {
   readonly state: OpenClawTestState;
   replySpy: Mock<ReplyResolver>;
+  saveRemoteMedia: typeof saveRemoteMedia;
   transcribeFirstAudio: typeof transcribeFirstAudio;
   settleUpdates: typeof settleUpdates;
   prepareSkillCommandsForAgents: typeof prepareSkillCommandsForAgents;
@@ -103,6 +104,7 @@ export const harness: {
     return state;
   },
   replySpy,
+  saveRemoteMedia,
   transcribeFirstAudio,
   settleUpdates,
   prepareSkillCommandsForAgents,
@@ -161,6 +163,7 @@ export async function createBot(
   override?: OpenClawConfig,
   dmTopicsEnabled = false,
   accountId?: string,
+  dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"],
 ) {
   const cfg: OpenClawConfig = override ?? {
     commands: { native, text },
@@ -191,8 +194,9 @@ export async function createBot(
     accountId,
     fetchAbortSignal: abort.signal,
     telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
-    dispatchReplyFromConfig: (params) =>
-      dispatchInboundMessage({ ...params, replyResolver: replySpy }),
+    dispatchReplyFromConfig:
+      dispatchReplyFromConfig ??
+      ((params) => dispatchInboundMessage({ ...params, replyResolver: replySpy })),
   });
   const handleUpdate = bot.handleUpdate.bind(bot);
   bot.handleUpdate = (...args) => {

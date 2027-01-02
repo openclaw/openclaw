@@ -680,7 +680,7 @@ AppImage's existing compatibility floor.
 macOS Tauri stages its own runtime, separately from the native macOS app.
 Windows stages its signed fork payload from the same
 pin; release builds install the CLI through Bun. Unsigned dry-run builds are not
-eligible. See [Bun compatibility](https://docs.openclaw.ai/install/bun-compatibility) for runtime
+eligible. See [Bun](https://docs.openclaw.ai/install/bun) for runtime
 admission and the shared pin's repin gates.
 
 JIT builds on Linux, Windows, and macOS stage the same source commit's core
@@ -820,6 +820,12 @@ Gateway startup use the debug candidate compiled with the synthetic CLI. The
 failure scenario must run before packaging replaces those runtime resources with
 the real core package. Bundles, packaged first-run choices, and AppImage runtime
 checks remain manual dispatch checks.
+
+Run `node --test apps/linux/tests/test-packaged-runtime-smoke.mjs` to check
+ABI limits and runtime manifests without building an AppImage. The packaged
+smoke uses Node for extraction, ABI checks, playback and launch probes. Its
+first-run UI check also needs the system Python AT-SPI bindings. Use `--skip-ui`
+only for a local run that deliberately omits that check.
 
 Manually dispatch `Linux App` on the branch to validate packaging before a
 release. It retains all pull-request checks, builds the `.deb` and AppImage,

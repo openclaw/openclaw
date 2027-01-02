@@ -334,6 +334,11 @@ export function createWorkerTaskPoolRetirement<Input, Output>({
         }
       });
     slot.retiring = completion.operation;
+    if (slot.worker && options.onWorkerRetiring) {
+      try {
+        options.onWorkerRetiring(slot.worker.threadId, reason);
+      } catch {}
+    }
     void Promise.resolve().then(advance);
     return completion.operation;
   }

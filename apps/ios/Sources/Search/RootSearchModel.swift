@@ -11,7 +11,7 @@ enum RootSearchTarget: Equatable {
     /// `query` presets the Skills or Plugins search so a named item opens filtered to itself.
     case settings(SettingsRoute, query: String = "")
     case newChat
-    case session(OpenClawChatSessionEntry)
+    case session(OpenClawChatSessionEntry, messageID: String? = nil)
 }
 
 struct RootSearchPage: Identifiable, Equatable {
@@ -64,8 +64,17 @@ struct RootSearchPageResults {
         if changedQuery {
             self.ids = ranked
         } else {
+            let matching = Set(RootSearchRanking.pages(base: base + catalog, catalog: [], query: query).map(\.id))
+            self.ids.removeAll { !matching.contains($0) }
             let seen = Set(self.ids)
-            self.ids += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
+            let baseIDs = Set(base.map(\.id))
+            var catalogVacancies = RootSearchRanking.catalogLimit - seen.subtracting(baseIDs).count
+            self.ids += ranked.filter { id in
+                guard !seen.contains(id) else { return false }
+                if baseIDs.contains(id) { return true }
+                catalogVacancies -= 1
+                return catalogVacancies >= 0
+            }
         }
         let byID = Dictionary((base + catalog).lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.pages = self.ids.compactMap { byID[$0] }
@@ -75,6 +84,7 @@ struct RootSearchPageResults {
 struct RootSearchMessage: Identifiable, Equatable {
     let session: OpenClawChatSessionEntry
     let snippet: String
+    var messageID: String?
 
     var id: String {
         self.session.key
@@ -175,7 +185,9 @@ enum RootSearchRanking {
         }.compactMap { hit in
             guard let session = byKey[hit.sessionKey], seen.insert(hit.sessionKey).inserted else { return nil }
             let snippet = hit.snippet.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return RootSearchMessage(session: session, snippet: snippet)
+            let isCurrent = hit.sessionId == nil || session.sessionId == nil || hit.sessionId == session.sessionId
+            return RootSearchMessage(
+                session: session, snippet: snippet, messageID: isCurrent ? hit.messageId : nil)
         }
     }
 
@@ -187,6 +199,8 @@ enum RootSearchRanking {
 
 struct RootSearchTranscriptHit: Decodable, Equatable {
     let sessionKey: String
+    var sessionId: String?
+    var messageId: String?
     let snippet: String
     let score: Double
 }
@@ -224,6 +238,8 @@ final class RootSearchModel {
 
     private(set) var messages: [RootSearchMessage] = []
     private(set) var messagePhase: Phase = .idle
+    private(set) var searchedRecentOnly = false
+    private(set) var isIndexing = false
     private(set) var skills: [RootSearchPage] = []
     private(set) var plugins: [RootSearchPage] = []
     private var isOffline = false
@@ -278,6 +294,8 @@ final class RootSearchModel {
         let phase: Phase = self.asksServer ? .loading : .idle
         self.archivedPhase = phase
         self.messagePhase = phase
+        self.searchedRecentOnly = false
+        self.isIndexing = false
     }
 
     typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
@@ -393,6 +411,8 @@ final class RootSearchModel {
     private struct TranscriptResult: Decodable {
         let results: [RootSearchTranscriptHit]
         let sessions: [OpenClawChatSessionEntry]?
+        let truncated: Bool?
+        let indexing: Bool?
     }
 
     private static func loadArchived(
@@ -439,6 +459,8 @@ final class RootSearchModel {
             sessions: CommandCenterTab.listedSessions(found.sessions ?? [])
                 .filter { !ChatSessionSidebarModel.isHiddenInternalSession($0.key) },
             excluding: Set(self.sessionKeys).union(self.archived.map(\.key)))
+        self.searchedRecentOnly = found.truncated == true && found.results.isEmpty
+        self.isIndexing = found.indexing == true
         self.messagePhase = .done
     }
 }

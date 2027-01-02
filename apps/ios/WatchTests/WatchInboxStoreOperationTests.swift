@@ -400,6 +400,38 @@ struct WatchInboxStoreOperationTests {
         #expect(store.lastExecApprovalOutcome?.code == .allowedAlways)
     }
 
+    @Test func `chat refresh failure keeps synced messages until history loads again`() throws {
+        try Self.withStore { store, defaults in
+            var synced = Self.snapshot(id: "synced", sentAtMs: 100)
+            synced.chatItems = [WatchChatItem(id: "synced-message", role: "assistant", text: "Synced reply")]
+            store.consume(appSnapshot: synced)
+
+            var failed = Self.snapshot(id: "failed-refresh", sentAtMs: 200)
+            failed.chatStatus = .init(code: .chatConnectIPhone)
+            store.consume(appSnapshot: failed)
+
+            #expect(store.appSnapshot?.chatItems?.map(\.id) == ["synced-message"])
+            #expect(store.appSnapshot?.chatStatus?.code == .chatConnectIPhone)
+            let restored = WatchInboxStore(defaults: defaults, requestNotificationAuthorization: false)
+            #expect(restored.appSnapshot?.chatItems?.map(\.id) == ["synced-message"])
+
+            var reloaded = Self.snapshot(id: "reloaded", sentAtMs: 300)
+            reloaded.chatItems = [WatchChatItem(id: "new-message", role: "assistant", text: "New reply")]
+            store.consume(appSnapshot: reloaded)
+
+            #expect(store.appSnapshot?.chatItems?.map(\.id) == ["new-message"])
+            #expect(store.appSnapshot?.chatStatus == nil)
+
+            var emptied = Self.snapshot(id: "emptied", sentAtMs: 400)
+            emptied.chatItems = []
+            emptied.chatStatus = .init(code: .chatNoMessages)
+            store.consume(appSnapshot: emptied)
+
+            #expect(store.appSnapshot?.chatItems?.isEmpty == true)
+            #expect(store.appSnapshot?.chatStatus?.code == .chatNoMessages)
+        }
+    }
+
     @Test func `switching chat sessions retires voice replies and the previous preview`() throws {
         try Self.withStore { store, defaults in
             var original = Self.snapshot(id: "original-session")

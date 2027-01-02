@@ -36,9 +36,12 @@ function parseSlackUserInput(raw: string): { id?: string; name?: string; email?:
   if (mention) {
     return { id: mention[1]?.toUpperCase() };
   }
-  const prefixed = trimmed.replace(/^(slack:|user:)/i, "");
-  if (/^[A-Z][A-Z0-9]+$/i.test(prefixed)) {
-    return { id: prefixed.toUpperCase() };
+  const explicit = trimmed.match(/^(?:slack:|user:)([A-Z][A-Z0-9]+)$/i);
+  if (explicit) {
+    return { id: explicit[1]?.toUpperCase() };
+  }
+  if (/^[BUW][A-Z0-9]{8,}$/.test(trimmed) || /^[BUW]\d[A-Z0-9]{7,}$/i.test(trimmed)) {
+    return { id: trimmed.toUpperCase() };
   }
   if (trimmed.includes("@") && !trimmed.startsWith("@")) {
     return { email: normalizeLowercaseStringOrEmpty(trimmed) };
