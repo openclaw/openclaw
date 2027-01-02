@@ -24,6 +24,11 @@ type BrowserBridgeFacadeModule = {
   stopBrowserBridgeServer(server: Server): Promise<void>;
 };
 
+const activeBridgeStoppers = new WeakMap<
+  Server,
+  BrowserBridgeFacadeModule["stopBrowserBridgeServer"]
+>();
+
 function loadFacadeModule(): Promise<BrowserBridgeFacadeModule> {
   return loadActivatedBundledPluginPublicSurfaceModule<BrowserBridgeFacadeModule>({
     dirName: "browser",
@@ -34,9 +39,18 @@ function loadFacadeModule(): Promise<BrowserBridgeFacadeModule> {
 export async function startBrowserBridgeServer(
   params: Parameters<BrowserBridgeFacadeModule["startBrowserBridgeServer"]>[0],
 ): Promise<BrowserBridge> {
-  return await (await loadFacadeModule()).startBrowserBridgeServer(params);
+  const facade = await loadFacadeModule();
+  const bridge = await facade.startBrowserBridgeServer(params);
+  activeBridgeStoppers.set(bridge.server, facade.stopBrowserBridgeServer);
+  return bridge;
 }
 
 export async function stopBrowserBridgeServer(server: Server): Promise<void> {
+  const stop = activeBridgeStoppers.get(server);
+  if (stop) {
+    await stop(server);
+    activeBridgeStoppers.delete(server);
+    return;
+  }
   await (await loadFacadeModule()).stopBrowserBridgeServer(server);
 }
