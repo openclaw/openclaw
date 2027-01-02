@@ -145,8 +145,8 @@ export function createDashboardHarness(
     expect(column).toBeDefined();
     pane.commitSidebarPanelResize(state.sidebarLayout, column!.id, 620);
   };
-  const header = async () => {
-    const presentation = pane.renderPaneHeader(
+  const renderHeader = () =>
+    pane.renderPaneHeader(
       createPaneHeaderWorkspaceFixture(state),
       state.sessionsResult?.sessions[0],
       false,
@@ -155,6 +155,10 @@ export function createDashboardHarness(
       null,
       state.sidebarLayout,
     );
+  const layoutDefault = () =>
+    renderHeader().header.layoutMenuActions?.find((action) => action.id === "chat-default");
+  const header = async () => {
+    const presentation = renderHeader();
     pane.configureHeaderPanelPresentation({
       nativeHeader: presentation.header,
       headerDetails: undefined,
@@ -199,6 +203,7 @@ export function createDashboardHarness(
     saved,
     resize,
     header,
+    layoutDefault,
     setPatchReply: (promise: Promise<SessionsPatchResult>) => {
       patchReply = promise;
     },
