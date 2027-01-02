@@ -2783,6 +2783,38 @@ class NodeRuntime internal constructor(
     }
   }
 
+  fun createCronJob(
+    job: CronNewJob,
+    agentId: String?,
+  ) {
+    val params = buildCronAddParams(job, agentId)
+    launchCronAction(id = NEW_CRON_JOB_ID, action = GatewayCronAction.Create) { gatewayScope, _ ->
+      requestGatewayData(gatewayScope, "cron.add", params)
+      CronActionResult(message = nativeText("Automation created"), kind = GatewayCronNoticeKind.Success, refresh = true)
+    }
+  }
+
+  suspend fun loadEffectiveToolNames(agentId: String?): List<String>? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    val sessionKey = chat.homeSessionKey() ?: return null
+    return try {
+      parseEffectiveToolNames(
+        requestGatewayObject(
+          gatewayScope,
+          "tools.effective",
+          buildJsonObject {
+            agentId?.let { put("agentId", JsonPrimitive(it)) }
+            put("sessionKey", JsonPrimitive(sessionKey))
+          }.toString(),
+        ),
+      )
+    } catch (err: CancellationException) {
+      throw err
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   fun updateCronJob(
     original: GatewayCronJobDetail,
     edit: GatewayCronJobEdit,
@@ -8096,6 +8128,7 @@ class NodeRuntime internal constructor(
         if (isCronJobRevisionConflict(err) || (action == GatewayCronAction.Run && err !is GatewayRequestDefinitiveFailure)) {
           reloadCronJobIfSelected(jobId)
         }
+        if (action == GatewayCronAction.Create && err !is GatewayRequestDefinitiveFailure) refreshCronFromGateway()
         completionState = cronActionFailureNotice(jobId, action, err).copy(action = action)
       } finally {
         cronActionMutex.unlock()
