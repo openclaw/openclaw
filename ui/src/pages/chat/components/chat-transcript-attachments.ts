@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import {
   normalizeMessage,
@@ -65,10 +66,12 @@ export function hasMissingAttachmentMedia(
   message: unknown,
   normalized: ReturnType<typeof normalizeMessage>,
 ): boolean {
+  const role = normalizeRoleForGrouping(normalized.role);
+  const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
   return (
     normalized.content.some((item) => item.type === "omitted_media") ||
-    (normalizeRoleForGrouping(normalized.role) === "assistant" &&
-      Boolean(resolveCappedMessageId(message, normalized.role)))
+    (role === "user" && metadata?.truncated === true && metadata.reason === "oversized") ||
+    (role === "assistant" && Boolean(resolveCappedMessageId(message, normalized.role)))
   );
 }
 

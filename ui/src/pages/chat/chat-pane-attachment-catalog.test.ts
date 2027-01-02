@@ -109,6 +109,16 @@ it.each([false, true])(
     ];
     expect(labels()).toEqual(["older.pdf", "final.pdf", "latest.pdf", "new.pdf"]);
     expect(read()?.omittedMedia).toBe(false);
+    const oversized = (seq: number) =>
+      untimedMessage("user", "[chat.history omitted: message too large]", {
+        id: `message-${seq}`,
+        seq,
+        truncated: true,
+        reason: "oversized",
+      });
+    state.chatMessages = [oversized(40), ...state.chatMessages.slice(1)];
+    expect(labels()).toEqual(["older.pdf", "duplicate.pdf", "latest.pdf", "new.pdf"]);
+    expect(read()?.omittedMedia).toBe(false);
     expect(request.mock.calls).toHaveLength(count);
     state.chatMessages = [
       {
@@ -119,6 +129,8 @@ it.each([false, true])(
       ...state.chatMessages.slice(1),
     ];
     expect(labels()).toEqual(["older.pdf", "duplicate.pdf", "latest.pdf", "new.pdf"]);
+    state.chatMessages = [...state.chatMessages, oversized(43)];
+    expect(read()).toMatchObject({ coverage: "partial", omittedMedia: true });
   },
 );
 
