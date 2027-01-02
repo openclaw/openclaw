@@ -257,7 +257,13 @@ it.for([
           const retained = subagentRuns.get(childRunId);
           expect(retained?.requesterOperatorSource).toBeUndefined();
           const stored = loadSubagentRegistryFromSqlite().get(childRunId);
-          expect(stored?.completion).toMatchObject(completion);
+          expect(stored?.completion).toMatchObject({
+            ...completion,
+            resultText:
+              waiting && !paused
+                ? `${completion.resultText}\n\n${question}`
+                : completion.resultText,
+          });
           expect(retained?.requesterTurnYielded).toBeUndefined();
         } finally {
           resume.mockRestore();
