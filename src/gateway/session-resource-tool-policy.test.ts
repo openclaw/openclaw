@@ -20,8 +20,8 @@ vi.mock("../agents/harness/registry.js", () => ({
     harness: { resolveSessionRuntimeOwnership: runtimeOwnership },
   }),
 }));
-vi.mock("../plugins/current-plugin-metadata-state.js", () => ({
-  getCurrentPluginMetadataSnapshotState: () => ({}),
+vi.mock("../plugins/current-plugin-metadata-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/current-plugin-metadata-state.js")>()),
   getGatewayPluginMetadataSnapshot: () => undefined,
 }));
 
