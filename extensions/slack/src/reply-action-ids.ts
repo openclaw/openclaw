@@ -1,6 +1,7 @@
 import type { Block, KnownBlock } from "@slack/web-api";
 import { decodeSlackQuestionAction } from "./question-actions.js";
 
+export const SLACK_COMMAND_ARG_ACTION_LISTENER = /^openclaw_cmdarg/;
 export const SLACK_REPLY_BUTTON_ACTION_ID = "openclaw:reply_button";
 export const SLACK_REPLY_LINK_ACTION_ID = "openclaw:reply_link";
 export const SLACK_SESSION_LINK_ACTION_ID = "openclaw:session_link";
