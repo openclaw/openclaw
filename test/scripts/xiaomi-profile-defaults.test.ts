@@ -1,6 +1,7 @@
 import { applyProviderPayloadHook, buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
 import { assert, expect, it } from "vitest";
+import { configureAiTransportRuntimeHost } from "../../src/agents/ai-transport-runtime-host.js";
 import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
@@ -11,7 +12,6 @@ import {
   resolveThinkingSelectionForModel,
 } from "../../src/auto-reply/thinking.js";
 import { createAssistantMessageEventStream } from "../../src/llm/utils/event-stream.js";
-import "../../src/llm/ai-transport-host.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
 import {
   registerProviderPlugin,
@@ -170,6 +170,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   expect(low).toStrictEqual({ requestedLevel: "low", level: "low", supported: true });
   expect(resolveThinkingSelection({ ...configured, level: "off" })).toStrictEqual(off);
 
+  configureAiTransportRuntimeHost();
   const wire = makeProviderModelFixture<"openai-completions">({
     provider,
     id: modelId,
