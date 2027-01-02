@@ -3133,6 +3133,7 @@ class NodeRuntime internal constructor(
         enabled = true,
         jobs = 1,
         nextWakeAtMs = 1_783_641_600_000,
+        loaded = true,
       )
     _cronJobs.value = parseScreenshotCronJobs()
     _operatorScopes.value = listOf(OperatorAdminScope)
@@ -3185,7 +3186,7 @@ class NodeRuntime internal constructor(
     cronJobDetailRequestGuard.publishIfCurrent(detailRequest) {
       _cronJobDetailState.value =
         detail?.let(GatewayCronJobDetailState::Loaded)
-          ?: GatewayCronJobDetailState.Error(detailRequest.id, nativeText("Gateway returned an invalid automation."))
+          ?: GatewayCronJobDetailState.Error(detailRequest.id, GatewayCronJobDetailFailure.Failed)
     }
     publishScreenshotCronHistory(historyRequest)
   }
@@ -7865,6 +7866,7 @@ class NodeRuntime internal constructor(
           enabled = statusRoot.boolean("enabled"),
           jobs = statusRoot.long("jobs")?.toInt() ?: 0,
           nextWakeAtMs = statusRoot.long("nextWakeAtMs"),
+          loaded = true,
         )
 
       val jobs = requestCronJobsSnapshot(gatewayScope)
@@ -7947,7 +7949,7 @@ class NodeRuntime internal constructor(
     val gatewayScope = captureGatewayDataScope() ?: return
     if (!operatorConnected) {
       cronJobDetailRequestGuard.publishIfCurrent(request) {
-        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, nativeText("Connect the gateway to inspect automations."))
+        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, GatewayCronJobDetailFailure.Offline)
       }
       return
     }
@@ -7956,11 +7958,13 @@ class NodeRuntime internal constructor(
       cronJobDetailRequestGuard.publishIfCurrent(request) {
         _cronJobDetailState.value =
           parseGatewayCronJobDetail(root)?.let(GatewayCronJobDetailState::Loaded)
-            ?: GatewayCronJobDetailState.Error(request.id, nativeText("Gateway returned an invalid automation."))
+            ?: GatewayCronJobDetailState.Error(request.id, GatewayCronJobDetailFailure.Failed)
       }
-    } catch (_: Throwable) {
+    } catch (err: CancellationException) {
+      throw err
+    } catch (err: Throwable) {
       cronJobDetailRequestGuard.publishIfCurrent(request) {
-        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, nativeText("Could not load automation."))
+        _cronJobDetailState.value = GatewayCronJobDetailState.Error(request.id, cronJobDetailFailure(err))
       }
     }
   }
