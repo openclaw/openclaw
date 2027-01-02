@@ -36,7 +36,10 @@ import {
   wrapStoreSaveRemoteMedia,
 } from "../../media/store-network.test-support.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import {
+  attachSessionTranscriptRunId,
+  onInternalSessionTranscriptUpdate,
+} from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
@@ -120,6 +123,7 @@ async function runMediaOnlyTalkConsult(
     senderName?: string;
     caption?: string;
     abortSignal?: AbortSignal;
+    assertCurrent?: () => void;
     inspectedImageUrls?: string[];
     incognitoEntry?: true;
     store?: string;
@@ -300,6 +304,7 @@ async function runMediaOnlyTalkConsult(
   const runtime = createTalkClientAgentRuntime({
     config: cfg,
     getPreparedSessionEntry: () => sessionEntry,
+    assertCurrent: caller.assertCurrent,
     onChatMediaFinalized: (deliveredRunId, delivery) => deliveries.set(deliveredRunId, delivery),
   });
   const run = runtime.runEmbeddedAgent({
@@ -1067,3 +1072,73 @@ it("still fails the Talk consult when media settlement fails after cancellation"
     });
     expect(recordWrite).toHaveBeenCalledOnce();
   }));
+
+it.each([
+  "active control",
+  "queued Stop",
+  "queued access loss",
+  "committed Stop",
+  "committed access loss",
+  "between attachments",
+] as const)("checks Talk authority during final image settlement (%s)", (phase) =>
+  withOpenClawTestState({ label: "talk-settlement" }, async (state) => {
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    const file = path.join(state.workspaceDir, "chart.png");
+    await fs.writeFile(file, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    const controller = new AbortController();
+    let current = true;
+    let started = false;
+    const updates: string[] = [];
+    const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
+      if (started && update.messageId === "final") {
+        updates.push(update.messageId);
+      }
+    });
+    managedRecords.fail = async (params, attach) => {
+      started = true;
+      if (phase === "between attachments") {
+        const blocks = params.blocks ?? [];
+        const split = blocks.findIndex((block) => block.type === "image") + 1;
+        expect(await attach({ ...params, blocks: blocks.slice(0, split) })).toBe(true);
+        current = false;
+        return attach({ ...params, blocks: blocks.slice(split) });
+      }
+      const write = attach(params);
+      if (phase.startsWith("committed")) {
+        await write;
+      }
+      if (phase.endsWith("Stop")) {
+        controller.abort();
+      }
+      if (phase.endsWith("access loss")) {
+        current = false;
+      }
+      return write;
+    };
+    try {
+      const media =
+        phase === "between attachments" ? [{ path: file }, { path: file }] : [{ path: file }];
+      const run = runMediaOnlyTalkConsult(state, media, {
+        abortSignal: controller.signal,
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Talk access withdrawn");
+          }
+        },
+      });
+      if (phase === "active control") {
+        expect((await run).chatMediaDelivery).toBe("complete");
+      } else {
+        await expect(run).rejects.toBeDefined();
+      }
+      expect(started).toBe(true);
+      const records = await listManagedImageRecordEntries({ sessionKey: "agent:main:main" });
+      expect(records.filter(({ record }) => record.messageId === "final")).toHaveLength(
+        phase.startsWith("queued") ? 0 : 1,
+      );
+      expect(updates).toEqual(phase === "active control" ? ["final"] : []);
+    } finally {
+      unsubscribe();
+    }
+  }),
+);

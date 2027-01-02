@@ -966,6 +966,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
 }
 
 export async function publishAssistantTranscriptRewrite(params: {
+  assertCurrent?: () => void;
   scope: SessionTranscriptWriteScope;
   readSource?: CapturedSessionEntryReadSource;
   rewritten: readonly { messageId: string }[];
@@ -973,7 +974,9 @@ export async function publishAssistantTranscriptRewrite(params: {
   if (params.rewritten.length === 0) {
     return;
   }
+  params.assertCurrent?.();
   await touchAssistantTranscriptSessionEntry(params.scope, params.readSource);
+  params.assertCurrent?.();
   await publishTranscriptUpdate(
     params.scope,
     { messageId: params.rewritten.at(-1)?.messageId },

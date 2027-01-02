@@ -129,6 +129,7 @@ type AgentRunMediaCustodyParams = Parameters<
 >[0] & {
   options: AgentCommandGatewayIngressOpts;
   incognito: boolean;
+  assertSettlementCurrent?: () => void;
 };
 
 async function createAgentRunMediaCustody(mediaParams: AgentRunMediaCustodyParams) {

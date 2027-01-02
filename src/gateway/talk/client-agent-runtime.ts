@@ -273,11 +273,16 @@ export function createTalkClientAgentRuntime(params: {
                 },
               }),
             };
+            const assertMediaCurrent = () => {
+              params.assertCurrent?.();
+              assertSourceCurrent();
+              retained?.assertSourceCurrent();
+              runParams.abortSignal?.throwIfAborted();
+            };
             const isMediaCurrent = () => {
               try {
-                params.assertCurrent?.();
-                assertSourceCurrent();
-                return !runParams.abortSignal?.aborted;
+                assertMediaCurrent();
+                return true;
               } catch {
                 return false;
               }
@@ -324,6 +329,7 @@ export function createTalkClientAgentRuntime(params: {
                   accountId: runParams.agentAccountId,
                   getRunId: () => runParams.runId,
                   isCurrent: isMediaCurrent,
+                  assertSettlementCurrent: assertMediaCurrent,
                   abortSignal: runParams.abortSignal,
                   logGateway: talkLog,
                 });

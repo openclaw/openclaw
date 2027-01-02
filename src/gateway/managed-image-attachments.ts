@@ -1064,6 +1064,7 @@ export async function readManagedOutgoingImageThumbnail(
 }
 
 export function attachManagedOutgoingMediaToMessage(params: {
+  assertCurrent?: () => void;
   messageId: string;
   blocks?: readonly Record<string, unknown>[];
   stateDir?: string;
@@ -1075,6 +1076,7 @@ export function attachManagedOutgoingMediaToMessage(params: {
   }
   return attachManagedImageRecordsToMessage({
     attachments: refs,
+    assertCurrent: params.assertCurrent,
     messageId,
     updatedAt: new Date().toISOString(),
     stateDir: params.stateDir,

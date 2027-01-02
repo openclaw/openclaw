@@ -52,6 +52,7 @@ export async function finalizeAgentRunMedia(
   > & {
     logGateway: Parameters<typeof prepareWebchatReplyMediaForDisplay>[0]["logGateway"];
     options: Parameters<typeof selectSourceDeliverablePayloads>[1];
+    assertSettlementCurrent?: () => void;
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
@@ -278,6 +279,7 @@ export async function finalizeAgentRunMedia(
           try {
             if (
               !(await attachManagedOutgoingMediaToMessage({
+                assertCurrent: params.assertSettlementCurrent,
                 messageId: rewritten.messageId,
                 blocks: content,
               }))
@@ -340,6 +342,7 @@ export async function finalizeAgentRunMedia(
                   scope,
                   readSource: prepared.readSource,
                   rewritten: [withdrawn],
+                  assertCurrent: params.assertSettlementCurrent,
                 });
                 reportCurrentInputDelivery(unowned);
               }
@@ -357,6 +360,7 @@ export async function finalizeAgentRunMedia(
           scope,
           readSource: prepared.readSource,
           rewritten: [rewritten],
+          assertCurrent: params.assertSettlementCurrent,
         });
         reportCurrentInputDelivery();
       } catch (error) {
