@@ -662,6 +662,163 @@ it.each([
   },
 );
 
+const openCodeFreeLimit =
+  "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.";
+
+it.each([
+  ["quota", openCodeFreeLimit],
+  ["empty", ""],
+  ["whitespace", "  "],
+  ["missing", "ACP turn failed before completion."],
+  ["generic", "HTTP 429"],
+  ["opaque", "Internal error"],
+  ["embedded", `tool failed: ${openCodeFreeLimit}`],
+  ["other agent", openCodeFreeLimit],
+  ["stale", openCodeFreeLimit],
+] as const)("OpenCode free limit: %s", async (kind, message) => {
+  streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+  const runtime = makeRuntime();
+  const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+  runtime.startTurn = ({ requestId }) => ({
+    requestId,
+    promptStarted: Promise.resolve(),
+    events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+      yield { type: "status", tag: "available_commands_update", text: "" };
+      terminal.resolve({
+        status: "failed",
+        error: {
+          code: "RUNTIME",
+          message,
+          detailCode: kind === "stale" ? ACPX_STALE_HANDLE : undefined,
+        },
+      });
+    })(),
+    result: terminal.promise,
+    cancel: async () => {},
+    closeStream: async () => {},
+  });
+  const agent = kind === "other agent" ? "fixture" : "opencode";
+  const result = await runAttempt(makeInput(), runtime, ["fixture"], agent);
+  expect(result.terminal).toMatchObject({ kind: "failed", error: { code: "ACP_TURN_FAILED" } });
+  expect(result.replayMetadata?.replaySafe).toBe(kind === "quota");
+  expect(runtime.ensureSession).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  "output",
+  "thought",
+  "empty delta",
+  "tool",
+  "cumulative",
+  "loopback",
+  "compaction",
+  "permission",
+  "elicitation",
+  "steer",
+  "abort",
+  "timeout",
+  "empty final",
+])("OpenCode free limit after %s", async (activity) => {
+  const abort = new AbortController();
+  const runtime = Object.assign(toolsRuntime(), {
+    getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+    steerTurn: vi.fn(async () => {}),
+  });
+  let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+  await captureActiveRun((registered) => {
+    handle = registered;
+  });
+  if (activity === "elicitation") {
+    streamMock.createElicitationHandler.mockReturnValueOnce(async () => ({ action: "decline" }));
+  }
+  if (activity === "loopback") {
+    toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+  }
+  const failure = new AcpRuntimeError("ACP_TURN_FAILED", openCodeFreeLimit);
+  streamMock.consume.mockImplementationOnce(
+    async (
+      params: Parameters<typeof consumeAcpTurnStream>[0] & {
+        turn: {
+          onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown>;
+          onElicitation: (request: unknown, context: unknown) => Promise<unknown>;
+        };
+      },
+    ) => {
+      await params.onPromptStarted?.({ authoritative: true });
+      const { onOutputEvent, turn } = params;
+      if (activity === "empty final") {
+        return { sawOutput: false, terminalStatus: "completed" };
+      }
+      if (activity === "abort") {
+        abort.abort();
+      } else if (activity === "timeout") {
+        await vi.advanceTimersByTimeAsync(5_000);
+      } else if (activity === "permission") {
+        await turn.onPermissionRequest(
+          { raw: { toolCall: { title: "openclaw_message" } } },
+          { signal: abort.signal },
+        );
+      } else if (activity === "elicitation") {
+        await turn.onElicitation(
+          { mode: "form", message: "Which file?" },
+          { signal: abort.signal },
+        );
+      } else if (activity === "steer") {
+        await handle?.messageInjectionV2?.queueMessageAsync?.(
+          "More",
+          {},
+          { assertCurrent() {}, prepareCurrent: async () => {}, compatAssertCurrent() {} },
+          "source-bound",
+        );
+      } else if (activity === "compaction") {
+        await params.onEvent?.({
+          type: "status",
+          text: "",
+          tag: "compaction_update",
+          compaction: { compactionId: "1", status: "in_progress" },
+        });
+      } else if (activity !== "loopback") {
+        if (activity !== "tool") {
+          await onOutputEvent?.({
+            type: "text_delta",
+            stream: activity === "thought" ? "thought" : "output",
+            text: activity === "empty delta" ? "" : "Partial",
+          });
+        }
+        if (activity === "tool" || activity === "cumulative") {
+          await onOutputEvent?.({ type: "tool_call", text: "effect" });
+        }
+        if (activity === "cumulative") {
+          await onOutputEvent?.({ type: "text_delta", text: "Partial answer" });
+        }
+      }
+      throw failure;
+    },
+  );
+  if (activity === "timeout") {
+    vi.useFakeTimers();
+  }
+  const result = await runAttempt(
+    withTools(makeInput({ abortSignal: abort.signal })),
+    runtime,
+    ["fixture"],
+    "opencode",
+  );
+  if (activity === "steer") {
+    expect(runtime.steerTurn).toHaveBeenCalledOnce();
+  }
+  if (activity === "abort") {
+    expect(result.terminal.kind).toBe("aborted");
+  } else if (activity === "timeout") {
+    expect(result.terminal.kind).toBe("timeout");
+  } else if (activity === "empty final") {
+    expect(result.terminal.kind).toBe("ok");
+  } else {
+    expect(result.terminal).toMatchObject({ kind: "failed", error: failure });
+  }
+  expect(result.replayMetadata?.replaySafe).toBe(false);
+});
+
 function installAgentEndHook() {
   const agentEnd = vi.fn();
   initializeGlobalHookRunner(
@@ -3770,6 +3927,70 @@ describe("runAcpHarnessAttempt context budget", () => {
   };
   const sentTexts = () =>
     streamMock.consume.mock.calls.map((call) => (call[0] as { turn: { text: string } }).turn.text);
+
+  it.each([
+    ["completed", true],
+    ["failed", true],
+    ["cancelled", true],
+    ["retry", true],
+    ["under", false],
+    ["omitted", false],
+    ["disabled", false],
+    ["unsupported", false],
+    ["prior", false],
+    ["no history", false],
+    ["withdrawn", false],
+  ] as const)("budget replay: %s", async (kind, compact) => {
+    const runtime = continuing(
+      kind === "under" ? 70_000 : 90_000,
+      kind === "prior"
+        ? "previous-user:acp-compact:x"
+        : kind === "retry"
+          ? "previous-user:acp:done:acp-retry"
+          : undefined,
+      kind === "unsupported" ? [] : undefined,
+    );
+    if (kind === "no history" || kind === "withdrawn") {
+      const status = await runtime.getStatus();
+      runtime.getStatus.mockResolvedValueOnce(status).mockResolvedValueOnce({
+        ...status,
+        ...(kind === "no history" ? { lastRequestId: "" } : { availableCommands: [] }),
+      });
+    }
+    const failure = new AcpRuntimeError("ACP_TURN_FAILED", openCodeFreeLimit);
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onBeforePrompt?.();
+        await params.onPromptStarted?.({ authoritative: true });
+        if (params.turn.text === "/compact") {
+          if (kind === "failed") {
+            throw new Error("compact failed");
+          }
+          return {
+            sawOutput: false,
+            terminalStatus: kind === "cancelled" ? "cancelled" : "completed",
+          };
+        }
+        throw failure;
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        contextTokenBudget: kind === "omitted" ? undefined : 100_000,
+        config:
+          kind === "disabled" ? { agents: { defaults: { compaction: { enabled: false } } } } : {},
+      }),
+      runtime,
+      ["fixture"],
+      "opencode",
+    );
+    expect(sentTexts()).toEqual([
+      ...(compact ? ["/compact"] : []),
+      expect.stringContaining("hello"),
+    ]);
+    expect(result.terminal).toMatchObject({ kind: "failed", error: failure });
+    expect(result.replayMetadata?.replaySafe).toBe(!compact);
+  });
 
   it.each([
     ["at 85% of a large budget", 1_000_000, 860_000, "hello"],

@@ -30,6 +30,7 @@ export async function sendAcpCompact(params: {
   focus?: string;
   signal?: AbortSignal;
   assertActive: () => void;
+  onBeforeCompact?: () => void;
 }): Promise<AgentHarnessCompactResult> {
   const { label, signal, assertActive } = params;
   const stopped: AgentHarnessCompactResult = {
@@ -80,7 +81,10 @@ export async function sendAcpCompact(params: {
     runtime: params.runtime,
     turn,
     eventGate: { open: true },
-    onBeforePrompt: assertActive,
+    onBeforePrompt: () => {
+      assertActive();
+      params.onBeforeCompact?.();
+    },
     onEvent: (event) => {
       if (event.type === "status" && event.tag === "usage_update" && Number.isFinite(event.used)) {
         reported ??= event.used || undefined;
