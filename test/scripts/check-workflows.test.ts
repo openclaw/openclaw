@@ -159,6 +159,8 @@ describe("check-workflows", () => {
   );
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "installed-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
+    { store: "npm-no-links", expected: ["no-link", "probe", "checkout", "offline"], status: 7 },
     { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
     { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
     { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
@@ -179,7 +181,7 @@ describe("check-workflows", () => {
   ])(
     "chooses the offline prek runner only with a matching protected hook ($store)",
     ({ store, expected, status }) => {
-      const { temp } = workflowFixture();
+      const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
       const home = path.join(base, "prek");
@@ -260,7 +262,38 @@ describe("check-workflows", () => {
       if (store === "shared") {
         chmodSync(tools, 0o775);
       }
-      const result = spawnSync(testNodeExecPath, [scriptPath], {
+      const args = [scriptPath];
+      if (store.endsWith("-no-links")) {
+        const repos = (parse(config) as { repos: { repo: string }[] }).repos.filter(
+          (item) => item.repo === repo,
+        );
+        vi.stubEnv("PREK_HOME", home);
+        try {
+          const location = preparePrekConfig(JSON.stringify({ repos }), { repo, revision: rev })!;
+          expect(location.home).toBe(home);
+          rmSync(location.file);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        if (store === "installed-no-links") {
+          writeCommand(bin, "prek", ['exec pnpm --offline dlx @j178/prek@0.6.2 "$@"']);
+        }
+        const inject = path.join(base, "unsupported-links.mjs");
+        writeFileSync(
+          inject,
+          `
+          import fs from "node:fs";
+          import {syncBuiltinESMExports} from "node:module";
+          fs.linkSync=()=>{
+            fs.appendFileSync("calls","no-link\\n");
+            throw Object.assign(new Error("no links"), {code: "ENOTSUP"});
+          };
+          syncBuiltinESMExports();
+        `,
+        );
+        args.unshift("--import", inject);
+      }
+      const result = spawnSync(testNodeExecPath, args, {
         cwd: base,
         encoding: "utf8",
         env: { PATH: bin, HOME: base, PREK_HOME: home, PREK_QUIET: "1", SKIP: "zizmor" },
@@ -269,7 +302,7 @@ describe("check-workflows", () => {
       expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual(
         expected,
       );
-      if (store === "ready") {
+      if (expected.includes("offline")) {
         expect(readFileSync(path.join(base, "selected"), "utf8")).toBe(
           ".github/workflows/a.yaml\0",
         );
@@ -2004,6 +2037,25 @@ describe("check-workflows", () => {
         expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
         renameSync(dir + "t", dir);
         rmSync(threaded);
+        writeCommand(caller, language, ["shift", saved]);
+        const spaced = path.join(temp, "pip environment");
+        const long = path.join(temp, "a".repeat(128), "b".repeat(128));
+        const launcher = (interpreter: string) =>
+          writeCommand(caller, "pre-commit", [`'''exec' ${interpreter} "$0" "$@"`, "' '''"]);
+        for (const folder of [spaced, long]) {
+          mkdirSync(folder, { recursive: true });
+          writeCommand(folder, language, ["shift", saved]);
+          symlinkSync(language, path.join(folder, "python"));
+          const executable = path.join(folder, "python");
+          launcher(folder === spaced ? `"${executable}"` : executable);
+          expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        }
+        launcher(`"${spaced}/python" "$HOME"`);
+        writeCommand(spaced, language, ["shift 2", saved]);
+        expect(run(dependencies, "default")).toMatch(/^private /u);
+        writeFileSync(entry, "#!/usr/bin/env " + language + "\n" + saved);
+        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        rmSync(python);
         symlinkSync(language, path.join(hidden, "python"));
         writeFileSync(entry, "#!" + path.join(hidden, "python") + "\n" + saved, { mode: 0o755 });
         const defaultEnv = path.join(checkout, "py_env-default");

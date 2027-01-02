@@ -414,11 +414,11 @@ files. If a check fails or prek cannot write its log, locks or config
 tracking file, the checker tries a private workflow cache. If no cache is
 writable, an installed pre-commit runner or a temporary installation can
 still use a separate writable `PRE_COMMIT_HOME`. A failed verification or
-lint error stops the check. The checker keeps one
-config per distinct hook configuration in the selected store. It recreates
-missing config files when it can write to the directory. A different file
-at the same path fails verification and is left untouched. Running
-`prek cache gc` can then preserve the warmed hook for offline checks.
+lint error stops the check. The checker keeps each hook config at a stable
+path so `prek cache gc` can preserve the hook for offline checks. If it cannot
+restore a missing config in place, it can write the config to a separate
+private cache and keep using the verified checkout and compiled hook.
+A different file at the same path fails verification and stays untouched.
 Workflow names go to prek over standard input so spaces and characters such
 as `&` reach the hook intact. If the path to `pnpm.cmd` itself contains
 `&` or `%`, install `@j178/prek@0.6.2` globally with npm. The checker
@@ -464,6 +464,10 @@ for the `pre-commit` stage. Active local hooks share a
 [pre-commit environment](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L194-L197)
 by dependency list and language version. The checker verifies that directory
 before reuse. Pre-commit installs missing environments in the same protected store.
+
+On Unix, the checker reads the pre-commit launcher's interpreter line.
+It also recognizes the [shell launcher pip generates](https://github.com/pypa/pip/blob/2f4d4a836ed00076001376fbb0ce6dc4f22cdae2/src/pip/_vendor/distlib/scripts.py#L147-L164)
+for long paths and paths containing spaces.
 
 On Windows, the checker asks the installed pre-commit command to write a
 [temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)

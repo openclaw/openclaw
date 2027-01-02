@@ -41,13 +41,13 @@ function isPnpmExecPath(value: string) {
   );
 }
 
-export function readExecutableFirstLine(value: string) {
+export function readExecutableHeader(value: string) {
   let fd: number | undefined;
   try {
     fd = openSync(value, "r");
-    const header = Buffer.alloc(256);
+    const header = Buffer.alloc(4096);
     const length = readSync(fd, header, 0, header.length, 0);
-    return header.toString("utf8", 0, length).split("\n", 1)[0] ?? "";
+    return header.toString("utf8", 0, length);
   } catch {
     return "";
   } finally {
@@ -142,7 +142,7 @@ function isNodeRunnablePnpmExecPath(value: string) {
     return false;
   }
   return /^#![ \t]*(?:\S*\/)?(?:node|env(?:[ \t]+-S)?[ \t]+node)(?:[ \t\r]|$)/u.test(
-    readExecutableFirstLine(value),
+    readExecutableHeader(value).split("\n", 1)[0] ?? "",
   );
 }
 

@@ -48,7 +48,7 @@ import {
   ZIZMOR_VERSION,
   zizmorWheel,
 } from "./lib/workflow-lint-tools.mts";
-import { findExecutableOnPath, readExecutableFirstLine } from "./pnpm-runner.mts";
+import { findExecutableOnPath, readExecutableHeader } from "./pnpm-runner.mts";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const WORKFLOW_DIR = ".github/workflows";
@@ -591,6 +591,18 @@ function installedPreCommit(env: NodeJS.ProcessEnv): PreCommitRunner | undefined
   );
 }
 
+function preCommitInterpreter(runner: string, locate: (name: string) => string | null) {
+  const [shebang = "", command, end, body] = readExecutableHeader(runner).split("\n", 4);
+  if (shebang === "#!/bin/sh" && end === "' '''" && body !== undefined) {
+    const pip = /^'''exec' (?:"(\/[^"$`\\\r]+)"|(\/[\w/.+@%:=-]+)) "\$0" "\$@"$/u.exec(
+      command ?? "",
+    );
+    return pip?.[1] ?? pip?.[2];
+  }
+  const env = /^#![ \t]*\/usr\/bin\/env[ \t]+(python[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
+  return env ? locate(env) : /^#![ \t]*(\/\S*\/python[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
+}
+
 function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   if (process.platform === "win32") {
     return windowsPreCommitPython(command, env);
@@ -604,10 +616,7 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   if (!runner) {
     return undefined;
   }
-  const executable =
-    command !== "pre-commit"
-      ? runner
-      : /^#![ \t]*(\/\S*\/python[\d.]*t?)[ \t]*$/u.exec(readExecutableFirstLine(runner))?.[1];
+  const executable = command === "pre-commit" ? preCommitInterpreter(runner, locate) : runner;
   if (!executable) {
     return undefined;
   }

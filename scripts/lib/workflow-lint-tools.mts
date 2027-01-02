@@ -650,7 +650,7 @@ function stagedBuild(dir: string, destination: string) {
   return built;
 }
 
-function tryToolInstall(prepare: () => string | undefined, cached = false) {
+function tryToolInstall<T>(prepare: () => T, cached = false) {
   try {
     return prepare();
   } catch (error) {
@@ -1463,11 +1463,12 @@ function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
       ready ||= state === "ready";
     }
   }
-  if (cachedOnly && (!ready || !hasPrekCheckout(home, hook))) {
+  const warm = ready && hasPrekCheckout(home, hook);
+  if (cachedOnly && !warm) {
     return undefined;
   }
   accessSync(home, constants.W_OK);
-  return home;
+  return { home, warm };
 }
 
 const hookConfigFile = ".pre-commit-config.yaml";
@@ -1661,12 +1662,17 @@ function* prekHomes() {
 }
 
 function selectPrekConfig(contents: string, hook: GoHook, cachedOnly: boolean) {
+  const bytes = Buffer.from(contents);
   let verificationFailed = false;
+  let warmHome: string | undefined;
   for (const dir of prekHomes()) {
-    const home = tryToolInstall(() => protectedPrekHome(dir, hook, cachedOnly));
-    const file = home && tryToolInstall(() => writeHookConfig(home, Buffer.from(contents)));
-    if (home && file) {
-      return { home, file };
+    const store = tryToolInstall(() => protectedPrekHome(dir, hook, cachedOnly && !warmHome));
+    const file = store && tryToolInstall(() => writeHookConfig(store.home, bytes));
+    if (store && file) {
+      return { home: warmHome ?? store.home, file };
+    }
+    if (store?.warm && file === null) {
+      warmHome ??= store.home;
     }
     verificationFailed ||= file === undefined;
   }
