@@ -89,7 +89,12 @@ internal class ChatOriginNavigation(
   val arriving: ChatReturnPoint? = null,
   val onArrived: () -> Unit = {},
 ) {
-  fun name(origin: ChatMessageOrigin): String? = origin.name ?: origin.jobId?.let(automationName) ?: origin.sessionKey?.let(sessionTitle) ?: origin.agentId?.let(agentName).takeIf { !origin.automation }
+  fun name(origin: ChatMessageOrigin): String? =
+    when {
+      origin.name != null -> origin.name
+      origin.jobId != null -> automationName(origin.jobId)
+      else -> origin.sessionKey?.let(sessionTitle) ?: origin.agentId?.let(agentName).takeIf { !origin.automation }
+    }
 
   fun opener(origin: ChatMessageOrigin): ((ChatReturnPoint) -> Unit)? = if (readable(origin)) ({ point -> onOpen(origin, point) }) else null
 }
@@ -223,7 +228,7 @@ internal fun ChatOriginLine(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Icon(ImageVector.vectorResource(if (origin.automation) R.drawable.ic_symbol_schedule else R.drawable.ic_symbol_forum), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
+    Icon(ImageVector.vectorResource(if (origin.jobId != null) R.drawable.ic_symbol_schedule else R.drawable.ic_symbol_forum), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
     Text(label, Modifier.weight(1f, fill = false), style = ClawTheme.type.label.copy(lineHeight = 19.6.sp), color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
   }
 }

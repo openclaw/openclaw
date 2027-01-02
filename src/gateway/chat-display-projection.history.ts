@@ -545,15 +545,26 @@ function stripPromptPrefixFromContent(content: unknown, strip: (text: string) =>
   });
 }
 
-function readCronRunJobId(sessionKey: string | undefined) {
-  return parseAgentSessionKey(sessionKey)?.rest.match(/^cron:([^:]+):run:[^:]+$/u)?.[1];
+function readCronSessionJobId(sessionKey: string | undefined) {
+  return parseAgentSessionKey(sessionKey)?.rest.match(/^cron:([^:]+):(?:run:[^:]+|trigger)$/u)?.[1];
+}
+
+function readDirectCronJobId(message: Record<string, unknown>) {
+  const automation = readRecord(message.openclawAutomation);
+  return message.role === "assistant" &&
+    automation?.kind === "cron" &&
+    normalizeOptionalString(automation.runId)
+    ? normalizeOptionalString(automation.jobId)
+    : undefined;
 }
 
 function readForwardedSender(message: Record<string, unknown>) {
   const provenance = normalizeInputProvenance(message.provenance);
   const sourceSessionKey = provenance?.sourceSessionKey;
   const agentId = parseAgentSessionKey(sourceSessionKey)?.agentId;
-  const jobId = isCronRunMessage(message) ? provenance?.jobId : readCronRunJobId(sourceSessionKey);
+  const jobId = isCronRunMessage(message)
+    ? provenance?.jobId
+    : readCronSessionJobId(sourceSessionKey);
   return { sourceSessionKey, agentId, jobId };
 }
 
@@ -577,7 +588,8 @@ export function readForwardedCronJobIds(messages: readonly unknown[]) {
     const jobId =
       isForwardedUserMessage(message) || isProjectedForwardedMessage(message)
         ? readForwardedSender(message).jobId
-        : readCronRunJobId(readReplyRecipient(message)?.sessionKey);
+        : (readDirectCronJobId(message) ??
+          readCronSessionJobId(readReplyRecipient(message)?.sessionKey));
     return jobId ? [jobId] : [];
   });
 }
@@ -600,12 +612,22 @@ export function projectForwardedMessages(
   };
   return mapChatDisplayMessages(messages, (message) => {
     if (!isForwardedUserMessage(message) && !isProjectedForwardedMessage(message)) {
-      const recipient = resolveCronJobName && readReplyRecipient(message);
-      const jobId = readCronRunJobId(recipient?.sessionKey);
+      if (!resolveCronJobName) {
+        return message;
+      }
+      const directJobId = readDirectCronJobId(message);
+      const recipient = directJobId ? undefined : readReplyRecipient(message);
+      const jobId = directJobId ?? readCronSessionJobId(recipient?.sessionKey);
       if (!jobId) {
         return message;
       }
       const label = resolveName(jobId) ?? "Automation";
+      if (directJobId) {
+        const automation = readRecord(message.openclawAutomation);
+        return automation?.label === label
+          ? message
+          : { ...message, openclawAutomation: { ...automation, label } };
+      }
       const metadata = readRecord(message["__openclaw"]);
       return readRecord(metadata?.replyRecipient)?.label === label
         ? message

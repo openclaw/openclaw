@@ -250,6 +250,12 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertTrue(source.isAutomation)
         XCTAssertEqual(source.name, "Morning digest")
         XCTAssertEqual(source.link?.reference, .key(key))
+        let trigger = "agent:main:cron:daily:trigger"
+        let bare = try row(#""senderSession":{"sessionKey":"\#(trigger)","agentId":"main"}"#)
+        let origin = try XCTUnwrap(model.forwardedSource(for: bare))
+        XCTAssertTrue(origin.isAutomation)
+        XCTAssertNil(origin.name)
+        XCTAssertEqual(origin.link?.reference, .key(trigger))
         let incomplete = try row(#""provenance":{"kind":"internal_system","sourceTool":"cron"}"#)
         XCTAssertNil(model.forwardedSource(for: incomplete))
         let person = try row(sender, role: "user")
@@ -266,9 +272,9 @@ final class ChatHistoryProjectionTests: XCTestCase {
             {"role":"assistant","content":"Done","openclawAutomation":\(metadata)}
             """.utf8))
         }
-        let direct = try message(#"{"kind":"cron","jobId":"daily","runId":"run"}"#)
+        let direct = try message(#"{"kind":"cron","jobId":"daily","runId":"run","label":"Morning digest"}"#)
         let cached = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(direct))
-        let expected = ChatForwardedSource(name: nil, link: nil, isAutomation: true)
+        let expected = ChatForwardedSource(name: "Morning digest", link: nil, isAutomation: true)
         XCTAssertEqual(model.forwardedSource(for: direct), expected)
         XCTAssertEqual(model.forwardedSource(for: cached), expected)
         XCTAssertNil(try model.forwardedSource(for: message(#"{"kind":"cron","jobId":"daily"}"#)))

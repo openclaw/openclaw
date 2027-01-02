@@ -199,12 +199,25 @@ it("batches automation names across history reads after rename and deletion with
       expect(projected.payload?.message).toMatchObject(expected[0]!);
       const { agentId, sessionKey, label } = expected[0]!.senderSession;
       const reply = { role: "assistant", __openclaw: { replyRecipient: { agentId, sessionKey } } };
+      const trigger = {
+        ...message,
+        provenance: {
+          ...message.provenance,
+          sourceSessionKey: "agent:main:cron:daily-report:trigger",
+        },
+      };
+      const direct = {
+        role: "assistant",
+        openclawAutomation: { kind: "cron", jobId: "daily-report", runId: "done" },
+      };
+      const rows = [reply, trigger, direct];
       expect(
-        projectForwardedMessages(
-          [reply],
-          await prepareForwardedMessageCronJobNameResolver([reply]),
-        ),
-      ).toMatchObject([{ __openclaw: { replyRecipient: { agentId, sessionKey, label } } }]);
+        projectForwardedMessages(rows, await prepareForwardedMessageCronJobNameResolver(rows)),
+      ).toMatchObject([
+        { __openclaw: { replyRecipient: { agentId, sessionKey, label } } },
+        { senderSession: { sessionKey: trigger.provenance.sourceSessionKey, label } },
+        { openclawAutomation: { ...direct.openclawAutomation, label } },
+      ]);
     }
     await measure(() => {
       expect(() => projectSessionMessagePayload({ message, sessionKey: scope.sessionKey })).toThrow(

@@ -60,17 +60,21 @@ extension OpenClawChatViewModel {
             ChatPayloadDecoding.trimmedNonEmptyString(provenance?.jobId) != nil &&
             ChatPayloadDecoding.trimmedNonEmptyString(provenance?.runId) != nil &&
             ChatPayloadDecoding.trimmedNonEmptyString(provenance?.sourceSessionKey) != nil
-        let isAutomation = directRun || forwardedRun
-        guard message.isForwardedTurnBoundary || isAutomation || sender?["sessionKey"]?.stringValue != nil else {
+        let key = ChatPayloadDecoding.trimmedNonEmptyString(sender?["sessionKey"]?.stringValue)
+        guard message.isForwardedTurnBoundary || directRun || forwardedRun || key != nil else {
             return nil
         }
-        let key = ChatPayloadDecoding.trimmedNonEmptyString(sender?["sessionKey"]?.stringValue)
         let link = key.flatMap(OpenClawChatSessionLink.key)
-        let name = ChatPayloadDecoding.trimmedNonEmptyString(sender?["label"]?.stringValue)
+        let label = ChatPayloadDecoding.trimmedNonEmptyString(sender?["label"]?.stringValue)
+        if directRun || forwardedRun || key.map(OpenClawChatSessionListVisibility.isCronSessionDisplayKey) == true {
+            let name = label ?? ChatPayloadDecoding.trimmedNonEmptyString(automation?.label)
+            return ChatForwardedSource(name: name, link: link, isAutomation: true)
+        }
+        let name = label
             ?? key.flatMap(addressedChatName(for:))
             ?? key.map(ChatSessionSidebarModel.displayName(forKey:))
             ?? ChatPayloadDecoding.trimmedNonEmptyString(sender?["agentId"]?.stringValue)
-        return ChatForwardedSource(name: name, link: link, isAutomation: isAutomation)
+        return ChatForwardedSource(name: name, link: link)
     }
 }
 

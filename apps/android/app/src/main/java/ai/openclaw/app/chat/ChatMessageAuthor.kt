@@ -114,6 +114,8 @@ internal fun parseChatMessageSender(
   return ChatMessageSender(profileId = profileId, id = id, name = name, channel = channel)
 }
 
+private val automationSource = Regex("agent:[^:]+:cron:([^:]+):(?:trigger|run:[^:]+)")
+
 internal fun parseChatMessageOrigin(
   message: JsonObject,
   role: String,
@@ -133,9 +135,9 @@ internal fun parseChatMessageOrigin(
   return ChatMessageOrigin(
     sessionKey = sessionKey,
     agentId = sender.nonBlankString("agentId") ?: sessionKey.sessionAgentId(),
-    name = sender.nonBlankString("label"),
+    name = sender.nonBlankString("label") ?: scheduled.nonBlankString("label"),
     automation = scheduled != null,
-    jobId = scheduled.nonBlankString("jobId"),
+    jobId = scheduled.nonBlankString("jobId") ?: sessionKey?.let { automationSource.matchEntire(it)?.groupValues?.get(1) },
   )
 }
 

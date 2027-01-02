@@ -798,6 +798,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let kind: String
         let jobId: String
         let runId: String
+        let label: String?
     }
 
     private(set) var openclawAutomation: Automation?

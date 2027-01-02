@@ -31,7 +31,7 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
   const peer = group.recipientSession ?? group.senderSession;
   const sourceSessionKey = peer?.sessionKey;
   const sourceParsed = sourceSessionKey ? parseAgentSessionKey(sourceSessionKey) : null;
-  const sourceCronRun = /^cron:([^:]+):run:([^:]+)$/u.exec(sourceParsed?.rest ?? "");
+  const sourceCronRun = /^cron:([^:]+):(?:run:([^:]+)|trigger)$/u.exec(sourceParsed?.rest ?? "");
   const automation = readAutomationRun(group.messages?.[0]?.message);
   const cronJobId = automation?.jobId ?? sourceCronRun?.[1];
   const cronRunSessionId = automation?.runId ?? sourceCronRun?.[2];
@@ -156,7 +156,13 @@ export function ForwardedAttribution(props: {
       <span class="chat-reply-attribution__icon" aria-hidden="true">
         <Icon
           name={
-            sent() ? "messageSquare" : props.group.recipientSession ? "cornerUpLeft" : "forward"
+            sent()
+              ? "messageSquare"
+              : props.group.recipientSession
+                ? "cornerUpLeft"
+                : source().cronJobId && !source().cronRunSessionId
+                  ? "clock"
+                  : "forward"
           }
         />
       </span>{" "}
