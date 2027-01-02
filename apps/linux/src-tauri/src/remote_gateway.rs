@@ -7,6 +7,11 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+#[cfg(windows)]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,12 +22,116 @@ const TUNNEL_READY_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) struct SshTunnel {
     child: Child,
+    diagnostics_stop: Option<DiagnosticsStop>,
 }
 
 impl Drop for SshTunnel {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        drop(self.diagnostics_stop.take());
+    }
+}
+
+impl SshTunnel {
+    fn new(child: Child) -> Self {
+        Self {
+            child,
+            diagnostics_stop: None,
+        }
+    }
+
+    fn discard_diagnostics(&mut self, reader: thread::Builder) -> Result<(), String> {
+        if let Some(pipe) = self.child.stderr.take() {
+            let stop = drain_diagnostics(pipe, reader).map_err(|error| {
+                format!("Could not monitor the SSH tunnel: {error}. Try connecting again.")
+            })?;
+            self.diagnostics_stop = Some(stop);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+type DiagnosticsStop = std::os::unix::net::UnixStream;
+
+#[cfg(unix)]
+fn drain_diagnostics(
+    pipe: std::process::ChildStderr,
+    reader: thread::Builder,
+) -> std::io::Result<DiagnosticsStop> {
+    let (stop, stopped) = std::os::unix::net::UnixStream::pair()?;
+    reader.spawn(move || drain_until_stopped(pipe, stopped))?;
+    Ok(stop)
+}
+
+#[cfg(windows)]
+struct DiagnosticsStop {
+    pipe: std::os::windows::io::OwnedHandle,
+    stopping: Arc<AtomicBool>,
+    reader: thread::JoinHandle<()>,
+}
+
+#[cfg(windows)]
+impl Drop for DiagnosticsStop {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, System::IO::CancelIoEx};
+        self.stopping.store(true, Ordering::Release);
+        while !self.reader.is_finished() {
+            // SAFETY: `pipe` stays open for the call, and a null OVERLAPPED selects all of its I/O.
+            let _ = unsafe { CancelIoEx(HANDLE(self.pipe.as_raw_handle()), None) };
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn drain_diagnostics(
+    mut pipe: std::process::ChildStderr,
+    reader: thread::Builder,
+) -> std::io::Result<DiagnosticsStop> {
+    use std::os::windows::io::AsHandle;
+    let handle = pipe.as_handle().try_clone_to_owned()?;
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stopped = stopping.clone();
+    let reader = reader.spawn(move || {
+        let mut buffer = [0; 4096];
+        while !stopped.load(Ordering::Acquire) && matches!(pipe.read(&mut buffer), Ok(1..)) {}
+    })?;
+    Ok(DiagnosticsStop {
+        pipe: handle,
+        stopping,
+        reader,
+    })
+}
+
+#[cfg(unix)]
+fn drain_until_stopped(
+    mut pipe: std::process::ChildStderr,
+    stopped: std::os::unix::net::UnixStream,
+) {
+    use std::os::fd::AsRawFd;
+    let mut sources = [pipe.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let mut buffer = [0; 4096];
+    loop {
+        // SAFETY: `sources` is a live array of two descriptors owned by this thread.
+        if unsafe { libc::poll(sources.as_mut_ptr(), 2, -1) } < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        if sources[1].revents != 0 {
+            return;
+        }
+        if sources[0].revents != 0 && !matches!(pipe.read(&mut buffer), Ok(1..)) {
+            return;
+        }
     }
 }
 
@@ -1082,7 +1191,7 @@ pub(crate) fn start_tunnel(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("Could not start the SSH tunnel: {error}"))?;
-    let mut tunnel = SshTunnel { child };
+    let mut tunnel = SshTunnel::new(child);
     let deadline = Instant::now() + TUNNEL_READY_TIMEOUT;
     let local_address = SocketAddr::from(([127, 0, 0, 1], local_port));
     loop {
@@ -1107,6 +1216,7 @@ pub(crate) fn start_tunnel(
         if TcpStream::connect_timeout(&local_address, Duration::from_millis(150)).is_ok() {
             let url = Url::parse(&format!("ws://127.0.0.1:{local_port}"))
                 .map_err(|_| "Could not construct local SSH tunnel URL.".to_string())?;
+            tunnel.discard_diagnostics(thread::Builder::new())?;
             return Ok((tunnel, url));
         }
         if Instant::now() >= deadline {
@@ -1995,7 +2105,7 @@ mod tests {
                 .spawn()
                 .expect("owned child");
             let input = child.stdin.take().expect("child input");
-            (Some(SshTunnel { child }), input)
+            (Some(SshTunnel::new(child)), input)
         }
         fn exit(manager: &TunnelManager) -> (TunnelRoute, bool) {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -2181,5 +2291,96 @@ mod tests {
         );
         assert_eq!(restored.remote_port, Some(19789));
         fs::remove_dir_all(path.parent().unwrap()).expect("cleanup");
+    }
+
+    fn shell(unix: &str, windows: &str) -> Command {
+        let (program, flag, script) = if cfg!(windows) {
+            ("cmd.exe", "/C", windows)
+        } else {
+            ("/bin/sh", "-c", unix)
+        };
+        let mut command = Command::new(program);
+        command.args([flag, script]).stderr(Stdio::piped());
+        command
+    }
+
+    #[test]
+    fn tunnel_keeps_running_after_more_diagnostics_than_a_pipe_holds() {
+        let child = shell(
+            "head -c 1000000 /dev/zero >&2 && exit 7",
+            "(for /L %i in (1,1,20000) do @echo diagnostics 1>&2) & exit 7",
+        )
+        .spawn()
+        .unwrap();
+        let mut tunnel = SshTunnel::new(child);
+        tunnel.discard_diagnostics(thread::Builder::new()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let exit = loop {
+            let exit = tunnel.child.try_wait().unwrap();
+            if exit.is_some() || Instant::now() >= deadline {
+                break exit;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            exit.and_then(|exit| exit.code()),
+            Some(7),
+            "tunnel blocked on unread diagnostics"
+        );
+    }
+
+    #[test]
+    fn reader_startup_failure_is_returned_with_a_retry_hint() {
+        let child = shell("exec sleep 30", "ping -n 30 127.0.0.1 >nul")
+            .spawn()
+            .unwrap();
+        let mut tunnel = SshTunnel::new(child);
+        let error = tunnel
+            .discard_diagnostics(thread::Builder::new().stack_size(1 << 60))
+            .unwrap_err();
+        assert!(error.starts_with("Could not monitor the SSH tunnel: "));
+        assert!(error.ends_with(". Try connecting again."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retired_tunnel_stops_reading_while_a_helper_keeps_stderr_open() {
+        let helper = "trap '' PIPE; i=0; while [ $i -lt 500 ]; do \
+            echo x >&2 || { echo closed; exit; }; i=$((i+1)); sleep 0.02; done; echo open";
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &format!("({helper}) & exec sleep 30")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut report = child.stdout.take().unwrap();
+        let mut tunnel = SshTunnel::new(child);
+        tunnel.discard_diagnostics(thread::Builder::new()).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        drop(tunnel);
+        let mut outcome = String::new();
+        report.read_to_string(&mut outcome).unwrap();
+        assert_eq!(outcome.trim(), "closed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retired_tunnel_joins_its_reader_while_a_helper_keeps_stderr_open() {
+        let mut child = shell("", "ping -n 11 127.0.0.1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut helper_output = child.stdout.take().unwrap();
+        let mut tunnel = SshTunnel::new(child);
+        tunnel.discard_diagnostics(thread::Builder::new()).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        let retired = Instant::now();
+        drop(tunnel);
+        assert!(retired.elapsed() < Duration::from_secs(3));
+        std::io::copy(&mut helper_output, &mut std::io::sink()).unwrap();
+        assert!(
+            retired.elapsed() > Duration::from_secs(5),
+            "helper exited before the tunnel retired"
+        );
     }
 }
