@@ -440,8 +440,13 @@ or `ssh://git@github.com/`, with an optional trailing `.git` or slash.
 The checker keeps each original spelling as a separate cache key,
 including the checkout used to read its manifest.
 
-The checker also looks up extra remote hooks in the same store. It reads
-each protected manifest to resolve inherited aliases, stages and dependencies.
+The checker also looks up extra remote hooks in the same store. For a tag,
+it checks the local tag against the checked-out commit. A [shallow pre-commit
+checkout](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L169-L174)
+can have only a [`FETCH_HEAD` record](https://git-scm.com/docs/git-fetch).
+In that case the tag name and the commit it resolves to must both match.
+
+The checker reads each protected manifest to resolve inherited aliases, stages and dependencies.
 Each dependency list needs its own checkout, even when the hook is skipped.
 For example, an extra Python hook with `alias: actionlint` uses its own Python
 environment. It does not need to install another actionlint executable.

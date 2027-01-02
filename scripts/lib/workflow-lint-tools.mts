@@ -1752,6 +1752,44 @@ export function resolveCachedHook(hook: HookCache, usable?: CheckHook) {
   });
 }
 
+function matchesHookRevision(checkout: string, revision: string) {
+  const commit = (ref: string) => {
+    const result = hookGit(checkout, ["rev-parse", "--verify", ref + "^{commit}"]);
+    return result.status === 0 ? result.stdout.trim() : undefined;
+  };
+  const head = commit("HEAD");
+  if (!head) {
+    return false;
+  }
+  if (head === revision) {
+    return true;
+  }
+  const ref = "refs/tags/" + revision;
+  if (
+    (revision.length === head.length && /^[a-f0-9]+$/u.test(revision)) ||
+    hookGit(checkout, ["check-ref-format", ref]).status !== 0
+  ) {
+    return false;
+  }
+  const local = commit(ref);
+  if (local) {
+    return local === head;
+  }
+  const fetched = join(checkout, ".git", "FETCH_HEAD");
+  if (!lstatSync(fetched, { throwIfNoEntry: false })?.isFile()) {
+    return false;
+  }
+  const [object, flag, description] = readFileSync(fetched, "utf8").split("\n", 1)[0]!.split("\t");
+  return (
+    flag === "" &&
+    description?.startsWith("tag '" + revision + "' of ") === true &&
+    object !== undefined &&
+    object.length === head.length &&
+    /^[a-f0-9]+$/u.test(object) &&
+    commit(object) === head
+  );
+}
+
 function indexedCheckout(
   db: DatabaseSync,
   root: string,
@@ -1777,22 +1815,8 @@ function indexedCheckout(
     cachePathAllowed(checkout, root) &&
     protectedGitMetadata(checkout);
   if (trusted) {
-    const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
-    if (head.status !== 0) {
+    if (!matchesHookRevision(checkout, revision)) {
       return undefined;
-    }
-    if (head.stdout.trim() !== revision) {
-      const ref = "refs/tags/" + revision;
-      if (
-        /^[a-f0-9]{40}$/u.test(revision) ||
-        hookGit(checkout, ["check-ref-format", ref]).status !== 0
-      ) {
-        return undefined;
-      }
-      const tag = hookGit(checkout, ["rev-parse", "--verify", ref + "^{commit}"]);
-      if (tag.status !== 0 || tag.stdout.trim() !== head.stdout.trim()) {
-        return undefined;
-      }
     }
   } else {
     const head = join(checkout, ".git", "HEAD");

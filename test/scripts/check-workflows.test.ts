@@ -2839,6 +2839,30 @@ describe("check-workflows", () => {
       const dependent = { ...hook, dependencies };
       const update = new DatabaseSync(path.join(home, "db.db"));
       try {
+        if (tool === "actionlint") {
+          const tagged = { ...hook, revision: "v1.0.0" };
+          const lookup = () => resolveCachedHook(tagged, () => true);
+          update.prepare("UPDATE repos SET ref = ?").run(tagged.revision);
+          writeFileSync(state, '{"additional_dependencies": []}');
+          const fetched = path.join(checkout, ".git", "FETCH_HEAD");
+          expect(lookup()).toBeUndefined();
+          for (const record of [
+            revision + "\t\ttag 'v1.0.1' of fixture",
+            revision + "\t\tbranch 'v1.0.0' of fixture",
+            revision + "\tnot-for-merge\ttag 'v1.0.0' of fixture",
+            "0".repeat(40) + "\t\ttag 'v1.0.0' of fixture",
+          ]) {
+            writeFileSync(fetched, record + "\n");
+            expect(lookup()).toBeUndefined();
+          }
+          writeFileSync(fetched, revision + "\t\ttag 'v1.0.0' of fixture\n");
+          expect(lookup()).toEqual(expected);
+          git(["-c", "tag.gpgSign=false", "tag", tagged.revision]);
+          rmSync(fetched);
+          expect(lookup()).toEqual(expected);
+          update.prepare("UPDATE repos SET ref = ?").run(revision);
+          writeFileSync(state, '{"additional_dependencies":["other"]}');
+        }
         update.prepare("UPDATE repos SET repo = ?").run(repo + ":second,first,first");
         expect(resolveCachedHook(hook, () => true)).toBeUndefined();
         expect(resolveCachedHook(dependent, () => true)).toBeUndefined();
