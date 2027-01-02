@@ -1731,6 +1731,7 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        talkMode.chatOwner = self.chatPresentation
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange

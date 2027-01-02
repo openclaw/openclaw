@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: google-batch-transcription
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/google/media-understanding-provider.ts#L22
-      revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
 extends: openclaw/base
 appliesTo:
   providers: [google]

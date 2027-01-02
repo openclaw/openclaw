@@ -510,6 +510,10 @@ If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the s
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 
+### Configured chat prompts
+
+Return per-chat prompt config from `groups.resolveSystemPrompt(context)`, not `GroupSystemPrompt`, so background turns get it too. In direct chats, `groupId` is the peer. `recorded` means no message started the turn and names come from the session. Never return chat text.
+
 <a id="native-plugin-command-ownership"></a>
 
 ### Native plugin commands
@@ -592,12 +596,12 @@ These hooks are optional. Use them when the channel needs previews, its own stat
 
 ### Outbound adapters
 
-| Item                        | Meaning                                                                                                                                                                                                                                                            |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting` values such as `maxLinesPerMessage` here, not after chunking.                                                                                                                                                                  |
-| `replyToIdSource`           | `implicit` or `explicit`: where the native reply target came from. Explicit reply tags do not use up an implicit single-use reply.                                                                                                                                 |
-| `sessionKey`                | The session that produced the send, not one inferred from the target. It does not say whether a user or an internal event started the turn.                                                                                                                        |
-| `deliveryPlacement`         | Optional alias-to-chat verification for registered adapters. `captureTransportContext` copies receipt metadata; `resolveDeliveryPlacement` checks account, destinations and threads, returning `{ canonicalTo? }` or `undefined`. Host receipt checks still apply. |
+| Item                        | Meaning                                                                                                                                                                                                                 |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chunker(text, limit, ctx)` | Split text with `ctx.formatting`, including `maxLinesPerMessage`.                                                                                                                                                       |
+| `replyToIdSource`           | `implicit` or `explicit` reply target. Explicit tags preserve an implicit single-use reply.                                                                                                                             |
+| `sessionKey`                | Producing session, not destination-derived; does not distinguish user-started from internal turns.                                                                                                                      |
+| `deliveryPlacement`         | `captureTransportContext` snapshots verified alias-to-chat metadata; `resolveDeliveryPlacement` validates account, destinations and threads. Return `{ canonicalTo? }` or `undefined`; host receipt checks still apply. |
 
 ### Payload helpers
 

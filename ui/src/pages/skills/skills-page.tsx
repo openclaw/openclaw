@@ -615,6 +615,7 @@ export function SkillsPage(props: SkillsPageProps) {
         >
           <Skills
             state={viewState()}
+            offlineStable={gateway.snapshot?.offlineStable ?? false}
             mutationSkills={mutations.rows()}
             saving={mutations.saving()}
             toggleSavingSkillKey={mutations.toggle()?.skillKey}

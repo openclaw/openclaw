@@ -315,6 +315,128 @@ describe("automations output contract", () => {
     expectOutput(tool, result.details);
   });
 
+  const runArgs = { action: "run", jobId: "job", runMode: "force" };
+  it.each([
+    ["omitted", runArgs, 60_000],
+    ["minimum", { ...runArgs, timeoutMs: 1 }, 1],
+    ["explicit", { ...runArgs, timeoutMs: 10_000 }, 10_000],
+    ["below cap", { ...runArgs, timeoutMs: 599_999 }, 599_999],
+    ["at cap", { ...runArgs, timeoutMs: 600_000 }, 600_000],
+    ["above cap", { ...runArgs, timeoutMs: 600_001 }, 600_000],
+    ["large", { ...runArgs, timeoutMs: 3_600_000 }, 600_000],
+    ["largest safe integer", { ...runArgs, timeoutMs: Number.MAX_SAFE_INTEGER }, 600_000],
+    ["null", { ...runArgs, timeoutMs: null }, 60_000],
+    ["empty", { ...runArgs, timeoutMs: "" }, 60_000],
+    ["blank", { ...runArgs, timeoutMs: "   " }, 60_000],
+    ["numeric string", { ...runArgs, timeoutMs: "10000" }, 10_000],
+    ["alias", { ...runArgs, timeout_ms: 10_000 }, 10_000],
+    ["trimmed action", { ...runArgs, action: " run ", timeoutMs: 10_000 }, 10_000],
+    ["null prototype", { __proto__: null, ...runArgs, timeoutMs: 10_000 }, 10_000],
+  ] as const)("matches the cron.run transport deadline: %s", async (_, args, waitTimeoutMs) => {
+    const gatewayCall = vi
+      .fn()
+      .mockResolvedValue({ ok: true, enqueued: true, runId: "manual:job:1" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    await tool.execute("run-budget", args);
+    expect(gatewayCall).toHaveBeenCalledOnce();
+    const [method, options, params] = gatewayCall.mock.calls[0] ?? [];
+    expect(method).toBe("cron.run");
+    expect(params).toMatchObject({ id: "job", mode: "force", waitTimeoutMs });
+    expect(options).toMatchObject({ timeoutMs: waitTimeoutMs + 60_000 });
+    expect(tool.getExecutionTimeoutMs?.(args)).toBe(waitTimeoutMs + 60_000);
+  });
+
+  it("returns undefined without throwing for non-run, malformed, or hostile timeout budget inputs", async () => {
+    const gatewayCall = vi.fn().mockResolvedValue({ ok: true });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    expect(tool.getExecutionTimeoutMs).toBeTypeOf("function");
+
+    const throwingAction = Object.defineProperty({}, "action", {
+      enumerable: true,
+      get() {
+        throw new Error("action getter threw");
+      },
+    });
+    const throwingTimeout = Object.defineProperty({ action: "run" }, "timeoutMs", {
+      enumerable: true,
+      get() {
+        throw new Error("timeoutMs getter threw");
+      },
+    });
+    const inheritedRun = Object.create({ action: "run", timeoutMs: 10_000 });
+    const { proxy: revokedProxy, revoke } = Proxy.revocable(
+      { action: "run", timeoutMs: 10_000 },
+      {},
+    );
+    revoke();
+
+    const ignoredInputs: unknown[] = [
+      undefined,
+      null,
+      "run",
+      42,
+      true,
+      ["run"],
+      inheritedRun,
+      revokedProxy,
+      throwingAction,
+      throwingTimeout,
+      {},
+      { timeoutMs: 10_000 },
+      { action: "" },
+      { action: "   " },
+      { action: 123, timeoutMs: 10_000 },
+      { action: "RUN", timeoutMs: 10_000 },
+      { action: "list", timeoutMs: 10_000 },
+      { action: "status", timeoutMs: 10_000 },
+      { action: "get", jobId: "job", timeoutMs: 10_000 },
+      { action: "add", timeoutMs: 10_000 },
+      { action: "update", jobId: "job", timeoutMs: 10_000 },
+      { action: "remove", jobId: "job", timeoutMs: 10_000 },
+      { action: "runs", jobId: "job", timeoutMs: 10_000 },
+      { action: "wake", text: "hi", timeoutMs: 10_000 },
+      { action: "bind", jobId: "job", timeoutMs: 10_000 },
+      { action: "plan", names: ["a"], timeoutMs: 10_000 },
+    ];
+
+    for (const input of ignoredInputs) {
+      expect(() => tool.getExecutionTimeoutMs?.(input)).not.toThrow();
+      expect(tool.getExecutionTimeoutMs?.(input)).toBeUndefined();
+    }
+
+    const invalidTimeouts: unknown[] = [
+      0,
+      -1,
+      10.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      "abc",
+      "0",
+      "-5",
+      true,
+      {},
+      [],
+    ];
+
+    for (const timeoutMs of invalidTimeouts) {
+      const args = { action: "run", jobId: "job", timeoutMs };
+      expect(() => tool.getExecutionTimeoutMs?.(args)).not.toThrow();
+      expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
+    }
+
+    const rejectedTimeouts: unknown[] = [0, -1, 10.5, Number.NaN, "abc"];
+    for (const timeoutMs of rejectedTimeouts) {
+      await expect(
+        tool.execute("invalid-timeout", { action: "run", jobId: "job", timeoutMs }),
+      ).rejects.toThrow(/timeoutMs must be a positive integer/);
+    }
+    expect(gatewayCall).not.toHaveBeenCalled();
+  });
+
   it("preserves terminal approval outcomes through direct tools, Tool Search, and Code Mode", async () => {
     let refusal: Record<string, unknown>;
     const gatewayCall = vi.fn().mockImplementation(async () => {

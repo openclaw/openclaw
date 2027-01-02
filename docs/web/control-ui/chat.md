@@ -396,11 +396,13 @@ Omit `channel` and `target` to reply to the current conversation.
 
 Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your draft in main chat. Edit rejected text in Side chat if it opened.
+After a skill warning, choose **Cancel reply** and resend. Failed file sends keep your main chat draft. Edit rejected text in Side chat.
 
 **Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
 
-Sent chats stay in the sidebar. The latest reopens; switch or archive in its header. Empty ones from wide, non-incognito chats start on first send.
+The latest reopens; switch or archive in its header. Empty ones in wide, non-incognito chats start on first send.
+
+Side chats, including other people's, are archived, restored, and deleted with their main chat, whose sidebar row shows their activity. **Move to top level** makes one an ordinary session.
 
 ### Session headline
 
@@ -415,11 +417,11 @@ While a session runs, a short status line appears as its headline and in session
 
 ### Titles
 
-The utility model names chats from your first message. For a voice recording alone, it uses the first visible reply. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
+The utility model names chats from your first message, or the first visible reply to a voice recording. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
 
 ### Sidebar
 
-The sidebar lists active sessions by agent and group. Drag a session onto **Pinned** or a custom group. Right-click it to rename, fork, group, archive, or delete it. Alt/Option-click or Shift-click selects several. Archiving stops active work first. You cannot archive an agent's main session. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
+The sidebar groups active sessions by agent. Drag a session onto **Pinned** or a custom group. Right-click it for more actions. Archiving stops active work first. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
 
 ### Search
 

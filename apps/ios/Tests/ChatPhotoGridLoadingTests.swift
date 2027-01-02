@@ -222,11 +222,12 @@ final class ChatPhotoGridLoadingTests: XCTestCase {
                 sizeBytes: bytes.count,
                 content: .init(encoded))
         }
-        let ids = photos.compactMap(ChatUserImageSource.pageID)
+        let message = OpenClawChatMessage(role: "user", content: photos, timestamp: nil)
+        let ids = message.content.compactMap(ChatUserImageSource.pageID)
         XCTAssertEqual(ids.count, 9)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
         let row = ChatMessageBubble(
-            message: .init(role: "user", content: photos, timestamp: nil),
+            message: message,
             style: .standard,
             markdownVariant: .standard,
             displayOptions: [],

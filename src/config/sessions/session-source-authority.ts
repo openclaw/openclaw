@@ -158,10 +158,51 @@ const sessionSourceScopes = new AsyncLocalStorage<
   ReadonlyMap<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
 >();
 
+const exactEntryChecks = new WeakMap<
+  SessionSourceAssertion,
+  { path: string; sessionKey: string }
+>();
+
+const independentChecks = new WeakSet<SessionSourceAssertion>();
+
+export function bindSessionIndependentCheck(
+  source: SessionSourceAssertion,
+  guard?: SessionSourceAssertion,
+) {
+  if (!guard || independentChecks.has(guard)) {
+    independentChecks.add(source);
+  }
+}
+
+export function isSessionSourceLocalTo(
+  source: SessionSourceAssertion,
+  target: { path: string; sessionKey: string },
+): boolean {
+  if (independentChecks.has(source)) {
+    return true;
+  }
+  const entry = exactEntryChecks.get(source);
+  if (entry) {
+    return entry.path === target.path && entry.sessionKey === target.sessionKey;
+  }
+  const composed = composedSources.get(source);
+  return Boolean(
+    composed?.transparent &&
+    composed.sources.every((part) => !part || isSessionSourceLocalTo(part, target)),
+  );
+}
+
+export function bindExactSessionEntryCheck(
+  source: SessionSourceAssertion,
+  target: { path: string; sessionKey: string },
+) {
+  exactEntryChecks.set(source, { path: target.path, sessionKey: target.sessionKey });
+}
+
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
 const composedSources = new WeakMap<
   SessionSourceAssertion,
-  readonly (SessionSourceAssertion | undefined)[]
+  { sources: readonly (SessionSourceAssertion | undefined)[]; transparent: boolean }
 >();
 
 const dynamicSources = new WeakMap<
@@ -177,7 +218,7 @@ export function canPrepareSessionPredicates(source?: SessionSourceAssertion): bo
   if (select) {
     return canPrepareSessionPredicates(select());
   }
-  return composedSources.get(source)?.some(canPrepareSessionPredicates) ?? true;
+  return composedSources.get(source)?.sources.some(canPrepareSessionPredicates) ?? true;
 }
 let validatedSources: Map<SessionSourceAssertion, object> | undefined;
 
@@ -597,7 +638,11 @@ export function composeSessionSourceAssertion(
       },
     },
   );
-  composedSources.set(assertion, sources);
+  composedSources.set(assertion, {
+    sources,
+    transparent:
+      check === forwardSessionSources && !options?.hasOpaqueCheck && !options?.preparedCheck,
+  });
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);
   }

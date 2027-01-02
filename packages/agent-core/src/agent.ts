@@ -415,7 +415,11 @@ export class Agent {
       await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
       const failureMessages: AgentMessage[] = [failureMessage];
       if (aborted && !isTurnHandoffAbort(this.signal)) {
-        await appendInterruptedTurnMessage(failureMessages, (event) => this.processEvents(event));
+        await appendInterruptedTurnMessage(
+          failureMessages,
+          (event) => this.processEvents(event),
+          abortController.signal,
+        );
       }
       await this.processEvents({ type: "agent_end", messages: failureMessages });
     } finally {
