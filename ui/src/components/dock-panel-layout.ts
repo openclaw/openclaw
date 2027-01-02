@@ -43,23 +43,20 @@ export function createDockPanelLayout<TDock extends DockPanelPlacement>(options:
     maxHeight,
     maxWidth,
     load(this: void, widthLimit = maxWidth()): DockPanelLayout<TDock> {
+      let parsed: Partial<DockPanelLayout<TDock>> = {};
       try {
         const raw = globalThis.localStorage?.getItem(options.storageKey);
-        if (!raw) {
-          return { ...defaults };
+        if (raw) {
+          parsed = JSON.parse(raw) ?? {};
         }
-        const parsed = JSON.parse(raw) as Partial<DockPanelLayout<DockPanelPlacement>>;
-        return {
-          open: Boolean(parsed.open),
-          dock: options.supportedDocks.includes(parsed.dock as TDock)
-            ? (parsed.dock as TDock)
-            : defaults.dock,
-          height: clampSize(parsed.height, options.minHeight, maxHeight(), defaults.height),
-          width: clampSize(parsed.width, options.minWidth, widthLimit, defaults.width),
-        };
-      } catch {
-        return { ...defaults };
-      }
+      } catch {}
+      return {
+        open: Boolean(parsed.open),
+        dock:
+          parsed.dock && options.supportedDocks.includes(parsed.dock) ? parsed.dock : defaults.dock,
+        height: clampSize(parsed.height, options.minHeight, maxHeight(), defaults.height),
+        width: clampSize(parsed.width, options.minWidth, widthLimit, defaults.width),
+      };
     },
     save(this: void, layout: DockPanelLayout<TDock>): void {
       try {

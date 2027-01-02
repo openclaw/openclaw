@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { observeScrollState } from "../../components/scroll-state-observer.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
+import { scheduleLayout } from "../layout-frame.ts";
 import { observeFontLoading } from "./font-loading.ts";
 import { createLayoutMeasurement } from "./layout-measurement.ts";
 
@@ -79,6 +80,14 @@ beforeEach(() => {
       }
     },
   );
+});
+
+it("skips a measured write when an earlier write unmounts its owner", () => {
+  scheduleLayout({}, () => () => view.unmount());
+  const view = mountWidthMeasurement(() => 42);
+  vi.advanceTimersToNextFrame();
+  expect(view.reads).toEqual([42]);
+  expect(view.element.style.width).toBe("");
 });
 
 it("stops retired layout targets while the replacement keeps measuring", () => {
