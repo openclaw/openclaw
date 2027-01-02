@@ -148,18 +148,29 @@ export function extractContextInfo(
   return undefined;
 }
 
-export function extractAlbumId(
+export function extractMediaLink(
   message: proto.IMessage | undefined,
   projection: WhatsAppInboundMessageProjection,
-): string | undefined {
-  for (const candidate of [message, ...projection]) {
+  kind: ChannelInboundMediaInput["kind"],
+) {
+  const types = proto.MessageAssociation.AssociationType;
+  for (const candidate of [message, message?.ephemeralMessage?.message, ...projection]) {
     const association = candidate?.messageContextInfo?.messageAssociation;
+    const id = readNonBlankString(association?.parentMessageKey?.id);
+    if (!id) {
+      continue;
+    }
+    const type = proto.MessageAssociation.fromObject({
+      associationType: association?.associationType,
+    }).associationType;
+    if (type === types.MEDIA_ALBUM) {
+      return { album: { id }, index: association?.messageIndex ?? undefined };
+    }
     if (
-      association &&
-      proto.MessageAssociation.fromObject({ associationType: association.associationType })
-        .associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM
+      (kind === "image" && type === types.HD_IMAGE_DUAL_UPLOAD) ||
+      (kind === "video" && type === types.HD_VIDEO_DUAL_UPLOAD)
     ) {
-      return readNonBlankString(association.parentMessageKey?.id);
+      return { hdParent: { id, kind } };
     }
   }
   return undefined;

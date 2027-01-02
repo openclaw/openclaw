@@ -106,14 +106,25 @@ function transaction<T>(db: DatabaseSync, run: () => T): T {
 
 function seedSessions(db: DatabaseSync, prefix: string, count = 300) {
   transaction(db, () => {
-    for (let index = 0; index < count; index++) {
-      seedCleanSession(db, prefix + String(index).padStart(3, "0"));
-    }
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?),
+      ids(id) AS (SELECT ? || printf('%03d', i) FROM n)
+      INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+        SELECT 'agent:main:' || id, id, '{}', 1 FROM ids`).run(count, prefix);
+    db.exec(`INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+        SELECT current_session_id, session_key, 1, 1 FROM session_nodes;
+      INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+        SELECT session_id, 0, '{}', 1 FROM session_windows;
+      INSERT INTO session_transcript_active_events
+        (session_id, active_position, event_seq, context_eligible)
+        SELECT session_id, 0, 0, 1 FROM session_windows;
+      INSERT INTO session_transcript_index_state
+        (session_id, indexed_seq, active_event_count, updated_at)
+        SELECT session_id, 0, 1, 1 FROM session_windows;`);
   });
 }
 
-function settle(db: DatabaseSync) {
-  for (let pass = 0; pass < 30; pass++) {
+function settle(db: DatabaseSync, limit = 30) {
+  for (let pass = 0; pass < limit; pass++) {
     const result = maintain(db);
     if (!result.hasMore) {
       return result;
@@ -122,7 +133,7 @@ function settle(db: DatabaseSync) {
   throw new Error("Bounded projection maintenance did not finish");
 }
 
-it.each(["preflight", "listPendingSessions", "sweep"] as const)(
+it.each(["listPendingSessions", "sweep"] as const)(
   "%s leaves the writer lock free during both host grants and reads subsequent writes",
   (type) => {
     const { filename, db, other } = pairedDatabases("index-admission-");
@@ -150,43 +161,10 @@ it.each(["preflight", "listPendingSessions", "sweep"] as const)(
     });
     const result = backend.execute({ type, input: undefined });
     expect(writable).toEqual([true, true]);
-    expect(result).toMatchObject(
-      type === "preflight" ? { hasPending: true } : { sessionIds: ["arrived-during-admission"] },
-    );
+    expect(result).toMatchObject({ sessionIds: ["arrived-during-admission"] });
     backend.assertSettled();
   },
 );
-
-it("settles search on newly confirmed work and rechecks a pending row cleared by a peer", async () => {
-  const { filename, db, other } = pairedDatabases("index-readiness-");
-  seedSessions(db, "s-");
-  db.exec(
-    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id IN ('s-000', 's-299')",
-  );
-  const backend = bindSqliteWorkerBackend(undefined, {
-    database: db,
-    databasePath: filename,
-    admit() {},
-  });
-  const preflight = vi.fn(async () => {
-    const status = backend.execute({ type: "preflight", input: undefined });
-    if (!status || typeof status !== "object" || !("hasPending" in status)) {
-      throw new Error("Expected a preflight receipt");
-    }
-    return status;
-  });
-
-  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({ hasPending: true });
-  expect(preflight).toHaveBeenCalledTimes(1);
-  expectStatus(settle(db), ["s-000", "s-299"]);
-
-  other.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
-  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({
-    hasPending: false,
-    hasMore: false,
-  });
-  backend.assertSettled();
-});
 
 it("yields contended maintenance without a transaction and reacquires admission on retry", () => {
   const { filename, db, other } = pairedDatabases("index-contention-");
@@ -198,8 +176,8 @@ it("yields contended maintenance without a transaction and reacquires admission 
   });
   other.exec("BEGIN IMMEDIATE");
   try {
-    expect(backend.execute({ type: "preflight", input: undefined })).toEqual({
-      hasPending: false,
+    expect(backend.execute({ type: "listPendingSessions", input: undefined })).toEqual({
+      sessionIds: [],
       hasMore: true,
       traversalComplete: false,
     });
@@ -208,8 +186,8 @@ it("yields contended maintenance without a transaction and reacquires admission 
     other.exec("ROLLBACK");
   }
   expect(admit.mock.calls).toEqual([["transaction"], ["commit"]]);
-  expect(backend.execute({ type: "preflight", input: undefined })).toMatchObject({
-    hasPending: false,
+  expect(backend.execute({ type: "listPendingSessions", input: undefined })).toMatchObject({
+    sessionIds: [],
     hasMore: false,
     traversalComplete: true,
   });
@@ -233,8 +211,17 @@ it("queues invalid projection positions while leaving healthy, empty, and cold s
   for (const sessionId of ["gap", "overflow", "healthy", "empty", "cold"]) {
     seedCleanSession(db, sessionId);
   }
+  db.exec(`INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+      VALUES ('gap', 1, '{}', 1), ('gap', 2, '{}', 1);
+    INSERT INTO session_transcript_active_events
+      (session_id, active_position, event_seq, context_eligible)
+      VALUES ('gap', 1, 1, 1), ('gap', 2, 2, 1);
+    UPDATE session_transcript_index_state SET indexed_seq = 2, active_event_count = 3
+      WHERE session_id = 'gap';`);
+  expectStatus(settle(db));
   db.exec(`UPDATE session_transcript_index_state SET active_event_count = 0 WHERE session_id = 'overflow';
-    DELETE FROM session_transcript_active_events WHERE session_id IN ('gap', 'cold');
+    DELETE FROM session_transcript_active_events WHERE session_id = 'gap' AND active_position = 1;
+    DELETE FROM session_transcript_active_events WHERE session_id = 'cold';
     DELETE FROM transcript_events WHERE session_id = 'empty';`);
   db.prepare(`INSERT INTO session_transcript_cold_archives
     (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
@@ -243,6 +230,40 @@ it("queues invalid projection positions while leaving healthy, empty, and cold s
 
   expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
   expect(maintain(db).sessionIds).toEqual(["gap", "overflow"]);
+});
+
+it("classifies only locally changed sessions after settling a large account", () => {
+  const db = createDatabase();
+  seedSessions(db, "s-", 16_384);
+  const reads = trackSqliteStatementExecutions(db, ["page", "classify"], (sql) => {
+    if (sql.includes('as "candidates"')) {
+      return "page";
+    }
+    return sql.includes('as "needs_reconcile"') ? "classify" : null;
+  });
+  try {
+    expectStatus(settle(db, 130));
+    expect(reads.rowCounts.page).toBe(16_384);
+    const update = db.prepare(`UPDATE session_windows SET updated_at = updated_at + 1
+      WHERE session_id IN (SELECT session_id FROM session_windows ORDER BY session_id LIMIT ?)`);
+    for (const [dirty, batches] of [
+      [127, 1],
+      [128, 1],
+      [129, 2],
+      [1024, 8],
+    ] as const) {
+      const pages = reads.counts.page;
+      const calls = reads.counts.classify;
+      const visited = reads.rowCounts.classify;
+      update.run(dirty);
+      expectStatus(settle(db, 130));
+      expect(reads.counts.page - pages).toBe(0);
+      expect(reads.counts.classify - calls).toBe(batches);
+      expect(reads.rowCounts.classify - visited).toBe(dirty);
+    }
+  } finally {
+    reads.restore();
+  }
 });
 
 it("bounds admission and detects writes behind its cursor without starving later sessions", () => {
@@ -265,17 +286,12 @@ it("bounds admission and detects writes behind its cursor without starving later
   expect(maintain(db)).toMatchObject({ hasMore: true, traversalComplete: false });
   const requeuePrefix = db.prepare(`UPDATE session_transcript_index_state SET needs_rebuild = 1
     WHERE session_id >= 'z-000' AND session_id < 'z-128'`);
-  let reachedLateSession = false;
-  for (let batch = 0; batch < 8; batch++) {
-    requeuePrefix.run();
-    const result = maintain(db);
-    if (result.traversalComplete) {
-      expect(result.sessionIds).toContain("z-299");
-      reachedLateSession = true;
-      break;
-    }
-  }
-  expect(reachedLateSession).toBe(true);
+  requeuePrefix.run();
+  expect(maintain(db).sessionIds).toContain("z-255");
+  requeuePrefix.run();
+  const tail = maintain(db);
+  expect(tail).toMatchObject({ hasMore: true, traversalComplete: true });
+  expect(tail.sessionIds).toContain("z-299");
   const pending = settle(db);
   expect(pending).toMatchObject({ hasMore: false, traversalComplete: true });
   expect(pending.sessionIds).toHaveLength(300);
@@ -284,21 +300,64 @@ it("bounds admission and detects writes behind its cursor without starving later
     databasePath: ":memory:",
     admit() {},
   });
-  const reads = trackSqliteStatementExecutions(db, ["pending"], (sql) =>
-    sql.includes('"openclaw_transcript_index_pending"') ? "pending" : null,
-  );
-  try {
-    const readiness = backend.execute({ type: "preflight", input: undefined });
-    expect(reads.rowCounts.pending).toBeLessThanOrEqual(1);
-    expect(readiness).toMatchObject({ hasPending: true, hasMore: false, traversalComplete: true });
-    expect(readiness).not.toHaveProperty("sessionIds");
-    expect(backend.execute({ type: "listPendingSessions", input: undefined })).toMatchObject({
-      sessionIds: pending.sessionIds,
-    });
-  } finally {
-    reads.restore();
-  }
+  expect(backend.execute({ type: "listPendingSessions", input: undefined })).toMatchObject({
+    sessionIds: pending.sessionIds,
+  });
 });
+
+it("rolls back the pending cursor with a savepoint and wraps to changes behind it", () => {
+  const db = createDatabase();
+  seedSessions(db, "s-", 129);
+  expectStatus(settle(db));
+  db.exec(`UPDATE session_transcript_index_state SET needs_rebuild = session_id = 's-128'`);
+  transaction(db, () => {
+    expect(() =>
+      transaction(db, () => {
+        expectStatus(withoutTraversal(maintainSessionTranscriptIndexStatus(db)), [], true);
+        throw new Error("cancel batch");
+      }),
+    ).toThrow("cancel batch");
+    expectStatus(withoutTraversal(maintainSessionTranscriptIndexStatus(db)), [], true);
+  });
+  db.exec(`UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-000';
+    DELETE FROM session_nodes WHERE session_key = 'agent:main:s-128';`);
+  expectStatus(maintain(db), [], true, true);
+  expectStatus(maintain(db), ["s-000"]);
+});
+
+it.each(["sibling", "schema", "restart", "missing revision"] as const)(
+  "resumes global discovery after a %s invalidates the pending cursor",
+  (cause) => {
+    const { db, other } = pairedDatabases("index-invalidate-");
+    seedSessions(db, "s-");
+    expectStatus(settle(db));
+    db.exec("UPDATE session_transcript_index_state SET needs_rebuild = (session_id = 's-299')");
+    expectStatus(maintain(db), [], true);
+    let writer = db;
+    if (cause === "restart") {
+      db.close();
+      databases.splice(databases.indexOf(db), 1);
+      writer = other;
+      admitSqliteSchema(writer);
+    } else if (cause === "schema") {
+      db.exec("ALTER TABLE transcript_events ADD COLUMN repaired_note TEXT");
+      admitSqliteSchema(db);
+    } else if (cause === "sibling") {
+      other.exec(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-000'",
+      );
+    }
+    siblingRevision.unknown = cause === "missing revision";
+    try {
+      const first = transaction(writer, () => maintainSessionTranscriptIndexStatus(writer));
+      expect(first.traversal?.position).toBeDefined();
+      expectStatus(withoutTraversal(first), cause === "sibling" ? ["s-000"] : [], true);
+    } finally {
+      siblingRevision.unknown = false;
+    }
+    expectStatus(settle(writer), cause === "sibling" ? ["s-000", "s-299"] : ["s-299"]);
+  },
+);
 
 it("pages unique session keys without a recursive lookup per row", () => {
   const db = createDatabase();
@@ -336,9 +395,7 @@ it("reads the pending list only when the caller can use it", async () => {
   const pages: number[] = [];
   let previous: ReturnType<typeof maintainSessionTranscriptIndexStatus>["traversal"];
   const result = await drainTranscriptIndexStatus(async () => {
-    const status = transaction(db, () =>
-      maintainSessionTranscriptIndexStatus(db, false, { previous }),
-    );
+    const status = transaction(db, () => maintainSessionTranscriptIndexStatus(db, { previous }));
     previous = status.traversal;
     pages.push(status.sessionIds.length);
     return status;
@@ -545,7 +602,7 @@ it("finishes a long traversal in two writer turns when a reader scans ahead", ()
     DELETE FROM session_transcript_index_state WHERE session_id = 's-1600';
     INSERT INTO session_transcript_fts_rows (session_id) VALUES ('zz-orphan');`);
   const turn = (scan?: TranscriptIndexScan) =>
-    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, undefined, scan));
 
   const first = turn();
   expect(first).toMatchObject({ hasMore: true, traversalComplete: false });
@@ -612,7 +669,7 @@ it("repeats the traversal when another connection writes behind a finished scan"
   const { db, other } = pairedDatabases("index-scan-sibling-");
   seedSessions(db, "s-", 600);
   const turn = (scan?: TranscriptIndexScan) =>
-    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, undefined, scan));
   const first = turn();
   const scan = scanAhead(other, first);
   other.exec(
@@ -631,7 +688,7 @@ it("rechecks queued sessions inside a scanned range and stops at the writer's ba
   seedSessions(db, "s-", 900);
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
   const turn = (scan?: TranscriptIndexScan) =>
-    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, undefined, scan));
   let status = turn();
   let turns = 1;
   while (status.hasMore) {
@@ -663,7 +720,7 @@ it("clears a queued last session that another connection deleted before the scan
     DELETE FROM session_transcript_active_events WHERE session_id = 's-299';
     DELETE FROM session_nodes WHERE session_key = 'agent:main:s-299';`);
   const turn = (scan?: TranscriptIndexScan) =>
-    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, undefined, scan));
   const scan = scanAhead(other, turn());
   expect(scan).toMatchObject({ sessionIds: [], through: "s-298", end: true });
   expectStatus(withoutTraversal(turn(scan)));
@@ -698,7 +755,7 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'z-299'");
   siblingRevision.unknown = true;
   try {
-    let traversal: TranscriptProjectionPublicationOperations["preflight"]["output"]["traversal"];
+    let traversal: TranscriptProjectionPublicationOperations["listPendingSessions"]["output"]["traversal"];
     for (let pass = 0; pass < 3; pass++) {
       const status = await drainTranscriptIndexStatus(
         async () => transaction(db, () => maintainSessionTranscriptIndexStatus(db)),

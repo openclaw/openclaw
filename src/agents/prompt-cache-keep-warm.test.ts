@@ -35,6 +35,7 @@ import { createEnteredGate } from "./entered-gate.test-support.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
+  persistAppliedIdleSummary,
   persistIdleSummary,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
@@ -289,6 +290,61 @@ it("defers keep-warm session recovery until host memory returns", async () => {
     vi.restoreAllMocks();
     resetGatewayWorkAdmission();
   }
+});
+
+it("forgets the unused summary of a removed chat", async () => {
+  await withSessionState("keep-warm-removed", async ({ scope, state }) => {
+    const { held } = promptCacheKeepWarmState;
+    const { agentId, sessionKey, storePath } = scope;
+    const key = `${agentId}\u0000${sessionKey}`;
+    const target = captureSessionTranscriptTargetBinding(scope);
+    const remove = (removedFrom: string) =>
+      notePromptCacheKeepWarmChange(
+        { agentId, sessionKey, storePath: removedFrom, facts: { kind: "removed" } },
+        1,
+      );
+    const idle: PromptCacheIdleCompaction = {
+      source: {
+        ...target,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 1,
+        effectiveParentId: null,
+        activeMessagePosition: 0,
+      },
+      route,
+      expiresAt: 1,
+      endedAt: 1,
+      result: { summary: "Unused", firstKeptEntryId: "reply", tokensBefore: 1 },
+    };
+    held.clear();
+    try {
+      {
+        using preparation = held.prepare(key, target);
+        preparation.hold(idle);
+      }
+      remove(path.join(path.dirname(storePath), "other.sqlite"));
+      expect(held.get(key, target)).toBe(idle);
+
+      const manager = await SessionManager.openAsync(scope);
+      held.beginAppend(idle, {
+        itemId: "checkpoint",
+        before: captureSessionModelContextView(manager),
+      });
+      remove(storePath);
+      held.settleAppend(idle);
+      expect(held.get(key, target)).toBe(idle);
+
+      const alias = state.statePath("store-alias");
+      await symlink(path.dirname(storePath), alias, "junction");
+      const aliasPath = path.join(alias, path.basename(storePath));
+      await SessionManager.openAsync({ ...scope, storePath: aliasPath });
+      remove(aliasPath);
+      expect(held.get(key, target)).toBeUndefined();
+    } finally {
+      held.clear();
+    }
+  });
 });
 
 describe("keep-warm eligibility", () => {
@@ -2316,7 +2372,8 @@ describe("keep-warm eligibility", () => {
       slot: idle ? ("summary" as const) : ("ping" as const),
     })),
     { name: "compaction off", compactionOff: true, slot: "ping" },
-    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "ping" },
+    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "summary" },
+    { name: "a chat whose applied summary still owes notes", owesNotes: true, slot: "ping" },
     {
       name: "a group chat with a native memory provider",
       nativeMemory: true,
@@ -2519,6 +2576,23 @@ describe("keep-warm eligibility", () => {
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
+        }
+        if ("owesNotes" in row) {
+          await persistAppliedIdleSummary({
+            source: {
+              ...target,
+              generation: "1",
+              entryId: "earlier",
+              rawSeq: 1,
+              effectiveParentId: null,
+              activeMessagePosition: 0,
+            },
+            route: { provider: "openai", model: "gpt-5.6" },
+            expiresAt: 1,
+            endedAt: 1,
+            row: target,
+            result: { summary: "Earlier", firstKeptEntryId: "earlier", tokensBefore: 1 },
+          });
         }
         let foregroundPath: string | undefined;
         if ("receipt" in row) {
@@ -3024,7 +3098,10 @@ describe("keep-warm eligibility", () => {
               ? lateAt
               : replyTs + 28 * 60_000 + 1_000 + ("retryHit" in row ? 20_000 : 0),
           );
-          if ("append" in row) {
+          if ("nativeMemory" in row && !("group" in row)) {
+            expect(scheduled).not.toHaveBeenCalled();
+            expect(held?.notesDue).toBe("return");
+          } else if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
             expect(scheduled).toHaveBeenCalledTimes("persists" in row ? 0 : 1);

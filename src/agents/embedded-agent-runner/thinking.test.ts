@@ -463,6 +463,20 @@ describe("dropStaleThinking", () => {
     expectContent(dropStaleThinking([summary(), message], options), 1, [...expected]);
   });
 
+  it("drops reasoning signed before earlier images were left out", () => {
+    const photo = castAgentMessage({
+      role: "user",
+      content: "[image omitted, message photo]",
+      timestamp: 500,
+      imagesOmittedAt: 2000,
+    });
+    const before = assistant([thinking("old", "old_sig"), text("Seen")], 1500);
+    const after = assistant([thinking("new", "new_sig"), text("Next")], 2500);
+    const result = dropStaleThinking([photo, before, after]);
+    expectContent(result, 1, [text("Seen")]);
+    expect(result[2]).toBe(after);
+  });
+
   it("uses omitted reasoning for unsigned-only turns even with retention enabled", () => {
     const message = assistant(invalidThinking(), 1500);
     expectContent(dropStaleThinking([summary(), message], { preserveSigned: true }), 1, omitted);

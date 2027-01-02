@@ -77,6 +77,8 @@ async function installNative(page: Page) {
             switch (command) {
               case "discover_gateways":
                 return [];
+              case "gateway_profile_request":
+                return { profiles: [], selectedId: null };
               case "build_info":
                 return { platform: "linux", releaseBuild: false };
               case "bootstrap":
@@ -265,6 +267,34 @@ async function startReply(native: Native, agentId: string, text: string) {
 }
 
 suite.define(() => {
+  it.each(["index.html", "gateways.html"])(
+    "follows live reduced motion changes for the logo on %s",
+    async (file) => {
+      await suite.withPage({ reducedMotion: "reduce" }, async ({ page }) => {
+        await installNative(page);
+        await page.goto(`${suite.server.baseUrl}companion/${file}`);
+        const logo = page.locator(".brand img");
+        const expectLogo = (asset: string) => {
+          const url = new URL(asset, page.url()).href;
+          return expect
+            .poll(() =>
+              logo.evaluate(async (img: HTMLImageElement) => {
+                await img.decode();
+                return [img.src, img.currentSrc, img.width, img.height];
+              }),
+            )
+            .toEqual([url, url, 22, 22]);
+        };
+
+        await expectLogo("favicon-still.svg");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await expectLogo("favicon.svg");
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await expectLogo("favicon-still.svg");
+      });
+    },
+  );
+
   it("keeps remote setup drafts and authentication usable across appearance changes", async () => {
     await withNative("light", [560, 900], async (page, native, form) => {
       await page.goto(`${suite.server.baseUrl}companion/index.html`);

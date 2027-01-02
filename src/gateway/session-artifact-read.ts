@@ -8,9 +8,12 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
-import type { CurrentTranscriptProjection } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
-  iterateVisibleMessageRange,
+  type CurrentTranscriptProjection,
+  parseActiveTranscriptMessageRow,
+} from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import {
+  iterateVisibleMessageRows,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
@@ -18,6 +21,7 @@ import { resolveSessionTranscriptReadFence } from "../config/sessions/session-tr
 import { LruCache } from "../infra/lru-cache.js";
 import { hasUncommittedSqliteWrites } from "../infra/sqlite-schema-facts.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
@@ -46,6 +50,7 @@ import type {
 } from "./session-transcript-read.types.js";
 import {
   buildVisiblePrefixScopeToken,
+  followVisiblePrefixRewrite,
   matchesVisiblePrefixCursor,
 } from "./session-visible-prefix-cursor.js";
 import {
@@ -158,6 +163,9 @@ function resolveMessageSeq(message: Record<string, unknown>, fallback: number): 
   return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? seq : fallback;
 }
 
+const artifactCandidate = /\\u|image|audio|video|file|attachment|"(?:data|url|openUrl|source)"/i;
+const attachmentCandidate = /"media"|MEDIA:|!\[/;
+
 function isArtifactBlock(block: Record<string, unknown>): boolean {
   const type = asNonEmptyString(block.type)?.toLowerCase();
   return (
@@ -182,15 +190,15 @@ function collectArtifactsFromMessage(
     | { imagesOnly: true; collection: { artifacts: (ArtifactRecord | undefined)[]; count: number } }
     | { imagesOnly?: false; collection: { artifacts: ArtifactRecord[]; count: number } }
   ),
-): void {
+): Record<string, unknown>[] | undefined {
   const msg = asOptionalRecord(params.message);
   if (!msg) {
-    return;
+    return undefined;
   }
   const messageSeq = resolveMessageSeq(msg, params.messageFallbackSeq);
   const messageRunId = resolveMessageRunId(msg);
   if (params.runId && messageRunId !== params.runId) {
-    return;
+    return undefined;
   }
   const content = readAssistantDisplayContent(msg);
   if (params.imagesOnly) {
@@ -324,6 +332,7 @@ function collectArtifactsFromMessage(
     params.collection.artifacts.push(summary);
     params.byBlock?.set(contentIndex, summary);
   }
+  return content;
 }
 
 type AttachmentProjector =
@@ -362,7 +371,7 @@ function createArtifactListCollector(
   const visit = (message: unknown, seq: number, entry?: Parameters<AttachmentProjector>[2]) => {
     const byBlock = attachments?.truncated ? undefined : blockRows;
     byBlock?.clear();
-    collectArtifactsFromMessage({
+    const displayContent = collectArtifactsFromMessage({
       message,
       messageFallbackSeq: seq,
       byBlock,
@@ -373,9 +382,12 @@ function createArtifactListCollector(
       includeDownloadData: query.includeDownloadData,
       downloadArtifactIds,
     });
-    const record = asOptionalRecord(message);
-    if (attachments && byBlock && record && projectAttachment) {
-      const projected = projectAttachment(record, byBlock, entry);
+    if (attachments && byBlock && projectAttachment) {
+      const record = asOptionalRecord(message);
+      if (!record) {
+        return;
+      }
+      const projected = projectAttachment(record, byBlock, entry, displayContent);
       if (projected) {
         metadataBytes += Buffer.byteLength(JSON.stringify(projected));
         if (metadataBytes <= 4 * 1024 * 1024) {
@@ -437,6 +449,8 @@ export type ArtifactSummarySyncPayload =
     };
 
 type ArtifactSummaryCacheEntry = {
+  sessionId: string;
+  sessionKey: string;
   cursor: ArtifactSummaryExternalSeed;
   resultBytes: number;
   assistantMask?: Uint8Array;
@@ -449,6 +463,18 @@ const mainProcessSummaryLists = new LruCache<ArtifactSummaryCacheEntry>(512, {
   sizeOf: (entry) => entry.resultBytes,
 });
 const oversizedFilesKeys = new LruCache<true>(512);
+
+function followSummaryRewrites(change: SessionRowChange): void {
+  if (!("sessionKey" in change) || change.scope !== "transcript") {
+    return;
+  }
+  for (const key of mainProcessSummaryLists.keys()) {
+    const entry = mainProcessSummaryLists.peek(key);
+    if (entry?.sessionKey === change.sessionKey) {
+      entry.cursor = followVisiblePrefixRewrite(entry.cursor, entry.sessionId, change);
+    }
+  }
+}
 
 export function isCacheableArtifactSummaryListQuery(
   query: SessionArtifactReadQuery,
@@ -565,6 +591,7 @@ function deriveAssistantSummaryResult(entry: ArtifactSummaryCacheEntry): Artifac
 }
 
 function storeMainProcessSummaryEntry(
+  session: Pick<ArtifactSummaryCacheEntry, "sessionId" | "sessionKey">,
   cacheKey: string,
   cursor: ArtifactSummaryExternalSeed,
   result: ArtifactSummaryListResult,
@@ -577,12 +604,14 @@ function storeMainProcessSummaryEntry(
     return undefined;
   }
   const entry: ArtifactSummaryCacheEntry = {
+    ...session,
     cursor: { ...cursor, baseBytes: resultBytes },
     resultBytes,
     assistantMask,
     result,
   };
   mainProcessSummaryLists.set(cacheKey, entry);
+  sessionChanges.subscribeFacts(followSummaryRewrites);
   return entry;
 }
 
@@ -606,6 +635,7 @@ export function applyArtifactSummaryWorkerSync(
   sync: ArtifactSummarySyncPayload,
   prepared?: PreparedArtifactSummaryWorkerSeed,
 ): ArtifactSummaryListResult {
+  const session = { sessionId: scope.sessionId, sessionKey: query.sessionKey };
   const exactKey = mainSummaryCacheKey(scope, query);
   const derived = Boolean(prepared?.derivedFromFiles);
   const filesKey = mainSummaryCacheKey(scope, {
@@ -638,6 +668,7 @@ export function applyArtifactSummaryWorkerSync(
         });
       }
       storeMainProcessSummaryEntry(
+        session,
         exactKey,
         { ...sync.cursor, metadataBytes: 0, attachmentsTruncated: false },
         workerResult,
@@ -690,7 +721,7 @@ export function applyArtifactSummaryWorkerSync(
       !current ||
       current.cursor.revision === sync.baseRevision ||
       sync.cursor.indexedSeq > current.cursor.indexedSeq
-        ? storeMainProcessSummaryEntry(cacheKey, sync.cursor, merged, payloadBytes, mask)
+        ? storeMainProcessSummaryEntry(session, cacheKey, sync.cursor, merged, payloadBytes, mask)
         : undefined;
     return structuredClone(
       derived && mask
@@ -701,6 +732,7 @@ export function applyArtifactSummaryWorkerSync(
     );
   }
   const stored = storeMainProcessSummaryEntry(
+    session,
     cacheKey,
     sync.cursor,
     workerResult,
@@ -751,8 +783,20 @@ function collectArtifactSummaryRange(
   );
   let roles = options.initialRoles;
   let lastVisibleSeq = options.initialLastVisibleSeq;
-  for (const row of iterateVisibleMessageRange(projection, options.start, options.endExclusive)) {
-    lastVisibleSeq = row.eventSeq;
+  for (const payload of iterateVisibleMessageRows(
+    projection,
+    options.start,
+    options.endExclusive,
+  )) {
+    lastVisibleSeq = payload.event_seq;
+    if (
+      typeof payload.event_json === "string" &&
+      !artifactCandidate.test(payload.event_json) &&
+      (!attachments || attachments.truncated || !attachmentCandidate.test(payload.event_json))
+    ) {
+      continue;
+    }
+    const row = parseActiveTranscriptMessageRow(payload, projection);
     const message = asOptionalRecord(row.event)?.message;
     if (message !== undefined) {
       visit(message, row.seq, row);

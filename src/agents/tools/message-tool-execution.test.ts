@@ -11,6 +11,7 @@ import type {
   ChannelMessageActionName,
   ChannelPlugin,
 } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import * as commandSecretGateway from "../../cli/command-secret-gateway.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -422,6 +423,66 @@ describe("message tool queued gateway delivery", () => {
     expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
     expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));
   });
+});
+
+const receiptFor = (...platformMessageIds: string[]) => ({
+  platformMessageIds,
+  parts: [],
+  sentAt: 1,
+});
+
+it.each([
+  {
+    name: "ids on the delivery and its receipt",
+    delivery: { messageIds: ["m-1"], receipt: receiptFor("m-1", "m-2") },
+    accepted:
+      "some content before the send failed (accepted message ids, may be incomplete: m-1, m-2)",
+  },
+  {
+    name: "ids only on the receipt",
+    delivery: { receipt: receiptFor("m-1") },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+  {
+    name: "only placeholder ids",
+    delivery: { messageIds: ["", "unknown"], receipt: receiptFor("suppressed") },
+    accepted: "some content before the send failed",
+  },
+  {
+    name: "an id for only one of two accepted parts",
+    delivery: { messageIds: ["m-1", "unknown"] },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+  {
+    name: "ids from a remote Gateway",
+    gateway: true,
+    delivery: { messageIds: ["m-1"] },
+    accepted: "some content before the send failed (accepted message ids, may be incomplete: m-1)",
+  },
+])("keeps a partly delivered send failed with $name", async (testCase) => {
+  const partialDelivery = { ...testCase.delivery, visibleReplySent: true as const };
+  const original = testCase.gateway
+    ? new GatewayClientRequestError({
+        code: ErrorCodes.UNAVAILABLE,
+        message: "attachment rejected",
+        details: { partialDelivery },
+      })
+    : createChannelPartialDeliveryError(new Error("attachment rejected"), partialDelivery);
+  const { tool, runMessageAction } = createFailingMessageTool(original);
+  const args = { action: "send", message: "hello" };
+  const failure = {
+    ...(testCase.gateway
+      ? { details: { partialDelivery } }
+      : { sentBeforeError: true, deliveryResult: partialDelivery }),
+    message: `Delivered ${testCase.accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: attachment rejected`,
+  };
+
+  const first = tool.execute("partial", args);
+  await expect(first).rejects.toBe(original);
+  await expect(first).rejects.toMatchObject(failure);
+  await expect(tool.execute("partial-again", args)).rejects.toMatchObject(failure);
+  expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
+  expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));
 });
 
 it.each(["read", "edit", "delete", "pin", "unpin"] as const)(
@@ -932,7 +993,6 @@ describe("message tool group thread replies", () => {
         topLevel ? "**Reviewer**\nTop-level send" : "Top-level send",
         "**Reviewer**\nSource-thread send",
         "**Reviewer**\nRedirected reply",
-        "**Reviewer**\nNO_REPLY",
         "**Reviewer**\n",
         "**Reviewer**\nEdited final",
         "Unplaced edit",
@@ -943,7 +1003,6 @@ describe("message tool group thread replies", () => {
         [{ text: `**Reviewer**\n${"a".repeat(3_986)}` }],
         ...(topLevel ? [[{ text: "Top-level send" }]] : []),
         [{ text: "Source-thread send" }],
-        [{ text: "NO_REPLY" }],
         [{ mediaUrl: "https://example.com/group-thread.png" }],
         [{ text: "Edited final" }],
       ]);
