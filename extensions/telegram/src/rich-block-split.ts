@@ -125,6 +125,13 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   return pieces;
 }
 
+function wouldSplitListItem(block: InputRichBlock, textCapacity: number): boolean {
+  return (
+    block.type === "list" &&
+    block.items.some((item) => measureInputRichBlocks(item.blocks).chars > textCapacity)
+  );
+}
+
 function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits): InputRichBlock[] {
   const size = measureInputRichBlocks([block]);
   if (!exceedsRichBlockLimits(size, target)) {
@@ -167,9 +174,10 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
       block.type === "details" &&
       wrapperChars > textCapacity &&
       bodyChars > minimumPages * textCapacity &&
-      (size.media > 0 ||
-        block.blocks.some((child) => child.type === "list") ||
-        bodyChars > 2 * Math.ceil(size.chars / limits.textCapacity) * textCapacity);
+      (bodyChars > 2 * Math.ceil(size.chars / limits.textCapacity) * textCapacity ||
+        (wrapperChars > 2 * bodyChars &&
+          (minimumPages > 1 ||
+            block.blocks.some((child) => wouldSplitListItem(child, textCapacity)))));
     const pieces =
       textCapacity > 0 && !fragmentsBody
         ? splitNormalizedRichBlocks(block.blocks, {

@@ -474,6 +474,44 @@ describe("splitTelegramRichBlocks", () => {
     expect(chunks).toEqual(paragraphs.map((part) => [wrap([part])]));
   });
 
+  it("preserves closed pages when the summary is longer than twice the body", () => {
+    const summary = "s".repeat(24_000);
+    const first = paragraph("a".repeat(5_000));
+    const last = paragraph("b".repeat(5_000));
+    const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary,
+      blocks,
+    });
+    expect(splitTelegramRichBlocks([wrap([first, last])])).toEqual([
+      [wrap([first])],
+      [wrap([last])],
+    ]);
+  });
+
+  it.each(["photo", "list"] as const)(
+    "keeps both details pages closed when a %s precedes two paragraphs",
+    (prefix) => {
+      const first: InputRichBlock =
+        prefix === "photo"
+          ? { type: "photo", photo: { type: "photo", media: "https://example.com/1.jpg" } }
+          : { type: "list", items: [{ blocks: [paragraph("x")] }] };
+      const a = paragraph("a".repeat(12_000));
+      const b = paragraph("b".repeat(12_000));
+      const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+        type: "details",
+        summary: "s".repeat(17_000),
+        blocks,
+      });
+      const chunks = splitTelegramRichBlocks([wrap([first, a, b])]);
+      expect(chunks.map((page) => measureInputRichBlocks(page).chars)).toEqual([
+        prefix === "photo" ? 29_000 : 29_001,
+        29_000,
+      ]);
+      expect(chunks).toEqual([[wrap([first, a])], [wrap([b])]]);
+    },
+  );
+
   it("sends a nearly full summary once and uses the last available character", () => {
     const summary = "s".repeat(32_767);
     const blocks = Array.from({ length: 100 }, (_, i) => paragraph(String(i % 10)));
@@ -485,6 +523,16 @@ describe("splitTelegramRichBlocks", () => {
   it("keeps a short list whole when a summary leaves only one character", () => {
     const summary = "s".repeat(32_767);
     const blocks: InputRichBlock[] = [{ type: "list", items: [{ blocks: [paragraph("ab")] }] }];
+    const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(pages.length).toBe(2);
+    expect(pages).toEqual([[paragraph(summary)], blocks]);
+  });
+
+  it("does not repeat a nearly full summary to split one list item into tiny fragments", () => {
+    const summary = "s".repeat(32_766);
+    const blocks: InputRichBlock[] = [
+      { type: "list", items: [{ blocks: [paragraph("abcdefgh")] }] },
+    ];
     const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
     expect(pages.length).toBe(2);
     expect(pages).toEqual([[paragraph(summary)], blocks]);
