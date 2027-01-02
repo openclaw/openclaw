@@ -78,7 +78,14 @@ it("keeps System One models out of every conversational discovery path", () => {
     "decision-models/baseten-joey-2b-latest",
   ];
   expect(catalog.buildStaticBasetenModels().some((model) => ids.includes(model.id))).toBe(false);
-  expect(catalog.projectBasetenLiveModels(ids.map((id) => liveRow(id)))).toEqual([]);
+  const futureId = "decision-models/fixture-future";
+  const chatId = "decision-models-preview/fixture-chat";
+  const listed = catalog.projectBasetenLiveModels(
+    [...ids, futureId, chatId].map((id) => liveRow(id)),
+  );
+  expect(listed.map(({ id }) => id)).toEqual([chatId]);
+  expect(catalog.resolveBasetenDynamicModel(futureId)).toBeUndefined();
+  expect(catalog.resolveBasetenDynamicModel(chatId)?.id).toBe(chatId);
   for (const id of ids) {
     expect(catalog.resolveBasetenDynamicModel(id)).toBeUndefined();
     const row = manifest.modelCatalog.providers.baseten.models.find((model) => model.id === id);
