@@ -278,14 +278,17 @@ describe("status scans", () => {
   });
 
   it.each([
-    { scenario: "offline", fullRead: true },
-    { scenario: "reachable", gatewayReachable: true },
-    { scenario: "full report", validateOfflineConfig: false },
-    { scenario: "expired budget", expired: true },
-    { scenario: "interrupted read", interrupt: true },
-    { scenario: "explicit remote target", override: "wss://gateway.example.com" },
+    { scenario: "reports errors for the stopped local Gateway", fullRead: true },
+    { scenario: "skips a reachable Gateway", gatewayReachable: true },
+    { scenario: "leaves the full report to validate", validateOfflineConfig: false },
+    { scenario: "skips an expired budget", expired: true },
+    {
+      scenario: "rejects with the original interrupt reason while the read is pending",
+      interrupt: true,
+    },
+    { scenario: "skips an explicit remote target", override: "wss://gateway.example.com" },
   ])(
-    "checks channel config only for an offline local target with time left ($scenario)",
+    "offline channel validation: $scenario",
     async ({
       gatewayReachable = false,
       validateOfflineConfig,
