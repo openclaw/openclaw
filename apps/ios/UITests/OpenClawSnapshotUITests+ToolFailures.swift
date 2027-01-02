@@ -175,13 +175,13 @@ extension OpenClawSnapshotUITests {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-sent-messages-fixture"])
         let app = try XCTUnwrap(self.app)
         let named = app.buttons["chat-tool-activity-named-send"]
-        let unnamed = app.buttons["chat-tool-activity-unnamed-send"]
+        let unnamed = app.descendants(matching: .any)["chat-forwarded-attribution"].firstMatch
         XCTAssertTrue(named.waitForExistence(timeout: 8))
         XCTAssertTrue(unnamed.exists)
         self.attachScreenshot(named: "sent-message-transcript")
         let target = "iOS R3: new-chat composer shows provider and raw model id, and breaks into two rows"
         XCTAssertEqual(named.label, "Sent message to " + target, "VoiceOver keeps the unabridged target name")
-        XCTAssertEqual(unnamed.label, "Sent message", "A session key is not a label")
+        XCTAssertEqual(unnamed.label, "Queued message", "A session key is not a label")
         let recognition = VNRecognizeTextRequest()
         recognition.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: XCTUnwrap(named.screenshot().image.cgImage)).perform([recognition])

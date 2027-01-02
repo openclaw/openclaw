@@ -56,8 +56,12 @@ async function changeMachine(
   config: RuntimeConfigCapability,
   previous?: Machine,
   next?: Omit<Machine, "credentials"> & { edits: CredentialEdits },
+  canceled?: () => boolean,
 ) {
   const saved = await config.patchFromSnapshot((base) => {
+    if (canceled?.()) {
+      return { options: { raw: {}, note: "", canDispatch: () => false } };
+    }
     const current = previous && machineIn(base, previous.name);
     if (
       previous &&
@@ -84,7 +88,10 @@ async function changeMachine(
       changes[name] = { ...settings, ...edits };
     }
     return {
-      options: { note: "Update SSH machines", raw: { gateway: { nodes: { ssh: changes } } } },
+      options: {
+        note: "Update SSH machines",
+        raw: { gateway: { nodes: { ssh: changes } } },
+      },
     };
   });
   if (!saved) {
@@ -191,13 +198,18 @@ export function SshMachineForm(props: {
       }
     }
     try {
-      await changeMachine(props.config, props.machine, {
-        name: name().trim(),
-        host: normalizeOptionalString(data.get("host")) ?? "",
-        user: normalizeOptionalString(data.get("user")) ?? "",
-        port: Number(data.get("port")),
-        edits,
-      });
+      await changeMachine(
+        props.config,
+        props.machine,
+        {
+          name: name().trim(),
+          host: normalizeOptionalString(data.get("host")) ?? "",
+          user: normalizeOptionalString(data.get("user")) ?? "",
+          port: Number(data.get("port")),
+          edits,
+        },
+        () => !form.isConnected,
+      );
       if (form.isConnected) {
         props.close();
       }
@@ -205,9 +217,7 @@ export function SshMachineForm(props: {
       setError(err instanceof Error ? err.message : t("devices.ssh.failed"));
     } finally {
       setBusy(false);
-      if (form.isConnected) {
-        props.onBusyChange?.(false);
-      }
+      props.onBusyChange?.(false);
     }
   }
   return (
@@ -316,7 +326,7 @@ export function SshMachineForm(props: {
         </form>
       </div>
       <openclaw-modal-actions class="oc-dialog__footer" hidden={props.hidden}>
-        <button type="button" class="btn" disabled={busy()} onClick={() => props.close()}>
+        <button type="button" class="btn" onClick={() => props.close()}>
           {t("common.cancel")}
         </button>
         <button type="submit" form={id} class="btn primary" disabled={busy() || !props.config}>

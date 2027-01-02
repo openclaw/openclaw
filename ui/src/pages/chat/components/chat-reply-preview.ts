@@ -1,9 +1,10 @@
+import type { NormalizedMessage } from "../../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { resolveMessageReplyText } from "./chat-message-markdown-view.tsx";
+import { extractMessageMediaText } from "./chat-message-media-projection.ts";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
@@ -37,6 +38,14 @@ type ReplyPreviewProps = Omit<
     [key: string]: unknown;
   };
 };
+
+export function resolveMessageReplyText(
+  message: unknown,
+  normalizedMessage: NormalizedMessage,
+  markdown: string,
+): string {
+  return markdown || extractMessageMediaText(message, normalizedMessage.content);
+}
 
 function projectResolvedReplyPreview(
   message: unknown,

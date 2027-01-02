@@ -139,11 +139,13 @@ async function reviewNodeHostCommand(
     allowAlwaysPersistence,
   } = approvalAnalysis;
   const reasons = allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : [];
-  const upgradeHint = reasons.includes("companion-upgrade-required")
-    ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
-    : reasons.includes("node-upgrade-required")
-      ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
-      : undefined;
+  const upgradeHint = approvalAnalysis.unverifiedLauncherParent
+    ? "The node could not verify the launcher path. Update the node or explicitly select an independently authorized equivalent path without '..'."
+    : reasons.includes("companion-upgrade-required")
+      ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+      : reasons.includes("node-upgrade-required")
+        ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
+        : undefined;
   const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");
   const approvalDecisionAsk =
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
@@ -182,8 +184,12 @@ async function reviewNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
+    const launcher = approvalAnalysis.unverifiedLegacyLauncher;
+    const recovery = launcher
+      ? `. The node did not identify the launcher. Specify the installed path for ${launcher} or update the node. Keep all required launcher and command permissions.`
+      : "";
     throw execHostShared.execDeniedError(
-      "exec denied: host=node allowlist miss (ask=off)" + renewalHint,
+      `exec denied: host=node allowlist miss (ask=off)${recovery}${renewalHint}`,
     );
   }
   if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {

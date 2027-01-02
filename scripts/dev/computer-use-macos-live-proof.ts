@@ -191,7 +191,8 @@ async function frontmostState(): Promise<FrontmostState> {
       "name",
       asn.trim(),
     ]);
-    const name = /"LSDisplayName"="([^"]*)"/u.exec(stdout)?.[1];
+    const name =
+      /"LSDisplayName"="([^"]*)"/u.exec(stdout)?.[1] ?? /^"([^"]*)" ASN:/u.exec(stdout.trim())?.[1];
     if (name === undefined) {
       throw new Error(`frontmost application has no display name: ${stdout.trim()}`);
     }

@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { phase } from "../../test-helpers/solid-menu.tsx";
 import { PhoneSheet } from "./phone-sheet.tsx";
@@ -69,6 +69,30 @@ describe("PhoneSheet", () => {
     await userEvent.click(part("close"));
     await phase(surface, "hidden");
     expect(handle.overlay.open).toBe(false);
+  });
+
+  it("closes and reopens in place when the browser loses track of the slide", async () => {
+    const { view, handle, surface, part } = mountSheet();
+    await userEvent.click(view.getByRole("button", { name: "Filters" }));
+    await phase(surface, "open");
+    const panel = part("panel");
+    const animate = panel.animate.bind(panel);
+    let slideEnd: Promise<Animation> | undefined;
+    vi.spyOn(panel, "animate").mockImplementation((...args) => {
+      const animation = animate(...args);
+      animation.pause();
+      slideEnd = animation.finished;
+      return animation;
+    });
+    vi.spyOn(panel, "getAnimations").mockReturnValue([]);
+    expect(handle.hide()).toBe(true);
+    await phase(surface, "hidden");
+    expect(handle.overlay.open).toBe(false);
+    await expect(slideEnd).resolves.toBeInstanceOf(Animation);
+
+    await userEvent.click(view.getByRole("button", { name: "Filters" }));
+    await phase(surface, "open");
+    await vi.waitFor(() => expect(getComputedStyle(panel).transform).toBe("none"));
   });
 
   it("ignores a hide while closed, so the next opening stays open", async () => {

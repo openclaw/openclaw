@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { chmodSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -324,6 +325,23 @@ export { flush };
     expect(await buildPluginControlUi(project)).toEqual(first);
     expect(await buildPluginControlUi({ ...project, check: true })).toEqual(first);
     const generation = path.join(project.rootDir, path.dirname(first.entry));
+    const build = (check = false) => buildPluginControlUi({ ...project, check });
+    const expectModified = (entry: string) => {
+      const directory = path.posix.dirname(entry);
+      const message = `An immutable Control UI build was modified. Remove ${directory} and rebuild.`;
+      return assert.rejects(build(), { message, humanOutput: message });
+    };
+    for (const added of ["extra.js", "index.css/child.js", null]) {
+      if (added !== "extra.js") {
+        await fs.unlink(path.join(generation, "index.css"));
+      }
+      await writeFiles(generation, added ? { [added]: "" } : {});
+      await assert.rejects(build(true), { humanOutput: /missing or stale/ });
+      await expectModified(first.entry);
+      await fs.rm(generation, { recursive: true });
+      expect(await build()).toEqual(first);
+      expect(await build(true)).toEqual(first);
+    }
     const chunks = (await fs.readdir(generation)).filter((name) => name.startsWith("chunk-"));
     expect(chunks.length).toBeGreaterThan(0);
     const admitted = await readPluginControlUiAssets(project.rootDir, first);
@@ -342,6 +360,8 @@ export { flush };
       "updated dependency",
       "glob dependency",
     ]);
+    await fs.unlink(path.join(project.rootDir, changedChunk.entry));
+    await expectModified(changedChunk.entry);
     expect(
       JSON.parse(
         execNodeEvalSync(
@@ -476,6 +496,11 @@ export { flush };
       const assets = (await fs.readdir(generation)).map((name) => path.join(generation, name));
       const originalAssets = await Promise.all(assets.map((file) => fs.readFile(file)));
       expect(await Promise.all(assets.map(modeOf))).toEqual(assets.map(() => "644"));
+      if (process.getuid?.() !== 0) {
+        await fs.chmod(stylesheet, 0o000);
+        const failed = buildPluginControlUi(project).finally(() => chmodSync(stylesheet, 0o644));
+        await assert.rejects(failed, { code: "EACCES" });
+      }
 
       await fs.chmod(generations, 0o700);
       await fs.chmod(generation, 0o700);

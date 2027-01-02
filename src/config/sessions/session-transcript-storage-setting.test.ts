@@ -13,12 +13,10 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   appendTranscriptMessage,
-  forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
   loadSessionEntry,
@@ -27,6 +25,7 @@ import {
 } from "./session-accessor.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
+import { mutateSqliteSessionAtMessage } from "./session-accessor.sqlite-message-cut.js";
 import {
   forkSessionEntryFromParentTargetWithPatch,
   prepareSessionForkTranscript,
@@ -35,6 +34,11 @@ import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "./session-cold-storage.js";
+import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
 import { readSessionForkPlan } from "./session-fork-plan.js";
 import { commitSessionForkMessageCut } from "./session-message-cut.worker.js";
 import { capturePreparedTranscriptModelPromptProjection } from "./session-message-rewrite.js";
@@ -53,6 +57,8 @@ import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-rec
 import { messageEvent } from "./transcript-message.test-support.js";
 import { hasTranscriptV2Storage, isTranscriptV2 } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
+
+const EXPECTED_V2_READER_FLOOR = 50;
 
 afterEach(() => clearRuntimeConfigSnapshot());
 
@@ -94,24 +100,175 @@ const owners = (scope: Scope, sessionId: string) => {
     : [];
 };
 
-it("stores a chat that starts with a message in the configured format and never changes it", () =>
+const forkOf = (parent: Scope, id: string) =>
+  forkSessionFromParentTranscript({
+    agentId: "main",
+    parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+    parentSessionKey: parent.sessionKey,
+    sessionKey: "agent:main:" + id,
+    storePath: parent.storePath,
+  });
+
+const forkBy = {
+  direct: async (parent: Scope) => {
+    const fork = await forkOf(parent, "direct");
+    expect.assert(fork.status === "created");
+    return fork.transcript.sessionId;
+  },
+  thread: async (parent: Scope) => {
+    const target = (id: string) => ({
+      canonicalKey: "agent:main:" + id,
+      storeKeys: ["agent:main:" + id],
+    });
+    const thread = await forkSessionEntryFromParentTarget({
+      agentId: "main",
+      storePath: parent.storePath,
+      parentTarget: target(parent.sessionId),
+      sessionTarget: target("thread"),
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+    });
+    expect.assert(thread.status === "forked");
+    return thread.fork.sessionId;
+  },
+  message: async (
+    parent: Scope,
+    preconditions?: Parameters<typeof mutateSqliteSessionAtMessage>[3],
+    lifecycleRevision = loadSessionEntry(parent)!.lifecycleRevision,
+  ) => {
+    const message = await mutateSqliteSessionAtMessage(
+      {
+        agentId: "main",
+        entryId: parent.sessionId + "-2",
+        sessionKey: parent.sessionKey,
+        storePath: parent.storePath,
+        targetKey: "agent:main:message",
+      },
+      "fork",
+      {
+        sessionId: parent.sessionId,
+        lifecycleRevision,
+      },
+      preconditions,
+    );
+    expect.assert(message.status === "created");
+    return message.entry.sessionId;
+  },
+};
+
+it.each(["direct", "thread", "message"] as const)(
+  "converts only the older chat that a %s fork is made from",
+  (route) =>
+    withTranscriptDatabase("old", async ({ scope: old }) => {
+      const other = transcriptScope(old.env, "other", old.storePath);
+      choose();
+      await startChat(old);
+      await startChat(other);
+      const history = await loadTranscriptEvents(old);
+      choose("v2");
+      await startChat(transcriptScope(old.env, "fresh", old.storePath));
+      expect([format(old), format(other)]).toEqual(["v1", "v1"]);
+      const sessionId = await forkBy[route](old);
+      expect([format(old), format(other), owners(old, sessionId)]).toEqual(["v2", "v1", ["old"]]);
+      expect(await loadTranscriptEvents(old)).toEqual(history);
+      const inherited = route === "message" ? history.slice(1, 3) : history.slice(1);
+      const child = { ...old, sessionId, sessionKey: "agent:main:" + route };
+      expect((await loadTranscriptEvents(child)).slice(1)).toEqual(inherited);
+      runOpenClawAgentWriteTransaction(
+        (database) =>
+          replaceSqliteTranscriptEventsInTransaction(database, old, history.slice(0, 2)),
+        { agentId: "main", path: old.storePath },
+      );
+      expect(await loadTranscriptEvents(old)).toHaveLength(2);
+      expect((await loadTranscriptEvents(child)).slice(1)).toEqual(inherited);
+    }),
+);
+
+it("leaves an older chat on V1 when its fork is refused", () =>
   withTranscriptDatabase("old", async ({ scope: old }) => {
-    const fresh = transcriptScope(old.env, "fresh", old.storePath);
     choose();
     await startChat(old);
     choose("v2");
-    await startChat(fresh);
-    expect([format(old), format(fresh)]).toEqual(["v1", "v2"]);
-
-    const rewritten = await loadTranscriptEvents(old);
-    runOpenClawAgentWriteTransaction(
-      (database) => replaceSqliteTranscriptEventsInTransaction(database, old, rewritten),
-      { agentId: "main", path: old.storePath },
+    await startChat(transcriptScope(old.env, "fresh", old.storePath));
+    const refused = new Error("refused");
+    const refuse = () => {
+      throw refused;
+    };
+    await expect(forkBy.message(old, { assertUpstreamCurrent: refuse })).rejects.toBe(refused);
+    await expect(forkBy.message(old, { assertForkVisibilityAllowed: refuse })).rejects.toBe(
+      refused,
     );
-    choose("v1");
-    await appendTranscriptMessage(fresh, { message: { role: "user", content: "still shared" } });
-    expect([format(old), format(fresh)]).toEqual(["v1", "v2"]);
-    expect(await loadTranscriptEvents(old)).toEqual(rewritten);
+    const { lifecycleRevision } = loadSessionEntry(old)!;
+    await replaceSessionEntry(old, {
+      sessionId: "old",
+      lifecycleRevision: "two",
+      updatedAt: Date.now(),
+    });
+    await expect(forkBy.message(old, {}, lifecycleRevision)).rejects.toThrow();
+    expect(format(old)).toBe("v1");
+  }));
+
+it("shares an old chat from cold storage once it is restored", () =>
+  withTranscriptDatabase("old", async ({ scope: old }) => {
+    choose();
+    await startChat(old);
+    const history = await loadTranscriptEvents(old);
+    const options = { agentId: "main", path: old.storePath };
+    setTranscriptActivity(options, "old", 1);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) =>
+        db.exec(
+          "UPDATE session_nodes SET updated_at = 1, last_activity_at = 1, last_interaction_at = 1",
+        ),
+      options,
+    );
+    expect(
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(old.storePath) }),
+    ).toMatchObject({ archivedTranscripts: 1 });
+    choose("v2");
+    await startChat(transcriptScope(old.env, "fresh", old.storePath));
+    await restoreSessionColdTranscript(old);
+    const fork = await forkOf(old, "fork");
+    expect.assert(fork.status === "created");
+    expect(owners(old, fork.transcript.sessionId)).toEqual(["old"]);
+    expect(await loadTranscriptEvents(old)).toEqual(history);
+  }));
+
+it("shares an older chat with two forks at once and copies one that cannot convert", () =>
+  withTranscriptDatabase("whole", async ({ scope: whole }) => {
+    const trimmed = transcriptScope(whole.env, "trimmed", whole.storePath);
+    const misindexed = transcriptScope(whole.env, "misindexed", whole.storePath);
+    choose();
+    for (const chat of [whole, trimmed, misindexed]) {
+      await startChat(chat);
+    }
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        for (const table of ["transcript_event_identities", "transcript_events"]) {
+          db.exec(`DELETE FROM ${table} WHERE session_id = 'trimmed' AND seq = 2`);
+        }
+        db.exec(
+          "UPDATE session_transcript_index_state SET indexed_seq = 99 WHERE session_id = 'misindexed'",
+        );
+      },
+      { agentId: "main", path: whole.storePath },
+    );
+    choose("v2");
+    await startChat(transcriptScope(whole.env, "fresh", whole.storePath));
+    const forks = await Promise.all([forkOf(whole, "one"), forkOf(whole, "two")]);
+    for (const fork of forks) {
+      expect.assert(fork.status === "created");
+      expect(owners(whole, fork.transcript.sessionId)).toEqual(["whole"]);
+    }
+    for (const chat of [trimmed, misindexed]) {
+      const before = await loadTranscriptEvents(chat);
+      const fork = await forkOf(chat, chat.sessionId + "-copy");
+      expect.assert(fork.status === "created");
+      const { sessionId } = fork.transcript;
+      expect([format(chat), owners(chat, sessionId)]).toEqual(["v1", []]);
+      const copy = { ...chat, sessionId, sessionKey: `agent:main:${chat.sessionId}-copy` };
+      expect((await loadTranscriptEvents(copy)).length).toBe(before.length);
+      expect(await loadTranscriptEvents(chat)).toEqual(before);
+    }
   }));
 
 it("lets older builds open a database until it can hold V2 chats", () =>
@@ -124,53 +281,34 @@ it("lets older builds open a database until it can hold V2 chats", () =>
     };
     choose();
     await startChat(old);
-    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBeLessThan(EXPECTED_V2_READER_FLOOR);
     choose("v2");
+    await appendTranscriptMessage(old, {
+      message: { role: "user", content: "before any V2 chat" },
+    });
+    const plan = await readSessionForkPlan(
+      { agentId: "main", path: old.storePath },
+      { message: { sessionId: "old", entryId: "old-2" } },
+    );
+    expect(plan.message).toBeUndefined();
+    expect(oldestReader()).toBeLessThan(EXPECTED_V2_READER_FLOOR);
     await startChat(transcriptScope(old.env, "fresh", old.storePath));
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     choose("v1");
     await closeOpenClawAgentDatabasesAsync();
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     choose("v2");
-    expect(oldestReader(old.storePath + ".new.sqlite")).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader(old.storePath + ".new.sqlite")).toBe(EXPECTED_V2_READER_FLOOR);
   }));
 
 it("shares history through every fork route once new chats use V2", () =>
   withTranscriptDatabase("parent", async ({ scope: parent }) => {
     choose("v2");
     await startChat(parent);
-    const child = (id: string) => ({ canonicalKey: "agent:main:" + id, storeKeys: [] });
-    const direct = await forkSessionFromParentTranscript({
-      agentId: "main",
-      parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
-      parentSessionKey: parent.sessionKey,
-      sessionKey: "agent:main:direct",
-      storePath: parent.storePath,
-    });
-    expect.assert(direct.status === "created");
-    const thread = await forkSessionEntryFromParentTarget({
-      agentId: "main",
-      storePath: parent.storePath,
-      parentTarget: { ...child("parent"), storeKeys: [parent.sessionKey] },
-      sessionTarget: { ...child("thread"), storeKeys: ["agent:main:thread"] },
-      fallbackEntry: { sessionId: "", updatedAt: 2 },
-    });
-    expect.assert(thread.status === "forked");
-    const message = await forkSessionAtMessage(
-      {
-        agentId: "main",
-        entryId: "parent-2",
-        sessionKey: parent.sessionKey,
-        storePath: parent.storePath,
-        targetKey: "agent:main:message",
-      },
-      { sessionId: "parent", lifecycleRevision: loadSessionEntry(parent)!.lifecycleRevision },
-    );
-    expect.assert(message.status === "created");
-    const forks = [direct.transcript.sessionId, thread.fork.sessionId, message.entry.sessionId];
-    expect(forks.map((id) => [format(parent, id), owners(parent, id)])).toEqual(
-      forks.map(() => ["v2", ["parent"]]),
-    );
+    for (const fork of Object.values(forkBy)) {
+      const id = await fork(parent);
+      expect([format(parent, id), owners(parent, id)]).toEqual(["v2", ["parent"]]);
+    }
   }));
 
 it("forks a long chat automatically without opening its older messages", () =>
@@ -420,39 +558,46 @@ it("checks a waiting fork's size limit against messages added or edited since it
     expect(owners(parent, "edited")).toEqual([]);
   }));
 
-it("plans a fork while another chat is still saving", () =>
-  withTranscriptDatabase("parent", async ({ scope: parent }) => {
-    choose("v2");
-    await startChat(parent);
-    const database = { agentId: "main", path: parent.storePath };
-    const saving = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const save = runOpenClawAgentWorkerWrite(database, async () => {
-      saving.resolve();
-      await finish.promise;
-    });
-    await saving.promise;
-    try {
-      const { message } = await readSessionForkPlan(database, {
-        message: { sessionId: parent.sessionId, entryId: "parent-2" },
+it.each(["v1", "v2"] as const)(
+  "plans a fork of a %s chat while another is still saving",
+  (stored) =>
+    withTranscriptDatabase("parent", async ({ scope: parent }) => {
+      choose("v2");
+      await startChat(transcriptScope(parent.env, "fresh", parent.storePath));
+      choose(stored);
+      await startChat(parent);
+      choose("v2");
+      const database = { agentId: "main", path: parent.storePath };
+      const saving = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const save = runOpenClawAgentWorkerWrite(database, async () => {
+        saving.resolve();
+        await finish.promise;
       });
-      expect(message?.path.runs).toEqual([{ first: 1, end: 3 }]);
-      const whole = await prepareSessionForkTranscript({
-        agentId: "main",
-        parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
-        parentSessionKey: parent.sessionKey,
-        sessionKey: "agent:main:planned",
-        storePath: parent.storePath,
-      });
-      expect(whole).toMatchObject({
-        status: "prepared",
-        sharedFork: { path: { runs: [{ first: 1, end: 5 }] } },
-      });
-    } finally {
-      finish.resolve();
-      await save;
-    }
-  }));
+      await saving.promise;
+      try {
+        const { message } = await readSessionForkPlan(database, {
+          message: { sessionId: parent.sessionId, entryId: "parent-2" },
+        });
+        expect(message?.path.runs).toEqual([{ first: 1, end: 3 }]);
+        const whole = await prepareSessionForkTranscript({
+          agentId: "main",
+          parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+          parentSessionKey: parent.sessionKey,
+          sessionKey: "agent:main:planned",
+          storePath: parent.storePath,
+        });
+        expect(whole).toMatchObject({
+          status: "prepared",
+          sharedFork: { path: { runs: [{ first: 1, end: 5 }] } },
+        });
+        expect(format(parent)).toBe(stored);
+      } finally {
+        finish.resolve();
+        await save;
+      }
+    }),
+);
 
 it("reads a reused session ID by the way its new chat is stored, even before it is saved", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {

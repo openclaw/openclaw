@@ -14,6 +14,7 @@ import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
+import { resolveCronReportDestination } from "../cron/delivery-preview.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata, cronScriptFailureOutcome } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
@@ -56,6 +57,7 @@ import { runCronHostCommand, withCronHostProcess } from "./cron-host-process.js"
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { assertCronOwnerSignIn } from "./cron-owner-admission.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
+import { readOperatorRefusalCause } from "./operator-refusal.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -389,6 +391,15 @@ export function buildGatewayCronService(params: {
     runSessionEvent: (request) => runGatewayCronSessionEvent(request, resolveCronTarget, storePath),
     resolveOriginDeliveryContext: (opts) =>
       resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
+    resolveReportDestination: (job, plan) => {
+      const cfg = getRuntimeConfig();
+      return resolveCronReportDestination({
+        cfg,
+        job,
+        plan,
+        defaultAgentId: tryResolveAmbientOwnerAgentId(cfg),
+      });
+    },
     runSchedulerOwned,
     ...sessionEventDeps,
     ...createGatewayCronAgentDeps({
@@ -708,10 +719,12 @@ export function buildGatewayCronService(params: {
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         try {
           const status = cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
-          if (senderNotOwner && (patch.consecutiveErrors === 1 || status === "not-delivered")) {
-            await cron.recordExternalFailure(job.id, patch.lastError ?? "", {}, undefined, {
-              kind: "sender-not-owner",
-            });
+          if (
+            (senderNotOwner || readOperatorRefusalCause(patch.lastError)) &&
+            (patch.consecutiveErrors === 1 || status === "not-delivered")
+          ) {
+            const detail = senderNotOwner ? ({ kind: "sender-not-owner" } as const) : undefined;
+            await cron.recordExternalFailure(job.id, patch.lastError ?? "", {}, undefined, detail);
           }
           return await cron.updateWithPrecondition(job.id, { state: patch }, (current) => {
             if (

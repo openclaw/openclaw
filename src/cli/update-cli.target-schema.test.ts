@@ -91,6 +91,29 @@ describe("update-cli", () => {
     expect(packageInstall()).toBeUndefined();
   });
 
+  it.each([
+    { readerFloor: 11, refused: false },
+    { readerFloor: 12, refused: true },
+    { readerFloor: undefined, refused: true },
+  ])(
+    "previews an older package by what it can read (floor $readerFloor)",
+    async ({ readerFloor, refused }) => {
+      await mockPackageInstallAtCaseDir("openclaw-readable-preview");
+      vi.mocked(cli.fetchNpmPackageTargetStatus).mockResolvedValue(
+        packageTargetStatus({ schemaVersions: { state: 3, agent: 11 } }),
+      );
+      mocks.databasePreflightMocks.preflightOpenClawDatabaseSchemas.mockResolvedValue({
+        incompatible: [{ ...newerAgentSchemaFixture("/agent.sqlite"), readerFloor }],
+        indeterminate: [],
+      });
+      await runUpdate({ dryRun: true, json: true });
+      const preview = JSON.stringify(check.lastWriteJsonCall());
+      expect(preview).toContain('"dryRun":true');
+      expect(preview.includes("Would refuse update: agent database")).toBe(refused);
+      expect(preview.includes("database-schema-preflight")).toBe(refused);
+    },
+  );
+
   it("previews explicit artifacts without claiming staged plugin admission", async () => {
     await mockPackageInstallAtCaseDir("openclaw-local-preview");
     await runUpdate({ dryRun: true, json: true, tag: "/tmp/candidate.tgz" });

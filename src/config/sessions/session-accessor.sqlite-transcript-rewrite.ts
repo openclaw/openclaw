@@ -240,7 +240,12 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
             rewrites.map((row) => row.seq),
           );
         } else {
-          reconcileRewrittenTranscriptIndex(database, resolved.sessionId, rebuildSynchronously);
+          reconcileRewrittenTranscriptIndex(
+            database,
+            resolved.sessionId,
+            rebuildSynchronously,
+            options.onProjectionReconcileNeeded,
+          );
         }
       }
       const unchangedPrefix =

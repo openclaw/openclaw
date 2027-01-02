@@ -202,9 +202,11 @@ describe("overflow recovery deadline ownership through the public runner", () =>
     releaseCompaction.resolve({ ok: false, compacted: false, reason: "Compaction timed out" });
     expect(await observed).toMatchObject({
       kind: "resolved",
-      result: { meta: { error: { kind: "compaction_failure" } } },
+      result: { meta: { finalAssistantVisibleText: "Recovered" } },
     });
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+    expect(mockedRunEmbeddedAttempt.mock.calls[0]?.[0]).not.toHaveProperty("rejectedPrompt");
+    expect(mockedRunEmbeddedAttempt.mock.calls[1]?.[0]).toHaveProperty("rejectedPrompt");
   });
 
   it("preserves cancellation after the model attempt has returned an overflow", async () => {

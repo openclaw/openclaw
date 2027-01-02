@@ -13,6 +13,7 @@ import {
   requireRecord,
   expectUsageFields,
   turnWithStatus,
+  saveAnswersForSteer,
 } from "./event-projector.test-harness.js";
 
 registerCodexEventProjectorTestLifecycle();
@@ -434,7 +435,15 @@ describe("CodexAppServerEventProjector assistant projection", () => {
 
     const result = fixture.result(projector);
     expect(result.assistantTexts).toEqual(answer === "NO_REPLY" ? [] : [answer]);
-    expect(JSON.stringify(result.messagesSnapshot)).not.toContain("First candidate");
+    expect(
+      result.messagesSnapshot.flatMap((message) =>
+        message.role === "assistant" ? message.content : [],
+      ),
+    ).toEqual([
+      ...fixture.text("First candidate"),
+      expect.objectContaining({ type: "toolCall", id: "late-tool" }),
+      ...fixture.text(answer),
+    ]);
     if (answer === "NO_REPLY") {
       expect(result.preparedTerminalReply?.terminalReply).toEqual({ disposition: "silent" });
     } else {
@@ -464,8 +473,12 @@ describe("CodexAppServerEventProjector assistant projection", () => {
       expect(result.assistantTexts).toEqual([partial.text, final.text]);
       expect(result.preparedTerminalReply).toEqual(terminalReply(answer));
       expect(result.lastAssistant?.content).toEqual(fixture.text(answer));
-      expect(result.messagesSnapshot).toContainEqual(
-        expect.objectContaining({ role: "assistant", content: fixture.text(answer) }),
+      expect(
+        result.messagesSnapshot.flatMap((message) =>
+          message.role === "assistant" ? [message.content] : [],
+        ),
+      ).toEqual(
+        (handoff ? [partial.text, final.text] : [answer]).map((text) => fixture.text(text)),
       );
       expect(fixture.events(onAgentEvent, "assistant")).toEqual([
         assistantEvent(partial.id, partial.text),
@@ -541,19 +554,19 @@ describe("CodexAppServerEventProjector assistant projection", () => {
 
     await fixture.complete(projector, finalItem("silent-before-steer", "NO_REPLY"));
 
-    expect(projector.buildSteeringTranscriptPrefix()).toEqual([]);
+    expect(saveAnswersForSteer(projector)).toEqual([]);
   });
 
   it("retains literal control-looking text at a steering boundary", async () => {
     const text = "NO_REPLY\nNO_REPLY";
     const projector = await createProjector();
     await streamFinalAnswer(projector, "before-steer", text);
-    expect(projector.buildSteeringTranscriptPrefix()).toEqual([
+    expect(saveAnswersForSteer(projector)).toEqual([
       expect.objectContaining({ content: fixture.text(text) }),
     ]);
   });
 
-  it("drops a pre-sleep final after a later sleep handoff", async () => {
+  it("keeps a pre-sleep final in the chat but not in the reply", async () => {
     const projector = await createProjector();
     const sleepItem = { type: "sleep", id: "sleep-1", durationMs: 250 };
 
@@ -565,7 +578,11 @@ describe("CodexAppServerEventProjector assistant projection", () => {
 
     const result = fixture.result(projector);
     expect(result.assistantTexts).toEqual(["After sleep"]);
-    expect(JSON.stringify(result.messagesSnapshot)).not.toContain("First candidate");
+    expect(
+      result.messagesSnapshot.flatMap((message) =>
+        message.role === "assistant" ? [message.content] : [],
+      ),
+    ).toEqual([fixture.text("First candidate"), fixture.text("After sleep")]);
   });
 
   it("keeps a final answer that arrives while an earlier native tool is still active", async () => {

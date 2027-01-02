@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 enum ChatTranscriptRow: Hashable, Identifiable {
     enum SystemNoticeKind: Hashable {
@@ -123,6 +124,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
     #if os(iOS)
     case pluginViews(PluginViews)
+    case sentMessages(SentMessages)
     #endif
     case message(OpenClawChatMessage)
     case systemNotice(SystemNotice)
@@ -134,6 +136,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         switch self {
         #if os(iOS)
         case let .pluginViews(views): views.id
+        case let .sentMessages(sent): sent.id
         #endif
         case let .message(message): message.presentationID
         case let .systemNotice(notice): notice.id
@@ -147,6 +150,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         switch self {
         #if os(iOS)
         case let .pluginViews(views): views.timestamp
+        case let .sentMessages(sent): sent.timestamp
         #endif
         case let .message(message): message.timestamp
         case let .systemNotice(notice): notice.timestamp
@@ -166,7 +170,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         case .systemNotice:
             true
         #if os(iOS)
-        case .pluginViews: false
+        case .pluginViews, .sentMessages: false
         #endif
         case .historyDivider, .completedWork, .delegatedActivity:
             false
@@ -274,6 +278,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         var rows: [Self] = []
         rows.reserveCapacity(messages.count)
         var seen = Set<PluginViews.Invocation>()
+        var seenSends = Set<String>()
         var showsIdleCompaction = true
         for message in messages {
             if message.role == "user" {
@@ -288,6 +293,9 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             rows.append(row)
             if let views = PluginViews(message, seen: &seen) {
                 rows.append(.pluginViews(views))
+            }
+            if let sent = SentMessages(message, seen: &seenSends) {
+                rows.append(.sentMessages(sent))
             }
         }
         return rows
@@ -393,7 +401,19 @@ extension ChatTranscriptRow {
         let parents = Set(messages.lazy.filter(\.isNestedToolActivity).flatMap(\.content)
             .compactMap(\.parentToolCallId))
         guard !parents.isEmpty else { return messages }
+        var inputs: [String: (runID: String?, args: AnyCodable?)] = [:]
         return messages.compactMap { message in
+            if message.role.lowercased() == "user" { inputs.removeAll() }
+            if message.isNestedToolActivity {
+                var restored = message
+                for index in message.content.indices where message.content[index].hasOmittedInput {
+                    guard let call = message.content[index].parentToolCallId.flatMap({ inputs[$0] }),
+                          call.runID == nil || message.workRunID == nil || call.runID == message.workRunID
+                    else { continue }
+                    restored.content[index].arguments = call.args
+                }
+                return restored
+            }
             if message.isToolResult {
                 let retired = message.toolCallId.map(parents.contains) == true &&
                     ChatToolActivity.isDispatcher(message.toolName)
@@ -403,6 +423,9 @@ extension ChatTranscriptRow {
             let retired = Set(message.content.compactMap { block -> String? in
                 guard block.isToolCall, ChatToolActivity.isDispatcher(block.name),
                       let id = block.id, parents.contains(id) else { return nil }
+                inputs[id] = (
+                    message.workRunID,
+                    ToolDisplayRegistry.operationCall(name: block.name, args: block.arguments).args)
                 return id
             })
             guard !retired.isEmpty else { return message }
@@ -414,6 +437,12 @@ extension ChatTranscriptRow {
             // A message that carried only envelopes would otherwise split the activity around it.
             return kept.content.isEmpty ? nil : kept
         }
+    }
+}
+
+extension OpenClawChatMessageContent {
+    fileprivate var hasOmittedInput: Bool {
+        self.isToolCall && self.arguments?.stringValue == "[Nested tool input omitted: exceeds display limit]"
     }
 }
 

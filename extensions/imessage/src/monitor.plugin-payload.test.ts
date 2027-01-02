@@ -111,7 +111,9 @@ describe("iMessage plugin payload attachments", () => {
       );
       expect(factoryWarnings).toHaveLength(1);
       expect(factoryWarnings[0]?.[0]).toContain("createIMessageConversationBindingManagerV2");
-      expect(factoryWarnings[0]?.[0]).toContain("first January 2027 stable release");
+      expect(factoryWarnings[0]?.[0]).toContain(
+        "removal is pending until published plugins have migrated",
+      );
     } finally {
       bindings.stop();
     }

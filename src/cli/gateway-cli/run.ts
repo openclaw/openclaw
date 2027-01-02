@@ -49,6 +49,7 @@ import {
 } from "../../infra/gateway-processes.js";
 import type { RespawnSupervisor } from "../../infra/supervisor-markers.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
+import { setAsyncRegularFileConsoleEnabled } from "../../logging/console-stdio-transport.js";
 import { setConsoleSubsystemFilter, setConsoleTimestampPrefix } from "../../logging/console.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
@@ -346,6 +347,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   const { startGatewayServer } = await loadServerModule();
 
   setConsoleTimestampPrefix(true);
+  setAsyncRegularFileConsoleEnabled(true);
 
   if (devMode) {
     if (opts.reset) {

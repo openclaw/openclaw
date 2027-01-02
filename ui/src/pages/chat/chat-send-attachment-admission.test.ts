@@ -19,7 +19,6 @@ import {
 import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { moveQueuedChatMessage } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -114,7 +113,6 @@ it.each([false, true])(
       await enteredBeforeSettling(gate.entered.promise, submission);
       host.client = createTestGatewayClient(host.request);
       host.connectionEpoch = (host.connectionEpoch ?? 0) + 1;
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
       host.connected = true;
     } finally {
       gate.release.resolve();
@@ -123,7 +121,7 @@ it.each([false, true])(
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]?.[0]).toMatchObject({
       message: "Captured offline",
-      requireIdle: true,
+      queueMode: "followup",
       sessionId: "first-session",
       expectedSessionId: "first-session",
       expectedLeafEntryId: "first-leaf",
@@ -132,19 +130,10 @@ it.each([false, true])(
   },
 );
 
-it.each(["visible first", "background first", "history in flight", "background only"] as const)(
-  "keeps the guard when two conversations resume on the same client (%s)",
+it.each(["visible first", "background first", "background only"] as const)(
+  "sends an offline message once when two conversations resume on the same client (%s)",
   async (order) => {
-    const entered = createDeferred();
-    const release = createDeferred();
     const key = "agent:main:delivery";
-    const history = idleChatHistory(key);
-    history.sessionInfo.sessionId = "destination";
-    const read = vi.fn(async () => {
-      entered.resolve();
-      await release.promise;
-      return history;
-    });
     const send = vi.fn((params: unknown) => ({
       runId: requireRecord(params, "delivery").idempotencyKey,
       status: "started",
@@ -155,12 +144,11 @@ it.each(["visible first", "background first", "history in flight", "background o
       currentSessionId: "destination",
       chatDisplayedLeafEntryId: "branch",
       chatAttachments: [],
-      requestHandlers: { "chat.history": read, "chat.send": send },
+      requestHandlers: { "chat.send": send },
     });
     await handleSendChat(host);
     const item = expectDefined(host.chatQueue[0], "queued destination");
     host.connected = true;
-    host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
     const other = makeChatHost({
       sessionKey: "agent:main:other",
       currentSessionId: "other",
@@ -175,17 +163,10 @@ it.each(["visible first", "background first", "history in flight", "background o
     };
     let active = order === "visible first" ? resume() : undefined;
     const background = resumeStoredChatOutboxes(other, chatOutboxDrainDependencies);
-    try {
-      if (order === "history in flight") {
-        await enteredBeforeSettling(entered.promise, background);
-      }
-      if (order === "background first" || order === "history in flight") {
-        active = resume();
-      }
-    } finally {
-      release.resolve();
-      await Promise.all([active, background]);
+    if (order === "background first") {
+      active = resume();
     }
+    await Promise.all([active, background]);
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]?.[0]).toMatchObject({
       sessionKey: key,
@@ -194,25 +175,16 @@ it.each(["visible first", "background first", "history in flight", "background o
       idempotencyKey: item.sendRunId,
     });
     expect(other.chatRunId).toBeNull();
-    if (order === "background only") {
-      expect(read).toHaveBeenCalledOnce();
-    } else {
-      expect(send.mock.calls[0]?.[0]).toMatchObject({ requireIdle: true });
+    if (order !== "background only") {
       expect(host.chatRunId).toBe(item.sendRunId);
-      expect(read).toHaveBeenCalledTimes(order === "history in flight" ? 1 : 0);
     }
     expect(listStoredChatOutboxes(other)).toEqual([]);
   },
 );
 
-it.each([
-  { pause: "history", successor: false },
-  { pause: "history", successor: true },
-  { pause: "payload", successor: false },
-  { pause: "payload", successor: true },
-])(
-  "hands legacy history recovery to a live pane only (pause: $pause, successor: $successor)",
-  async ({ pause, successor }) => {
+it.each([false, true])(
+  "hands an offline attachment to a live pane only (successor: %s)",
+  async (successor) => {
     const entered = createDeferred();
     const release = createDeferred();
     const target = { currentSessionId: "physical", chatDisplayedLeafEntryId: "anchor" };
@@ -221,19 +193,9 @@ it.each([
       status: "started",
       messageSeq: 1,
     }));
-    const history = idleChatHistory();
-    history.sessionInfo.sessionId = "physical";
     const { host } = admissionFixture("Offline attachment", {
       ...target,
       requestHandlers: {
-        "sessions.describe": { session: null },
-        "chat.history": async () => {
-          if (pause === "history") {
-            entered.resolve();
-            await release.promise;
-          }
-          return history;
-        },
         "chat.send": send,
       },
     });
@@ -250,15 +212,13 @@ it.each([
     if (successor) {
       onTestFinished(chatOutboxOwner(next).subscribe(next));
     }
-    if (pause === "payload") {
-      const read = payloadRead.readOutboxPayload;
-      vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
-        const result = await read(...args);
-        entered.resolve();
-        await release.promise;
-        return result;
-      });
-    }
+    const read = payloadRead.readOutboxPayload;
+    vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      entered.resolve();
+      await release.promise;
+      return result;
+    });
     const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
     let joined: Promise<void> | undefined;
     try {
@@ -293,14 +253,7 @@ it.each([
 
 it.each(
   [
-    "guarded",
-    "described",
-    "describing text",
-    "describing attachments",
-    "describing on disconnect",
-    "describing on epoch change",
-    "describing into busy",
-    "describing with nobody left",
+    "both stay",
     "unmount during second read",
     "source reconnects",
     "source disconnects",
@@ -320,45 +273,15 @@ it.each(
       status: "started",
       messageSeq: 1,
     }));
-    const session = {
-      ...idleChatHistory().sessionInfo,
-      sessionId: "physical",
-      activeLeafEntryId: "anchor",
-    };
-    let descriptions = 0;
-    const describing = mode.startsWith("describing ");
-    const guarded = !describing && mode !== "described";
     const entered = createDeferred();
     const release = createDeferred();
     const { host, dataUrls } = admissionFixture("Offline attachment", {
       ...target,
-      ...(mode === "describing text" ? { chatAttachments: [] } : {}),
-      requestHandlers: {
-        "sessions.describe": async () => {
-          descriptions++;
-          if (describing) {
-            entered.resolve();
-            await release.promise;
-          }
-          return mode === "describing into busy" && descriptions > 1
-            ? { session: { ...session, hasActiveRun: true } }
-            : { session };
-        },
-        "chat.history": { ...idleChatHistory(), sessionInfo: { ...session, hasActiveRun: true } },
-        "chat.send": send,
-      },
+      requestHandlers: { "chat.send": send },
     });
     await handleSendChat(host);
     const head = expectDefined(host.chatQueue[0], "offline head");
-    if (describing) {
-      host.chatMessage = "Second offline input";
-      await handleSendChat(host);
-      expect(host.chatQueue).toHaveLength(2);
-    }
     host.connected = true;
-    if (guarded) {
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
-    }
     const next = makeChatHost({
       ...target,
       client: host.client,
@@ -374,23 +297,21 @@ it.each(
       chatOutboxOwner(pane).syncHost(pane);
     };
     let detachedDuringRead = false;
-    if (!describing) {
-      const read = payloadRead.readOutboxPayload;
-      const reads = vi.spyOn(payloadRead, "readOutboxPayload");
+    const read = payloadRead.readOutboxPayload;
+    const reads = vi.spyOn(payloadRead, "readOutboxPayload");
+    reads.mockImplementationOnce(async (...args) => {
+      const payload = await read(...args);
+      entered.resolve();
+      await release.promise;
+      return payload;
+    });
+    if (mode === "unmount during second read") {
       reads.mockImplementationOnce(async (...args) => {
         const payload = await read(...args);
-        entered.resolve();
-        await release.promise;
+        detach();
+        detachedDuringRead = true;
         return payload;
       });
-      if (mode === "unmount during second read") {
-        reads.mockImplementationOnce(async (...args) => {
-          const payload = await read(...args);
-          detach();
-          detachedDuringRead = true;
-          return payload;
-        });
-      }
     }
     const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
     let joined: Promise<void> | undefined;
@@ -403,16 +324,9 @@ it.each(
       if (joinFirst) {
         leave(host);
       }
-      if (mode === "source reconnects" || mode === "describing on epoch change") {
+      if (mode === "source reconnects") {
         host.connectionEpoch += 1;
-      } else if (mode === "describing with nobody left") {
-        host.connected = false;
-        detach();
-      } else if (
-        mode === "source disconnects" ||
-        mode === "describing on disconnect" ||
-        mode === "describing into busy"
-      ) {
+      } else if (mode === "source disconnects") {
         host.connected = false;
       } else if (mode === "successor unmounts") {
         detach();
@@ -434,21 +348,7 @@ it.each(
     }
     expect(host.chatRunId).toBeNull();
     expect(detachedDuringRead).toBe(mode === "unmount during second read");
-    if (describing) {
-      expect(descriptions).toBe(mode === "describing with nobody left" ? 1 : 2);
-    }
-    if (mode === "describing into busy" || mode === "describing with nobody left") {
-      expect(send).not.toHaveBeenCalled();
-      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
-        { id: head.id, sendAttempts: 0 },
-        { text: "Second offline input", sendAttempts: 0 },
-      ]);
-      return;
-    }
-    if (
-      !describing &&
-      !["guarded", "described", "source reconnects", "source disconnects"].includes(mode)
-    ) {
+    if (!["both stay", "source reconnects", "source disconnects"].includes(mode)) {
       expect(host.request).not.toHaveBeenCalled();
       expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
         { id: head.id, sendAttempts: 0 },
@@ -458,7 +358,6 @@ it.each(
     expect(send).toHaveBeenCalledOnce();
     expect(next.chatRunId).toBe(head.sendRunId);
     const params = requireRecord(send.mock.calls[0]?.[0], "handoff");
-    expect(params.requireIdle).toBe(guarded ? true : undefined);
     expect(params).toMatchObject({
       idempotencyKey: head.sendRunId,
       sessionKey: head.sessionKey,
@@ -466,20 +365,10 @@ it.each(
       sessionId: "physical",
       expectedLeafEntryId: "anchor",
     });
-    if (mode === "describing text") {
-      expect(params.attachments).toBeUndefined();
-    } else {
-      expect(params.attachments).toMatchObject(
-        dataUrls.map((url) => ({ content: url.split(",")[1] })),
-      );
-    }
-    if (describing) {
-      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
-        { text: "Second offline input", sendAttempts: 0 },
-      ]);
-    } else {
-      expect(listStoredChatOutboxes(host)).toEqual([]);
-    }
+    expect(params.attachments).toMatchObject(
+      dataUrls.map((url) => ({ content: url.split(",")[1] })),
+    );
+    expect(listStoredChatOutboxes(host)).toEqual([]);
   },
 );
 
@@ -505,7 +394,6 @@ it.each(["alone", "sibling", "different conversation"])(
       await enteredBeforeSettling(gate.entered.promise, submission);
       host.client = createTestGatewayClient(host.request);
       host.connectionEpoch += 1;
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
       host.connected = true;
       if (mode !== "alone") {
         next = makeChatHost({
@@ -529,7 +417,6 @@ it.each(["alone", "sibling", "different conversation"])(
     if (mode === "sibling") {
       expect(send).toHaveBeenCalledOnce();
       expect(send.mock.calls[0]?.[0]).toMatchObject({
-        requireIdle: true,
         idempotencyKey: next?.chatRunId,
         expectedSessionId: "original",
         sessionId: "original",
@@ -575,7 +462,6 @@ it("does not reacquire a retired pane when the offline head is reordered during 
     return result;
   });
   host.connected = true;
-  host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
   const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
   try {
     await enteredBeforeSettling(entered.promise, draining);
@@ -597,96 +483,72 @@ it("does not reacquire a retired pane when the offline head is reordered during 
   });
   onTestFinished(chatOutboxOwner(fresh).subscribe(fresh));
   await resumeStoredChatOutboxes(fresh, chatOutboxDrainDependencies);
-  expect(send).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      message: "second",
-      requireIdle: true,
-      idempotencyKey: second!.sendRunId,
-    }),
-  );
-  expect(fresh.chatRunId).toBe(second!.sendRunId);
-  expect(listStoredChatOutboxes(fresh)[0]?.queue).toMatchObject([
-    { id: first!.id, sendAttempts: 0 },
+  expect(send.mock.calls.map(([params]) => params)).toMatchObject([
+    { message: "second", idempotencyKey: second!.sendRunId },
+    { message: "first", idempotencyKey: first!.sendRunId },
   ]);
+  expect(listStoredChatOutboxes(fresh)).toEqual([]);
 });
 
-it.each(["guarded", "described"])(
-  "resumes the original offline head after the last pane is replaced (%s)",
-  async (mode) => {
-    const target = { currentSessionId: "physical", chatDisplayedLeafEntryId: "anchor" };
-    const session = {
-      ...idleChatHistory().sessionInfo,
-      sessionId: "physical",
-      activeLeafEntryId: "anchor",
-    };
-    const gate = createDeferred();
-    const release = createDeferred();
-    const send = vi.fn((p: unknown) => ({
-      runId: requireRecord(p, "send").idempotencyKey,
-      status: "started",
-      messageSeq: 1,
-    }));
-    const { host } = admissionFixture("Reopened input", {
+it("resumes the original offline head after the last pane is replaced", async () => {
+  const target = { currentSessionId: "physical", chatDisplayedLeafEntryId: "anchor" };
+  const gate = createDeferred();
+  const release = createDeferred();
+  const send = vi.fn((p: unknown) => ({
+    runId: requireRecord(p, "send").idempotencyKey,
+    status: "started",
+    messageSeq: 1,
+  }));
+  const { host } = admissionFixture("Reopened input", {
+    ...target,
+    requestHandlers: { "chat.send": send },
+  });
+  await handleSendChat(host);
+  const head = expectDefined(host.chatQueue[0], "offline head");
+  host.connected = true;
+  const read = payloadRead.readOutboxPayload;
+  vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+    const result = await read(...args);
+    gate.resolve();
+    await release.promise;
+    return result;
+  });
+  const first = chatOutboxOwner(host);
+  const stop = first.subscribe(host);
+  onTestFinished(stop);
+  const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  let joined: Promise<void> | undefined;
+  let next: ReturnType<typeof makeChatHost>;
+  try {
+    await enteredBeforeSettling(gate.promise, draining);
+    stop();
+    await Promise.resolve();
+    next = makeChatHost({
       ...target,
-      requestHandlers: {
-        "sessions.describe": async () => {
-          gate.resolve();
-          await release.promise;
-          return { session };
-        },
-        "chat.send": send,
-      },
+      client: host.client,
+      sessions: host.sessions,
+      hello: host.hello,
     });
-    await handleSendChat(host);
-    const head = expectDefined(host.chatQueue[0], "offline head");
-    host.connected = true;
-    if (mode === "guarded") {
-      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
-      const read = payloadRead.readOutboxPayload;
-      vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
-        const result = await read(...args);
-        gate.resolve();
-        await release.promise;
-        return result;
-      });
-    }
-    const first = chatOutboxOwner(host);
-    const stop = first.subscribe(host);
-    onTestFinished(stop);
-    const draining = resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
-    let joined: Promise<void> | undefined;
-    let next: ReturnType<typeof makeChatHost>;
-    try {
-      await enteredBeforeSettling(gate.promise, draining);
-      stop();
-      await Promise.resolve();
-      next = makeChatHost({
-        ...target,
-        client: host.client,
-        sessions: host.sessions,
-        hello: host.hello,
-      });
-      const current = chatOutboxOwner(next);
-      expect(current === first, "released last pane before reopening").toBe(false);
-      onTestFinished(current.subscribe(next));
-      joined = resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
-      expect(send).not.toHaveBeenCalled();
-    } finally {
-      release.resolve();
-      await Promise.all([draining, joined]);
-    }
-    expect(send).toHaveBeenCalledOnce();
-    expect(host.chatRunId).toBeNull();
-    expect(next.chatRunId).toBe(head.sendRunId);
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      idempotencyKey: head.sendRunId,
-      sessionId: "physical",
-      expectedSessionId: "physical",
-      expectedLeafEntryId: "anchor",
-    });
-    expect(listStoredChatOutboxes(next)).toEqual([]);
-  },
-);
+    const current = chatOutboxOwner(next);
+    expect(current === first, "released last pane before reopening").toBe(false);
+    onTestFinished(current.subscribe(next));
+    joined = resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await Promise.all([draining, joined]);
+  }
+  expect(send).toHaveBeenCalledOnce();
+  expect(host.chatRunId).toBeNull();
+  expect(next.chatRunId).toBe(head.sendRunId);
+  expect(send.mock.calls[0]?.[0]).toMatchObject({
+    idempotencyKey: head.sendRunId,
+    sessionId: "physical",
+    expectedSessionId: "physical",
+    expectedLeafEntryId: "anchor",
+  });
+  expect(listStoredChatOutboxes(next)).toEqual([]);
+});
 
 it("sends an attachment draft once when Send is clicked again before it is stored", async () => {
   const { host } = admissionFixture("Send the photo");
@@ -817,6 +679,7 @@ it.each(["committed", "payload failure", "metadata failure", "unrelated send"])(
         await older;
       });
       await enteredBeforeSettling(olderStarted.promise, older);
+      host.connected = false;
       host.chatMessage = "First prompt";
       host.chatAttachments = attachments;
     }

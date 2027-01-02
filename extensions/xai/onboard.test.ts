@@ -30,6 +30,19 @@ describe("xai onboard", () => {
     expect(cfg.agents?.defaults?.models?.[XAI_DEFAULT_MODEL_REF]?.alias).toBe("Grok");
   });
 
+  it("does not persist account-only beta access as a configured model", () => {
+    const provider = applyXaiProviderConfig({ models: { mode: "replace" } }).models?.providers?.xai;
+    const model = provider?.models?.[0];
+    if (!provider || !model) {
+      throw new Error("expected xAI provider");
+    }
+    const cfg = applyXaiOAuthConfig(
+      {},
+      { ...provider, models: [model, { ...model, id: "grok-5-beta" }] },
+    );
+    expect(cfg.models?.providers?.xai?.models?.map(({ id }) => id)).toEqual(["grok-4.7"]);
+  });
+
   it("keeps authored xAI models without pinning the curated inventory", () => {
     const legacy = createLegacyProviderConfig({
       providerId: "xai",

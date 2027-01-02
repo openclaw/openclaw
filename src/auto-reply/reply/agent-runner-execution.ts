@@ -201,6 +201,7 @@ async function executeAgentTurnInternalLoop(
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
       resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
+      restartTraceparent: params.followupRun.run.internalEventExecution?.restartTraceparent,
       wakeSource: readHiddenWakeSource(params.followupRun.run.inputProvenance),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
@@ -558,17 +559,21 @@ async function executeAgentTurnInternalLoop(
     for (const payload of runResult.payloads ?? []) {
       const metadata = getReplyPayloadMetadata(payload);
       const failure = metadata?.providerFailure;
-      if (
-        !payload.isError ||
-        !metadata?.terminalProviderError ||
-        metadata.precedingInputAnswer ||
-        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
-      ) {
+      if (!payload.isError || !failure?.reason || metadata?.precedingInputAnswer) {
+        continue;
+      }
+      const failedSummary = runResult.meta?.error?.kind === "compaction_failure";
+      const shared = failedSummary
+        ? failure.reason === "auth" || failure.reason === "auth_permanent"
+        : metadata?.terminalProviderError &&
+          (failure.reason === "server_error" || failure.reason === "overloaded");
+      if (!shared) {
         continue;
       }
       const raw = failure.rawError ?? "";
       const error = new FailoverError(raw, {
         reason: failure.reason,
+        code: failedSummary ? failure.code : undefined,
         rateLimitResetAt: failure.rateLimitResetAt,
         rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
       });

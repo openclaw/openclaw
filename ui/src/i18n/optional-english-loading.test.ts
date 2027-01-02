@@ -57,7 +57,8 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
     contextClientTools: "Client tools",
     contextAvailableOnDemand: "Tools loaded on use",
     contextDeferredEstimate: "Schema sizes, not current usage.",
-    contextUnavailable: "No matching context report. Send a message to capture one.",
+    contextUnavailable: "No matching context report.",
+    contextUsageUnavailable: "Context-window usage is unavailable for this run.",
     contextReserve: "{tokens} tokens reserved outside this budget",
     contextFreeShort: "{tokens} free",
     contextReserveShort: "+{tokens} reserved",
@@ -552,6 +553,13 @@ it("loads optional chat copy with its view while keeping admission errors synchr
   expect(manager.t("chat.workspaceFiles.search")).toBe("chat.workspaceFiles.search");
   expect(manager.t("chat.permissions.tryAgain")).toBe("chat.permissions.tryAgain");
   expect(manager.t("chat.composer.menu.addMcpServer")).toBe("chat.composer.menu.addMcpServer");
+
+  expect(manager.t("chat.queue.editUnsentMessage")).toBe("Edit unsent message");
+  expect(manager.t("chat.queue.editQueuedMessage")).toBe("chat.queue.editQueuedMessage");
+  await import("../pages/chat/components/chat-composer-queue.tsx");
+  expect(manager.t("chat.queue.editQueuedMessage")).toBe("Edit queued message");
+  expect(manager.t("chat.queue.states.pausedByStop")).toBe("Queue paused");
+  expect(manager.t("chat.queue.states.needsReview")).toBe("Needs review");
 
   await import("../pages/chat/components/chat-session-workspace-breadcrumb.tsx");
   expect(manager.t("chat.workspaceFiles.search")).toBe("Search files");

@@ -304,20 +304,56 @@ export function respondControlUiNotAcceptable(res: ServerResponse) {
   respondPlainText(res, 406, "Not Acceptable");
 }
 
+export type ControlUiHtmlEncodingResult =
+  | { kind: "not-acceptable" }
+  | { kind: "encoded"; encoding: ControlUiRepresentationEncoding; body: string | Buffer };
+
+export function setControlUiHtmlEncodingHeaders(
+  res: ServerResponse,
+  encoding: ControlUiRepresentationEncoding,
+) {
+  res.setHeader("Vary", "Accept-Encoding");
+  if (encoding === "identity") {
+    res.removeHeader("Content-Encoding");
+  } else {
+    res.setHeader("Content-Encoding", encoding);
+  }
+}
+
+export async function encodeControlUiHtmlBody(
+  req: IncomingMessage,
+  body: string,
+  options?: { allowIdentityFallback?: boolean },
+): Promise<ControlUiHtmlEncodingResult> {
+  const encoding = resolveControlUiHtmlEncoding(req);
+  if (encoding === "not-acceptable") {
+    if (!options?.allowIdentityFallback) {
+      return { kind: "not-acceptable" };
+    }
+    return { kind: "encoded", encoding: "identity", body };
+  }
+  if (encoding === "identity") {
+    return { kind: "encoded", encoding, body };
+  }
+  try {
+    const encoded = await cachedCompressedControlUiHtml(body, encoding);
+    return { kind: "encoded", encoding, body: encoded };
+  } catch {
+    return { kind: "encoded", encoding: "identity", body };
+  }
+}
+
 export async function sendControlUiHtmlBody(
   req: IncomingMessage,
   res: ServerResponse,
   body: string,
   isCurrent?: () => boolean,
 ) {
-  const encoding = resolveControlUiHtmlEncoding(req);
-  if (encoding === "not-acceptable") {
+  const result = await encodeControlUiHtmlBody(req, body);
+  if (result.kind === "not-acceptable") {
     respondControlUiNotAcceptable(res);
     return;
   }
-  setControlUiEncodingHeaders(res, "index.html", encoding);
-  const encoded =
-    encoding === "identity" ? body : await cachedCompressedControlUiHtml(body, encoding);
   const ingress = getRemoteControlUiIngressContext(req);
   if (ingress) {
     assertRemoteControlUiIngressCurrent(ingress);
@@ -330,5 +366,6 @@ export async function sendControlUiHtmlBody(
     respondPlainText(res, 403, "Session access changed. Reload the conversation or log in again.");
     return;
   }
-  res.end(encoded);
+  setControlUiHtmlEncodingHeaders(res, result.encoding);
+  res.end(result.body);
 }

@@ -832,6 +832,18 @@ describe("sessions.changed settlement notices", () => {
     expect(published.map(({ reason }) => reason)).toEqual(["send", "send"]);
   });
 
+  it("drops a kept settlement when an abort is the notice that goes out", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "abort",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "abort"]);
+  });
+
   it("drains a keyed deletion at once instead of preparing the settlement it superseded", async () => {
     const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
     const held = createDeferred();

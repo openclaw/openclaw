@@ -52,7 +52,7 @@ import { getRequesterProfile, transferRequesterProfile } from "../requester-prof
 import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
-import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
+import { resolveEffectiveReplyRoute, resolveReplyRecoveryRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
 import {
   buildPersistedMediaImageLayout,
@@ -62,7 +62,7 @@ import {
 } from "./get-reply-run-helpers.js";
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
-  bindQueuedPersonalCronEditor,
+  bindLinkedSenderReadmission,
   createReplyCronAuthorityFactory,
   resolveReplyPersonalCronProfileId,
   logReplyCronOwnerWithoutAuthority,
@@ -187,7 +187,6 @@ export async function executePreparedReplyRun(
     { provider, model },
     opts?.modelOverride,
   );
-  const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   const queuedFollowupAbortSignal =
     opts?.turnAdoptionLifecycle || inboundEventKind === "room_event"
       ? (opts?.queuedFollowupAbortSignal ??
@@ -206,6 +205,11 @@ export async function executePreparedReplyRun(
       ChatType: ctx.ChatType ?? sessionCtx.ChatType,
     },
     entry: preparedSessionState.sessionEntry,
+  });
+  const originatingThreadId = resolveRoutedDeliveryThreadId({
+    ctx,
+    replyChannel: replyRoute.channel,
+    sessionKey,
   });
   const ingressProvider = ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider;
   const messageProvider = resolveOriginMessageProvider({
@@ -468,16 +472,19 @@ export async function executePreparedReplyRun(
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
-  const createChannelCronAuthority =
+  const channelCronParams =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
-      ? createReplyCronAuthorityFactory(sessionCtx, {
+      ? {
           personalProfileId,
           creationSession: preparedSessionState.sessionEntry,
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,
-        })
+          chatType: replyRoute.chatType,
+        }
       : undefined;
+  const createChannelCronAuthority =
+    channelCronParams && createReplyCronAuthorityFactory(sessionCtx, channelCronParams);
   if (authorityRunId && !inheritedCronCreatorAuthorityCapability && !createChannelCronAuthority) {
     logReplyCronOwnerWithoutAuthority(sessionCtx, {
       channel: messageProvider,
@@ -491,14 +498,9 @@ export async function executePreparedReplyRun(
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
-    createPersonalCronEditor: bindQueuedPersonalCronEditor(
-      !isRoomEvent &&
-        !inputProvenance &&
-        !opts?.scheduledAutomation &&
-        !opts?.suppressNextUserMessagePersistence
-        ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
-        : undefined,
-    ),
+    readmitCronAuthority: channelCronParams
+      ? bindLinkedSenderReadmission(channelCronParams)
+      : inheritedCronCreatorAuthorityCapability?.readmit,
     groupParticipation:
       groupParticipation && !hasInboundAudio(sessionCtx)
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
@@ -572,6 +574,10 @@ export async function executePreparedReplyRun(
     originatingChannel: replyRoute.channel,
     originatingTo: replyRoute.to,
     originatingDeliveryTo: ctx.ReplyDeliveryTo,
+    recoveryRoute: resolveReplyRecoveryRoute(ctx, {
+      ...replyRoute,
+      threadId: replyRoute.threadId ?? originatingThreadId,
+    }),
     originatingAccountId: replyRoute.accountId,
     originatingThreadId: replyRoute.threadId ?? originatingThreadId,
     originatingReplyToId: promptSessionCtx.ReplyToId,
@@ -768,7 +774,7 @@ export async function executePreparedReplyRun(
     },
   };
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
-    bindQueuedMessageRefresh(followupRun, ctx);
+    bindQueuedMessageRefresh(followupRun, ctx, params.selectPreparedLinks);
   }
   const { readEditedBodies } = state.promptBodies;
   if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {

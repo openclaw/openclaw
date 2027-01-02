@@ -49,10 +49,12 @@ import { sessionListResult } from "./chat-model.ts";
 import { sidebarGatewayHello } from "./gateway-methods.ts";
 import { waitForSolid } from "./solid-settle.ts";
 
-// mock-isolation: Keep attention health RPCs out of sidebar call-order assertions; sidebar-attention.test.ts owns its rendering.
-vi.mock("../components/sidebar-attention.tsx", () => ({
-  SidebarAttention: () => document.createElement("openclaw-sidebar-attention"),
-}));
+if (!("__vitest_browser__" in globalThis)) {
+  // mock-isolation: Isolate unit RPC order only; Chromium cannot remap an imported sidebar.
+  vi.doMock("../components/sidebar-attention.tsx", () => ({
+    SidebarAttention: () => document.createElement("openclaw-sidebar-attention"),
+  }));
+}
 
 export type SessionGroupMutationResult = Awaited<ReturnType<SessionCapability["groupsRename"]>>;
 type SessionDeleteResult = Awaited<ReturnType<SessionCapability["delete"]>>;
