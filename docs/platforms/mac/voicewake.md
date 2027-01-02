@@ -43,7 +43,7 @@ under **Dashboard → Settings → This Mac → Permissions**.
 - Trigger words are [Gateway settings](/nodes/voicewake). The Mac uses the Primary Gateway's
   list.
 - Other options cover trigger and send chimes, starting Talk Mode on wake, Talk phase
-  sounds, Shift-to-stop, and realtime relay.
+  sounds, Right Option to stop, and realtime relay.
 
 <a id="forwarding-behavior" />
 
