@@ -239,6 +239,26 @@ it("uses admitted reference facts while retaining invalid and trimmed current ID
   }
 });
 
+it("reads each end of a session ID at most once during cold admission", () => {
+  const ids = ["ordinary", "!bounded!", "history\u00a0"];
+  for (const id of ids) {
+    addNode(id);
+  }
+  database.exec("UPDATE session_nodes SET entry_valid = 1");
+  using native = new DatabaseSync(":memory:");
+  const unicode = native.prepare("SELECT unicode(?) AS code");
+  let inspections = 0;
+  database.function("unicode", { deterministic: true }, (value) => {
+    inspections++;
+    return unicode.get(value)?.code ?? null;
+  });
+
+  const keys = readSessionAdmissionProtectionKeys({ db: database }, ["history"]);
+
+  expect(keys).toEqual(new Set(["agent:main:history"]));
+  expect(inspections).toBeLessThanOrEqual(2 * ids.length);
+});
+
 it("filters valid unreferenced nodes in SQL and skips JSON parsing when entry_json is unneeded", () => {
   for (let i = 0; i < 100; i++) {
     addNode(`unrelated-old-${i}`);
