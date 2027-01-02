@@ -11,6 +11,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as isolatedAgent from "../cron/isolated-agent.js";
 import { CronService } from "../cron/service.js";
+import type { CronAddOptions } from "../cron/service/state.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
@@ -191,7 +192,7 @@ async function withAutomations(
     allow: (access: Access) => void;
     add: (
       job: Pick<CronJobCreate, "schedule" | "payload" | "delivery" | "failureAlert"> &
-        Partial<Pick<CronJobCreate, "sessionTarget">>,
+        Pick<CronAddOptions, "sourceConversation">,
     ) => Promise<string>;
     pause: (id: string) => Promise<unknown>;
     resume: (id: string, state?: CronStoredJob["state"]) => Promise<unknown>;
@@ -323,7 +324,7 @@ async function withAutomations(
           ownerId: owner.id,
           marker: state.path("ran"),
           allow,
-          add: async (job) => {
+          add: async ({ sourceConversation, ...job }) => {
             const { id } = await cron.add(
               {
                 name: "Garden",
@@ -336,7 +337,11 @@ async function withAutomations(
                 deleteAfterRun: false,
                 ...job,
               },
-              { saver: { profileId: owner.id }, ...(sandboxed ? { streamSandbox: target } : {}) },
+              {
+                saver: { profileId: owner.id },
+                sourceConversation,
+                ...(sandboxed ? { streamSandbox: target } : {}),
+              },
             );
             if (job.schedule.kind === "every" || job.schedule.kind === "at") {
               timed.push(id);
@@ -1013,11 +1018,11 @@ it.each([
         );
       }
       const id = await add({
-        ...(kind === "agent task in a worktree chat"
-          ? { sessionTarget: `session:${worktreeChat}` as const }
-          : {}),
         schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
         payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
+        ...(kind === "agent task in a worktree chat"
+          ? { sourceConversation: { sessionKey: worktreeChat, sessionId: "worktree-chat" } }
+          : {}),
       });
       await vi.waitFor(
         async () => {
