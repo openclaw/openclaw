@@ -21,6 +21,7 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
 import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import { isChannelOwner } from "./operator-admission.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -136,21 +137,36 @@ export async function recordRestartResumeFailure(params: {
   }
   const source = selected.kind === "unavailable" ? (saved?.admittedSource ?? selected) : selected;
   const own = parseSessionDeliveryRoute(target.sessionKey);
+  const prepared =
+    source.kind === "channel"
+      ? await prepareUserChannelIdentityAuthority({
+          authorizationId: source.snapshot.reference.id,
+          policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
+        }).catch(() => undefined)
+      : undefined;
+  const identity = prepared?.linked.identity;
+  const access =
+    identity &&
+    (await prepareChannelOperatorAuthority(cfg, { identity, prepared }).catch(() => undefined));
   const requester =
     source.kind === "channel"
-      ? (
-          await prepareUserChannelIdentityAuthority({
-            authorizationId: source.snapshot.reference.id,
-            policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
-          }).catch(() => undefined)
-        )?.linked.identity
+      ? access?.state === "linked"
+        ? identity
+        : undefined
       : source.kind === "channel-owner" && isChannelOwner(cfg, source.sender)
         ? source.sender
         : undefined;
   const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
   const sessionRoute = deliveryContextFromSession(entry);
   const routes = turnRoute
-    ? [turnRoute, turnRoute.to && turnRoute.channel === sessionRoute?.channel && sessionRoute]
+    ? [
+        turnRoute,
+        turnRoute.to &&
+          turnRoute.channel === sessionRoute?.channel && {
+            ...sessionRoute,
+            threadId: turnRoute.threadId,
+          },
+      ]
     : [sessionRoute];
   const destination = routes.find((route) => {
     if (!route || !route.channel || !route.to || !route.accountId) {

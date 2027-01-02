@@ -24,7 +24,10 @@ import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
+import {
+  CHAT_OUTBOX_RETRY_DEFAULT_MS,
+  retryableGatewayDelayMs,
+} from "./chat-outbox-retry-delay.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -34,6 +37,7 @@ import {
   queuedChatRejectionState,
   updateQueuedSendItem,
 } from "./chat-send-queue-state.ts";
+import { PendingChatAdmission } from "./chat-send-request.ts";
 import {
   surfaceChatDeliveryFailure,
   chatOfflineQueueStorageError,
@@ -157,16 +161,30 @@ export function settleQueuedChatSendFailure(
     reportFailure();
     return "failed";
   }
-  if (err instanceof GatewayProtocolRequestTimeoutError) {
+  const retryDelayMs = retryableGatewayDelayMs(err);
+  if (err instanceof PendingChatAdmission || err instanceof GatewayProtocolRequestTimeoutError) {
     finishSending();
     if (!readQueuedMessageById(host, id)) {
       return "pending";
     }
-    const retained = setState("waiting-reconnect");
+    const retained =
+      err instanceof PendingChatAdmission
+        ? updateQueuedSendItem(host, storageMode, id, (item) => ({
+            ...item,
+            admissionPending: true,
+            retryLifecycleRevision:
+              item.retryLifecycleRevision !== undefined
+                ? item.retryLifecycleRevision
+                : err.lifecycleRevision,
+            expectedLeafEntryId: err.expectedLeafEntryId,
+            sendState: "waiting-reconnect",
+            sendError: undefined,
+          }))
+        : setState("waiting-reconnect");
     if (!retained) {
       return storageFailed();
     }
-    scheduleRetry(CHAT_OUTBOX_RETRY_DEFAULT_MS);
+    scheduleRetry(retryDelayMs ?? CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";
   }
   const recoverable =
@@ -178,7 +196,6 @@ export function settleQueuedChatSendFailure(
     err instanceof Error &&
     !(err instanceof GatewayRequestError) &&
     err.message === "gateway not connected";
-  const retryDelayMs = retryableGatewayDelayMs(err);
   const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
   const rejectedRetry =
     safelyRejected && queued.retryLifecycleRevision !== undefined && !queued.sendAttempts;

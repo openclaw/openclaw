@@ -92,7 +92,7 @@ export async function preparePendingInputStore(
   assertCurrent();
   const options = {
     ...toDatabaseOptions(resolved),
-    admissionScope: { chatKeys: [resolved.sessionKey] },
+    admissionScope: { chatKeys: [resolved.sessionKey], sqlite: true as const },
     path: resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
   };
   if (

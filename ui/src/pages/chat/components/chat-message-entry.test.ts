@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { pendingText } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
@@ -248,6 +249,16 @@ describe("chat transcript entry lifecycle", () => {
     expect(view.container.querySelector(".chat-bubble.streaming")).toBe(reply);
     expect(reply.querySelector(".chat-text p")).toBe(paragraph);
 
+    const queue: ChatQueueItem[] = ["A", "B"].map((id, index) => ({
+      id,
+      text: id,
+      createdAt: 3_500 + index,
+      sendState: "waiting-idle",
+    }));
+    view.set({ queue });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 480, 122.5));
+    view.set({ runWorking: false, runFinalizing: true });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
     const terminal = {
       role: "assistant",
       content: completedText,
@@ -258,6 +269,7 @@ describe("chat transcript entry lifecycle", () => {
       stream: null,
       streamStartedAt: null,
       runWorking: false,
+      runFinalizing: false,
       runActive: false,
       runId: null,
     });
@@ -274,6 +286,8 @@ describe("chat transcript entry lifecycle", () => {
       expect(matches[0], stage + ": unrelated reply is untouched").toBe(earlierReply);
       const current = expectDefined(matches[1], stage + ": current answer");
       expect.soft(current.closest(".chat-virtual-row"), stage + ": run frame").toBe(row);
+      expect(row.querySelector(".chat-working-indicator")).toBeNull();
+      expect(getComputedStyle(row).minHeight).toBe("122.5px");
       expect(current.textContent, stage + ": visible response").toContain(
         "A new reply with more tokens",
       );
@@ -282,6 +296,17 @@ describe("chat transcript entry lifecycle", () => {
     expect(view.container.querySelector('[data-entry-id="answer"]')).toBe(
       bubbles(view.container).at(-1),
     );
+    view.set({ queue: queue.toReversed() });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ typingActors: [{ id: "peer", label: "Ayaan" }] });
+    expect(view.container.querySelector('[data-virtual-row-key="presence:typing"]')).not.toBeNull();
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ typingActors: [] });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ queue: [], pendingInputs: [{ ...pendingText("B", 4_100), queued: true }] });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ pendingInputs: [] });
+    expect(getComputedStyle(row).minHeight).not.toBe("122.5px");
     view.remount();
     expect(entering(view.container)).toHaveLength(0);
   });

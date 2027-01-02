@@ -1,9 +1,9 @@
 import Foundation
-import OpenClawKit
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
+@testable import OpenClawKit
 
 struct ChatSideChatTests {
     @Test func `side chat immediately follows new chat for a saved chat only`() {
@@ -550,5 +550,22 @@ struct ChatSideChatTests {
         #expect(request.params["agentId"]?.value as? String == "design")
         #expect(request.params["forkFrom"]?.value as? String == "last-completed")
         #expect(request.params["incognito"]?.value as? Bool == true)
+    }
+
+    @Test @MainActor func `side chat lookup subscribes only to session changes`() async {
+        let gateway = GatewayNodeSession()
+        let subscription = await ChatSideChatLookup.makeSessionEventSubscription(gateway: gateway)
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        for index in 0..<50 {
+            await gateway._test_broadcastServerEvent(EventFrame(
+                type: "event", event: index.isMultiple(of: 2) ? "chat" : "agent"))
+        }
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        subscription.cancel()
+        var events: [String] = []
+        for await frame in subscription.events {
+            events.append(frame.event)
+        }
+        #expect(events == ["sessions.changed", "sessions.changed"])
     }
 }
