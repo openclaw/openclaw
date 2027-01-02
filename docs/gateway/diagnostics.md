@@ -100,7 +100,7 @@ Saved files are in `~/.openclaw/logs/stability/`.
 ### Slow or stalled Gateway
 
 - `diagnostic.liveness.warning` means that the Gateway was slow to respond. See [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay).
-- `main-thread stall` log lines name the operation that blocked the Gateway. See [Main-thread stall logs](/gateway/health#main-thread-stall-logs).
+- `main-thread stall` log lines name the operation that blocked the Gateway. An idle wake counts as late only if both the wall clock and the monotonic clock show a delay, so setting the clock back alone won’t trigger a warning. See [Main-thread stall logs](/gateway/health#main-thread-stall-logs).
 - `slow ...` log lines name one slow operation and how long its phases took. Phases overlap, so do not add them up. See [Diagnostic log messages](/gateway/logging#diagnostic-log-messages).
 - A stalled-session warning only reports the problem. It does not stop the run.
 - When a client disconnects, the log line has its `durationMs` and, when known, a `cause`. `heartbeat-timeout` means that the client stopped answering pings.

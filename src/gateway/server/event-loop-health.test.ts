@@ -74,7 +74,7 @@ function createMonitorHarness(params?: {
 }) {
   let nowMs = 10_000;
   nativeDelay.max = 20_000_000;
-  const wallOffsetMs = params?.schedulerWallOffsetMs ?? 0;
+  let wallOffsetMs = params?.schedulerWallOffsetMs ?? 0;
   const clock = createGatewaySchedulerClock(nowMs + wallOffsetMs);
   const scheduler = createTestGatewayScheduler(clock.clock);
   const cpuMsPerWallMs = params?.cpuMsPerWallMs ?? 0.1;
@@ -123,6 +123,10 @@ function createMonitorHarness(params?: {
     sample,
     samples,
     elapseWithoutSampling,
+    stepWallClock: (deltaMs: number) => {
+      wallOffsetMs += deltaMs;
+      clock.setTime(nowMs + wallOffsetMs);
+    },
     stall: (elapsedMs: number, nativeTimerCaughtUp = true) =>
       scheduler.schedule({
         id: "maintenance:synthetic-work",
@@ -171,6 +175,26 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     harness.elapseWithoutSampling(12_000);
     nativeDelay.max = 20_000_000;
     await harness.samples(1, { degraded: true, delayMaxMs: 2_020, reasons: ["event_loop_delay"] });
+  });
+
+  it("does not report an idle wake delayed only by a wall-clock step back as a stall", async () => {
+    vi.spyOn(mainThreadStall, "createMainThreadStallMonitor").mockReturnValue({
+      drain: () => ({ stalls: [], dropped: 0, unattributedDropped: 0, delayMaxMs: 0 }),
+      setEventLoopSampling: () => {},
+      reset: () => {},
+      stop: () => {},
+    });
+    const harness = createMonitorHarness({
+      isIdle: () => true,
+      schedulerWallOffsetMs: 1_700_000_000_000,
+    });
+    await harness.samples(500, { degraded: false });
+    for (let cycle = 0; cycle < 3; cycle++) {
+      harness.stepWallClock(-1_600);
+      await harness.samples(600);
+      expect(harness.monitor.snapshot()?.delayMaxMs ?? 0).toBeLessThan(1_000);
+      harness.expectHealth({ degraded: false });
+    }
   });
 
   it("keeps idle callback stalls and resumes one-second sampling after degradation", async () => {
