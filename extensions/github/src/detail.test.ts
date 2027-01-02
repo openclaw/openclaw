@@ -367,9 +367,10 @@ describe("GitHub detail selected read identity", () => {
       const first = read();
       if (stage === "concurrent repository read") {
         await started.promise;
-        expect((await read(undefined, false, identity())).title).toBe("Read me");
+        const second = read(undefined, false, identity());
         revoke();
         pending.resolve(json(publicRepo));
+        expect((await second).title).toBe("Read me");
       }
       await expect(first).rejects.toThrow("identity changed");
       const healthyFetch = stage === "optional content" ? authenticatedFetch(payload) : fetchMock;
@@ -837,6 +838,138 @@ describe("progressive GitHub documents", () => {
       comments: [],
       commentsTotal: 0,
     });
+  });
+  it("coalesces concurrent authenticated overview reads and reuses base.repo attestation", async () => {
+    const repoUrl = (repo: string) => `https://api.github.com/repos/octocat/${repo}`;
+    const input = target("pull");
+    const pullDeferred = createDeferred<Response>();
+    const pullStarted = createDeferred<void>();
+    const pullPayload = item({
+      base: { sha: "b".repeat(40), ref: "main", repo: { ...publicRepo, url: repoUrl(input.repo) } },
+    });
+    let repoChecks = 0;
+    let pullReads = 0;
+    const fetchMock = authenticatedFetch(pullPayload, (path) => {
+      if (path === `/repos/octocat/${input.repo}`) {
+        repoChecks += 1;
+        return undefined;
+      }
+      if (path.endsWith("/pulls/1")) {
+        pullReads += 1;
+        pullStarted.resolve();
+        return pullDeferred.promise;
+      }
+      return undefined;
+    });
+    const first = loadGitHubDetail(input, identity(), fetchMock, false, "overview");
+    await pullStarted.promise;
+    const second = loadGitHubDetail(input, identity(), fetchMock, false, "overview");
+    const third = loadGitHubDetail(input, identity(), fetchMock, false, "overview");
+    pullDeferred.resolve(json(pullPayload));
+    const [doc1, doc2, doc3] = await Promise.all([first, second, third]);
+    expect(doc1.title).toBe("Read me");
+    expect(doc2).toBe(doc1);
+    expect(doc3).toBe(doc1);
+    expect(repoChecks).toBe(1);
+    expect(pullReads).toBe(1);
+
+    const privateBaseInput = target("pull");
+    const privateBaseFetch = authenticatedFetch(
+      item({
+        base: {
+          sha: "b".repeat(40),
+          ref: "main",
+          repo: {
+            id: 123,
+            private: true,
+            visibility: "private",
+            url: repoUrl(privateBaseInput.repo),
+          },
+        },
+      }),
+    );
+    await expectStatus(
+      loadGitHubDetail(privateBaseInput, identity(), privateBaseFetch, false, "overview"),
+      404,
+    );
+  });
+
+  it("omits markdown body from deferred checks reads", async () => {
+    const { read } = fixture("pull", fullPull());
+    const overview = await read("overview");
+    const checks = await read("checks");
+    expect(overview.body).toBe(item().body);
+    expect(checks.body).toBe("");
+    expect(checks.checks).toMatchObject({ state: "neutral", commit: sha });
+  });
+
+  it("joins in-flight overview for concurrent checks, reuses warm avatar, and blocks private repos", async () => {
+    const repoUrl = (repo: string) => `https://api.github.com/repos/octocat/${repo}`;
+    const input = target("pull");
+    const pullDeferred = createDeferred<Response>();
+    const pullStarted = createDeferred<void>();
+    const checksDeferred = createDeferred<Response>();
+    const checksStarted = createDeferred<void>();
+    const avatarDeferred = createDeferred<Response>();
+    const pullPayload = item({
+      user: { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/99" },
+      base: { sha: "b".repeat(40), ref: "main", repo: { ...publicRepo, url: repoUrl(input.repo) } },
+    });
+    let repoCalls = 0;
+    let pullCalls = 0;
+    const fetchMock = authenticatedFetch(pullPayload, (path) => {
+      if (path === `/repos/octocat/${input.repo}`) {
+        repoCalls += 1;
+        return undefined;
+      }
+      if (path.endsWith("/pulls/1")) {
+        pullCalls += 1;
+        pullStarted.resolve();
+        return pullDeferred.promise;
+      }
+      if (path.endsWith("/check-runs")) {
+        checksStarted.resolve();
+        return checksDeferred.promise;
+      }
+      if (path === "/u/99") {
+        return avatarDeferred.promise;
+      }
+      return undefined;
+    });
+    const overviewPromise = loadGitHubDetail(input, identity(), fetchMock, false, "overview");
+    await pullStarted.promise;
+    const checksPromise = loadGitHubDetail(input, identity(), fetchMock, false, "checks");
+    pullDeferred.resolve(json(pullPayload));
+    await checksStarted.promise;
+    avatarDeferred.resolve(pngResponse());
+    const overviewDoc = await overviewPromise;
+    expect(overviewDoc.imageUrl).toBe("data:image/png;base64,iVBORw==");
+    checksDeferred.resolve(json({ total_count: 0, check_runs: [] }));
+    const checksDoc = await checksPromise;
+    expect(checksDoc.checks).toMatchObject({ state: "neutral", commit: sha });
+    expect(checksDoc.imageUrl).toBeUndefined();
+    expect(repoCalls).toBe(2);
+    expect(pullCalls).toBe(1);
+
+    const privateInput = target("pull");
+    let privateRepoCalls = 0;
+    const privateDeferred = createDeferred<Response>();
+    const privateStarted = createDeferred<void>();
+    const privateFetch = vi.fn(async (request: RequestInfo | URL) => {
+      if (requestPath(request) === `/repos/octocat/${privateInput.repo}`) {
+        privateRepoCalls += 1;
+        privateStarted.resolve();
+        return privateDeferred.promise;
+      }
+      throw new Error(`unexpected request ${requestUrl(request)}`);
+    });
+    const p1 = loadGitHubDetail(privateInput, identity(), privateFetch, false, "overview");
+    await privateStarted.promise;
+    const p2 = loadGitHubDetail(privateInput, identity(), privateFetch, false, "checks");
+    privateDeferred.resolve(json({ ...publicRepo, private: true, visibility: "private" }));
+    await expectStatus(p1, 404);
+    await expectStatus(p2, 404);
+    expect(privateRepoCalls).toBe(1);
   });
 });
 
