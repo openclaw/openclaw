@@ -311,12 +311,29 @@ describe("authenticated GitHub identity sync", () => {
     });
   });
 
-  it("activates only the standard required-header Cloudflare Access contract", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      expect(cloudflareSync({})).toBeTypeOf("function");
-      expect(cloudflareSync({ userHeader: "x-forwarded-user" })).toBeUndefined();
-      expect(cloudflareSync({ requiredHeaders: ["x-forwarded-proto"] })).toBeUndefined();
-    });
+  it("activates only the authenticated required-header Cloudflare Access contract", () => {
+    const transport = vi.spyOn(globalThis, "fetch");
+    const params = accessParams();
+    expect(cloudflareSync({})).toBeTypeOf("function");
+    expect(
+      cloudflareSync({
+        userHeader: " CF-Access-Authenticated-User-Email ",
+        requiredHeaders: [" CF-Access-JWT-Assertion "],
+      }),
+    ).toBeTypeOf("function");
+    expect(cloudflareSync({ userHeader: "x-forwarded-user" })).toBeUndefined();
+    expect(cloudflareSync({ requiredHeaders: ["x-forwarded-proto"] })).toBeUndefined();
+    for (const overrides of [
+      { authConfig: undefined },
+      { authConfig: { ...params.authConfig, mode: "token" as const } },
+      { authResult: { ...params.authResult, ok: false } },
+      { authResult: { ...params.authResult, method: "token" as const } },
+      { authResult: { ...params.authResult, user: "" } },
+      { requestHeaders: {} },
+    ]) {
+      expect(createAuthenticatedGitHubIdentitySync({ ...params, ...overrides })).toBeUndefined();
+    }
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it.each([

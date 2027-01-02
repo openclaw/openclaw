@@ -1,4 +1,5 @@
 export { resolveGatewayPort } from "../config/paths.js";
+export { resolveCloudflareAccessIdentityConfigIssue } from "../gateway/cloudflare-access-identity-config.js";
 export { classifyGatewayProbePath } from "../gateway/gateway-http-route-contracts.js";
 export {
   isProtectedPluginRoutePathFromContext,

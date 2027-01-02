@@ -20,6 +20,33 @@ const visitorAccountSeatsSchema = Type.Object(
 );
 export type VisitorAccountSeats = Static<typeof visitorAccountSeatsSchema>;
 
+const invitationSetupSchema = Type.Union([Type.Literal("configured"), Type.Literal("blocked")], {
+  description: "Setup for a new target, not a test of write permissions or sign-in.",
+});
+export const visitorCheckDetailsSchema = Type.Object(
+  {
+    email: invitationSetupSchema,
+    github: invitationSetupSchema,
+    role: Type.Optional(Type.String()),
+    roleError: Type.Optional(Type.String()),
+    githubMappingError: Type.Optional(Type.String()),
+    policy: Type.Union([
+      Type.Literal("present"),
+      Type.Literal("missing"),
+      Type.Literal("unavailable"),
+    ]),
+    policyError: Type.Optional(Type.String()),
+    usedVisitors: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+    maxVisitors: Type.Integer(),
+    defaultTtlDays: Type.Union([Type.Integer(), Type.Null()]),
+    accountSeats: visitorAccountSeatsSchema,
+    signInUrl: Type.Optional(Type.String()),
+    sandbox: Type.Literal("unverified"),
+  },
+  { additionalProperties: false },
+);
+export type VisitorCheckDetails = Static<typeof visitorCheckDetailsSchema>;
+
 export const visitorInviteDetailsSchema = Type.Object(
   {
     outcome: Type.Union([Type.Literal("invited"), Type.Literal("renewed")]),

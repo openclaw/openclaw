@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sendJsonNoStore } from "../infra/http-json.js";
 import { readPluginToolRefusedBeforeEntry } from "../plugins/plugin-instance-error.js";
@@ -85,6 +86,13 @@ export async function handleToolsInvokeHttpRequest(
       return true;
     }
     const body = (bodyUnknown ?? {}) as ToolsInvokeInput;
+    if (body.args !== undefined && !isRecord(body.args)) {
+      sendJson(res, 400, {
+        ok: false,
+        error: { type: "invalid_request", message: "tools.invoke args must be an object" },
+      });
+      return true;
+    }
 
     const messageChannel = normalizeMessageChannel(
       getHeader(req, "x-openclaw-message-channel") ?? "",

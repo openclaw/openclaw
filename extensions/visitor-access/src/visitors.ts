@@ -13,6 +13,7 @@ import { VisitorAccessError } from "./errors.js";
 import {
   compareAndSetGrantOnboarding,
   invitationMetadata,
+  knownVisitorKeys,
   visitorGrantTarget,
   type ActiveVisitorInvitation,
   visitorIdentityKeys,
@@ -27,6 +28,7 @@ import type {
   VisitorListDetails,
   VisitorRevokeDetails,
 } from "./tool-results.js";
+import { checkVisitorSetup, type VisitorSetupReader } from "./visitor-check.js";
 import { grantIdSchema, inviteSchema, parseVisitorInput, revokeSchema } from "./visitor-input.js";
 import { listVisitors } from "./visitor-list.js";
 
@@ -411,11 +413,7 @@ export class VisitorAccessService {
       const accountSeats = await this.policy.readAccountSeats(assertCurrent);
       let gatewayAccess = "";
       await this.policy.update(async (targets) => {
-        const entries = await store.entries();
-        const known = new Set([
-          ...targets.map(visitorTargetKey),
-          ...entries.map((entry) => entry.key),
-        ]);
+        const known = knownVisitorKeys(targets, await store.entries());
         const { maxVisitors } = this.readLimits();
         if (!known.has(key) && known.size >= maxVisitors) {
           throw new VisitorAccessError(
@@ -608,6 +606,23 @@ export class VisitorAccessService {
         ? await selection.withProfile(profile.id, [directTarget], withRecordedTargets)
         : await withRecordedTargets();
     }, assertCurrent);
+  }
+
+  check(assertCurrent: () => void, runtime: VisitorSetupReader) {
+    return this.serialize(
+      () =>
+        checkVisitorSetup({
+          runtime,
+          store: this.store,
+          policy: this.policy,
+          readLimits: this.readLimits,
+          assertCurrent: () => {
+            this.assertOpen();
+            assertCurrent();
+          },
+        }),
+      assertCurrent,
+    );
   }
 
   list(
