@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawPluginToolContext } from "../plugins/tool-types.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { isWholeFileTextDetails } from "./sessions/tools/read-page.js";
+import { wholeFileTextForPath } from "./sessions/tools/read-page.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 type Call = { owner: object; signal?: AbortSignal; active: boolean };
@@ -45,18 +45,13 @@ export function bindSessionFileRead(params: {
     try {
       getGatewayToolCallerIdentity()?.assertToolAllowed?.("read");
       const result = await read.execute(randomUUID(), { path }, active);
-      const details: unknown = result.details;
+      const content = wholeFileTextForPath(result.details, path);
       const text = result.content.find((part) => part.type === "text");
-      return isWholeFileTextDetails(details) &&
-        typeof details === "object" &&
-        details !== null &&
-        "content" in details &&
-        typeof details.content === "string" &&
-        text?.type === "text" &&
-        text.text === details.content &&
-        !details.content.includes("\u0000") &&
-        !details.content.includes("\uFFFD")
-        ? details.content
+      return content !== undefined &&
+        (content === "" || text?.text === content) &&
+        !content.includes("\u0000") &&
+        !content.includes("\uFFFD")
+        ? content
         : undefined;
     } catch {
       active.throwIfAborted();

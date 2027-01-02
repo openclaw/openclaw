@@ -3,6 +3,7 @@ import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { attachmentWorkspace } from "./access.js";
 import type { SourceCheck } from "./source-check-contract.js";
+import { validSourceDate } from "./temporal.js";
 
 export type SavedQuote = {
   id: string;
@@ -30,11 +31,22 @@ function containsQuote(text: string, quote: string): boolean {
   if (!needle) {
     return false;
   }
+  const period = /(?:^|[^\p{L}\p{N}])(\d{4}(?:-\d{2})?)$/u.exec(needle)?.[1];
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
     const before = haystack.slice(Math.max(0, at - 3), at);
     const after = haystack.slice(at + needle.length, at + needle.length + 3);
-    if (!joinsWord(before, needle) && !joinsWord(needle, after)) {
+    if (joinsWord(before, needle)) {
+      continue;
+    }
+    if (!joinsWord(needle, after)) {
       return true;
+    }
+    if (period && after.startsWith("-")) {
+      const start = at + needle.length - period.length;
+      const date = haystack.slice(start, start + 10);
+      if (validSourceDate(date) && !joinsWord(date, haystack.slice(start + 10, start + 13))) {
+        return true;
+      }
     }
   }
   return false;

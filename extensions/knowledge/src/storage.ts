@@ -23,6 +23,7 @@ import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
 import { readRecentIndex } from "./recent-index.js";
 import type { RecentInput } from "./recent.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
 import type { SearchInput, LookupInput } from "./retrieval-contract.js";
 import {
@@ -159,12 +160,20 @@ export class KnowledgeStorage extends StorageConversations {
           let quote = cited.quote;
           if (quote === undefined) {
             try {
-              const { excerpt } = inspectEvidence(
+              if (!cited.start_line && (cited.size ?? 0) > REMEMBER_EXCERPT_MAX_BYTES) {
+                unmapped = true;
+                continue;
+              }
+              const { excerpt, excerptTruncated } = inspectEvidence(
                 path.join(this.config.root, scope),
                 cited,
-                cited.size ?? Number.MAX_SAFE_INTEGER,
+                REMEMBER_EXCERPT_MAX_BYTES,
               );
-              if (!excerpt.includes("\u0000")) {
+              if (
+                !excerptTruncated &&
+                Buffer.byteLength(excerpt) <= REMEMBER_EXCERPT_MAX_BYTES &&
+                !excerpt.includes("\u0000")
+              ) {
                 quote = excerpt;
               }
             } catch {

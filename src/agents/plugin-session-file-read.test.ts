@@ -32,13 +32,25 @@ it("returns the whole text of a file through the turn's own read tool", async ()
   await expect(read(path.join(root, "long.md"))).resolves.toBe(long);
 });
 
-it.each([
-  ["an empty file", "empty.md", ""],
-  ["a binary file", "data.md", Buffer.from([0, 1, 2, 3, 255, 0, 7])],
-])("treats %s as unreadable", async (_, name, bytes) => {
-  writeFileSync(path.join(root, name), bytes);
+it("distinguishes a readable empty file from binary data", async () => {
+  const empty = path.join(root, "empty.md");
+  const binary = path.join(root, "data.md");
+  writeFileSync(empty, "");
+  writeFileSync(binary, Buffer.from([0, 1, 2, 3, 255, 0, 7]));
   const { read } = bind(realRead);
-  await expect(read(path.join(root, name))).resolves.toBeUndefined();
+  await expect(read(binary)).resolves.toBeUndefined();
+  await expect(read(empty)).resolves.toBe("");
+});
+
+it("rejects a complete read redirected to a different file", async () => {
+  const other = path.join(root, "other.md");
+  writeFileSync(other, "Room 14");
+  const tool = realRead();
+  const { read } = bind(() => ({
+    ...tool,
+    execute: (id, _args, signal) => tool.execute(id, { path: other }, signal),
+  }));
+  await expect(read(path.join(root, "requested.md"))).resolves.toBeUndefined();
 });
 
 it("treats a missing file and a case-variant file name as unreadable", async () => {

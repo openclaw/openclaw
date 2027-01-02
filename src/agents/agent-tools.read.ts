@@ -348,7 +348,7 @@ async function executeReadWithAdaptivePaging(params: {
     if (!pageContinuation || reachedEof) {
       const whole = withToolResultText(pageResult, aggregatedText, aggregatedContent);
       if (initialOffset === 1 && !hasExplicitLimit && typeof params.args.cursor !== "number") {
-        markWholeFileTextDetails(whole.details);
+        markWholeFileTextDetails(whole.details, params.args.path, aggregatedContent);
       }
       return whole;
     }

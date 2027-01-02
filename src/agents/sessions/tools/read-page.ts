@@ -7,16 +7,20 @@ import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-l
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead } from "./truncate.js";
 
-const wholeFileText = new WeakSet<object>();
+const wholeFileText = new WeakMap<object, { path: string; text: string }>();
 
-export function markWholeFileTextDetails(details: unknown): void {
-  if (typeof details === "object" && details !== null) {
-    wholeFileText.add(details);
+export function markWholeFileTextDetails(details: ReadToolDetails, path: unknown, text: string) {
+  if (typeof path === "string" && details.kind === "text") {
+    wholeFileText.set(details, { path, text });
   }
 }
 
-export function isWholeFileTextDetails(details: unknown): boolean {
-  return typeof details === "object" && details !== null && wholeFileText.has(details);
+export function wholeFileTextForPath(details: unknown, path: string): string | undefined {
+  if (typeof details !== "object" || !details) {
+    return undefined;
+  }
+  const file = wholeFileText.get(details);
+  return file?.path === path ? file.text : undefined;
 }
 
 type BoundedReadTextPage = {
@@ -84,17 +88,6 @@ export function createBoundedReadTextPage(params: {
           totalBytes: params.totalBytes ?? contentBytes,
         };
   const resultPrefix = params.prefix ?? "";
-  const markWholeFile = (details: { kind: "text"; content: string }) => {
-    if (
-      params.startLine === 1 &&
-      !params.cursor &&
-      params.totalLines !== undefined &&
-      params.endLine >= params.totalLines
-    ) {
-      wholeFileText.add(details);
-    }
-    return details;
-  };
   const completeSelectedPage = (content: string): BoundedReadTextPage => ({
     text: `${content}${limitNotice}`,
     details: limitNotice
@@ -117,7 +110,7 @@ export function createBoundedReadTextPage(params: {
             maxBytes,
           },
         }
-      : markWholeFile({ kind: "text", content }),
+      : { kind: "text", content },
   });
   if (
     params.endLine - params.startLine < DEFAULT_MAX_LINES &&

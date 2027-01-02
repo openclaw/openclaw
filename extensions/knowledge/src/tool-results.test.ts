@@ -206,7 +206,7 @@ it("checks each cited passage when a claim has two attached files", async () => 
   context.workspaceDir = workspace;
   context.sessionFileRead = async ({ path: target }: { path: string }) =>
     readFileSync(target, "utf8");
-  const cite = async (filePath: string, text: string) => {
+  const cite = async (filePath: string, text: string, whole = false) => {
     writeFileSync(path.join(workspace, filePath), text);
     const upload = await write("knowledge_attach_file", {
       filePath,
@@ -214,7 +214,7 @@ it("checks each cited passage when a claim has two attached files", async () => 
       sha256: createHash("sha256").update(text).digest("hex"),
       attribution: "Facilities team",
     });
-    return { ...upload.evidence, start_line: 1, end_line: 1 };
+    return whole ? upload.evidence : { ...upload.evidence, start_line: 1, end_line: 1 };
   };
   const expectedOntologyFingerprint = (await tool("knowledge_status")).ontologyFingerprint;
   const quote = "Rehearsals in Room 12.";
@@ -236,6 +236,11 @@ it("checks each cited passage when a claim has two attached files", async () => 
     "Rehearsals in Room 12 start at noon.",
     await cite("hours.md", `${schedule}Rehearsals start at noon.`),
   );
+  const oversized = await claim(
+    "The rehearsal archive.",
+    await cite("archive.md", "A".repeat(17 * 1024), true),
+  );
+  expect.soft(await oversized()).toMatchObject({ status: "unavailable" });
   const mixed = await claim(
     "Rehearsals in Room 12 are on Fridays.",
     await attach("Rehearsals are on Fridays.", "Facilities team"),
@@ -247,6 +252,28 @@ it("checks each cited passage when a claim has two attached files", async () => 
     status: "changed",
     note: expect.stringContaining("hours.md"),
   });
+});
+
+it("checks a year quoted from a full date at the saved precision", async () => {
+  const { f, tool, context } = await registered();
+  const workspace = path.join(path.dirname(f.root), "workspace");
+  await mkdir(workspace);
+  context.workspaceDir = workspace;
+  context.sessionFileRead = async ({ path: target }: { path: string }) =>
+    readFileSync(target, "utf8");
+  const file = path.join(workspace, "publication.md");
+  writeFileSync(file, "Published: 2026-12-27");
+  const saved = await tool("knowledge_remember", {
+    attribution: { filePath: "publication.md", start_line: 1, end_line: 1 },
+    quoteOnly: true,
+    excerpt: "2026",
+    items: [{ kind: "fact", text: "The publication year is 2026." }],
+  });
+  const check = async () =>
+    (await tool("knowledge_record", { id: saved.items[0].id })).record.sourceCheck.status;
+  expect(await check()).toBe("verified");
+  writeFileSync(file, "Published: 2027-12-27");
+  expect(await check()).toBe("changed");
 });
 
 it("checks a saved file quote against the live file only through this chat's read", async () => {
