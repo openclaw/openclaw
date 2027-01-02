@@ -160,6 +160,41 @@ it("auto-enables selected web search provider plugins under restrictive allowlis
   expectEnabled(result, "brave");
 });
 
+it("respects the plugin allowlist when web fetch is the only selection", () => {
+  const config = { tools: { web: { fetch: { provider: "firecrawl" } } } };
+  expect(restricted(config).config.plugins).toEqual({ allow: ["telegram"] });
+  const saved = applyPluginAutoEnable({
+    config: { ...config, plugins: { allow: ["telegram"] } },
+    env: { ...env, TELEGRAM_BOT_TOKEN: "test-token" },
+  }).config;
+  expect(saved.channels?.telegram?.enabled).toBe(true);
+  expect(saved.plugins).toEqual({ allow: ["telegram"] });
+  expect(autoEnable(saved).config.plugins).toEqual({ allow: ["telegram"] });
+
+  expect(autoEnable(config).config.plugins?.entries?.firecrawl?.enabled).toBe(true);
+  const plugins = [provider("fetch-owner", { webFetchProviders: ["firecrawl"] }, "bundled")];
+  const listed = autoEnable(
+    { ...config, plugins: { allow: ["telegram", "fetch-owner"] } },
+    plugins,
+  );
+  expectEnabled(listed, "fetch-owner");
+});
+
+it("preserves a disabled web fetch provider in the allowlist when another model triggers auto-enable", () => {
+  const config = { tools: { web: { fetch: { enabled: false, provider: "firecrawl" } } } };
+  expect(autoEnable(config).config.plugins?.entries?.firecrawl).toBeUndefined();
+
+  const result = restricted({
+    ...config,
+    agents: { defaults: { model: "codex/gpt-5.4" } },
+  });
+
+  expect(result.config.plugins).toMatchObject({
+    allow: ["telegram", "codex", "firecrawl"],
+    entries: { codex: { enabled: true }, firecrawl: { enabled: true } },
+  });
+});
+
 it.each([
   { origin: "global" as const, plugins: {} },
   { origin: "bundled" as const, plugins: { enabled: false } },

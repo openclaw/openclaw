@@ -6,7 +6,7 @@ import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { normalizePluginId, normalizePluginsConfig } from "../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.js";
 import { collectConfiguredSpeechProviderIds } from "../plugins/gateway-startup-speech-providers.js";
@@ -234,9 +234,20 @@ function hasPluginAllowlistWithMaterialEntries(cfg: OpenClawConfig): boolean {
   return entries !== undefined && Object.values(entries).some(hasMaterialPluginEntryConfig);
 }
 
-function hasConfiguredPluginProviders(cfg: OpenClawConfig): boolean {
-  const webSearch = cfg.tools?.web?.search;
+function hasEnabledWebProvider(
+  section: { enabled?: boolean; provider?: unknown } | undefined,
+): boolean {
+  return section?.enabled !== false && Boolean(normalizeOptionalLowercaseString(section?.provider));
+}
+
+function hasNonFetchAutoEnableTrigger(
+  cfg: OpenClawConfig,
+  configuredChannelIds: readonly string[] = [],
+): boolean {
   return (
+    hasPluginAllowlistWithMaterialEntries(cfg) ||
+    hasSetupAutoEnableRelevantConfig(cfg) ||
+    configuredChannelIds.length > 0 ||
     getConfiguredDecisionProviderIds(cfg).length > 0 ||
     Object.keys(cfg.auth?.profiles ?? {}).length > 0 ||
     Object.keys(cfg.models?.providers ?? {}).length > 0 ||
@@ -246,21 +257,12 @@ function hasConfiguredPluginProviders(cfg: OpenClawConfig): boolean {
     Boolean(resolveConfiguredTalkRealtimeProviderId(cfg)) ||
     collectConfiguredWorkerProviderIds(cfg).length > 0 ||
     collectConfiguredStorageProviderIds(cfg).length > 0 ||
-    (webSearch?.enabled !== false &&
-      typeof webSearch?.provider === "string" &&
-      Boolean(webSearch.provider.trim()))
+    hasEnabledWebProvider(cfg.tools?.web?.search)
   );
 }
 
-function configMayNeedPluginManifestRegistry(cfg: OpenClawConfig): boolean {
-  if (cfg.plugins?.enabled === false) {
-    return false;
-  }
-  if (
-    hasPluginAllowlistWithMaterialEntries(cfg) ||
-    hasSetupAutoEnableRelevantConfig(cfg) ||
-    hasConfiguredPluginProviders(cfg)
-  ) {
+function hasNonFetchManifestTrigger(cfg: OpenClawConfig): boolean {
+  if (hasNonFetchAutoEnableTrigger(cfg)) {
     return true;
   }
   const configuredChannels = cfg.channels as Record<string, unknown> | undefined;
@@ -289,10 +291,8 @@ export function resolvePluginAutoEnableReadiness(
   const configuredChannelIds = collectAutoEnableChannelIds(cfg, env, discovery, ambientEnvTriggers);
   return {
     mayNeedAutoEnable:
-      hasPluginAllowlistWithMaterialEntries(cfg) ||
-      hasSetupAutoEnableRelevantConfig(cfg) ||
-      configuredChannelIds.length > 0 ||
-      hasConfiguredPluginProviders(cfg),
+      hasNonFetchAutoEnableTrigger(cfg, configuredChannelIds) ||
+      hasEnabledWebProvider(cfg.tools?.web?.fetch),
     configuredChannelIds,
   };
 }
@@ -417,6 +417,17 @@ export function resolveConfiguredPluginAutoEnableCandidates(
     const providerId = typeof provider === "string" ? provider : undefined;
     const pluginId = resolvePluginIdForConfiguredWebProvider(providerId, params.registry, contract);
     if (pluginId) {
+      if (
+        contract === "webFetchProviders" &&
+        needsPluginAllowlistRepair(
+          params.config,
+          normalizePluginsConfig(params.config.plugins),
+          normalizePluginId(pluginId),
+        ) &&
+        !hasNonFetchAutoEnableTrigger(params.config, params.configuredChannelIds)
+      ) {
+        continue;
+      }
       changes.push({
         pluginId,
         kind,
@@ -480,7 +491,11 @@ export function resolvePluginAutoEnableManifestRegistry(params: {
   if (params.manifestRegistry) {
     return params.manifestRegistry;
   }
-  if (!configMayNeedPluginManifestRegistry(params.config)) {
+  if (params.config.plugins?.enabled === false) {
+    return EMPTY_PLUGIN_MANIFEST_REGISTRY;
+  }
+  const fetchOnly = !hasNonFetchManifestTrigger(params.config);
+  if (fetchOnly && !hasEnabledWebProvider(params.config.tools?.web?.fetch)) {
     return EMPTY_PLUGIN_MANIFEST_REGISTRY;
   }
   let snapshot = getCurrentPluginMetadataSnapshot({
@@ -498,11 +513,28 @@ export function resolvePluginAutoEnableManifestRegistry(params: {
       snapshot = candidate;
     }
   }
-  return (
+  const registry =
     snapshot?.manifestRegistry ??
     loadPluginMetadataSnapshot({
       config: params.config,
       env: params.env,
-    }).manifestRegistry
-  );
+    }).manifestRegistry;
+  if (fetchOnly && params.config.plugins?.allow?.length) {
+    const owner = resolvePluginIdForConfiguredWebProvider(
+      params.config.tools?.web?.fetch?.provider,
+      registry,
+      "webFetchProviders",
+    );
+    if (
+      owner &&
+      needsPluginAllowlistRepair(
+        params.config,
+        normalizePluginsConfig(params.config.plugins),
+        normalizePluginId(owner),
+      )
+    ) {
+      return EMPTY_PLUGIN_MANIFEST_REGISTRY;
+    }
+  }
+  return registry;
 }
