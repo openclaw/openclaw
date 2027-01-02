@@ -1,4 +1,5 @@
 import { runInNewContext } from "node:vm";
+import { JSDOM } from "jsdom";
 import { expect, it, vi } from "vitest";
 import { zoomMeetingPageScripts } from "./zoom-meetings-page-scripts.js";
 import { ZOOM_MEETINGS_PLATFORM_ADAPTER } from "./zoom-meetings-platform-adapter.js";
@@ -52,7 +53,12 @@ function pageControl(label: string, toggledLabel?: string) {
 
 type Control = ReturnType<typeof pageControl>;
 type ControlName = "camera" | "challenge" | "devicePrompt" | "join" | "leave" | "microphone";
-type Controls = Partial<Record<ControlName, Control>> & { bodyText?: string; kind?: string };
+type Controls = Partial<Record<ControlName, Control>> & {
+  bodyText?: string;
+  html?: string;
+  kind?: string;
+  title?: string;
+};
 function statusDocument(params: Controls) {
   const { camera, challenge, devicePrompt, join, leave, microphone, kind } = params;
   const controls = [camera, challenge, devicePrompt, join, leave, microphone].filter(
@@ -66,12 +72,18 @@ function statusDocument(params: Controls) {
     [/password|passcode/, kind === "passcode" ? challenge : undefined],
     [/recaptcha|captcha|data-sitekey/, kind === "captcha" ? challenge : undefined],
   ];
+  const dom = params.html ? JSDOM.fragment(params.html) : undefined;
   return {
     body: { textContent: params.bodyText ?? "" },
-    title: "Zoom",
-    querySelector: (selector: string) => rules.find(([pattern]) => pattern.test(selector))?.[1],
+    title: params.title ?? "Zoom",
+    querySelector: (selector: string) =>
+      rules.find(([pattern]) => pattern.test(selector))?.[1] ?? dom?.querySelector(selector),
     querySelectorAll: (selector: string) =>
-      selector === "button" || selector.includes('[role="button"]') ? controls : [],
+      selector === "button" || selector.includes('[role="button"]')
+        ? controls
+        : dom
+          ? [...dom.querySelectorAll(selector)]
+          : [],
   };
 }
 
@@ -186,6 +198,142 @@ it.each([
   });
   expect(result).toMatchObject({ clickedJoin: false, manualAction: { reason } });
   expect(join.click).not.toHaveBeenCalled();
+  const health = browser.parseStatus({ result: JSON.stringify(result) });
+  expect(health && browser.shouldRetryJoinStatus?.(health)).toBe(false);
+});
+
+it.each([
+  {
+    name: "relative chl_page script",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    blocked: true,
+  },
+  {
+    name: "absolute challenges.cloudflare.com chl_page script",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    blocked: true,
+  },
+  {
+    name: "challenges.css with non-English title",
+    currentUrl: URL,
+    title: "Un instant...",
+    html: '<link rel="stylesheet" href="/cdn-cgi/styles/challenges.css">',
+    blocked: true,
+  },
+  {
+    name: "Turnstile iframe with Verify you are human text",
+    currentUrl: URL,
+    title: "Just a moment...",
+    bodyText: "Verify you are human by completing the action below.",
+    html: '<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/ov2/av0/rcv/0/abc"></iframe>',
+    blocked: true,
+  },
+  {
+    name: "challenge-running container paired with _cf_chl_opt",
+    currentUrl: URL,
+    title: "Un momento...",
+    html: '<div id="challenge-running">Checking</div>',
+    window: { _cf_chl_opt: { cType: "managed" } },
+    blocked: true,
+  },
+  {
+    name: "title-only loading page",
+    currentUrl: URL,
+    title: "Just a moment...",
+    blocked: false,
+  },
+  {
+    name: "passive jsd bot-detection script with _cf_chl_opt",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="/cdn-cgi/challenge-platform/h/g/scripts/jsd/main.js"></script>',
+    window: { _cf_chl_opt: { cType: "non-interactive" } },
+    blocked: false,
+  },
+  {
+    name: "unrelated path prefix",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="/assets/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    blocked: false,
+  },
+  {
+    name: "untrusted third-party script host",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="https://evil.example/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    blocked: false,
+  },
+  {
+    name: "unrelated tab",
+    currentUrl: "https://example.com/",
+    title: "Just a moment...",
+    html: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    blocked: false,
+  },
+  {
+    name: "loaded Zoom prejoin controls",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    withJoin: true,
+    blocked: false,
+  },
+  {
+    name: "lobby waiting",
+    currentUrl: URL,
+    title: "Just a moment...",
+    html: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    bodyText: "Waiting for the host to start",
+    lobbyWaiting: true,
+    blocked: false,
+  },
+  {
+    name: "in-call controls",
+    currentUrl: inCallUrl,
+    title: "Just a moment...",
+    html: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+    inCall: true,
+    blocked: false,
+  },
+])("classifies Cloudflare interstitial status: $name", async (fixture) => {
+  const controls: Controls = {
+    bodyText: fixture.bodyText,
+    html: fixture.html,
+    title: fixture.title,
+    ...(fixture.withJoin
+      ? {
+          camera: pageControl("Start Video"),
+          join: pageControl("Join"),
+          microphone: pageControl("Unmute my microphone"),
+        }
+      : {}),
+  };
+  const document = fixture.inCall ? inCallDocument(controls) : statusDocument(controls);
+  const result = await runStatusFixture({
+    document,
+    currentUrl: fixture.currentUrl,
+    readOnly: true,
+    window: fixture.window,
+  });
+  expect(result.inCall).toBe(Boolean(fixture.inCall));
+  if (fixture.blocked) {
+    const health = browser.parseStatus({ result: JSON.stringify(result) });
+    expect(health && browser.classifyManualAction(health)).toMatchObject({
+      category: "admission-required",
+      reason: "zoom-cloudflare-challenge-required",
+      message: expect.stringContaining("Cloudflare"),
+    });
+    expect(health && browser.shouldRetryJoinStatus?.(health)).toBe(true);
+  } else if (fixture.lobbyWaiting) {
+    expect(result.manualAction).toMatchObject({ reason: "zoom-admission-required" });
+  } else {
+    expect(result.manualAction).toBeUndefined();
+  }
 });
 
 it("persists Zoom's confirmed no-device state for observe-only joins", async () => {

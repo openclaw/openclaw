@@ -145,8 +145,47 @@ ${sources.preservedIdentity}
     );
   const captchaRequired = Boolean(firstRaw(selectors.captcha)) ||
     /complete (?:the )?captcha|security check|verify (?:that )?you(?:'re| are) (?:a )?human/i.test(pageTextLower);
+  const findJoinButton = () =>
+    first(selectors.join) ||
+    findTextButton(/^\\s*(join|join now|ask to join|join meeting)\\s*$/i);
+  const prejoinJoin = findJoinButton();
+  const hasCloudflareChallengeScript = () =>
+    [...(document.querySelectorAll?.("script[src]") || [])].some((script) => {
+      const rawSrc = script.getAttribute?.("src");
+      if (!rawSrc) return false;
+      try {
+        const parsedSrc = new URL(rawSrc, location.href);
+        return parsedSrc.protocol === "https:" &&
+          (parsedSrc.hostname === location.hostname || parsedSrc.hostname === "challenges.cloudflare.com") &&
+          parsedSrc.pathname.startsWith("/cdn-cgi/challenge-platform/") &&
+          parsedSrc.pathname.includes("/orchestrate/chl_page/");
+      } catch {
+        return false;
+      }
+    });
+  const cloudflareChallenge = Boolean(
+    identityVerifiedBeforeCall &&
+    !inCall &&
+    !lobbyWaiting &&
+    !continueInBrowser &&
+    !guestInput &&
+    !prejoinJoin &&
+    (
+      hasCloudflareChallengeScript() ||
+      firstRaw(selectors.cloudflareInterstitial) ||
+      (
+        firstRaw(selectors.cloudflareChallengeContainer) &&
+        (
+          /^just a moment(?:…|[.]{3})$/i.test(String(document.title || "").trim()) ||
+          Boolean(pageWindow?._cf_chl_opt || window?._cf_chl_opt)
+        )
+      )
+    )
+  );
   if (identityVerified && !inCall && passcodeRequired) {
     controlManualAction = manualActionFor("zoom-passcode-required", "Enter the Zoom meeting passcode in the OpenClaw browser profile, then retry joining.");
+  } else if (cloudflareChallenge) {
+    controlManualAction = manualActionFor("zoom-cloudflare-challenge-required", "Complete the Cloudflare check in the OpenClaw browser profile, then retry joining.");
   } else if (identityVerified && !inCall && captchaRequired) {
     controlManualAction = manualActionFor("zoom-captcha-required", "Complete Zoom's security check in the OpenClaw browser profile, then retry joining.");
   }
@@ -171,8 +210,7 @@ ${sources.preservedIdentity}
       notes.push(inCall ? "Turned the Zoom camera off after admission." : "Turned the Zoom camera off before joining.");
     }
   }
-  const join = first(selectors.join) ||
-    findTextButton(/^\\s*(join|join now|ask to join|join meeting)\\s*$/i);
+  const join = findJoinButton();
   if (
     identityVerified &&
     (inCall || join) &&
