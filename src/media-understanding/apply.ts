@@ -289,7 +289,7 @@ export async function applyMediaUnderstanding(params: {
         )
         ?.text.trim() ||
       fileContext.extractedTexts
-        .find((file) => media[file.attachmentIndex]?.source !== "quote")
+        .find((file) => media[file.attachmentIndex]?.source !== "quote" && file.text.trim())
         ?.text.trim();
     const processedCapabilities = new Set(decisions.map((decision) => decision.capability));
     const markerDecisions = ctx.MediaUnderstandingDecisions ?? [];

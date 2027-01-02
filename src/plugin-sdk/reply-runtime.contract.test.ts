@@ -125,6 +125,7 @@ it("keeps internal event authority out of the public reply option types", () => 
   expectTypeOf<Extract<keyof RuntimeOptions, PublicReplyKey>>().toEqualTypeOf<never>();
   expectTypeOf<Extract<keyof ResolverOptions, PublicReplyKey>>().toEqualTypeOf<never>();
   expectTypeOf<"onSessionPrepared">().toExtend<keyof DispatchOptions>();
+  expectTypeOf<Options>().not.toHaveProperty("onMediaTitleSource");
   expectTypeOf<"onSessionPrepared">().toExtend<keyof ResolverOptions>();
 });
 

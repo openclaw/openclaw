@@ -367,11 +367,15 @@ export const dispatchTelegramMessage = async (
       ) {
         preflightLabel = BodyForAgent?.trim() || Transcript.trim();
       }
-      labelSource = media?.length
-        ? raw && raw !== formatMediaPlaceholderText(media)
-          ? raw
-          : Sticker?.cachedDescription?.trim()
-        : raw || BodyForAgent?.trim() || Body?.trim();
+      if (media?.length) {
+        const caption =
+          raw === formatMediaPlaceholderText(media)
+            ? getTelegramTextParts(dispatchContext.msg).text.trim()
+            : raw;
+        labelSource = caption || Sticker?.cachedDescription?.trim();
+      } else {
+        labelSource = raw || BodyForAgent?.trim() || Body?.trim();
+      }
       if (sessionKey) {
         const scope = resolveTelegramTopicNameCacheScope({
           cfg,

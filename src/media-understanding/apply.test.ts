@@ -925,6 +925,20 @@ describe("applyMediaUnderstanding", () => {
     );
   });
 
+  it("chooses the first usable sender excerpt after blank and quoted files", async () => {
+    const ctx = mediaCtx([
+      await attachment("blank.txt", "        truncated", "text/plain"),
+      { ...(await attachment("quote.txt", "Quoted", "text/plain")), source: "quote" },
+      await attachment("agenda.txt", "Launch", "text/plain"),
+    ]);
+    const result = await applyMediaUnderstanding({
+      ctx,
+      cfg: { gateway: { http: { endpoints: { responses: { files: { maxChars: 8 } } } } } },
+    });
+    expect(ctx.Body).toContain("Launch");
+    expect(result.titleSource).toBe("Launch");
+  });
+
   it("extracts inbound files above the 5MB OpenResponses default", async () => {
     const ctx = await applyFile("large-report.txt", "LARGE-DOC-MARKER ".repeat(360_000), {
       mediaType: "text/plain",

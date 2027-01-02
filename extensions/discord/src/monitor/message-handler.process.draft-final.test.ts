@@ -1,4 +1,5 @@
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
@@ -88,7 +89,9 @@ it.each(["own", "snapshot", "forwarded batch"])(
     ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
     await runProcessDiscordMessage(ctx);
     expect(firstDispatchParams().ctx?.SessionKey).toContain("thread-1");
-    const publish = firstDispatchParams().replyOptions?.onMediaTitleSource;
+    const turnOptions: ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"] =
+      firstDispatchParams().replyOptions;
+    const publish = turnOptions?.onMediaTitleSource;
     if (source === "own") {
       expect(publish).toBeTypeOf("function");
     } else {

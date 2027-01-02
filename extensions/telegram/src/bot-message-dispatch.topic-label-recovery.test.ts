@@ -1,3 +1,4 @@
+import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
 import * as replyPayload from "openclaw/plugin-sdk/reply-payload";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
@@ -92,7 +93,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
         async ({ dispatcherOptions, replyOptions }) => {
           expect(generateTopicLabel).not.toHaveBeenCalled();
           if (source) {
-            replyOptions?.onMediaTitleSource?.(source);
+            const turnOptions: ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"] =
+              replyOptions;
+            turnOptions?.onMediaTitleSource?.(source);
           }
           await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
           return { queuedFinal: true };

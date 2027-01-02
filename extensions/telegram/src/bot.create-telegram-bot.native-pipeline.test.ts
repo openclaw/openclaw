@@ -681,7 +681,7 @@ it.each([
   },
 );
 
-it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
+it.each(["text", "voice", "photo", "literal caption", "untranscribed voice"] as const)(
   "labels a DM topic opened with %s at the first meaningful turn and never relabels it",
   async (kind) => {
     const bounded = "a".repeat(499);
@@ -716,8 +716,8 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
           : {
               ...message,
               text: undefined,
-              ...(kind === "photo"
-                ? { photo }
+              ...(kind === "photo" || kind === "literal caption"
+                ? { photo, caption: kind === "literal caption" ? "<media:image>" : undefined }
                 : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
             };
       await handleMessage(bot, 2700, firstMessage);
@@ -747,7 +747,9 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
               ? bounded
               : kind === "voice"
                 ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
-                : "Review the January invoice",
+                : kind === "literal caption"
+                  ? "<media:image>"
+                  : "Review the January invoice",
         }),
       );
       expect(apiPayloads("editForumTopic")).toEqual([
