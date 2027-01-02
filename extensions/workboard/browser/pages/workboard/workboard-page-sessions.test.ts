@@ -9,7 +9,6 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sessionsPage } from "./workboard-page-sessions.test-support.ts";
-import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -17,7 +16,15 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-type Page = ReturnType<typeof mountPage>;
+type Page = ReturnType<typeof sessionsPage>;
+
+function dockPage(sessionKey: string | undefined) {
+  const page = sessionsPage();
+  page.board.sessions.agentSessionKey = sessionKey;
+  const openSession = vi.fn();
+  Object.assign(page.fixture.host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
+  return { page, openSession };
+}
 
 function peoplePicker(page: Page) {
   return expectDefined(
@@ -964,11 +971,8 @@ it.each([
     message: "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
   },
 ])("reports when $scenario without saving a link or opening the dock", async (testCase) => {
-  const page = sessionsPage();
-  page.board.sessions.agentSessionKey = testCase.previousSessionKey;
-  const openSession = vi.fn();
+  const { page, openSession } = dockPage(testCase.previousSessionKey);
   const { host } = page.fixture;
-  Object.assign(host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
   const request = expectDefined(page.request.getMockImplementation(), "request");
   page.request.mockImplementation(async (method, params) =>
     method === "sessions.describe" ? { session: null } : request(method, params),
@@ -988,12 +992,7 @@ it.each([
 it.each([undefined, "agent:main:legacy-board-conversation"])(
   "creates one dock conversation for %s and reuses it after a failed save",
   async (previousSessionKey) => {
-    const page = sessionsPage();
-    page.board.sessions.agentSessionKey = previousSessionKey;
-    const openSession = vi.fn();
-    Object.assign(page.fixture.host, {
-      dock: { openSession, close: vi.fn(), openSessionKey: null },
-    });
+    const { page, openSession } = dockPage(previousSessionKey);
     vi.mocked(page.fixture.host.sessions.create).mockResolvedValue("agent:main:board-conversation");
     const request = expectDefined(page.request.getMockImplementation(), "request");
     let rejectSave = true;
@@ -1044,11 +1043,8 @@ it.each([undefined, "agent:main:legacy-board-conversation"])(
 );
 
 it("reopens the saved dock conversation by exact read when it is absent from the session roster", async () => {
-  const page = sessionsPage();
   const sessionKey = "agent:writer:board-conversation";
-  page.board.sessions.agentSessionKey = sessionKey;
-  const openSession = vi.fn();
-  Object.assign(page.fixture.host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
+  const { page, openSession } = dockPage(sessionKey);
   const request = expectDefined(page.request.getMockImplementation(), "request");
   page.request.mockImplementation(async (method, params) =>
     method === "sessions.describe"
