@@ -76,11 +76,10 @@ export function projectTranscriptRecovery(
           : { status: "loaded", markdown, message, revision: revision + 1 },
       );
       const source = message
-        ? props.messages.find(
-            (entry) =>
-              asNullableRecord(entry)?.role === "assistant" &&
-              resolveCappedMessageId(entry, "assistant") === messageId,
-          )
+        ? props.messages.find((entry) => {
+            const role = asNullableRecord(entry)?.role;
+            return typeof role === "string" && resolveCappedMessageId(entry, role) === messageId;
+          })
         : undefined;
       if (message && source) {
         const { openclawResponsesInputReplay: _replay, ...display } = message;

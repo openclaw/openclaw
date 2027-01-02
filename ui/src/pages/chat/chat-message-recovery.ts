@@ -65,7 +65,9 @@ export function resolveCappedMessageId(message: unknown, role: string): string |
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);
   const messageId = resolveSourceMessageId(message);
-  return (normalizeRoleForGrouping(role) === "assistant" ||
+  const normalizedRole = normalizeRoleForGrouping(role);
+  return (normalizedRole === "assistant" ||
+    (normalizedRole === "user" && metadata?.reason === "oversized") ||
     messageId?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) &&
     !record?.openclawMessageToolMirror &&
     metadata?.truncated === true

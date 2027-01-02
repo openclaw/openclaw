@@ -466,13 +466,13 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const routeSessionKey = this.sessionKey.trim();
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
     if (
-      snapshot.phase === "reconnecting" ||
-      (wasConnected &&
-        (snapshot.phase !== "connected" || sourceChanged) &&
-        (snapshot.phase === "offline" ||
-          Boolean(state.currentSessionId) ||
-          state.chatMessages.length > 0 ||
-          chatHistoryRequests(state).acceptedHistory !== undefined))
+      wasConnected &&
+      (snapshot.phase !== "connected" || sourceChanged) &&
+      (snapshot.phase === "reconnecting" ||
+        snapshot.phase === "offline" ||
+        Boolean(state.currentSessionId) ||
+        state.chatMessages.length > 0 ||
+        chatHistoryRequests(state).acceptedHistory !== undefined)
     ) {
       markReconnectHistoryCap(state);
     }
