@@ -731,6 +731,32 @@ describe("policy commands", () => {
     expect(parsed).toMatchObject({ ok: true, policyPath: "policy.jsonc", findings: [] });
   });
 
+  it.each([["check"], ["watch", "--once"], ["compare", "--baseline", "baseline.policy.jsonc"]])(
+    "does not use the main agent for an agent name that is not an id: %s",
+    async (...args) => {
+      const mainWorkspace = join(workspaceDir, "main-workspace");
+      await fs.mkdir(mainWorkspace);
+      await writeFixture(join(mainWorkspace, "policy.jsonc"), {});
+      await writeFixture(join(workspaceDir, "baseline.policy.jsonc"), {});
+      await writeConfig(
+        {
+          agents: {
+            ownership: "explicit",
+            entries: {
+              main: { workspace: mainWorkspace },
+              support: { name: "客服", workspace: join(workspaceDir, "support-workspace") },
+            },
+          },
+        },
+        { path: "policy.jsonc" },
+      );
+
+      const { exitCode, stderr } = await runPolicyCli([...args, "--json", "--agent", "客服"]);
+      expect(exitCode).toBe(2);
+      expect(stderr).toContain('Unknown agent id "客服".');
+    },
+  );
+
   it.each([
     {
       name: "check",

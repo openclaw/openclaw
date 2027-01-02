@@ -13,7 +13,7 @@ import {
   type HealthFinding,
 } from "openclaw/plugin-sdk/health";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import { defaultRuntime as cliRuntime } from "openclaw/plugin-sdk/runtime";
 import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
@@ -274,13 +274,13 @@ function resolvePolicyCommandAgentId(
     throw new Error("--agent must not be blank");
   }
   if (requestedAgentId) {
-    const agentId = normalizeAgentId(requestedAgentId);
-    if (!listAgentIds(cfg).includes(agentId)) {
+    const selected = normalizeAgentIdStrict(requestedAgentId);
+    if (!selected.ok || !listAgentIds(cfg).includes(selected.value)) {
       throw new Error(
         `Unknown agent id "${requestedAgentId}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
       );
     }
-    return agentId;
+    return selected.value;
   }
   return resolveDefaultAgentId(cfg, {
     surface,
