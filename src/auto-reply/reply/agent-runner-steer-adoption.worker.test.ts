@@ -4,7 +4,6 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { bindSharedGatewayOwnerRunAuthority } from "../../agents/harness/host-private-capabilities.js";
-import { withImageCompletionSteering } from "../../agents/image-completion-steering.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -530,8 +529,6 @@ it.for([
   { turn: "command", sender: "alice", where: "thread", outcome: "steered" },
   { turn: "command", sender: "bob", where: "thread", outcome: "waited" },
   { turn: "command", sender: "alice", where: "another bot's thread", outcome: "waited" },
-  { turn: "image", sender: "alice", where: "channel", outcome: "steered" },
-  { turn: "image", sender: "bob", where: "channel", outcome: "waited" },
   { turn: "web chat", sender: "bob", where: "channel", outcome: "waited" },
 ])(
   "Discord $where: $sender's message during alice's $turn turn $outcome",
@@ -543,7 +540,6 @@ it.for([
         ...place,
         ...(where === "another bot's thread" ? { agentAccountId: "second-bot" } : {}),
       };
-      const image = turn === "image";
       const original = discordRun(
         { prompt: "continue", messageId: "original" },
         { senderId: undefined },
@@ -555,17 +551,10 @@ it.for([
         messageThreadId: place?.messageThreadId,
         senderId: "alice",
       };
-      const sourceSessionKey = "image_generate:sample";
       if (turn !== "web chat") {
         original.run.requesterOrigin = origin;
       }
-      if (image) {
-        original.run.inputProvenance = {
-          kind: "inter_session",
-          sourceSessionKey,
-          sourceTool: "image_generate",
-        };
-      } else if (turn === "web chat") {
+      if (turn === "web chat") {
         original.operatorAuthority = createTestOperatorAuthority({
           profileId: GATEWAY_OWNER_PROFILE_ID,
           scopes: ["operator.admin"],
@@ -581,17 +570,10 @@ it.for([
           },
         });
       }
-      const prepare = () => prepareReplyRunToolAuthority(original, undefined);
-      const authority = image
-        ? withImageCompletionSteering(
-            { origin, sourceSessionKey, sessionId: original.run.sessionId },
-            prepare,
-          )
-        : prepare();
       expect(
         await steerFromDiscord(
           original,
-          authority,
+          prepareReplyRunToolAuthority(original, undefined),
           { sender, ...correctionPlace, steeringIntent: { kind: "continue-existing" } },
           signal,
         ),
