@@ -25,6 +25,7 @@ import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.answerableQuestionIds
 import ai.openclaw.app.chat.chatMessagePeers
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.chatPlacementBlocksSend
@@ -1122,6 +1123,30 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
+    answerableQuestionIds =
+      remember(messages, currentSessionOutboxItems, historyPaging.gapAfterEntryId) {
+        answerableQuestionIds(messages, historyPaging.gapAfterEntryId, currentSessionOutboxItems.filter { it.status.isPending }.mapNotNull { it.delivery.replyToId })
+      },
+    canAddAnswer = { canAddAnswer(inputDrafts[composerOwner], replies[composerOwner], it) },
+    onChooseAnswer =
+      if (
+        composerOwnerReady &&
+        !dictationActive &&
+        chatBlock(activeSession, activeSession?.sessionId?.let(workspaceStarts::get)) == null &&
+        !historyPaging.hasNewer &&
+        (activeSession == null || activeSession.draftAccess() == ChatDraftAccess.Send)
+      ) {
+        { target, answer ->
+          val answered = addAnswer(inputDrafts[composerOwner], target.text, answer)
+          if (answered == null) {
+            Toast.makeText(context, nativeString("This answer doesn’t fit. Shorten your message and tap it again."), Toast.LENGTH_LONG).show()
+          } else if (viewModel.setChatReply(target, composerOwner)) {
+            inputDrafts[composerOwner] = answered
+          }
+        }
+      } else {
+        null
+      },
     onOpenDesktop = { prompt ->
       if (composerOwnerReady && foreground && chatUnobscured) {
         presentedDesktopCommand = null

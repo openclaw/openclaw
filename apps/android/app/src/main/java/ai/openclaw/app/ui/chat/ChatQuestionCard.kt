@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatAsyncQuestion
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatQuestionStatus
@@ -11,6 +12,7 @@ import ai.openclaw.app.ui.design.ClawOutlinedField
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.annotation.DrawableRes
@@ -104,6 +106,22 @@ internal fun rememberOpenQuestion(prompts: List<ChatQuestionPrompt>): OpenQuesti
   var openId by rememberSaveable { mutableStateOf<String?>(null) }
   LaunchedEffect(pendingIds) { pendingIds.singleOrNull()?.let { openId = it } }
   return OpenQuestion(pendingIds, openId) { openId = it }
+}
+
+@Composable
+internal fun ChatAsyncQuestionChoices(
+  questions: List<ChatAsyncQuestion>,
+  enabled: Boolean,
+  onChoose: (ChatAsyncQuestion, String) -> Unit,
+) {
+  questions.filter { it.options.isNotEmpty() }.forEach { question ->
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (questions.size > 1) Text(question.title, style = ClawTheme.type.label, color = ClawTheme.colors.text)
+      question.options.forEach { option ->
+        ClawSecondaryButton(option, { onChoose(question, option) }, Modifier.fillMaxWidth(), enabled)
+      }
+    }
+  }
 }
 
 @Composable

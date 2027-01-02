@@ -7,10 +7,12 @@ import ai.openclaw.app.chat.CHAT_MAX_HUMAN_MENTIONS
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatMentionCandidate
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.afterEdit
+import ai.openclaw.app.chat.answerHeading
 import ai.openclaw.app.chat.chatMentionQuery
 import ai.openclaw.app.chat.decodeChatHumanMentions
 import ai.openclaw.app.chat.encodeChatHumanMentions
@@ -488,6 +490,23 @@ internal fun mergeChatDraft(
   return when (draft.placement) {
     ChatDraftPlacement.AfterExisting -> mergeSharedChatText(text, currentInput)
   }
+}
+
+internal fun canAddAnswer(
+  draft: String,
+  reply: ChatReplyTarget?,
+  questionEntryId: String,
+): Boolean = chatMessageCanSteer(draft) && (reply == null || reply.replyToId == questionEntryId)
+
+/** Names the question first, as the web does: a choice such as "/stop" alone would run as a command. */
+internal fun addAnswer(
+  draft: String,
+  question: String,
+  answer: String,
+): String? {
+  val quote = "> ${answerHeading(question)}"
+  val isNamed = draft.lines().lastOrNull { it.startsWith("> ") } == quote
+  return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft).takeIf { it.length <= CHAT_COMPOSER_MAX_SEND_CHARS }
 }
 
 /** Appends system shares so existing drafts stay first and queued shares remain FIFO. */

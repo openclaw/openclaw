@@ -43,6 +43,6 @@ Questions and forms share one queue for each turn. Answer with a button, in the 
 
 ## Async questions
 
-Models that support `request_user_input_async` can ask a question and keep working. The Control UI shows suggested answers and a text field. A suggestion isn't sent until you submit it. Channels show the question as text, and you reply normally.
+Models that support `request_user_input_async` can ask a question and keep working. The Control UI shows suggested answers and a text field. A suggestion isn't sent until you submit it. In the Android app, a suggestion fills the message box as a reply to the question, so you can change it or add to it first. Channels show the question as text, and you reply normally.
 
 Your answer goes to the active turn, or starts a new turn if it has finished. Silence is never approval. The Control UI shows up to 12 questions for each message with four choices each; titles can have 4,096 characters and choices 256. Anything larger appears as plain text.

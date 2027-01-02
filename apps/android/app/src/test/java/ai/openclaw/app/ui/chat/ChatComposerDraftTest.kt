@@ -12,10 +12,13 @@ import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.parseAsyncQuestions
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
 import ai.openclaw.app.claimChatDraftForOwner
 import androidx.compose.runtime.saveable.SaverScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -710,6 +713,48 @@ class ChatComposerDraftTest {
       "existing draft\n\nshared link",
       mergeSharedChatText(sharedText = "shared link", currentInput = "existing draft"),
     )
+  }
+
+  @Test
+  fun tappedAnswersNameTheirQuestionOnce() {
+    val first = addAnswer("Only today", "Which\nbutton?", "Stop")
+    assertEquals("Only today\n\n> Which button?\n\nStop", first)
+    val second = addAnswer(first!!, "Which\nbutton?", "Start")
+    assertEquals("$first\n\nStart", second)
+    assertEquals("$second\n\n> When?\n\nFriday", addAnswer(second!!, "When?", "Friday"))
+  }
+
+  @Test
+  fun tappedAnswersKeepDistinctHeadingsAfterFlatteningAndNumbering() {
+    val delivery = """{"questions":[{"title":"Which\nregion?"},{"title":"Which region?"},{"title":"1. Which region?"}]}"""
+    val questions = parseAsyncQuestions(Json.parseToJsonElement(delivery).jsonObject)
+    val draft = questions.fold("") { text, question -> addAnswer(text, question.title, "East")!! }
+    assertEquals("> 1. 1. Which region?\n\nEast\n\n> 2. Which region?\n\nEast\n\n> 1. Which region?\n\nEast", draft)
+  }
+
+  @Test
+  fun tappedAnswersStayUnderTheirOwnQuestionWhenLongTitlesDifferInTheMiddle() {
+    val (staging, production) = listOf("staging", "production").map { "a".repeat(1_500) + it + "z".repeat(1_500) }
+    assertEquals("> $staging\n\nYes\n\n> $production\n\nNo", addAnswer(addAnswer("", staging, "Yes")!!, production, "No"))
+    assertEquals("> $production\n\nNo\n\n> $staging\n\nYes", addAnswer(addAnswer("", production, "No")!!, staging, "Yes"))
+  }
+
+  @Test
+  fun tappedAnswerThatNoLongerFitsIsNotAdded() {
+    val added = "\n\n> Where?\n\nYes".length
+    assertEquals(CHAT_COMPOSER_MAX_SEND_CHARS, addAnswer("d".repeat(CHAT_COMPOSER_MAX_SEND_CHARS - added), "Where?", "Yes")?.length)
+    assertNull(addAnswer("d".repeat(CHAT_COMPOSER_MAX_SEND_CHARS - added + 1), "Where?", "Yes"))
+  }
+
+  @Test
+  fun tappedAnswerLeavesCommandsAndOtherRepliesAlone() {
+    val question = ChatReplyTarget("main", "Where?", "ask-1")
+    assertTrue(canAddAnswer("", null, "ask-1"))
+    assertTrue(canAddAnswer("Only today", question, "ask-1"))
+    assertFalse(canAddAnswer("/new", null, "ask-1"))
+    assertFalse(canAddAnswer(" /new", question, "ask-1"))
+    assertFalse(canAddAnswer("", question, "ask-2"))
+    assertFalse(canAddAnswer("", question.copy(excerpt = true), "ask-1"))
   }
 
   @Test

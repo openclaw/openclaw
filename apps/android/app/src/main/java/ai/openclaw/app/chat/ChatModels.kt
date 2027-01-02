@@ -65,6 +65,7 @@ data class ChatMessage(
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
   val asksQuestion: Boolean = false,
+  val asyncQuestions: List<ChatAsyncQuestion> = emptyList(),
   val usage: ChatMessageUsage? = null,
   val cost: ChatMessageCost? = null,
   /** Starts a turn whose input was intentionally omitted from display history. */

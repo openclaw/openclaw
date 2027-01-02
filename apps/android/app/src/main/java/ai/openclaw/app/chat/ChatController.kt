@@ -10295,6 +10295,7 @@ class ChatController internal constructor(
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
       asksQuestion = role == "assistant" && obj["openclawAsyncDelivery"].asObjectOrNull()?.get("questions") is JsonArray,
+      asyncQuestions = if (role == "assistant") parseAsyncQuestions(obj["openclawAsyncDelivery"].asObjectOrNull()) else emptyList(),
       usage = parseChatMessageUsage(obj),
       cost = parseChatMessageCost(obj),
     )
