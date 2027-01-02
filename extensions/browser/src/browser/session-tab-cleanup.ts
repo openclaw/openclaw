@@ -9,6 +9,7 @@ import {
   type ResolvedBrowserConfig,
   type ResolvedBrowserTabCleanupConfig,
 } from "./config.js";
+import { startCapCarriedSessions, stopCapCarriedSessions } from "./session-tab-process-state.js";
 import { sweepTrackedBrowserTabs } from "./session-tab-registry.js";
 
 const MIN_SWEEP_INTERVAL_MS = 60_000;
@@ -44,7 +45,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
 }): () => Promise<void> {
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
-  const capTrackedSince = Date.now();
+  const carried = startCapCarriedSessions(Date.now());
   let running: Promise<unknown> | null = null;
 
   const schedule = () => {
@@ -72,7 +73,8 @@ export function startTrackedBrowserTabCleanupTimer(params: {
         ordinaryCleanup: cleanup.enabled,
         sessionFilter: isPrimaryTrackedBrowserSessionKey,
         capSessionFilter: isCapTrackedBrowserSessionKey,
-        capTrackedSince,
+        capTrackedSince: carried.since,
+        capCarriedSessions: carried.sessions,
         ...params,
       });
     })()
@@ -89,6 +91,7 @@ export function startTrackedBrowserTabCleanupTimer(params: {
   return async () => {
     stopped = true;
     clearTimeout(timer);
+    stopCapCarriedSessions(carried);
     await running?.catch(() => {});
   };
 }

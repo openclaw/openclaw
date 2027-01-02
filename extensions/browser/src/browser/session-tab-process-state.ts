@@ -39,9 +39,37 @@ export function sameVolatileSessionTab(
 const volatileStateSymbol = Symbol.for("openclaw.browser.session-tabs.volatile");
 const volatileCleanupStateSymbol = Symbol.for("openclaw.browser.session-tabs.volatile-cleanup");
 const activeDurableStateSymbol = Symbol.for("openclaw.browser.session-tabs.active-durable-keys");
+const capCarriedStateSymbol = Symbol.for("openclaw.browser.session-tabs.cap-carried");
 const coldNativeActivityStateSymbol = Symbol.for(
   "openclaw.browser.session-tabs.cold-native-activity",
 );
+
+type CapCarriedSessions = { since: number; sessions: Set<string> };
+
+export function startCapCarriedSessions(since: number): CapCarriedSessions {
+  const state = { since, sessions: new Set<string>() };
+  resolveGlobalMap<symbol, CapCarriedSessions>(capCarriedStateSymbol).set(
+    capCarriedStateSymbol,
+    state,
+  );
+  return state;
+}
+
+export function stopCapCarriedSessions(state: CapCarriedSessions): void {
+  const current = resolveGlobalMap<symbol, CapCarriedSessions>(capCarriedStateSymbol);
+  if (current.get(capCarriedStateSymbol) === state) {
+    current.delete(capCarriedStateSymbol);
+  }
+}
+
+export function noteUntrackedDurableTab(sessionKey: string, trackedAt: number): void {
+  const state = resolveGlobalMap<symbol, CapCarriedSessions>(capCarriedStateSymbol).get(
+    capCarriedStateSymbol,
+  );
+  if (state && trackedAt < state.since) {
+    state.sessions.add(sessionKey);
+  }
+}
 
 export function activeDurableStorageKeys(): Set<string> {
   return resolveGlobalSingleton(activeDurableStateSymbol, () => new Set<string>());

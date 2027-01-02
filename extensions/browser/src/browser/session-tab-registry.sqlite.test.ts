@@ -6,6 +6,7 @@ import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import type { CloseTrackedCdpTargetResult } from "./cdp.helpers.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
 import { browserSessionTabStorageKey } from "./session-tab-identity.js";
+import { startCapCarriedSessions, stopCapCarriedSessions } from "./session-tab-process-state.js";
 import {
   cdpMocks,
   clearProcessLocalTabState,
@@ -528,6 +529,107 @@ describe("durable session tab registry", () => {
       10,
     );
     expect((rows() as DurableRecord[]).filter((row) => row.sessionKey === fresh)).toHaveLength(8);
+  });
+
+  it("keeps a carried-over subagent uncapped after its pre-start tabs close", async () => {
+    const registry = await freshRegistry("subagent-cap-carried-turnover");
+    const track = (sessionKey: string, index: number, now: number) =>
+      registry.trackSessionBrowserTab(
+        owned(`${sessionKey}-${index}`, `NATIVE-${sessionKey}-${index}`, { sessionKey, now }),
+      );
+    const swept = "agent:main:subagent:swept";
+    const seeded = "agent:main:subagent:seeded";
+    for (const sessionKey of [swept, seeded]) {
+      await track(sessionKey, 0, 1_000);
+      for (let index = 1; index < 10; index += 1) {
+        await track(sessionKey, index, 5_000 + index);
+      }
+    }
+    const carriedState = startCapCarriedSessions(5_000);
+    const carried = carriedState.sessions;
+    await registry.untrackSessionBrowserTab(identity(`${seeded}-0`, seeded));
+    const sweep = (now: number) =>
+      registry.sweepTrackedBrowserTabs({
+        now,
+        maxTabsPerSession: 8,
+        sessionFilter: (key) => !key.includes(":subagent:"),
+        capSessionFilter: () => true,
+        capTrackedSince: 5_000,
+        capCarriedSessions: carried,
+        onWarn: () => {},
+      });
+    await expect(sweep(6_000)).resolves.toBe(0);
+    await registry.untrackSessionBrowserTab(identity(`${swept}-0`, swept));
+    await expect(sweep(7_000)).resolves.toBe(0);
+    const count = (sessionKey: string) =>
+      (rows() as DurableRecord[]).filter((row) => row.sessionKey === sessionKey).length;
+    expect([count(swept), count(seeded)]).toEqual([9, 9]);
+    await expect(close(registry, {}, [swept, seeded])).resolves.toBe(18);
+    stopCapCarriedSessions(carriedState);
+  });
+
+  it("retires an untouched subagent cap row when its unclaimed close is unreachable", async () => {
+    const registry = await freshRegistry("subagent-cap-unreachable-retire");
+    const subagent = "agent:main:subagent:child";
+    const sweepNow = 1_000 + BROWSER_TAB_UNREACHABLE_RETIRE_MS;
+    for (let index = 0; index < 9; index += 1) {
+      await registry.trackSessionBrowserTab(
+        owned(`s-${index}`, `NATIVE-s-${index}`, {
+          sessionKey: subagent,
+          now: index === 0 ? 1_000 : sweepNow - 10 + index,
+        }),
+      );
+    }
+    cdpMocks.closeTrackedCdpTarget.mockResolvedValueOnce({
+      status: "unavailable",
+      reason: "browser-identity-lookup-failed",
+    });
+    const warnings: string[] = [];
+    await expect(
+      registry.sweepTrackedBrowserTabs({
+        now: sweepNow,
+        maxTabsPerSession: 8,
+        sessionFilter: (key) => !key.includes(":subagent:"),
+        capSessionFilter: () => true,
+        onWarn: (message) => warnings.push(message),
+      }),
+    ).resolves.toBe(0);
+    expect(rows()).toHaveLength(8);
+    expect(rows()).not.toContainEqual(expect.objectContaining({ nativeTargetId: "NATIVE-s-0" }));
+    expect(warnings).toEqual([
+      "retired unreachable tracked browser tab NATIVE-s-0: browser-identity-lookup-failed",
+    ]);
+  });
+
+  it("keeps a touched subagent cap row when its unclaimed close is unreachable", async () => {
+    const registry = await freshRegistry("subagent-cap-unreachable-touch");
+    const subagent = "agent:main:subagent:child";
+    const sweepNow = 1_000 + BROWSER_TAB_UNREACHABLE_RETIRE_MS;
+    for (let index = 0; index < 9; index += 1) {
+      await registry.trackSessionBrowserTab(
+        owned(`s-${index}`, `NATIVE-s-${index}`, {
+          sessionKey: subagent,
+          now: index === 0 ? 1_000 : sweepNow - 10 + index,
+        }),
+      );
+    }
+    cdpMocks.closeTrackedCdpTarget.mockImplementationOnce(async () => {
+      await registry.touchSessionBrowserTab({ ...identity("s-0", subagent), now: sweepNow });
+      return { status: "unavailable", reason: "browser-identity-lookup-failed" };
+    });
+    await expect(
+      registry.sweepTrackedBrowserTabs({
+        now: sweepNow,
+        maxTabsPerSession: 8,
+        sessionFilter: (key) => !key.includes(":subagent:"),
+        capSessionFilter: () => true,
+        onWarn: () => {},
+      }),
+    ).resolves.toBe(0);
+    expect(rows()).toHaveLength(9);
+    expect(rows()).toContainEqual(
+      expect.objectContaining({ nativeTargetId: "NATIVE-s-0", lastUsedAt: sweepNow }),
+    );
   });
 
   it("keeps an old unreachable row when activity revokes its retirement claim", async () => {

@@ -326,6 +326,29 @@ describe("session tab registry", () => {
     await expectClosed(1, { sessionKeys: ["agent:main:subagent:child"], closeTab: async () => {} });
   });
 
+  it("rechecks the subagent cap before each in-memory close", async () => {
+    const subagent = "agent:main:subagent:child";
+    for (let index = 0; index < 10; index += 1) {
+      await track(`s-${index}`, { sessionKey: subagent, now: 1_000 + index });
+    }
+    const closeTab = vi.fn<CloseTab>(async () => {
+      if (closeTab.mock.calls.length === 1) {
+        await untrackSessionBrowserTab({ sessionKey: subagent, targetId: "s-5" });
+      }
+    });
+    await expect(
+      sweepTrackedBrowserTabs({
+        now: 2_000,
+        maxTabsPerSession: 8,
+        sessionFilter: (key) => !key.includes(":subagent:"),
+        capSessionFilter: () => true,
+        closeTab,
+      }),
+    ).resolves.toBe(1);
+    expect(closeTab.mock.calls.map(([tab]) => tab.targetId)).toEqual(["s-0"]);
+    await expectClosed(8, { sessionKeys: [subagent], closeTab: async () => {} });
+  });
+
   it("periodic cleanup applies the per-session tab cap to subagent sessions", async () => {
     const config = { browser: { tabCleanup: { enabled: true } } };
     const subagent = "agent:main:subagent:child";

@@ -68,6 +68,7 @@ export type RegistryModule = {
       sessionFilter?: (sessionKey: string) => boolean;
       capSessionFilter?: (sessionKey: string) => boolean;
       capTrackedSince?: number;
+      capCarriedSessions?: Set<string>;
     },
   ): Promise<number>;
 };
