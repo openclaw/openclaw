@@ -702,6 +702,22 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
+  it("isolates finite MCP selections from each other and inherited discovery", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.useRealStaticMcp = true;
+    const { finish } = await startMcpAttempt(params);
+    try {
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      await expect(resolve({ toolsAllow: ["automations"] })).resolves.toHaveProperty("provenance");
+      await expect(resolve({ toolsAllow: ["fake__show"] })).rejects.toThrow("fake/show");
+      await expect(resolve()).rejects.toThrow("fake/show");
+    } finally {
+      await finish();
+    }
+  });
+
   it("keeps prompt-only configured tools in chat and out of scheduled authority", async () => {
     const params = createMcpAuthorityParams();
     params.toolsAllow = ["automations", "fake__*"];
@@ -836,6 +852,32 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     expect(secondResolution).toBe(firstResolution);
     await expect(secondResolution).rejects.toThrow("configured MCP materialization timed out");
     expect(mcpMocks.staticCalls).toHaveLength(1);
+
+    await finish();
+  });
+
+  it("uses distinct discovery sessionIds for overlapping concurrent finite resolutions", async () => {
+    const params = createMcpAuthorityParams(true);
+    admitLocalOperatorCronAuthority(params);
+
+    const { finish } = await startMcpAttempt(params);
+    const resolver = mcpMocks.authorityResolvers[0]!;
+    const [first, second] = await Promise.all([
+      resolver({ toolsAllow: ["fake__show"] }),
+      resolver({ toolsAllow: ["fake__show"] }),
+    ]);
+
+    expect(first.tools.map((entry) => (typeof entry === "string" ? entry : entry.name))).toContain(
+      "fake__show",
+    );
+    expect(second.tools.map((entry) => (typeof entry === "string" ? entry : entry.name))).toContain(
+      "fake__show",
+    );
+    expect(mcpMocks.staticCalls).toHaveLength(2);
+    expect(mcpMocks.staticCalls[0]?.sessionId).toBeTruthy();
+    expect(mcpMocks.staticCalls[1]?.sessionId).toBeTruthy();
+    expect(mcpMocks.staticCalls[0]?.sessionId).not.toBe(mcpMocks.staticCalls[1]?.sessionId);
+    expect(mcpMocks.dispose).toHaveBeenCalledTimes(2);
 
     await finish();
   });

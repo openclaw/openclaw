@@ -1,6 +1,7 @@
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireValidExecTarget } from "../infra/exec-approvals-core.js";
+import { isBoundToolExecutor } from "../plugins/plugin-tool-execution.js";
 import {
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   renderProcessFollowUp,
@@ -143,13 +144,20 @@ export function readCronScheduledToolProjection(tool: {
 export function copyCronScheduledToolProjection(source: AnyAgentTool, target: AnyAgentTool): void {
   const projection = scheduledToolProjections.get(source);
   if (
-    projection &&
-    source.name === projection.sourceToolName &&
-    target.name === projection.sourceToolName &&
-    source.execute === projection.execute &&
-    target.execute === projection.execute
+    !projection ||
+    source.name !== projection.sourceToolName ||
+    target.name !== projection.sourceToolName ||
+    source.execute !== projection.execute
   ) {
+    return;
+  }
+  const execute = target.execute;
+  if (execute === projection.execute) {
     scheduledToolProjections.set(target, projection);
+    return;
+  }
+  if (isBoundToolExecutor(execute, projection.execute)) {
+    scheduledToolProjections.set(target, { ...projection, execute });
   }
 }
 

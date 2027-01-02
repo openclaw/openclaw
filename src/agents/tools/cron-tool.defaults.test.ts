@@ -198,3 +198,141 @@ it.each([
   ).rejects.toThrow("Configured MCP authority is unavailable");
   expect(callGatewayMock).not.toHaveBeenCalled();
 });
+
+it("scopes finite discovery on create (including conditional triggers) and attributes exact-mode hints only to failing defaults", async () => {
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["other__hidden"] } });
+  const selections: unknown[] = [];
+  await expect(
+    executeCron(
+      {
+        action: "add",
+        job: { ...job(), trigger: { script: "return { fire: true };" } },
+      },
+      {
+        ...creator,
+        resolveCreatorToolAuthority: async (options) => {
+          selections.push(options?.toolsAllow);
+          throw new Error("Configured MCP is incomplete: other: offline.");
+        },
+      },
+    ),
+  ).rejects.toThrow(/other: offline.*cron.defaultTools.*other__hidden.*exact/);
+  expect(selections).toEqual([["execute_code", "other__hidden"]]);
+
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
+  await expect(
+    executeCron(
+      { action: "add", job: job(["blocked__read"]) },
+      {
+        ...creator,
+        creatorToolAllowlist: ["read"],
+        resolveCreatorToolAuthority: async () => {
+          const err = new Error("blocked/read: requires interactive Codex approval (prompt).");
+          Object.defineProperty(err, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
+            value: { failedTools: ["blocked__read"], failedSafeServers: [], runtimeWide: false },
+          });
+          throw err;
+        },
+      },
+    ),
+  ).rejects.toThrow(/^blocked\/read: requires interactive Codex approval \(prompt\)\.$/);
+
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["mail-team__ping"] } });
+  await expect(
+    executeCron(
+      { action: "add", job: job(["allowed__ping"]) },
+      {
+        ...creator,
+        creatorToolAllowlist: ["read"],
+        resolveCreatorToolAuthority: async () => {
+          const err = new Error("Configured MCP is incomplete: mail.team: offline.");
+          Object.defineProperty(err, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
+            value: {
+              failedTools: [],
+              failedSafeServers: ["mail-team", "mail.team"],
+              runtimeWide: false,
+            },
+          });
+          throw err;
+        },
+      },
+    ),
+  ).rejects.toThrow(/mail\.team: offline.*cron\.defaultTools.*mail-team__ping.*exact/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+});
+
+it("keeps broad discovery for bundle-mcp and bare plugin groups, and refreshes MCP on add and conditional update", async () => {
+  const broadSelections: unknown[] = [];
+  for (const selector of ["bundle-mcp", "github"]) {
+    await expect(
+      executeCron(
+        { action: "add", toolsAllowMode: "exact", job: job([selector]) },
+        {
+          ...creator,
+          creatorToolAllowlist: [
+            { name: "mail__show", pluginId: "bundle-mcp" },
+            { name: "github_read", pluginId: "github" },
+          ],
+          resolveCreatorToolAuthority: async (options) => {
+            broadSelections.push(options?.toolsAllow);
+            throw new Error("Configured MCP is incomplete: offline: offline.");
+          },
+        },
+      ),
+    ).rejects.toThrow(/offline: offline/);
+  }
+  expect(broadSelections).toEqual([undefined, undefined]);
+
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["other__hidden"] } });
+  callGatewayMock.mockImplementation(async (opts: { method?: string }) =>
+    opts.method === "cron.get"
+      ? {
+          id: "job-1",
+          configRevision: "rev-1",
+          trigger: { script: "return { fire: true };" },
+          payload: { kind: "agentTurn", message: "ping", toolsAllow: ["read"] },
+        }
+      : { ok: true },
+  );
+  const updateSelections: unknown[] = [];
+  await expect(
+    executeCron(
+      {
+        action: "update",
+        id: "job-1",
+        job: { payload: { kind: "agentTurn", toolsAllow: ["allowed__ping"] } },
+      },
+      {
+        ...creator,
+        creatorToolAllowlist: ["read", { name: "allowed__ping", pluginId: "bundle-mcp" }],
+        resolveCreatorToolAuthority: async (options) => {
+          updateSelections.push(options?.toolsAllow);
+          throw new Error("Configured MCP is incomplete: other: offline.");
+        },
+      },
+    ),
+  ).rejects.toThrow(/other: offline.*cron.defaultTools.*other__hidden.*exact/);
+  expect(updateSelections).toEqual([["allowed__ping", "other__hidden"]]);
+
+  setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
+  await expect(
+    executeCron(
+      {
+        action: "update",
+        id: "job-1",
+        job: { payload: { kind: "agentTurn", toolsAllow: ["blocked__read"] } },
+      },
+      {
+        ...creator,
+        creatorToolAllowlist: ["read"],
+        resolveCreatorToolAuthority: async () => {
+          const err = new Error("blocked/read: requires interactive Codex approval (prompt).");
+          Object.defineProperty(err, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
+            value: { failedTools: ["blocked__read"], failedSafeServers: [], runtimeWide: false },
+          });
+          throw err;
+        },
+      },
+    ),
+  ).rejects.toThrow(/^blocked\/read: requires interactive Codex approval \(prompt\)\.$/);
+});
