@@ -47,6 +47,7 @@ export async function resizeChatAttachmentImage(
   onProcessingChange: (processing: boolean) => void,
 ): Promise<File> {
   signal.throwIfAborted();
+  onProcessingChange(true);
   await checkResizeSource(file, signal);
   onProcessingChange(false);
   const prepared = preparationQueue.then(() => {

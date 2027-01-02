@@ -54,6 +54,9 @@ const catalog = {
       removeBrowserAnnotation: "Remove browser annotation: {name}",
       addAttachment: "Add attachment",
       attach: "Add attachment…",
+      attachPhoto: "Photo",
+      attachMedia: "Media",
+      attachFileOption: "File",
       menu: {
         toolAccess: {
           loadFailed: "Couldn’t load tools. Try again.",

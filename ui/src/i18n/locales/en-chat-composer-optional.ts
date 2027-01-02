@@ -18,9 +18,6 @@ const catalog = {
       limit: "You can mention up to 10 people per message.",
     },
     composer: {
-      attachPhoto: "Photo",
-      attachMedia: "Media",
-      attachFileOption: "File",
       microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",

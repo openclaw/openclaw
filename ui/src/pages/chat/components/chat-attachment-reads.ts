@@ -346,7 +346,6 @@ export function readChatAttachmentFile(
     listenerOptions,
   );
   entry.destination.onPendingReadsChange?.(1);
-  setProcessing(true);
   const readPreparedFile = (prepared: File) => {
     if (settled) {
       return;
@@ -381,7 +380,6 @@ export function readChatAttachmentFile(
   const videoLimit = entry.reservedBytes ?? props.attachmentLimits?.maxBytes;
   const imageLimit = props.attachmentLimits?.maxImageBytes;
   if (videoLimit !== undefined && file.type.startsWith("video/") && file.size > videoLimit) {
-    setProcessing(false);
     entry.preparation = "offer";
     entry.compress = () => {
       if (settled || preparation.signal.aborted || !entry.compress) {
