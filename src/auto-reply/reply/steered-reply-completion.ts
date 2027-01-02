@@ -5,6 +5,7 @@ import {
 } from "../../infra/outbound/deliver-hooks.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../runtime.js";
+import { readConsumedSteeringInputState } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -153,9 +154,15 @@ export function retainSteeredReplyCompletion(operation: ReplyOperation | undefin
   }
 }
 
-function canCaptureReply(source: Source, payload?: ReplyPayload): boolean {
+function canCaptureReply(
+  source: Source,
+  payload: ReplyPayload | undefined,
+  operation: ReplyOperation | undefined,
+): boolean {
   const metadata = payload && getReplyPayloadMetadata(payload);
-  const inputs = metadata?.assistantTranscriptSource?.consumedSteeringInputIds;
+  const inputs =
+    metadata?.assistantTranscriptSource?.consumedSteeringInputIds ??
+    (!metadata?.precedingInputAnswer ? readConsumedSteeringInputState(operation).ids : undefined);
   if (!inputs) {
     return !metadata?.precedingInputAnswer;
   }
@@ -172,7 +179,7 @@ export function ownsSteeredReplyRoute(
     state?.sources.some(
       (source) =>
         channelRouteDedupeKey(sourceRoute(source.run)) === channelRouteDedupeKey(route) &&
-        canCaptureReply(source, payload),
+        canCaptureReply(source, payload, operation),
     ),
   );
 }
@@ -191,7 +198,7 @@ export function captureSteeredReplyPayloads(
     const suppressed = { visibleReplySent: false, suppression: { reason: "channel_transform" } };
     const captured = new Set<Source>();
     for (const payload of payloads) {
-      const matching = sources.filter((source) => canCaptureReply(source, payload));
+      const matching = sources.filter((source) => canCaptureReply(source, payload, operation));
       if (matching.length === 0) {
         continue;
       }

@@ -9,6 +9,7 @@ import {
   bindSteeredReplyCompletion,
   captureSteeredReplyPayloads,
   finishSteeredReplyCompletion,
+  retainSteeredReplyCompletion,
 } from "../../auto-reply/reply/steered-reply-completion.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -165,7 +166,7 @@ afterEach(async () => {
   await state?.cleanup();
 });
 
-it.each(["separate", "silent", "shared"] as const)(
+it.each(["separate", "silent", "shared", "error", "aborted", "fallback", "retained"] as const)(
   "keeps task answers scoped across a runtime refresh (%s)",
   async (boundary) => {
     const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
@@ -177,19 +178,42 @@ it.each(["separate", "silent", "shared"] as const)(
     const { runId } = fixtureRunParams();
     registerAgentRunContext(runId, {});
     onTestFinished(() => clearAgentRunContext(runId));
-    const produce = async (before: string[], text: string, after: string[] = []) => {
-      const { emit, subscription } = createSubscribedSessionHarness({ runId });
+    const sessionKey = "agent:main:refresh-answers";
+    const operation = createTestReplyOperation({ sessionKey });
+    onTestFinished(() => operation.complete());
+    const failure = boundary === "error" || boundary === "aborted" ? boundary : undefined;
+    const raw = boundary === "fallback" || boundary === "retained";
+    const silent = boundary === "silent" || raw;
+    const produce = async (
+      before: string[],
+      text: string,
+      options: {
+        after?: string[];
+        stopReason?: "error" | "aborted";
+        operation?: typeof operation;
+      } = {},
+    ) => {
+      const owner = options.operation ?? operation;
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId,
+        replyOperation: owner,
+      });
       const steer = (id: string) => {
         const message = userMessage(id);
         setSteeringMessageIdentity(message, id);
+        owner.markSteeredInputAccepted({ inboundAudio: false });
         emit({ type: "message_end", message });
       };
       const message = assistant(text);
+      if (options.stopReason) {
+        message.stopReason = options.stopReason;
+        message.errorMessage = "Interrupted test reply";
+      }
       try {
         before.forEach(steer);
         emit({ type: "message_start", message });
         emit({ type: "message_end", message });
-        after.forEach(steer);
+        options.after?.forEach(steer);
         await subscription.waitForPendingEvents();
         return makeAttemptResult({
           assistantTexts: subscription.assistantTexts,
@@ -205,23 +229,34 @@ it.each(["separate", "silent", "shared"] as const)(
     attempt.mockImplementationOnce(async (params) => {
       const result = await produce(
         ["first"],
-        boundary === "silent" ? "NO_REPLY" : boundary === "shared" ? "" : "First answer",
-        ["second"],
+        failure
+          ? "Partial answer"
+          : silent
+            ? "NO_REPLY"
+            : boundary === "shared"
+              ? ""
+              : "First answer",
+        { after: ["second"], stopReason: failure },
       );
       requestRefresh(params);
       return result;
     });
-    attempt.mockImplementationOnce(() =>
-      produce(boundary === "shared" ? ["third"] : [], "Second answer"),
-    );
+    attempt.mockImplementationOnce(async () => {
+      const result = await produce(boundary === "shared" ? ["third"] : [], "Second answer");
+      return raw
+        ? {
+            ...result,
+            lastAssistant: undefined,
+            currentAttemptAssistant: undefined,
+            currentAttemptCompletedAssistant: undefined,
+          }
+        : result;
+    });
     const { buildEmbeddedRunPayloads } =
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
-    const result = await run();
+    const result = await run({ replyOperation: operation, sessionKey });
     expect(attempt).toHaveBeenCalledTimes(2);
-    const sessionKey = "agent:main:refresh-answers";
-    const operation = createTestReplyOperation({ sessionKey });
-    onTestFinished(() => operation.complete());
     const queued = createQueueTestRun(
       { prompt: "Input", originatingChannel: "a2a", originatingTo: "peer" },
       {
@@ -264,6 +299,13 @@ it.each(["separate", "silent", "shared"] as const)(
         id,
       );
     }
+    if (boundary === "retained") {
+      retainSteeredReplyCompletion(operation);
+      releaseRunEntryTurnState(runId);
+      operation.complete();
+      await operation.ownerSettlement;
+      expect(taskWrites).toEqual([]);
+    }
     const captured = await captureSteeredReplyPayloads(operation)(
       result.payloads ?? [],
       "reply-hooked",
@@ -275,14 +317,21 @@ it.each(["separate", "silent", "shared"] as const)(
     expect(taskWrites).toEqual([
       {
         id: "first",
-        texts:
-          boundary === "silent" ? [] : boundary === "shared" ? ["Second answer"] : ["First answer"],
+        texts: silent
+          ? []
+          : boundary === "shared" || failure
+            ? ["Second answer"]
+            : ["First answer"],
       },
       { id: "second", texts: ["Second answer"] },
       ...(boundary === "shared" ? [{ id: "third", texts: ["Second answer"] }] : []),
     ]);
     releaseRunEntryTurnState(runId);
-    const fresh = await produce([], "New turn");
+    operation.complete();
+    await operation.ownerSettlement;
+    const freshOperation = createTestReplyOperation({ sessionKey });
+    onTestFinished(() => freshOperation.complete());
+    const fresh = await produce([], "New turn", { operation: freshOperation });
     const payloads = buildEmbeddedRunPayloads({
       sessionKey,
       assistantTexts: fresh.assistantTexts,

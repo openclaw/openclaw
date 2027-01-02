@@ -189,7 +189,10 @@ export function handleMessageEnd(
   const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
-  ctx.state.steeringInputs.answered ||= preparedReply.terminalReply.disposition !== "empty";
+  ctx.state.steeringInputs.answered ||=
+    assistantMessage.stopReason !== "error" &&
+    assistantMessage.stopReason !== "aborted" &&
+    preparedReply.terminalReply.disposition !== "empty";
   const rawVisibleText = snapshot.text;
   appendRawMessage(getRawText);
   {
