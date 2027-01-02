@@ -23,6 +23,7 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
+import { resolveSessionCanonicalParentId } from "../../config/sessions/session-entry-navigation.js";
 import type {
   SessionModelContextForkFacts,
   SessionForkHistoryBudget,
@@ -609,7 +610,14 @@ export class SessionManager extends SessionManagerBranching {
             original.firstKeptEntryId !== undefined
           ) {
             const kept = original.firstKeptEntryId;
-            const start = suffix?.keptTargets.get(kept) ?? kept;
+            const anchor = suffix?.keptTargets.get(kept) ?? kept;
+            // A kept link can precede the edit. Only walk parents actually loaded in
+            // the prefix. The display map also bridges hidden rows and would move the cut.
+            const start =
+              suffix && !suffix.order.has(anchor)
+                ? (resolveSessionCanonicalParentId(anchor, this.byId, this.boundedParentIds) ??
+                  anchor)
+                : anchor;
             const copy = rewrittenEntryIds.get(start);
             if (copy || suffix) {
               entry.firstKeptEntryId = copy ?? start;

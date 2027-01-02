@@ -429,10 +429,17 @@ it("moves a kept legacy selection to the rewritten message on bounded reopen", a
   }
 });
 
-it.each(["resident", "bounded"] as const)(
-  "rewrites across a page of imported opaque links (%s)",
-  async (mode) => {
-    const { target, directory } = await persistedTarget("rewrite-opaque-" + mode);
+const opaqueRewriteCases = [
+  ["resident", "first"],
+  ["bounded", "first"],
+  ["resident", "next"],
+  ["bounded", "next"],
+] as const;
+
+it.each(opaqueRewriteCases)(
+  "rewrites across a page of imported opaque links (%s, edit %s)",
+  async (mode, edit) => {
+    const { target, directory } = await persistedTarget("rewrite-opaque-" + mode + "-" + edit);
     const { sessionId } = target;
     // The last opaque row closes page one. A later sibling makes the explicit
     // link from the second message select that chain instead of the current tip.
@@ -474,7 +481,10 @@ it.each(["resident", "bounded"] as const)(
       mode === "bounded" ? limits : undefined,
     );
     expect(getBranchMessages(view)).toMatchObject([{ content: "before" }, { content: "second" }]);
-    await expect(rewrite(view, "first", makeUserMessage("after", 1))).resolves.toMatchObject({
+    const editFirst = edit === "first";
+    await expect(
+      rewrite(view, edit, makeUserMessage("after", editFirst ? 1 : 3)),
+    ).resolves.toMatchObject({
       changed: true,
     });
     await waitForSessionTranscriptProjection(target);
@@ -483,11 +493,18 @@ it.each(["resident", "bounded"] as const)(
       await SessionManager.openAsync(target, directory),
       await SessionManager.openAsync(target, directory, limits),
     ]) {
-      expectKeptSelection(reader, "first");
-      expect(getBranchMessages(reader)).toMatchObject([
-        { content: "after" },
-        { content: "second" },
-      ]);
+      const branch = reader.getBranch();
+      const start = branch[0]!.id;
+      expect(branch.map((entry) => entry.id)).not.toContain(edit);
+      expect(start).toEqual(editFirst ? expect.any(String) : "first");
+      expect(branch.at(-1)).toMatchObject({ type: "compaction", firstKeptEntryId: start });
+      const expected = editFirst
+        ? [{ content: "after" }, { content: "second" }]
+        : [{ content: "before" }, { content: "after" }];
+      expect(getBranchMessages(reader)).toMatchObject(expected);
+      expect(
+        reader.buildSessionContext().messages.filter((message) => message.role === "user"),
+      ).toMatchObject(expected);
     }
     expect((await loadTranscriptEvents(target)).slice(2, 2 + links.length)).toEqual(links);
   },
