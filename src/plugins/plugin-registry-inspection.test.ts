@@ -137,7 +137,7 @@ async function installedFixture(sourceDir?: string) {
   return { stateDir, pluginDir, candidate, env, config };
 }
 
-function listedPluginsFixture() {
+function listedPluginsFixture(bundledDir?: string) {
   const stateDir = makeTempDir();
   const addPlugin = (pluginId: string, rootDir = makeTempDir()) => {
     fs.mkdirSync(rootDir, { recursive: true });
@@ -156,7 +156,11 @@ function listedPluginsFixture() {
   const caller = {
     stateDir,
     workspaceDir: path.join(stateDir, "workspace"),
-    env: hermeticEnv({ OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }),
+    env: hermeticEnv({
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: bundledDir,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: bundledDir ? undefined : "1",
+    }),
   };
   return { addPlugin, caller, listInConfigFile };
 }
@@ -235,16 +239,25 @@ describe("plugin registry inspection", () => {
   });
 
   it("keeps the synthetic auth of the other plugins after a load path is removed", async () => {
-    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    const bundledDir = makeTempDir();
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture(bundledDir);
+    addPlugin("bundled", path.join(bundledDir, "bundled"));
     addPlugin("installed", path.join(caller.stateDir, "extensions", "installed"));
     const [first, second] = [addPlugin("first"), addPlugin("second")];
     await refresh({ ...caller, config: listInConfigFile([first.rootDir, second.rootDir]) });
 
     for (const listed of [[second], []]) {
       const config = listInConfigFile(listed.map(({ rootDir }) => rootDir));
-      const refs = [...listed.map(({ pluginId }) => `${pluginId}-auth`), "installed-auth"];
+      const refs = [
+        ...listed.map(({ pluginId }) => `${pluginId}-auth`),
+        "bundled-auth",
+        "installed-auth",
+      ];
       for (const params of [caller, { ...caller, config }]) {
         const { snapshot: index, diagnostics } = loadPluginRegistrySnapshotWithMetadata(params);
+        expect(index.plugins).toContainEqual(
+          expect.objectContaining({ pluginId: "bundled", enabled: false }),
+        );
         for (const provided of [{}, { index, registryDiagnostics: diagnostics }]) {
           expect(resolveManifestSyntheticAuthProviderRefState({ ...params, ...provided })).toEqual({
             refs,
@@ -252,6 +265,41 @@ describe("plugin registry inspection", () => {
           });
         }
       }
+    }
+  });
+
+  type ListedPluginConfig = { listed: boolean; entries: Record<string, { enabled: boolean }> };
+  it.each<{ edit: string; saved: ListedPluginConfig; edited: ListedPluginConfig }>([
+    {
+      edit: "a plugin is switched off",
+      saved: { listed: false, entries: {} },
+      edited: { listed: false, entries: { installed: { enabled: false } } },
+    },
+    {
+      edit: "a plugin is switched off next to a load path",
+      saved: { listed: true, entries: {} },
+      edited: { listed: true, entries: { installed: { enabled: false } } },
+    },
+    {
+      edit: "a load path is removed with its plugin's settings",
+      saved: { listed: true, entries: { first: { enabled: true } } },
+      edited: { listed: false, entries: {} },
+    },
+  ])("waits for a saved index to offer synthetic auth after $edit", async ({ saved, edited }) => {
+    const { addPlugin, caller, listInConfigFile } = listedPluginsFixture();
+    addPlugin("installed", path.join(caller.stateDir, "extensions", "installed"));
+    const { rootDir } = addPlugin("first");
+    const write = ({ listed, entries }: ListedPluginConfig) =>
+      listInConfigFile(listed ? [rootDir] : [], entries);
+    await refresh({ ...caller, config: write(saved) });
+
+    const params = { ...caller, config: write(edited) };
+    const { snapshot: index, diagnostics } = loadPluginRegistrySnapshotWithMetadata(params);
+    for (const provided of [{}, { index, registryDiagnostics: diagnostics }]) {
+      expect(resolveManifestSyntheticAuthProviderRefState({ ...params, ...provided })).toEqual({
+        refs: [],
+        complete: false,
+      });
     }
   });
 

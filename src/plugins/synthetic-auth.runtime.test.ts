@@ -72,7 +72,7 @@ it.each([
   ["persisted", [], currentRefs, true],
   ["derived", [], [], false],
   ["derived", [{ code: "persisted-registry-missing" }], [], false],
-  ["derived", [{ code: "persisted-registry-stale-policy" }], currentRefs, true],
+  ["derived", [{ code: "persisted-registry-stale-policy" }], [], false],
   ["derived", [{ code: "persisted-registry-stale-source" }], currentRefs, true],
 ] satisfies [Snapshot["source"], Snapshot["diagnostics"], string[], boolean][])(
   "resolves %s metadata with diagnostics %j using the current scope",

@@ -27,19 +27,23 @@ export function listManifestSyntheticAuthProviderRefs(index: PluginRegistrySnaps
   return uniqueProviderRefs(index.plugins.flatMap((plugin) => plugin.syntheticAuthRefs ?? []));
 }
 
-function replacesOutdatedIndex(diagnostics: RegistryDiagnosticCodes): boolean {
-  return diagnostics.some(({ code }) => code !== "persisted-registry-missing");
+function isDerivedFromChangedSources(diagnostics: RegistryDiagnosticCodes): boolean {
+  return diagnostics.some(({ code }) => code === "persisted-registry-stale-source");
 }
 
 export function resolveManifestSyntheticAuthProviderRefState(
   params: SyntheticAuthProviderRefParams = {},
 ): { refs: string[]; complete: boolean } {
   const { index, registryDiagnostics = [] } = params;
-  if (index && registryDiagnostics.length > 0 && !replacesOutdatedIndex(registryDiagnostics)) {
+  if (
+    index &&
+    registryDiagnostics.length > 0 &&
+    !isDerivedFromChangedSources(registryDiagnostics)
+  ) {
     return { refs: [], complete: false };
   }
   const result = loadPluginRegistrySnapshotWithMetadata(params);
-  if (result.source === "derived" && !replacesOutdatedIndex(result.diagnostics)) {
+  if (result.source === "derived" && !isDerivedFromChangedSources(result.diagnostics)) {
     return { refs: [], complete: false };
   }
   return {
