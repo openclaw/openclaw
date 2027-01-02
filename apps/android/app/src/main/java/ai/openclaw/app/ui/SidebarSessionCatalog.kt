@@ -10,6 +10,7 @@ import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawRowValue
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 
@@ -149,47 +150,55 @@ internal fun SidebarSessionCatalog(
   }
   catalog.errorText?.let { SidebarStatus(it) }
   hosts.forEach { host ->
-    val hostExpanded = host.stableId !in collapsedHostIds
-    val hostKeys = host.workspaces.flatMap { it.sessions }.mapNotNull { it.sessionKey }
-    SidebarCatalogHeader(
-      title = host.label,
-      icon = R.drawable.ic_symbol_computer,
-      value = if (host.connected) host.workspaces.sumOf { it.sessions.size }.toString() else nativeString("Offline"),
-      failed = !host.errorText.isNullOrBlank(),
-      expanded = hostExpanded,
-      request = if (hostExpanded) null else requests.of(hostKeys),
-      depth = 0,
-      onClick = { onToggleHost(host.stableId) },
-    )
-    if (!hostExpanded) return@forEach
-    host.errorText?.let { SidebarStatus(it) }
-    if (host.workspaces.isEmpty() && host.errorText == null) SidebarStatus(nativeString("No sessions"))
-    host.workspaces.forEach { workspace ->
-      val expanded = workspace.stableId !in collapsedWorkspaceIds
+    key(host.stableId) {
+      val hostExpanded = host.stableId !in collapsedHostIds
+      val hostKeys = host.workspaces.flatMap { it.sessions }.mapNotNull { it.sessionKey }
       SidebarCatalogHeader(
-        title = workspace.label,
-        detail = workspace.path?.takeIf { it != workspace.label },
-        icon = R.drawable.ic_symbol_folder,
-        value = workspace.sessions.size.toString(),
-        expanded = expanded,
-        request = if (expanded) null else requests.of(workspace.sessions.mapNotNull { it.sessionKey }),
-        depth = 1,
-        onClick = { onToggleWorkspace(workspace.stableId) },
+        title = host.label,
+        icon = R.drawable.ic_symbol_computer,
+        value = if (host.connected) host.workspaces.sumOf { it.sessions.size }.toString() else nativeString("Offline"),
+        failed = !host.errorText.isNullOrBlank(),
+        expanded = hostExpanded,
+        request = if (hostExpanded) null else requests.of(hostKeys),
+        depth = 0,
+        onClick = { onToggleHost(host.stableId) },
       )
-      if (!expanded) return@forEach
-      workspace.sessions.forEach { session ->
-        val liveSession = session.sessionKey?.let(liveSessionsByKey::get)
-        SidebarCatalogSessionRow(
-          session = session,
-          request = session.sessionKey?.let { requests.of(listOf(sidebarAttentionSessionKey(it, session.agentId ?: state.agentId))) },
-          liveSession = liveSession,
-          selected = session.sessionKey == activeSessionKey,
-          continuing = state.continuingEntryId == session.locatorId,
-          selectionEnabled = state.continuingEntryId == null,
-          onClick = { onSelectSession(session) },
-          canMutateSessions = canMutateSessions,
-          onOpenActions = onOpenActions,
-        )
+      if (hostExpanded) {
+        host.errorText?.let { SidebarStatus(it) }
+        if (host.workspaces.isEmpty() && host.errorText == null) SidebarStatus(nativeString("No sessions"))
+        host.workspaces.forEach { workspace ->
+          key(workspace.stableId) {
+            val expanded = workspace.stableId !in collapsedWorkspaceIds
+            SidebarCatalogHeader(
+              title = workspace.label,
+              detail = workspace.path?.takeIf { it != workspace.label },
+              icon = R.drawable.ic_symbol_folder,
+              value = workspace.sessions.size.toString(),
+              expanded = expanded,
+              request = if (expanded) null else requests.of(workspace.sessions.mapNotNull { it.sessionKey }),
+              depth = 1,
+              onClick = { onToggleWorkspace(workspace.stableId) },
+            )
+            if (expanded) {
+              workspace.sessions.forEach { session ->
+                key(session.locatorId) {
+                  val liveSession = session.sessionKey?.let(liveSessionsByKey::get)
+                  SidebarCatalogSessionRow(
+                    session = session,
+                    request = session.sessionKey?.let { requests.of(listOf(sidebarAttentionSessionKey(it, session.agentId ?: state.agentId))) },
+                    liveSession = liveSession,
+                    selected = session.sessionKey == activeSessionKey,
+                    continuing = state.continuingEntryId == session.locatorId,
+                    selectionEnabled = state.continuingEntryId == null,
+                    onClick = { onSelectSession(session) },
+                    canMutateSessions = canMutateSessions,
+                    onOpenActions = onOpenActions,
+                  )
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
