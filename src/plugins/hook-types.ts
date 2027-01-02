@@ -362,7 +362,6 @@ export type PluginHookReplyDispatchContext = {
   /** @deprecated Use onPreparedAgentRunStart. Removal is pending until published plugins have migrated. */
   onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
   onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
-  onMediaTitleSource?: GetReplyOptions["onMediaTitleSource"];
   turnAdoption?: { adopt: () => Promise<void>; assertCurrent: () => void };
   userTurnTranscriptRecorder?: GetReplyOptions["userTurnTranscriptRecorder"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;

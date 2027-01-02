@@ -37,6 +37,8 @@ import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { ReplyDispatchRun } from "../get-reply-options.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { tryDispatchAcpReplyHookCore } from "./dispatch-acp-sdk.js";
+import * as acpRuntime from "./dispatch-acp.runtime.js";
 import {
   resetDeliverySettlementFixture,
   describe0BeforeEach0,
@@ -102,6 +104,56 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     sessionStoreMocks.loadSessionEntry.mockImplementation(readEntry);
   });
 
+  it.each(["accepted", "declined", "substituted"] as const)(
+    "keeps media title publication in the host for ACP result: %s",
+    async (claim) => {
+      const onMediaTitleSource = vi.fn();
+      const retained: PluginHookReplyDispatchContext[] = [];
+      using bypass = vi
+        .spyOn(acpRuntime, "shouldBypassAcpDispatchForCommand")
+        .mockResolvedValue(false);
+      using attempt = vi
+        .spyOn(acpRuntime, "tryDispatchAcpReply")
+        .mockImplementation(async (params) => {
+          params.onMediaTitleSource?.("Actual voice transcript");
+          return handledReply;
+        });
+      const handler = async (...args: unknown[]) => {
+        const [event, ctx] = args as Parameters<typeof tryDispatchAcpReplyHookCore>;
+        retained.push(ctx);
+        const result = await tryDispatchAcpReplyHookCore(event, ctx);
+        if (claim === "declined") {
+          return;
+        }
+        return claim === "accepted" ? result : handledReply;
+      };
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName: "reply_dispatch", pluginId: "media-runtime", priority: 10, handler },
+        {
+          hookName: "reply_dispatch",
+          pluginId: "other-runtime",
+          handler: async () => handledReply,
+        },
+      ]);
+      hookMocks.runner.hasHooks.mockImplementation((name) => name === "reply_dispatch");
+      hookMocks.runner.runReplyDispatch.mockImplementation(runner.runReplyDispatch);
+      await dispatch({
+        ctx: { ...createHookCtx(), SessionKey: "agent:test:acp:media" },
+        replyOptions: { onMediaTitleSource },
+      });
+      expect(bypass).toHaveBeenCalledOnce();
+      expect(attempt).toHaveBeenCalledOnce();
+      const context = expectDefined(retained[0], "retained reply hook context");
+      expect(context).not.toHaveProperty("onMediaTitleSource");
+      attempt.mock.calls[0]?.[0].onMediaTitleSource?.("Late transcript");
+      if (claim === "accepted") {
+        expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("Actual voice transcript");
+      } else {
+        expect(onMediaTitleSource).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["error", "timeout"] as const)(
     "surfaces a started ACP hook %s without trying another runtime",
     async (failure) => {
@@ -109,13 +161,16 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
       const started = createTestCheckpoint();
       const release = createDeferred();
       const effects: string[] = [];
+      const onMediaTitleSource = vi.fn();
+      const retained: unknown[] = [];
       const { runner } = createHookRunnerWithRegistry([
         {
           hookName: "reply_dispatch",
           pluginId: "first-runtime",
           priority: 10,
           timeoutMs: 5,
-          handler: async () => {
+          handler: async (_event, context) => {
+            retained.push(context);
             effects.push("first-runtime");
             started.resolve();
             if (failure === "timeout") {
@@ -140,6 +195,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
       });
       const pending = dispatch({
         ctx: { ...createHookCtx(), SessionKey: "agent:test:acp:hook-failure" },
+        replyOptions: { onMediaTitleSource },
         replyResolver,
       });
       const outcome = pending.then(
@@ -151,6 +207,8 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         await vi.advanceTimersByTimeAsync(5);
         expect(await outcome).toBeInstanceOf(Error);
         expect(effects).toEqual(["first-runtime"]);
+        expect(retained[0]).not.toHaveProperty("onMediaTitleSource");
+        expect(onMediaTitleSource).not.toHaveBeenCalled();
         expect(replyResolver).not.toHaveBeenCalled();
       } finally {
         release.resolve();

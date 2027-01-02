@@ -45,6 +45,7 @@ import {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
+import { observeGroupThreadMedia } from "../group-thread-context.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -435,6 +436,7 @@ async function resolveReplyFromConfig(
     if (mediaResult?.titleSource) {
       assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
       optsWithSkillFilter?.onMediaTitleSource?.(mediaResult.titleSource);
+      observeGroupThreadMedia(finalized, mediaResult.titleSource);
     }
     let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {

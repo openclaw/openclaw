@@ -10,6 +10,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { dispatchGroupThread } from "../group-thread-dispatch.js";
 import type { MsgContext } from "../templating.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -22,6 +23,8 @@ import {
   registerGetReplyRuntimeOverrides,
 } from "./get-reply.test-fixtures.js";
 import { loadGetReplyModuleForTest } from "./get-reply.test-loader.js";
+import { finalizeInboundContext } from "./inbound-context.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import "./get-reply.test-mocks.js";
 
@@ -214,6 +217,70 @@ async function runLocalPathSelfServeCase(params: {
 
 describe("getReplyFromConfig message hooks", () => {
   beforeEach(resetMocks);
+
+  it.each(["prepared", "missing", "canceled"])(
+    "observes only original Discord broadcast media once: %s",
+    async (mode) => {
+      const onMediaTitleSource = vi.fn();
+      const controller = new AbortController();
+      const turns: string[] = [];
+      const callbacks: unknown[] = [];
+      const cfg: OpenClawConfig = {
+        agents: { entries: { alice: {}, bob: {} } },
+        broadcast: {
+          "discord:channel-1": { agents: ["alice", "bob"], maxRounds: 2, maxTurns: 4 },
+        },
+      };
+      mocks.applyMediaUnderstanding.mockImplementation(async ({ ctx }) => {
+        const initial = ctx.MessageSid === "physical-1";
+        if (mode === "canceled") {
+          controller.abort();
+        }
+        return {
+          extractedFileImages: [],
+          titleSource: initial ? (mode === "missing" ? undefined : "Launch planning") : "Digest",
+        };
+      });
+      const result = await dispatchGroupThread(
+        {
+          cfg,
+          ctx: finalizeInboundContext(
+            buildCtx({
+              Provider: "discord",
+              Surface: "discord",
+              OriginatingChannel: "discord",
+              OriginatingTo: "discord:channel:channel-1",
+              NativeChannelId: "channel-1",
+              MessageSid: "physical-1",
+              SessionKey: "agent:alice:discord:channel:channel-1",
+            }),
+          ),
+          dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
+          replyOptions: { onMediaTitleSource, abortSignal: controller.signal },
+        },
+        async (turn) => {
+          turns.push(turn.ctx.MessageSid ?? "");
+          callbacks.push(turn.replyOptions?.onMediaTitleSource);
+          await reply(turn.ctx, cfg, turn.replyOptions);
+          turn.dispatcher.sendFinalReply({ text: "A participant reply" });
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      );
+      expect(result).toBeDefined();
+      expect(turns.slice(0, 2)).toEqual(["physical-1", "physical-1"]);
+      expect(callbacks.every((callback) => callback === undefined)).toBe(true);
+      expect(mocks.applyMediaUnderstanding).toHaveBeenCalledTimes(turns.length);
+      if (mode !== "canceled") {
+        expect(turns).toHaveLength(4);
+        expect(result?.counts.final).toBe(4);
+      }
+      if (mode === "prepared") {
+        expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("Launch planning");
+      } else {
+        expect(onMediaTitleSource).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([
     ["claude-cli", "audio/ogg", "audio-and-files"],

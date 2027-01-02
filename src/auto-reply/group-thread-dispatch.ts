@@ -109,6 +109,7 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
 function prepareParticipant(
   params: DispatchFromConfigParams,
   sessionKey: string,
+  observeInboundMedia?: (source: string) => void,
 ): DispatchFromConfigParams {
   const turn = getGroupThreadTurn();
   if (!turn) {
@@ -160,7 +161,10 @@ function prepareParticipant(
       }),
     );
   }
-  const runState = bindGroupThreadDispatchContext(ctx);
+  const runState = bindGroupThreadDispatchContext(
+    ctx,
+    turn.round === 1 ? observeInboundMedia : undefined,
+  );
   return {
     ...params,
     ctx,
@@ -252,6 +256,16 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
+  const abortSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+  let publish = params.replyOptions?.onMediaTitleSource;
+  const observeInboundMedia = (source: string) => {
+    if (!publish || abortSignal?.aborted) {
+      return;
+    }
+    const notify = publish;
+    publish = undefined;
+    notify(source);
+  };
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
     group,
@@ -262,7 +276,7 @@ export async function dispatchGroupThread(
     messageId: ctx.MessageSid,
     text: ctx.rawText ?? ctx.RawBody ?? ctx.Body ?? "",
     mentionedAgentIds: ctx.GroupThread?.mentionedAgentIds,
-    abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+    abortSignal,
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
     runTurn: async (turn) => {
       await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
@@ -292,7 +306,7 @@ export async function dispatchGroupThread(
           threadId: ctx.MessageThreadId?.toString(),
         }).sessionKey;
       }
-      const child = prepareParticipant(params, sessionKey);
+      const child = prepareParticipant(params, sessionKey, observeInboundMedia);
       return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
     },
   });
