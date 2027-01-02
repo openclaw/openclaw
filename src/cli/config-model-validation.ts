@@ -453,7 +453,25 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         return undefined;
       }
     }
-    const stores = lease.snapshot.createStores();
+    const hasLiveCatalog =
+      registry?.providers.some(
+        (entry) => entry.provider.id === provider && entry.provider.catalog,
+      ) ||
+      lease.pluginGeneration.pluginMetadataSnapshot.plugins.some((plugin) => {
+        const mode = plugin.modelCatalog?.discovery?.[provider];
+        return mode === "runtime" || mode === "refreshable";
+      });
+    if (hasLiveCatalog) {
+      await lease.run(() =>
+        lease.snapshot.loadFullModelCatalog?.({
+          providerIds: [provider],
+          includeNative: false,
+          refresh: true,
+          wait: true,
+        }),
+      );
+    }
+    const stores = lease.snapshot.createStores(lease.snapshot.readPublishedModels?.());
     const resolution = await lease.run(() =>
       modelRuntime.resolveModelAsync(provider, model, agentDir, config, {
         ...stores,

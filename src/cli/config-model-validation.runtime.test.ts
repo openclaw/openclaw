@@ -39,6 +39,7 @@ function writeProvider(
     aliases?: Record<string, string>;
     runtimeAliases?: Record<string, string>;
     checkCandidate?: boolean;
+    liveCatalog?: boolean;
   } = {},
 ) {
   const plugin = writePlugin({
@@ -57,6 +58,16 @@ module.exports = {
     api.registerProvider({
       id, label: id, auth: [],
       ...(runtimeAliases ? { normalizeModelId({ modelId }) { return runtimeAliases[modelId]; } } : {}),
+      catalog: ${options.liveCatalog === true} ? {
+        order: "simple",
+        async run() {
+          fs.writeFileSync(${JSON.stringify(state.path(`${id}.discovered`))}, "loaded");
+          return { provider: {
+            baseUrl: "https://provider.invalid/v1", api: "openai-completions",
+            models: [{ id: "proxy-model", name: "Proxy model", input: ["text"], contextWindow: 64000, maxTokens: 4096 }],
+          } };
+        },
+      } : undefined,
       normalizeResolvedModel({ model }) {
         fs.writeFileSync(${JSON.stringify(state.path(`${id}.resolved`))}, JSON.stringify({
           provider: model.provider, id: model.id, contextWindow: model.contextWindow,
@@ -82,7 +93,10 @@ module.exports = {
     id,
     configSchema: { type: "object", additionalProperties: false, properties: {} },
     providers: [id],
-    modelCatalog: { providers: { [id]: { models: [{ id: "catalog-model" }] } } },
+    modelCatalog: {
+      providers: { [id]: { models: [{ id: "catalog-model" }] } },
+      ...(options.liveCatalog ? { discovery: { [id]: "runtime" } } : {}),
+    },
     ...(options.aliases
       ? { modelIdNormalization: { providers: { [id]: { aliases: options.aliases } } } }
       : {}),
@@ -110,6 +124,7 @@ async function withProviderFixtures(
     aliases?: Record<string, string>;
     runtimeAliases?: Record<string, string>;
     provider?: string;
+    liveCatalog?: boolean;
   } = {},
 ) {
   await withOpenClawTestState(
@@ -145,7 +160,12 @@ async function withProviderFixtures(
                   : {}),
               }
             : { "exact-supported": 32000 };
-        return writeProvider(state, id, modelContexts, id === normalizationProvider ? options : {});
+        return writeProvider(
+          state,
+          id,
+          modelContexts,
+          id === normalizationProvider ? options : { liveCatalog: options.liveCatalog },
+        );
       });
       const config: OpenClawConfig = {
         agents: {
@@ -185,6 +205,23 @@ describe("config model validation with provider runtime", () => {
   });
 
   afterAll(cleanupPluginLoaderFixturesForTest);
+
+  it("accepts a live-only model on a cold profile without discovering unrelated providers", async () => {
+    await withProviderFixtures(
+      async ({ config, state }) => {
+        config.agents!.defaults!.model = { primary: "pin-alpha/proxy-model" };
+        const result = await checkTouchedTextModelRefs({
+          config,
+          touchedPaths: [["agents", "defaults", "model", "primary"]],
+        });
+        expect(result).toEqual({ refsChecked: 1, refsTotal: 1, errors: [] });
+        expect(providerIds.filter((id) => fs.existsSync(state.path(`${id}.discovered`)))).toEqual([
+          "pin-alpha",
+        ]);
+      },
+      { liveCatalog: true },
+    );
+  });
 
   it("materializes a cold fallback alias exactly once", async () => {
     await withProviderFixtures(
