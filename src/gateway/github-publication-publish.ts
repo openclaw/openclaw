@@ -29,6 +29,8 @@ import {
   prepareGitHubPublicationWorkflowGuard,
 } from "./github-publication-workflows.js";
 
+class GitHubPublicationMalformedResponseError extends Error {}
+
 export type GitHubPublicationTarget = {
   pushRepository: string;
   repository: string;
@@ -169,6 +171,11 @@ export async function publishGitHubWorktree(params: {
     try {
       return JSON.parse(result.stdout.toString("utf8")) as unknown;
     } catch {
+      if (body !== undefined) {
+        throw new GitHubPublicationMalformedResponseError(
+          "GitHub did not return a readable pull request response.",
+        );
+      }
       throw new Error("GitHub did not return a readable pull request response.");
     }
   };
@@ -524,7 +531,9 @@ export async function publishGitHubWorktree(params: {
   try {
     const created = await api(`repos/${target.repository}/pulls`, body);
     if (!isRecord(created) || typeof created.html_url !== "string" || !created.html_url) {
-      throw new Error("GitHub did not return the created pull request.");
+      throw new GitHubPublicationMalformedResponseError(
+        "GitHub did not return the created pull request.",
+      );
     }
     return { url: created.html_url, headCommit };
   } catch (error) {
@@ -537,8 +546,9 @@ export async function publishGitHubWorktree(params: {
     if (found) {
       return await verifyRecoveredPullRequest(found, headCommit);
     }
-    throw error instanceof Error && !(error instanceof GitHubPublicationKnownFailure)
-      ? new GitHubPublicationKnownFailure(error.message, { code: "github_rejected" })
-      : error;
+    if (error instanceof GitHubPublicationMalformedResponseError) {
+      throw new GitHubPublicationKnownFailure(error.message, { code: "github_rejected" });
+    }
+    throw error;
   }
 }
