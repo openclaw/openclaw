@@ -29,7 +29,8 @@ Use `mcporter` to work with MCP servers directly.
 Quick start
 
 - `mcporter list`
-- `mcporter list <server> --schema`
+- `mcporter list <server> --brief` to see compact tool signatures.
+- `mcporter list <server.tool> --schema` when you need the exact inputs for one tool.
 - `mcporter call <server.tool> key=value`
 
 Call tools
