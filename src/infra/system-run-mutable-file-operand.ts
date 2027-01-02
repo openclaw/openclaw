@@ -63,7 +63,6 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 const RUBY_VALUE_OPTIONS = new Set([
-  "-E",
   "--encoding",
   "--external-encoding",
   "--internal-encoding",
@@ -92,6 +91,7 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--disable-proto",
   "--disable-warning",
   "--dns-result-order",
+  "--experimental-default-type",
   "--experimental-test-isolation",
   "--experimental-test-tag-filter",
   "--heap-prof-dir",
@@ -460,7 +460,7 @@ function resolveOptionFilteredPositionalIndex(params: {
   argv: string[];
   startIndex: number;
   optionsWithValue?: ReadonlySet<string>;
-  standaloneOption?: (token: string) => boolean;
+  optionKind?: (token: string) => "flag" | "value" | null;
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
@@ -476,10 +476,15 @@ function resolveOptionFilteredPositionalIndex(params: {
       return null;
     }
     if (token.startsWith("-")) {
-      if (!token.includes("=") && params.optionsWithValue?.has(token)) {
-        i += 1;
-      } else if (params.standaloneOption && !params.standaloneOption(token)) {
+      const kind =
+        !token.includes("=") && params.optionsWithValue?.has(token)
+          ? "value"
+          : params.optionKind?.(token);
+      if (kind === null) {
         return null;
+      }
+      if (kind === "value") {
+        i += 1;
       }
       continue;
     }
@@ -492,28 +497,29 @@ function isRubyExecutable(executable: string): boolean {
   return executable.startsWith("ruby") && isInterpreterLikeSafeBin(executable);
 }
 
-function isRubyStandaloneOption(token: string): boolean {
+function rubyOptionKind(token: string): "flag" | "value" | null {
   if (/^-[^-]/u.test(token)) {
     const unrecognized = token
       .slice(1)
       .replace(/[acdlnpsUvw]|0[0-7]{0,3}|W(?:[0-7]|:[\w-]+$)?|K[EeSsUuNnAa]|E.+$|[Fi].*$/gu, "");
-    return unrecognized === "";
+    return unrecognized === "E" ? "value" : unrecognized === "" ? "flag" : null;
   }
-  return (
-    /^--(?:debug|verbose|[ry]?jit|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+)$/u.test(
-      token,
-    ) ||
+  return /^--(?:debug|verbose|[ry]?jit|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+)$/u.test(
+    token,
+  ) ||
     /^--[ry]jit-(?:disable|stats|trace-exits|(?:call-threshold|exec-mem-size)=\d+)$/u.test(token) ||
     token === "--rjit-trace" ||
     /^--yjit-(?:code-gc|stats=quiet|log(?:=.+)?|perf(?:=(?:fp|iseq|codegen|map))?)$/u.test(token) ||
     /^--yjit-(?:cold-threshold|mem-size|trace-exits-sample-rate)=\d+$/u.test(token)
-  );
+    ? "flag"
+    : null;
 }
 
 function readNodeOptions(argv: string[], inspectStart?: number) {
   let index = inspectStart ?? 1;
   let check = false;
   let test = false;
+  let defaultModule = false;
   let next = argv[index] ?? "";
   while (next.startsWith("-")) {
     const option = parseInlineOptionToken(next);
@@ -532,6 +538,12 @@ function readNodeOptions(argv: string[], inspectStart?: number) {
       ) {
         break;
       }
+      if (name === "--experimental-default-type") {
+        if (value !== "module" && value !== "commonjs") {
+          break;
+        }
+        defaultModule = value === "module";
+      }
       index += option.hasInlineValue ? 1 : 2;
     } else if (
       NODE_RUNTIME_FLAGS.has(name) ||
@@ -548,7 +560,7 @@ function readNodeOptions(argv: string[], inspectStart?: number) {
     }
     next = argv[index] ?? "";
   }
-  return { index, check, test };
+  return { index, check, test, defaultModule };
 }
 
 function pythonScriptOperand(argv: string[]): number | null {
@@ -807,7 +819,7 @@ async function resolveMutableFileOperandIndex(
       argv: unwrapped.argv,
       startIndex: 1,
       optionsWithValue: RUBY_VALUE_OPTIONS,
-      standaloneOption: isRubyStandaloneOption,
+      optionKind: rubyOptionKind,
     });
     if (index !== null) {
       return unwrapped.baseIndex + index;
@@ -1205,7 +1217,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     if (executable.startsWith("node") && isInterpreterLikeSafeBin(executable)) {
       const { argv, baseIndex } = unwrapped;
-      const options = readNodeOptions(argv);
+      let options = readNodeOptions(argv);
       let index = options.index;
       if (options.test) {
         if (argv[index] === "--") {
@@ -1249,7 +1261,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         if (/^[^:]+:\d+$/u.test(target)) {
           return UNBOUND_INTERPRETER;
         }
-        index = readNodeOptions(argv, /^--port=\d+$/u.test(target) ? index + 1 : index).index;
+        options = readNodeOptions(argv, /^--port=\d+$/u.test(target) ? index + 1 : index);
+        index = options.index;
         if (argv[index] === "--") {
           index++;
         }
@@ -1259,7 +1272,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       }
       const script = argv[index];
       if (script && script !== "-" && (argv[index - 1] === "--" || !script.startsWith("-"))) {
-        return { ok: true, argvIndex: baseIndex + index, interpreter: "node" };
+        return {
+          ok: true,
+          argvIndex: baseIndex + index,
+          interpreter: options.defaultModule ? undefined : "node",
+        };
       }
       if (next !== "--" && detectInlineEvalArgv([executable, next])) {
         return UNBOUND_INTERPRETER;
