@@ -82,3 +82,23 @@ it("preserves WAL policy when mount classification fails without timing out", ()
   expect(journalMode(resources.file())).toEqual({ journal_mode: "wal" });
   expect(childProcess.execFileSync).toHaveBeenCalledTimes(1);
 });
+
+it("climbs to an existing parent when a candidate agent directory disappears before realpath", async () => {
+  const { resolvePathJournalPolicy } = await import("./sqlite-wal-filesystem.js");
+  const root = fs.realpathSync(resources.dir("openclaw-sqlite-vanishing-agent-"));
+  const agentDir = path.join(root, "agents", "retired-agent", "agent");
+  fs.mkdirSync(agentDir, { recursive: true });
+  const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
+  const realpathSync = fs.realpathSync;
+  let removed = false;
+  vi.spyOn(fs, "realpathSync").mockImplementation((target, options) => {
+    if (!removed && String(target) === agentDir) {
+      removed = true;
+      fs.rmSync(agentDir, { recursive: true, force: true });
+    }
+    return realpathSync(target, options);
+  });
+
+  expect(resolvePathJournalPolicy(databasePath)).toMatch(/^(wal|rollback|unsupported)$/);
+  expect(removed).toBe(true);
+});

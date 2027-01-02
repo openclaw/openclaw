@@ -81,3 +81,39 @@ it.each(["valid", "retired", "unrelated"])(
     });
   },
 );
+
+it("ignores missing registered database paths when matching deleted agent stores", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { createRetainedAgentDatabaseMatcherFromSnapshot } =
+      await import("../state/agent-deletion-discovery.js");
+    const removedPath = state.statePath("agents", "departed", "agent", "openclaw-agent.sqlite");
+    const matcher = createRetainedAgentDatabaseMatcherFromSnapshot(process.env, () => [], {
+      retainedDeletions: {
+        status: "present",
+        entries: [
+          {
+            agentId: "retired",
+            agentDir: path.dirname(removedPath),
+            databasePaths: [removedPath],
+            cleanupCompleted: true,
+          },
+        ],
+        held: [],
+      },
+      registeredAgentDatabases: [
+        {
+          agentId: "departed",
+          path: removedPath,
+          schemaVersion: 20,
+          lastSeenAt: 1,
+          sizeBytes: null,
+        },
+      ],
+    });
+
+    expect(matcher(removedPath, "other")).toMatchObject({
+      agentId: "retired",
+      cleanupCompleted: true,
+    });
+  });
+});
