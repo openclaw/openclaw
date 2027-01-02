@@ -132,11 +132,11 @@ from incognito sessions. A turn that cannot recall gets the same receipt whether
 the text is new or already stored. Operators can still list and search the store
 with `openclaw ltm`.
 
-Changing `ownerOnly` reloads the plugin without a Gateway restart. Turns that
-start after the reload use the new setting; a turn already running keeps the
-one it started with. The reload waits for running turns, and new turns use the
-old setting until it is done. To be sure the protection is on, restart the
-Gateway. With `gateway.reload.mode: "off"`, the setting does nothing until you
+After you turn `ownerOnly` on, stop the Gateway and start it again. Until then,
+other people can still get stored memories: the automatic reload waits for running
+turns, and an older OpenClaw version can repeat an Active Memory summary made
+before the change. A restart that keeps the same process does not clear that
+summary. With `gateway.reload.mode: "off"`, the setting does nothing until you
 restart the Gateway.
 
 Plugin versions without this setting have no owner-only protection. If you go
