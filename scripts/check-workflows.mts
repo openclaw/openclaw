@@ -195,6 +195,10 @@ function readWorkflowConfig() {
   }
   visit(document, {
     Pair(_key, pair) {
+      // yaml treats a plain << key as a merge even when !!str explicitly makes it literal.
+      if (isScalar(pair.key) && pair.key.tag === stringTag && pair.key.value === "<<") {
+        pair.key.type = Scalar.QUOTE_DOUBLE;
+      }
       if (isAlias(pair.key)) {
         const target = pair.key.resolve(document);
         if (isScalar(target) && typeof target.value === "symbol") {
