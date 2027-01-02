@@ -62,8 +62,11 @@ export function createDiagnosticsTraceRuntime(
     tracked: boolean,
   ) => {
     const target = metadata.traceHandoff?.span;
+    if (!target || target.remote) {
+      return;
+    }
     const context = span.spanContext();
-    if (target && isSpanContextValid(context)) {
+    if (isSpanContextValid(context)) {
       target.exported = { owner: handoffOwner, context, tracked };
     }
   };
