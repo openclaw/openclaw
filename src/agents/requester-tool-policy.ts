@@ -46,7 +46,7 @@ import {
   isUnpreparedSessionCapabilityRead,
   type SessionCapabilityEntry,
 } from "./subagents/spawn/subagent-session-store.js";
-import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
+import { intersectToolPolicies } from "./tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -339,31 +339,6 @@ function resolveDelegatedPolicy(
     }
   }
   return { delegated: false };
-}
-
-function intersectToolPolicies(
-  policy: SandboxToolPolicy | undefined,
-  ceiling: SandboxToolPolicy | undefined,
-): SandboxToolPolicy | undefined {
-  if (!policy || !ceiling) {
-    return policy ?? ceiling;
-  }
-  // A plain empty allowlist means "no allowlist", so it adds no limit; stored
-  // intersection members and execution allowlists keep their meaning.
-  const limits = [policy.allow, ceiling.allow].flatMap((allow) => {
-    if (!allow) {
-      return [];
-    }
-    return (
-      readToolAllowlistIntersection(allow) ??
-      (allow.length > 0 || isToolExecutionAllowlist(allow) ? [allow] : [])
-    );
-  });
-  const deny = [...(policy.deny ?? []), ...(ceiling.deny ?? [])];
-  return {
-    ...(limits.length > 0 ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) } : {}),
-    ...(deny.length > 0 ? { deny } : {}),
-  };
 }
 
 export function resolveRequesterConversationToolPolicy(
