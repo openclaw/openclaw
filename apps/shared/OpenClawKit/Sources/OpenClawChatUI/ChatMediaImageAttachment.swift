@@ -295,10 +295,12 @@ struct ChatUserImageSource {
 /// so a row laid out at a stale height cannot squeeze it.
 struct ChatImageBox: Layout {
     let size: CGSize
-    private var fittedImage: CGSize?
+    private var fittedAspectRatio: CGFloat?
 
     init(pixelSize: CGSize?, maxWidth: CGFloat = .infinity, keepingPlaceholder: Bool = false) {
-        if keepingPlaceholder { self.fittedImage = pixelSize }
+        if keepingPlaceholder, let pixelSize, pixelSize.width > 0, pixelSize.height > 0 {
+            self.fittedAspectRatio = pixelSize.width / pixelSize.height
+        }
         guard !keepingPlaceholder, let pixelSize, pixelSize.width > 0, pixelSize.height > 0 else {
             let width = min(400, maxWidth)
             self.size = CGSize(width: width, height: width / 1.5)
@@ -316,19 +318,15 @@ struct ChatImageBox: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGSize {
         let width = min(self.size.width, proposal.width ?? self.size.width)
-        return CGSize(width: width, height: width * self.size.height / self.size.width)
+        let height = width * self.size.height / self.size.width
+        let fittedWidth = self.fittedAspectRatio.map { min(width, height * $0) } ?? width
+        return CGSize(width: fittedWidth, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-        var frame = bounds
-        if let image = self.fittedImage, image.width > 0, image.height > 0 {
-            let scale = min(bounds.width / image.width, bounds.height / image.height)
-            frame = bounds.insetBy(
-                dx: (bounds.width - image.width * scale) / 2,
-                dy: (bounds.height - image.height * scale) / 2)
-        }
+        let height = self.fittedAspectRatio.map { min(bounds.height, bounds.width / $0) } ?? bounds.height
         for subview in subviews {
-            subview.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
+            subview.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: height))
         }
     }
 }
@@ -506,7 +504,7 @@ struct ChatMediaImageAttachment: View {
                             fillsProposal: true)
                             .allowsHitTesting(false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .overlay { Color.clear.contentShape(Rectangle()) }
+                            .overlay { Color.clear.contentShape(shape) }
                     }
                     .buttonStyle(.plain)
                     .transition(.opacity)
