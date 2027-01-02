@@ -540,9 +540,15 @@ export function isOutboxQuotaError(error: unknown): boolean {
 }
 
 export function deferPendingOutboxMove(storage: Storage, key: string, store: StoredComposerState) {
-  store.protectionPending = "move";
+  const retry =
+    !store.protectionPending &&
+    Object.values(store.sessions).some(
+      (row) => row.awaitingDefaults && row.queue?.some(isCapturedInterrupt),
+    );
+  store.protectionPending = retry ? "interrupt" : "move";
   store.protectionRetryAt = nextProtectionRetry();
   projectedStoreByStorage.get(storage)?.set(key, store);
+  return retry;
 }
 
 export function readProjectedOutboxStore(

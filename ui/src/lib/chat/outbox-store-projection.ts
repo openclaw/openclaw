@@ -216,8 +216,8 @@ function listStoredComposerRows(state: ChatComposerScope): {
         writeStoredOutboxStore(storage, target, store);
       } catch (error) {
         store = { ...committed, recoveryBlocked: true };
-        if (isOutboxQuotaError(error)) {
-          deferPendingOutboxMove(storage, target.key, store);
+        if (isOutboxQuotaError(error) && deferPendingOutboxMove(storage, target.key, store)) {
+          return listStoredComposerRows(state);
         }
       }
     }

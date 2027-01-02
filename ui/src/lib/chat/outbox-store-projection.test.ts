@@ -466,6 +466,66 @@ it.each(["resolve agent", "same key"])(
   },
 );
 
+it.each([true, false])(
+  "isolates pending Interrupt tags at quota (ordinary write fits: %s)",
+  (fits) => {
+    const host = {
+      ...state(),
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender" },
+    };
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10);
+    const queue = Array.from({ length: 4 }, (_, i) => ({
+      ...interrupt,
+      id: "capture-" + i,
+      sendRunId: "receipt-" + i,
+      agentId: "main",
+      sessionKey: key("a"),
+      routingSessionKey: key("a"),
+    }));
+    const message = {
+      ...ordinary,
+      sessionKey: key("b"),
+      routingSessionKey: key("b"),
+      agentId: "main",
+    };
+    seedTab({
+      a: { awaitingDefaults: true, queue },
+      b: { awaitingDefaults: true, queue: [message] },
+    });
+    const original = sessionStorage.getItem(accountStore.key);
+    const writes = rejectGrowth(accountStore);
+    if (!fits) {
+      writes.mockImplementation(() => {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      });
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(sessionStorage.getItem(accountStore.key)).toBe(original);
+      return;
+    }
+    const visible = listStoredChatOutboxes(host);
+    expect(visible).toEqual([{ sessionKey: key("b"), agentId: "main", queue: [message] }]);
+    expect(writes.mock.results.map(({ type }) => type)).toEqual(["throw", "return"]);
+    const read = () => readStoredOutboxStore(sessionStorage, accountStore).sessions;
+    expect(read()).toEqual({
+      [storedKey("a")]: { updatedAt: 1, awaitingDefaults: true, queue },
+      [storedKey("b")]: { updatedAt: 1, queue: [message] },
+    });
+    expect(listStoredChatOutboxes(host)).toEqual(visible);
+    expect(listStoredChatOutboxes(host)).toEqual(visible);
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(3);
+    writes.mockRestore();
+    clock.mockReturnValue(30_010);
+    expect(listStoredChatOutboxes(host)).toHaveLength(2);
+    expect(read()[storedKey("a")]?.queue).toEqual(
+      queue.map((item) =>
+        Object.assign({}, item, { storageScope: protectedInterrupt.storageScope }),
+      ),
+    );
+  },
+);
+
 it("keeps the queue readable and holds an Interrupt until its v4 protection persists", () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(10);
   const pending = { ...interrupt, sendState: "waiting-idle" as const, sendAttempts: 0 };
