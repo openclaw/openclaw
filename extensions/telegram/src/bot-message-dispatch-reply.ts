@@ -1,4 +1,5 @@
 import {
+  buildInboundReplyPayloadSendingBeforeDeliver,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   type ChannelInboundTurnPlan,
@@ -463,21 +464,27 @@ async function deliverReplyWithNormalization(
         return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
       }
       if (effectivePayload.channelData?.askUser !== undefined && turn.pendingQuestionContext) {
-        const text = turn.pendingQuestionContext;
-        turn.pendingQuestionContext = undefined;
-        const contextPayload = { text };
-        const contextDelivery = await turn.deliverLaneText({
-          laneName: "answer",
-          text,
-          payload: contextPayload,
-          infoKind: "tool",
-          finalizePreview: true,
-          onPlatformSendDispatch: info.onPlatformSendDispatch,
-          assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
+        const contextPayload = normalizeDeliveryPayload(turn, {
+          text: turn.pendingQuestionContext,
         });
-        await handlePreviewFinalizedResult(turn, contextDelivery, contextPayload);
-        if (!contextDelivery.deliveryResult.visibleReplySent) {
-          return contextDelivery.deliveryResult;
+        turn.pendingQuestionContext = undefined;
+        const filteredContext =
+          contextPayload &&
+          (await buildInboundReplyPayloadSendingBeforeDeliver(turn.context.ctxPayload, {
+            runId: turn.transcriptMirrorRunId,
+          })(contextPayload, info));
+        if (filteredContext) {
+          const normalizedContext = normalizePreparedDeliveryPayload(turn, filteredContext);
+          const contextDelivery = await turn.deliverLaneText({
+            laneName: "answer",
+            text: normalizedContext.text ?? "",
+            payload: normalizedContext,
+            infoKind: "tool",
+            finalizePreview: true,
+            onPlatformSendDispatch: info.onPlatformSendDispatch,
+            assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
+          });
+          await handlePreviewFinalizedResult(turn, contextDelivery, normalizedContext);
         }
       }
       if (verbose) {

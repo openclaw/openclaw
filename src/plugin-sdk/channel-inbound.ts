@@ -62,6 +62,7 @@ export {
 } from "../auto-reply/group-thread-config.js";
 export type { GroupThreadMentionFacts } from "../auto-reply/group-thread.types.js";
 export { getGroupThreadDeliverySession } from "../auto-reply/group-thread-context.js";
+export { buildInboundReplyPayloadSendingBeforeDeliver } from "../infra/outbound/deliver-hooks.js";
 export {
   readAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
