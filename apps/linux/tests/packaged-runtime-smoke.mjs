@@ -559,7 +559,7 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   );
   const { promise, resolve: finish, reject } = Promise.withResolvers();
   app.once("error", reject);
-  app.once("exit", (code, signal) => finish(signal ? -osConstants.signals[signal] : code));
+  app.once("exit", (code, cause) => finish(cause ? -osConstants.signals[cause] : code));
   const timer = setTimeout(() => finish(null), duration);
   const interrupt = () => reject(signal.reason);
   signal?.addEventListener("abort", interrupt, { once: true });
@@ -813,14 +813,14 @@ export async function withSmokeWorkspace(probe) {
   }
   try {
     const root = mkdtempSync(resolve(tmpdir(), "openclaw-packaged-smoke-"));
-    let result;
+    let report;
     try {
-      result = await probe(root, controller.signal);
+      report = await probe(root, controller.signal);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
     await checkInterruption(controller.signal);
-    return result;
+    return report;
   } finally {
     for (const name of signals) {
       process.off(name, interrupt);
