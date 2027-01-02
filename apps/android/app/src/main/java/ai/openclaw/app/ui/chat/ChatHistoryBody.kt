@@ -191,7 +191,7 @@ internal fun ChatMessageList(
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
-  repliedEntryIds: Set<String> = emptySet(),
+  answerableQuestionIds: Set<String> = emptySet(),
   canAddAnswer: (String) -> Boolean = { true },
   onChooseAnswer: ((ChatReplyTarget, String) -> Unit)? = null,
   photoHealthState: ChatController.PhotoHealthState =
@@ -411,7 +411,7 @@ internal fun ChatMessageList(
             }
             val browserTab = browserTabs[item.message.id]
             val automations = turnAutomations[item.message.id]
-            val questionId = item.message.entryId?.takeIf { onChooseAnswer != null && it !in repliedEntryIds }
+            val questionId = item.message.entryId?.takeIf { onChooseAnswer != null && it in answerableQuestionIds }
             val asked = if (questionId != null) item.message.asyncQuestions else emptyList()
             if (browserTab == null && automations == null && asked.all { it.options.isEmpty() }) {
               bubble()

@@ -60,6 +60,16 @@ class ChatQuestionTest {
   }
 
   @Test
+  fun asyncChoicesRequireACompleteHistoryAfterTheQuestion() {
+    fun ask(id: String) = ChatMessage(id, "assistant", emptyList(), null, entryId = id, asyncQuestions = listOf(ChatAsyncQuestion("Where?", listOf("Here"))))
+    val reply = ChatMessage("reply", "user", emptyList(), null, replyTo = ChatMessageReply("sent"))
+    val messages = listOf(ask("older"), ask("edge"), ask("newer"), ask("sent"), reply, ask("queued"))
+    assertEquals(setOf("newer"), answerableQuestionIds(messages, "edge", listOf("queued")))
+    assertEquals(setOf("older", "edge", "newer"), answerableQuestionIds(messages, null, listOf("queued")))
+    assertEquals(emptySet<String>(), answerableQuestionIds(messages, "missing", emptyList()))
+  }
+
+  @Test
   fun multiSelectAnswersFollowDeclaredOrderAndIncludeOther() {
     val draft =
       ChatQuestionDraft()

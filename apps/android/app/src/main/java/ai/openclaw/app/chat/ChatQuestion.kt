@@ -197,6 +197,8 @@ internal fun parseQuestionOutcome(content: JsonElement?): ChatQuestionOutcome? {
   }
 }
 
+internal fun answerHeading(title: String): String = title.replace('\r', ' ').replace('\n', ' ')
+
 internal fun parseAsyncQuestions(delivery: JsonObject?): List<ChatAsyncQuestion> {
   val questions =
     (delivery?.get("questions") as? JsonArray).orEmpty().mapNotNull { element ->
@@ -206,8 +208,30 @@ internal fun parseAsyncQuestions(delivery: JsonObject?): List<ChatAsyncQuestion>
         options = (question["options"] as? JsonArray).orEmpty().mapNotNull { JsonObject(mapOf("label" to it)).text("label") },
       )
     }
+  val counts = questions.groupingBy { answerHeading(it.title) }.eachCount()
+  if (counts.size == questions.size) return questions
   return questions.mapIndexed { index, question ->
-    if (questions.count { it.title == question.title } > 1) question.copy(title = "${index + 1}. ${question.title}") else question
+    if (counts.getValue(answerHeading(question.title)) == 1) return@mapIndexed question
+    var title = "${index + 1}. ${question.title}"
+    while (answerHeading(title) in counts) title = "${index + 1}. $title"
+    question.copy(title = title)
+  }
+}
+
+internal fun answerableQuestionIds(
+  messages: List<ChatMessage>,
+  gapAfterEntryId: String?,
+  pendingReplyIds: List<String>,
+): Set<String> {
+  val gap = gapAfterEntryId?.let { id -> messages.indexOfLast { it.entryId == id } }
+  if (gap == -1) return emptySet()
+  return buildSet {
+    for ((index, message) in messages.withIndex()) {
+      if (gap != null && index <= gap) continue
+      if (message.asyncQuestions.isNotEmpty()) message.entryId?.let { add(it) }
+      if (message.role == "user") message.replyTo?.entryId?.let { remove(it) }
+    }
+    removeAll(pendingReplyIds)
   }
 }
 

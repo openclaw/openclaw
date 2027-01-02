@@ -12,6 +12,7 @@ import ai.openclaw.app.chat.OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.afterEdit
+import ai.openclaw.app.chat.answerHeading
 import ai.openclaw.app.chat.chatMentionQuery
 import ai.openclaw.app.chat.decodeChatHumanMentions
 import ai.openclaw.app.chat.encodeChatHumanMentions
@@ -503,7 +504,7 @@ internal fun addAnswer(
   question: String,
   answer: String,
 ): String? {
-  val quote = "> ${question.replace(Regex("[\\r\\n]"), " ")}"
+  val quote = "> ${answerHeading(question)}"
   val isNamed = draft.lines().lastOrNull { it.startsWith("> ") } == quote
   return mergeSharedChatText(if (isNamed) answer else "$quote\n\n$answer", draft).takeIf { it.length <= CHAT_COMPOSER_MAX_SEND_CHARS }
 }

@@ -25,6 +25,7 @@ import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.answerableQuestionIds
 import ai.openclaw.app.chat.chatMessagePeers
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.chatPlacementBlocksSend
@@ -1122,9 +1123,9 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
-    repliedEntryIds =
-      remember(messages, currentSessionOutboxItems) {
-        (messages.filter { it.role == "user" }.mapNotNull { it.replyTo?.entryId } + currentSessionOutboxItems.filter { it.status.isPending }.mapNotNull { it.delivery.replyToId }).toSet()
+    answerableQuestionIds =
+      remember(messages, currentSessionOutboxItems, historyPaging.gapAfterEntryId) {
+        answerableQuestionIds(messages, historyPaging.gapAfterEntryId, currentSessionOutboxItems.filter { it.status.isPending }.mapNotNull { it.delivery.replyToId })
       },
     canAddAnswer = { canAddAnswer(inputDrafts[composerOwner], replies[composerOwner], it) },
     onChooseAnswer =

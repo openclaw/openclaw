@@ -12,10 +12,13 @@ import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.parseAsyncQuestions
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
 import ai.openclaw.app.claimChatDraftForOwner
 import androidx.compose.runtime.saveable.SaverScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -719,6 +722,14 @@ class ChatComposerDraftTest {
     val second = addAnswer(first!!, "Which\nbutton?", "Start")
     assertEquals("$first\n\nStart", second)
     assertEquals("$second\n\n> When?\n\nFriday", addAnswer(second!!, "When?", "Friday"))
+  }
+
+  @Test
+  fun tappedAnswersKeepDistinctHeadingsAfterFlatteningAndNumbering() {
+    val delivery = """{"questions":[{"title":"Which\nregion?"},{"title":"Which region?"},{"title":"1. Which region?"}]}"""
+    val questions = parseAsyncQuestions(Json.parseToJsonElement(delivery).jsonObject)
+    val draft = questions.fold("") { text, question -> addAnswer(text, question.title, "East")!! }
+    assertEquals("> 1. 1. Which region?\n\nEast\n\n> 2. Which region?\n\nEast\n\n> 1. Which region?\n\nEast", draft)
   }
 
   @Test
