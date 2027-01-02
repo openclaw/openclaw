@@ -30,6 +30,7 @@ export function HowToStart(props: {
           info
           title={t("modelProviders.start.subscription")}
           description={t("modelProviders.start.subscriptionHint")}
+          disabled={props.freeDisabled}
           onClick={() => props.onAnswer("subscription")}
         />
         <SettingsNavRow
@@ -43,6 +44,7 @@ export function HowToStart(props: {
           info
           title={t("modelProviders.start.apiKey")}
           description={t("modelProviders.start.apiKeyHint")}
+          disabled={props.freeDisabled}
           onClick={() => props.onAnswer("api-key")}
         />
         <SettingsNavRow

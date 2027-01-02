@@ -152,6 +152,9 @@ describe("Control UI document shell", () => {
     win.document.documentElement.setAttribute("data-openclaw-control-ui-base-path", basePath);
     installShell(win, "__zod_globalConfig");
     expect(win.document.documentElement.getAttribute("data-openclaw-boot-route")).toBe(expected);
+    if (expected === "settings") {
+      expect(html).not.toContain("grid-template-columns: 288px");
+    }
 
     const previousUrl = window.location.href;
     const previousBase = document.documentElement.getAttribute(

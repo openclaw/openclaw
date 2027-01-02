@@ -32,6 +32,7 @@ import type {
   AsyncSessionSourceCheck,
 } from "./session-source-authority.js";
 import {
+  bindExactSessionEntryCheck,
   bindPlainSessionEntrySource,
   composeSessionSourceAssertion,
 } from "./session-source-authority.js";
@@ -377,6 +378,12 @@ async function prepareSessionEntryCurrentCheck(
               },
             }
           : undefined;
+      if (entryCurrent && !nativeSource && !params.isActive && !params.alternatives) {
+        bindExactSessionEntryCheck(preparedSource, {
+          path: entryCurrent.source.path,
+          sessionKey: target.sessionKey,
+        });
+      }
       const isCurrentAsync: AsyncSessionSourceCheck = Object.assign(async () => check(), {
         sessionSource: preparedSource,
       });

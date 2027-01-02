@@ -24,6 +24,8 @@ On Android:
 - **Always** exists only in the third-party build, not in the Play build. It also needs the **Allow all the time** permission in the Android app settings.
 - With Precise Location off, shared positions are blurred to a 2 km grid, without altitude, speed, or direction. Locations that were already shared are not changed.
 
+On macOS, turning Precise Location off rounds shared positions to a fixed grid of about 2 km, without altitude, speed, or direction, whatever accuracy the request asks for.
+
 ## Permissions mapping (node.permissions)
 
 The macOS node reports `location` in the `permissions` map of `node.list` and `node.describe`. iOS and Android may omit it.

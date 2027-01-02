@@ -41,7 +41,7 @@ and continue**, then retry each held message. See
 
 ### Send shortcuts
 
-Choose **Settings → Appearance → Chat → Send shortcut** to control desktop submission (Windows, macOS, Linux):
+Desktop: **Settings → Appearance → Chat → Send shortcut**.
 
 | Send shortcut      | Submit a message                                | Add a line break     |
 | ------------------ | ----------------------------------------------- | -------------------- |
@@ -49,9 +49,9 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
 - While the agent works, **Cmd/Ctrl+Enter** with **Enter** selected does the opposite follow-up action for that message. See [Follow-ups while the agent is working](#follow-ups-while-the-agent-is-working).
-- With a Chinese, Japanese, or Korean input method, the Enter that confirms your text does not send.
-- On phones and tablets, Return adds a line break. Use the **Send** button.
-- With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
+- Enter confirms Chinese, Japanese, or Korean composition without sending.
+- On phones and tablets, Return inserts a newline. Tap **Send**.
+- At the start, ArrowUp recalls prompts; ArrowDown restores your draft.
 
 ### Slash commands
 
@@ -71,11 +71,12 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files.
+Select **+** to attach images, videos, or files.
 
-- **Camera** takes a photo, directly on Android or with a preview on desktop.
+- **Camera** captures directly on Android and previews on desktop.
 - Pastes over 1,000 characters stay inline over selections or before trailing text. Otherwise, non-empty drafts get cards. **Send** appends their text; **Show in text field** expands it; **X** discards it.
-- Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
+- Paste a URL or type one followed by a space. Select the globe to edit. Copy and send preserve the full URL.
+- Drag a sidebar [session link](#session-links-in-messages) into your draft. Existing session tool permissions still apply.
 
 #### Compress to fit
 

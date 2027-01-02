@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { classifyStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 
 const FIRST_RETRY_MS = 250;
 const LONGEST_RETRY_MS = 5_000;
@@ -52,4 +53,28 @@ export async function saveWhenStorageAllows<T>(
       }
     }
   }
+}
+
+const laterSaves = new WeakMap<
+  Error,
+  { key: string; save: () => Promise<void>; accepted?: true }
+>();
+const acceptedKeys = new Set<string>();
+
+export function offerLaterSave(error: unknown, key: string, save: () => Promise<void>): void {
+  if (error instanceof Error && isDiskFull(error) && !hasSqliteWorkerOutcomeUnknown(error)) {
+    laterSaves.set(error, { key, save });
+  }
+}
+
+export function acceptLaterSave(error: unknown, signal: AbortSignal): Promise<void> | undefined {
+  const later = error instanceof Error ? laterSaves.get(error) : undefined;
+  if (!later || later.accepted || acceptedKeys.has(later.key)) {
+    return later && Promise.resolve();
+  }
+  later.accepted = true;
+  acceptedKeys.add(later.key);
+  return saveWhenStorageAllows(later.save, signal, {
+    mayHaveSaved: hasSqliteWorkerOutcomeUnknown,
+  }).finally(() => acceptedKeys.delete(later.key));
 }

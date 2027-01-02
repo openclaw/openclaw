@@ -135,12 +135,11 @@ async function sendSubagentAnnounceDirectlyBound(
       !parentOnly && !retainedReplyMode && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})
         : { deliver: false };
-    const hasPrivateChatReader =
-      parentOnly &&
+    const hasChatReader =
       isInternalMessageChannel(sessionOnlyOrigin?.channel) &&
       isDashboardSessionKey(canonicalRequesterSessionKey);
     const normalizedSessionOnlyOriginChannel =
-      !params.requesterIsSubagent || hasPrivateChatReader
+      !params.requesterIsSubagent || hasChatReader
         ? normalizeMessageChannel(sessionOnlyOrigin?.channel)
         : undefined;
     const sessionOnlyOriginChannel =

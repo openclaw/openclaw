@@ -715,7 +715,8 @@ suite.define(() => {
         );
         await draft.fill("Keep this unsent draft");
         const beforeCompact = await gateway.deferNext("sessions.compact", { key: sessionKey });
-        await context.getByRole("button", { name: "Compact", exact: true }).click();
+        const compactButton = context.getByRole("button", { name: "Compact", exact: true });
+        await compactButton.click();
         const compact = await gateway.waitForRequest("sessions.compact", {
           after: beforeCompact,
           match: { key: sessionKey },
@@ -730,13 +731,17 @@ suite.define(() => {
           { ok: true, compacted: true },
           { match: { key: sessionKey } },
         );
-        await context.getByRole("button", { name: "Compact", exact: true }).waitFor();
+        await compactButton.waitFor();
         expect(await draft.inputValue()).toBe("Keep this unsent draft");
         await gateway.setMethodResponse("sessions.usage", { sessions: [] });
-        await context.getByRole("button", { name: "Refresh", exact: true }).click();
+        const refreshButton = context.getByRole("button", { name: "Refresh", exact: true });
+        await refreshButton.click();
         await context.getByText("No matching context report.", { exact: false }).waitFor();
-        expect(await context.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
-        expect(await context.getByRole("button", { name: "Compact", exact: true }).count()).toBe(0);
+        expect(await context.getByRole("meter").getAttribute("aria-valuenow")).toBe("50000");
+        expect(await context.getByRole("meter").getAttribute("aria-valuemax")).toBe("100000");
+        expect(await context.locator("[data-context-category]").count()).toBe(0);
+        expect(await refreshButton.isEnabled()).toBe(true);
+        expect(await compactButton.isEnabled()).toBe(true);
         const nativeReport: SessionSystemPromptReport = {
           ...report,
           injectedWorkspaceFiles: [

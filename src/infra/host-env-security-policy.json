@@ -113,7 +113,7 @@
     "TCLLIBPATH",
     "HOSTALIASES"
   ],
-  "blockedRequestOnlyKeys": ["DOCKER_CONFIG", "PYTHONPLATLIBDIR"],
+  "blockedRequestOnlyKeys": ["DOCKER_CONFIG", "PYTHONPLATLIBDIR", "RSYNC_RSH"],
   "blockedOverrideOnlyKeys": [
     "OPENCLAW_NODE_WORKER_EXECUTION",
     "OPENCLAW_WORKER_TOOL_DATA",

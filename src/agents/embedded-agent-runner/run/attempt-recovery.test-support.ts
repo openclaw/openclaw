@@ -106,6 +106,7 @@ export type TransportDropScenario = {
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   providerRetryMaxRetries?: number;
+  providerRetryMaxWindowMs?: number;
   providerRequestTimeoutExplicit?: boolean;
   runTimeoutMs?: number;
   replayState?: EmbeddedRunReplayState;
@@ -225,6 +226,7 @@ export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
     throw new Error("Compaction is disabled in this recovery fixture");
   },
+  runOwnsCompactionAfterHook: async () => {},
 };
 
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
@@ -332,6 +334,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
     providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
+  rawAttempt.providerRetryMaxWindowMs = scenario.providerRetryMaxWindowMs;
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
   rawAttempt.lastAssistantMessageStartIndex = 2;
