@@ -103,12 +103,17 @@ type PreparedModelsListResult = {
   isCurrent: () => boolean;
 };
 
+async function yieldToPendingRequests() {
+  await nextTurn();
+  await nextTurn();
+}
+
 export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
   const prepared = await prepareModelsListResult(params);
   if (params.yieldBetweenSteps) {
-    await nextTurn();
+    await yieldToPendingRequests();
   }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
@@ -308,7 +313,7 @@ export async function prepareModelsListResult({
       );
     }
     if (yieldBetweenSteps) {
-      await nextTurn();
+      await yieldToPendingRequests();
     }
     await withCurrentReadAuthority(authority, () => {});
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;

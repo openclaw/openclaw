@@ -631,11 +631,11 @@ describe("models.list", () => {
     );
   });
 
-  it("lets other work run between list steps only for an explicit refresh", async () => {
+  it("answers pending requests between list steps only for an explicit refresh", async () => {
     const order: string[] = [];
     const reach = (step: string) => {
       order.push(step);
-      setImmediate(() => order.push("other work"));
+      setImmediate(() => setImmediate(() => order.push("request")));
     };
     const { prepareModelCatalogDecisions } = catalogDecisions;
     using catalog = vi
@@ -660,12 +660,13 @@ describe("models.list", () => {
       });
       const seen = [...order, "reply"];
       await nextTurn();
+      await nextTurn();
       order.length = 0;
       return seen;
     };
     await list(false);
     expect(await list(false)).toEqual(["catalog", "policy", "reply"]);
-    expect(await list(true)).toEqual(["catalog", "other work", "policy", "other work", "reply"]);
+    expect(await list(true)).toEqual(["catalog", "request", "policy", "request", "reply"]);
     expect(catalog).toHaveBeenCalledTimes(3);
     expect(policy).toHaveBeenCalledTimes(3);
   });
