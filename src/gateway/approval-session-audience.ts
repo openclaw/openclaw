@@ -93,6 +93,11 @@ async function resolveApprovalSessionAudience(
           storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: target.agentId }),
           clone: false,
           hydrateSkillPromptRefs: false,
+        }).catch((error: unknown) => {
+          if (registryParents.length === 0) {
+            throw error;
+          }
+          return undefined;
         });
     enqueue(canonicalize(readHandoverSupervisor(storedLineage), sessionKey));
     if (registryParents.length > 0) {

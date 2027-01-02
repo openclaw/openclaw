@@ -13,7 +13,6 @@ export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
   forkRequesterUserEntryId?: string;
 };
 
-/** The chat this one was handed over to. A release without handovers can move the chat alone. */
 export function readHandoverSupervisor(
   entry: Pick<SessionEntry, "$reportsToParent" | "$sidebarParentKey"> | undefined,
 ): string | undefined {

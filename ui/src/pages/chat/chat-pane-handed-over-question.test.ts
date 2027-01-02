@@ -46,9 +46,45 @@ it("rereads an open question when its chat is handed over or taken back", async 
     [supervisor.key, { sessionKey: asker.key, reason: "patch", catalogChanged: true }],
     [undefined, { sessionKey: asker.key, reason: "goal", catalogChanged: true }],
     [supervisor.key, { reason: "update" }],
+    [undefined, { reason: "update" }],
   ] as const) {
     requesterSessionKey = next;
     emitGatewayEvent("sessions.changed", { agentId: "main", ...change });
     await vi.waitFor(() => expect(requester()).toEqual([next]));
   }
+  const replies: (() => void)[] = [];
+  const reads = list.mock.calls.length;
+  for (const next of [undefined, supervisor.key]) {
+    const answer = {
+      questions: [
+        requestedPayload({
+          sessionKey: asker.key,
+          ...(next ? { requesterSessionKey: next } : {}),
+        }),
+      ],
+    };
+    list.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          replies.push(() => resolve(answer));
+        }),
+    );
+    emitGatewayEvent("sessions.changed", {
+      agentId: "main",
+      sessionKey: asker.key,
+      reason: "patch",
+      catalogChanged: true,
+    });
+  }
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(reads + 2));
+  requesterSessionKey = supervisor.key;
+  replies[0]!();
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  replies[1]!();
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  expect(requester()).toEqual([supervisor.key]);
 });

@@ -50,6 +50,7 @@ export type QuestionPromptState = QuestionClientResolutionOwner & {
   revision: number;
   expiryTimer: ReturnType<typeof globalThis.setTimeout> | null;
   refreshRetryTimer: ReturnType<typeof globalThis.setTimeout> | null;
+  refreshGeneration: number;
   onChange: () => void;
   subscribe: (listener: () => void) => () => void;
 };
@@ -100,6 +101,7 @@ export function createQuestionPromptState(onChange: () => void = () => {}): Ques
     client: null,
     ownerClient: null,
     clientGeneration: 0,
+    refreshGeneration: 0,
     prompts: new Map(),
     get snapshot() {
       return snapshot;
@@ -410,8 +412,12 @@ export function refreshPendingQuestionsWithRetry(
   isCurrentClient: () => boolean = () => state.client === client,
 ): void {
   const clientGeneration = state.clientGeneration;
+  const refreshGeneration = ++state.refreshGeneration;
   const refreshIsCurrent = () =>
-    state.client === client && state.clientGeneration === clientGeneration && isCurrentClient();
+    state.client === client &&
+    state.clientGeneration === clientGeneration &&
+    state.refreshGeneration === refreshGeneration &&
+    isCurrentClient();
   let retryIndex = 0;
   const run = async () => {
     if (!refreshIsCurrent()) {

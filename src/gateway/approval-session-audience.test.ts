@@ -198,6 +198,14 @@ it.each([
   expect(await audience(source)).toEqual([expected]);
 });
 
+it("keeps a helper's known parents when its stored entry cannot be read", async () => {
+  graph = { "agent:work:child": registered("controller", "requester") };
+  readEntry.mockImplementationOnce(() => {
+    throw new Error("entry unavailable");
+  });
+  await expectAudience("child", "child", "controller", "requester");
+});
+
 it("retains live and stored ancestors when the optional registry query is unavailable", async () => {
   prepareRegistry.mockResolvedValue(false);
   graph = {
