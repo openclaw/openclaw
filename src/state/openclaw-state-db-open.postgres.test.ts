@@ -115,6 +115,9 @@ describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
         {
           traceparent: formatDiagnosticTraceparent(exported),
           dropped: 0,
+          roundTrips: 3,
+          bridgeMs: expect.any(Number),
+          statementMs: expect.any(Number),
           statements: [
             { ...timing, operation: "BEGIN" },
             { ...timing, operation: "SELECT", collection: "config_machine_state" },
