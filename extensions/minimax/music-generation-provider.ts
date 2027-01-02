@@ -19,7 +19,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import {
   assertMinimaxBaseResp,
   normalizeMinimaxHexAudio,
-  fetchMinimaxResponse,
+  fetchMinimaxResultDownload,
   resolveMinimaxMediaRequestConfig,
   type MinimaxBaseResp,
   type MinimaxRequestPolicy,
@@ -308,10 +308,10 @@ export function buildMinimaxMusicGenerationProvider(
               validateBinaryResponse: true,
               includeSourceUrl: false,
               fetchResponse: ({ timeoutMs }) =>
-                fetchMinimaxResponse({
+                fetchMinimaxResultDownload({
+                  baseUrl,
                   stage: "download",
                   url: audioUrl,
-                  init: { method: "GET" },
                   timeoutMs,
                   requestFailedMessage: "MiniMax generated music download failed",
                   policy: requestPolicy,

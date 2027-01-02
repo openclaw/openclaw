@@ -85,14 +85,46 @@ function resolveMinimaxGuardedRequestOptions(
     : undefined;
 }
 
-export async function fetchMinimaxResponse(params: {
+type MinimaxFetchParams = {
   stage: ProviderOperationRetryStage;
   url: string;
   init?: RequestInit;
   timeoutMs?: ProviderOperationTimeoutMs;
   requestFailedMessage: string;
   policy: MinimaxRequestPolicy;
-}) {
+};
+
+export async function fetchMinimaxResponse(params: MinimaxFetchParams) {
+  return await fetchMinimaxGuarded(params, resolveMinimaxGuardedRequestOptions(params.policy));
+}
+
+export async function fetchMinimaxResultDownload(
+  params: Omit<MinimaxFetchParams, "init"> & { baseUrl: string },
+) {
+  const { allowPrivateNetwork, dispatcherPolicy } = params.policy;
+  const request: MinimaxFetchParams = { ...params, init: { method: "GET" } };
+  if (!allowPrivateNetwork) {
+    return await fetchMinimaxResponse(request);
+  }
+  const endpointOrigin = new URL(params.baseUrl).origin;
+  return await fetchMinimaxGuarded(request, {
+    resolveSsrfPolicy: (target) =>
+      target.origin === endpointOrigin ? { allowPrivateNetwork: true } : undefined,
+    ...(dispatcherPolicy
+      ? {
+          dispatcherPolicy:
+            dispatcherPolicy.mode === "explicit-proxy"
+              ? { ...dispatcherPolicy, allowPrivateProxy: true }
+              : dispatcherPolicy,
+        }
+      : {}),
+  });
+}
+
+async function fetchMinimaxGuarded(
+  params: MinimaxFetchParams,
+  options: Parameters<typeof fetchWithTimeoutGuarded>[4],
+) {
   return await executeProviderOperationWithRetry({
     provider: "minimax",
     stage: params.stage,
@@ -106,7 +138,7 @@ export async function fetchMinimaxResponse(params: {
           ? timeoutMs
           : undefined,
         fetch,
-        resolveMinimaxGuardedRequestOptions(params.policy),
+        options,
       );
       try {
         await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);

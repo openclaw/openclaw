@@ -480,6 +480,7 @@ export async function fetchWithTimeoutGuarded(
     providerHeaderNames?: readonly string[];
     beforeRequest?: () => void;
     ssrfPolicy?: SsrFPolicy;
+    resolveSsrfPolicy?: (url: URL) => SsrFPolicy | undefined;
     lookupFn?: LookupFn;
     pinDns?: boolean;
     dispatcherPolicy?: PinnedDispatcherPolicy;
@@ -507,6 +508,7 @@ export async function fetchWithTimeoutGuarded(
     init,
     timeoutMs: resolveGuardedHttpTimeoutMs(timeoutMs),
     policy: options?.ssrfPolicy,
+    resolvePolicy: options?.resolveSsrfPolicy,
     lookupFn: options?.lookupFn,
     pinDns: options?.pinDns,
     dispatcherPolicy: options?.dispatcherPolicy,
