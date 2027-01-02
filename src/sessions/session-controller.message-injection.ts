@@ -658,10 +658,6 @@ async function beginPreparedReplyMessageInjectionTarget(
           ? "result-required"
           : "required",
       );
-      const run = getAgentRunContext(targetRunId);
-      if (run?.peerRunJoinable && queueOptions.mayJoinPeerRun) {
-        run.peerRunJoined = true;
-      }
     }
     acceptance.resolve(accepted);
     queueOptions?.onQueueAccepted?.(accepted);
@@ -729,6 +725,10 @@ async function beginPreparedReplyMessageInjectionTarget(
           };
         }
         if (targetRunId) {
+          const run = getAgentRunContext(targetRunId);
+          if (run?.peerRunJoinable && options?.mayJoinPeerRun) {
+            run.peerRunJoined = true;
+          }
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
             targetRunId,
             nativeInputIdentity,

@@ -240,7 +240,13 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
       messageInjectionV2: {
         version: 2,
         isAvailable: () => true,
-        queueMessage: vi.fn(async () => {}).mockRejectedValueOnce(new Error("Input not accepted")),
+        queueMessage: vi
+          .fn(async (_text: string, _options?: { onQueueAccepted?: (ok: boolean) => void }) => {})
+          .mockRejectedValueOnce(new Error("Input not accepted"))
+          .mockImplementationOnce(async (_text, options) => {
+            options?.onQueueAccepted?.(true);
+            throw new Error("Input withdrawn");
+          }),
         claimPendingUserInputAnswer: async () => true,
       },
     });
@@ -303,6 +309,7 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
         undefined,
       ]);
     }
+    await expect(steer("Never mind.", true)).resolves.not.toMatchObject({ status: "accepted" });
     await expect(steer("The first one.")).resolves.toMatchObject({ status: "accepted" });
     const answeredId = "question-after-an-answer";
     await call("question.request", { ...requestParams, id: answeredId }, f.producer);
