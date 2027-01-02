@@ -113,7 +113,12 @@ export async function loadUsageOverviewSqlAgents({
             ])
           : undefined;
         const incremental = scopeKey
-          ? prepareActivitySqlIncremental({ config: params.config, agentId, scopeKey })
+          ? prepareActivitySqlIncremental({
+              config: params.config,
+              agentId,
+              scopeKey,
+              restricted: Boolean(params.viewer),
+            })
           : undefined;
         const result = await loadUsageOverviewSqlFromCache({
           ...params,

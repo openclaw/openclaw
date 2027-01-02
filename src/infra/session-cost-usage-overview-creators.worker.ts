@@ -199,6 +199,9 @@ type CreatorsBaseline = {
 
 const MAX_BASELINES_PER_DB = 4;
 const MAX_INCREMENTAL_DIRTY_SESSIONS = 256;
+const MAX_BASELINE_LIVE_SESSIONS = 20_000;
+const MAX_BASELINE_DAY_BUCKETS = 200_000;
+const MAX_BASELINE_MISSING_ENTRIES = 50_000;
 const baselinesByDb = new WeakMap<EngineConnection, Map<string, CreatorsBaseline>>();
 
 function emptyTotals(): UsageTotalsColumns {
@@ -962,6 +965,9 @@ function tryUpdateBaselineIncrementally(
       }
     }
   }
+  for (const key of dirtyNodeEntries.keys()) {
+    baseline.rangeKeys.add(key);
+  }
   baseline.revision = incremental.toRevision;
   baseline.maxWindowMtimeMs = nextMaxWindowMtimeMs;
   baseline.maxNodeUpdatedAt = nextMaxNodeUpdatedAt;
@@ -1455,7 +1461,12 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
 
   const keptByCreator = new Map<number, FrozenCreatorBucket>();
   const keptHasOwnerNode = keptSourceRows.some((id) => id !== null && id !== undefined);
-  const storeLiveBaseline = Boolean(canIncremental && cacheKey && !keptHasOwnerNode);
+  const storeLiveBaseline = Boolean(
+    canIncremental &&
+    cacheKey &&
+    !keptHasOwnerNode &&
+    windowRowIds.size <= MAX_BASELINE_LIVE_SESSIONS,
+  );
   const liveRowTotals = storeLiveBaseline ? new Map<number, UsageTotalsColumns>() : undefined;
   const liveRowDays = storeLiveBaseline
     ? new Map<number, Map<number, UsageTotalsColumns>>()
@@ -1466,10 +1477,16 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
     const cols = params.includeUntimestamped
       ? sql`q.source_id, q.quarter_time, q.messages_total, ${sql.join(TOTAL_COLUMNS.map((c) => sql.ref(`q.${c}`)))}`
       : sql`q.source_id, q.quarter_time, ${sql.join(TOTAL_COLUMNS.map((c) => sql.ref(`q.${c}`)))}`;
-    const quartersQuery = /* kysely-allow-raw: single covering-index range scan of session_usage_quarters_by_time. */ sql<QuarterRow>`
-      SELECT ${cols}
-      FROM session_usage_quarters q
-      WHERE q.quarter_time BETWEEN ${usageFrom} AND ${params.endMs}`;
+    const quartersQuery = params.viewer
+      ? /* kysely-allow-raw: primary-key lookup of quarters scoped to sources visible to the restricted viewer. */ sql<QuarterRow>`
+          SELECT ${cols}
+          FROM session_usage_quarters q
+          WHERE q.source_id IN ${sqliteStringSet([...sourceTargets.keys()].map(String))}
+            AND q.quarter_time BETWEEN ${usageFrom} AND ${params.endMs}`
+      : /* kysely-allow-raw: single covering-index range scan of session_usage_quarters_by_time. */ sql<QuarterRow>`
+          SELECT ${cols}
+          FROM session_usage_quarters q
+          WHERE q.quarter_time BETWEEN ${usageFrom} AND ${params.endMs}`;
     for (const q of helpers.iterateStatement(db, quartersQuery)) {
       const targets = sourceTargets.get(q.source_id);
       if (!targets) {
@@ -1654,19 +1671,30 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
       historySessionIds,
     };
 
-    let map = baselinesByDb.get(db);
-    if (!map) {
-      map = new Map();
-      baselinesByDb.set(db, map);
+    let retainedDayBuckets = 0;
+    let retainedMissingEntries = 0;
+    for (const row of windows.values()) {
+      retainedDayBuckets += row.days.length;
+      retainedMissingEntries += row.missing.length;
     }
-    map.delete(cacheKey);
-    if (map.size >= MAX_BASELINES_PER_DB) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) {
-        map.delete(oldest);
+    const withinBudget =
+      retainedDayBuckets <= MAX_BASELINE_DAY_BUCKETS &&
+      retainedMissingEntries <= MAX_BASELINE_MISSING_ENTRIES;
+    if (withinBudget) {
+      let map = baselinesByDb.get(db);
+      if (!map) {
+        map = new Map();
+        baselinesByDb.set(db, map);
       }
+      map.delete(cacheKey);
+      if (map.size >= MAX_BASELINES_PER_DB) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) {
+          map.delete(oldest);
+        }
+      }
+      map.set(cacheKey, baseline);
     }
-    map.set(cacheKey, baseline);
     return { report: projectBaselineReport(baseline, params.creatorKeys) };
   }
 

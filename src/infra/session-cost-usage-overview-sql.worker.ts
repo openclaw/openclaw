@@ -554,7 +554,12 @@ function readUsageOverviewSqlInDatabase(
       selection?: { sources: SessionUsageSourceSelection; tools: SessionUsageGroupedRows["tools"] };
     }
   | UsageOverviewSqlRefusal {
-  if (params.page.creatorsOnly && !params.selectedDays && !params.page.creatorModel) {
+  if (
+    params.page.creatorsOnly &&
+    params.grouping === "instance" &&
+    !params.selectedDays &&
+    !params.page.creatorModel
+  ) {
     const result = readCreatorsOnlyOverviewSqlInDatabase(
       db,
       {

@@ -290,11 +290,13 @@ export function prepareActivitySqlIncremental(params: {
   config: OpenClawConfig;
   agentId: string;
   scopeKey: string;
+  restricted?: boolean;
 }): UsageOverviewSqlIncremental {
   trackUsageSessionChanges();
   const changes = usageSessionChanges;
   const toRevision = changes.incrementalRevision;
-  const epoch = `${readUserProfileVersion()}:${readUserProfileAliasRevision()}:${readGatewayAccessRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`;
+  const accessPart = params.restricted ? readGatewayAccessRevision() : 0;
+  const epoch = `${readUserProfileVersion()}:${readUserProfileAliasRevision()}:${accessPart}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`;
   const baseline = changes.incrementalBaselines.get(params.scopeKey);
   if (!baseline || baseline.epoch !== epoch || baseline.revision < changes.incrementalFloor) {
     return { epoch, toRevision };
