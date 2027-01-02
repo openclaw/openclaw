@@ -95,7 +95,7 @@ export async function readChatHistoryPageKernel(
   const attachReplyMessages = (messages: unknown[]) =>
     attachChatHistoryReplyMessages(augmentChatHistoryWithCanvasBlocks(messages), params, options);
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
-  if (messageId) {
+  if (messageId && !pageCursor?.read) {
     const direction = pageCursor?.direction;
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
       messageId,
@@ -247,7 +247,7 @@ export async function readChatHistoryPageKernel(
     readScope,
     effectiveMaxChars,
     max,
-    maxRows: offset === undefined ? max * 2 - 1 : max,
+    maxRows: offset === undefined && !pageCursor?.read ? max * 2 - 1 : max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
     includeCommentaryLineRanges: params.includeCommentaryLineRanges,
@@ -255,10 +255,15 @@ export async function readChatHistoryPageKernel(
     isPageFull: (projection) =>
       isChatHistoryResponsePageByteLimited(projection, params, options.readMessageSequence),
     offset,
+    ...pageCursor?.read,
     ...options,
   });
   const { readPage } = incrementalTail;
-  const currentOffset = incrementalTail.windowReset ? 0 : offset;
+  const currentOffset = incrementalTail.windowReset
+    ? 0
+    : pageCursor?.read
+      ? Math.max(0, readPage.totalMessages - pageCursor.read.beforeSeq + 1)
+      : offset;
   const isOffsetPage = currentOffset !== undefined;
   const includeActiveLeaf = !isOffsetPage || currentOffset === 0;
   const activeLeafEntryId = includeActiveLeaf
@@ -286,6 +291,11 @@ export async function readChatHistoryPageKernel(
           ),
         }
       : {}),
+    readWindow:
+      readPage.readWindow ??
+      (readPage.displaySource
+        ? { source: readPage.displaySource, latestResetRawSeq: null }
+        : undefined),
     messages: await attachReplyMessages(incrementalTail.projected),
     ...(incrementalTail.projection.activity.length
       ? { activity: incrementalTail.projection.activity }

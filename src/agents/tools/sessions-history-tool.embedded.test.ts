@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
@@ -5,12 +7,18 @@ import {
   replaceSessionEntry,
   resolveSessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { archiveSessionTranscriptPaths } from "../../gateway/session-transcript-files.fs.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createEmbeddedCallGateway } from "./embedded-gateway-stub.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
+import { scribeHistory } from "./sessions-history-tool.scribe.test-support.js";
 import {
   historyFixture,
   readHistory,
@@ -51,6 +59,210 @@ function expectPageBytes(page: Record<string, unknown>) {
   expect(page.bytes).toBe(Buffer.byteLength(JSON.stringify(page)));
   expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
 }
+
+async function openScribeSession(workspaceDir: string) {
+  const { scope, manager } = await openHistorySession(workspaceDir, "history-scribe");
+  const key = scope.sessionKey;
+  const append = (timestamp: number) =>
+    manager.appendMessageWithTranscriptAnchorAsync({
+      role: "user",
+      timestamp,
+      content: `row ${timestamp}`,
+    });
+  await append(1);
+  await append(2);
+  return {
+    key,
+    manager,
+    append,
+    ...scribeHistory(key, 5, createEmbeddedCallGateway(), { through: 1 }),
+  };
+}
+
+it.each(["edit", "reset"])("discards Knowledge pages after a transcript %s", async (change) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { key, manager, append, read, work } = await openScribeSession(state.workspaceDir);
+    await append(3);
+    const last = await append(4);
+    expect(await read(0)).toMatchObject({ messages: [{ content: "row 4" }], nextOffset: 1 });
+    expect(await read(1)).toMatchObject({ messages: [{ content: "row 3" }], nextOffset: 2 });
+    expect(work.publicationWindow(key, 4, true)).toMatchObject({ partialBefore: 3 });
+    let through = 4;
+    if (change === "edit") {
+      assert(last.anchor);
+      await rewritePreparedTranscriptMessageAtAnchor(last.anchor, () => ({
+        ...last.message,
+        content: "edited",
+      }));
+    } else {
+      await manager.appendResetBoundaryAsync("new");
+      through = Date.now();
+      for (const timestamp of [5, 6, through]) {
+        await append(timestamp);
+      }
+    }
+    const discarded = await read(2, change === "edit" ? 2 : 1);
+    expect.soft(() => work.publicationWindow(key, 4)).toThrow("No complete read");
+    expect.soft(() => work.publicationWindow(key, 4, true)).toThrow("No contiguous unread pages");
+    expect(discarded).toMatchObject({ messages: [], windowReset: true });
+    expect(work.historyAfter(key)).toBe(1);
+    const restarted = await read(0, 10);
+    expect(restarted.messages).toMatchObject(
+      change === "edit"
+        ? [{ content: "row 2" }, { content: "row 3" }, { content: "edited" }]
+        : [
+            { role: "system", __openclaw: { kind: "reset" } },
+            { content: "row 5" },
+            { content: "row 6" },
+            { content: `row ${through}` },
+          ],
+    );
+    expect(work.publicationWindow(key, through)).toBe(5);
+  });
+});
+
+it("rejects a same-length idle reset even when it retains the last read message", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { key, manager, append, read, work } = await openScribeSession(state.workspaceDir);
+    const kept = await append(3);
+    await append(4);
+    expect(await read(0, 2)).toMatchObject({ nextOffset: 2, totalMessages: 4 });
+    await manager.appendResetBoundaryAsync("idle", kept.entryId);
+    await append(5);
+    expect(await read(2, 2)).toMatchObject({ windowReset: true, messages: [] });
+    expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
+  });
+});
+
+it("reads each stored turn once through appends, split answers and silent replies", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { key, manager, append, read, work } = await openScribeSession(state.workspaceDir);
+    const reply = (
+      timestamp: number,
+      content: ReturnType<typeof makeAssistantMessageFixture>["content"],
+    ) =>
+      manager.appendMessageAsync(
+        makeAssistantMessageFixture({
+          timestamp,
+          stopReason: "stop",
+          errorMessage: undefined,
+          content,
+        }),
+      );
+    await reply(3, [{ type: "text", text: "NO_REPLY" }]);
+    await reply(
+      4,
+      ["commentary", "final_answer"].map((phase) => ({
+        type: "text" as const,
+        text: phase,
+        textSignature: JSON.stringify({ v: 1, id: phase, phase }),
+      })),
+    );
+    await append(5);
+    expect(await read(0)).toMatchObject({ messages: [{ content: "row 5" }], nextOffset: 1 });
+    await append(6);
+    expect(await read(1)).toMatchObject({
+      messages: [{ content: [{ text: "commentary" }] }, { content: [{ text: "final_answer" }] }],
+      nextOffset: 2,
+    });
+    await append(7);
+    expect(await read(2, 2)).toMatchObject({ messages: [{ content: "row 2" }], hasMore: false });
+    expect(work.publicationWindow(key, 5)).toBe(5);
+  });
+});
+
+async function archivedScribeHistory(
+  state: OpenClawTestState,
+  messages: unknown[],
+  updatedAt: number,
+) {
+  const sessionId = "legacy-history-recovery";
+  const key = "agent:main:legacy-history-recovery";
+  await captureRuntimeConfigAsyncReader()();
+  await replaceSessionEntry({ agentId: "main", sessionKey: key }, { sessionId, updatedAt });
+  const file = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(
+    file,
+    [
+      { type: "session", version: 1, id: sessionId },
+      ...messages.map((message) => ({ type: "message", message })),
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n") + "\n",
+  );
+  const [archive] = archiveSessionTranscriptPaths({ paths: [file], reason: "reset" });
+  assert(archive);
+  return {
+    key,
+    archivePath: archive.archivedPath,
+    ...scribeHistory(key, updatedAt, createEmbeddedCallGateway()),
+  };
+}
+
+it.each([false, true])(
+  "reads a large retained archive without mixing replacements (%s)",
+  async (replace) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const target = "x".repeat(9000);
+      const messages = [
+        {
+          role: "assistant",
+          timestamp: 1,
+          content: [
+            { type: "thinking", thinking: "r".repeat(60000) },
+            { type: "text", text: "older answer" },
+          ],
+        },
+        { role: "user", timestamp: 2, content: target },
+        ...Array.from({ length: 999 }, (_, i) => ({
+          role: i === 997 ? "assistant" : "user",
+          timestamp: i + 3,
+          content: i === 997 ? "NO_REPLY" : "row " + (i + 3),
+        })),
+      ];
+      const { key, read, work, archivePath } = await archivedScribeHistory(state, messages, 1001);
+      let offset = 0;
+      const seen: number[] = [];
+      while (offset < 999) {
+        const size = Math.min(200, 999 - offset);
+        const page = await read(offset, size);
+        const nextOffset = offset + size + (offset === 0 ? 1 : 0);
+        expect(page).toMatchObject({ nextOffset, contentTruncated: false });
+        assert(Array.isArray(page.messages));
+        expect(page.messages).toHaveLength(size);
+        seen.unshift(...page.messages.map((row) => Number(asOptionalRecord(row)?.timestamp)));
+        offset = nextOffset;
+        if (replace) {
+          const original = await fs.readFile(archivePath, "utf8");
+          await fs.writeFile(
+            archivePath + ".replacement",
+            original.replace('"row 1001"', '"replacement"'),
+          );
+          await fs.rename(archivePath + ".replacement", archivePath);
+          expect(await read(offset, size)).toMatchObject({ windowReset: true, messages: [] });
+          expect(() => work.publicationWindow(key, 1001)).toThrow("No complete read");
+          return;
+        }
+      }
+      expect(seen).toEqual(
+        Array.from({ length: 999 }, (_, i) => i + 3).filter((stamp) => stamp !== 1000),
+      );
+      expect(await read(999, 1, 4000)).toMatchObject({ contentTruncated: true });
+      expect(await read(999, 1, 64000)).toMatchObject({
+        messages: [{ content: target }],
+        nextOffset: 1000,
+        contentTruncated: false,
+      });
+      expect(await read(1000, 1)).toMatchObject({
+        messages: [{ content: expect.arrayContaining([{ type: "text", text: "older answer" }]) }],
+        contentTruncated: false,
+        hasMore: false,
+      });
+      expect(work.publicationWindow(key, 1001)).toBe(1001);
+    });
+  },
+);
 
 it("keeps recorded command outcomes and rejects a differently named shell result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

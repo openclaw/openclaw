@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
+  type ConversationHistoryPage,
   conversationReadActivity,
   learningProgress,
   scribeStatusLine,
@@ -24,6 +25,8 @@ type ConversationWindow = {
   oldestThrough?: number;
   coveredFrom?: number;
   nextOffset?: number;
+  history?: ConversationHistoryPage;
+  restarted?: boolean;
   complete?: boolean;
   exhausted?: boolean;
   exhaustedOffset?: number;
@@ -409,11 +412,15 @@ export class ConversationScribeWork {
       if (!window || window.probing || data.view !== undefined) {
         return;
       }
-      const reset = data.windowReset === true;
-      if (reset && window.state === "incomplete") {
-        window.state = "pending";
-        window.exhausted = false;
+      const read = conversationReadActivity.get(data);
+      if (read && read.restarted !== window.restarted) {
+        return;
       }
+      const reset =
+        data.windowReset === true ||
+        (data.offset !== 0 &&
+          data.offset === window.nextOffset &&
+          read?.history !== window.history);
       if (!outstanding(window) || (!reset && error)) {
         return;
       }
@@ -432,6 +439,12 @@ export class ConversationScribeWork {
             ? window.cursor.coveredFrom
             : undefined;
         window.nextOffset = undefined;
+        window.history = undefined;
+        if (reset) {
+          window.state = window.restarted ? "incomplete" : "pending";
+          window.exhausted = window.restarted;
+          window.restarted = true;
+        }
         window.hasMessages = false;
         window.truncatedCount = undefined;
       }
@@ -453,7 +466,6 @@ export class ConversationScribeWork {
         }
         truncated = true;
       }
-      const read = conversationReadActivity.get(data);
       const activity = read?.activity;
       if (
         this.batch &&
@@ -485,6 +497,7 @@ export class ConversationScribeWork {
         data.nextOffset > data.offset
       ) {
         window.nextOffset = data.nextOffset;
+        window.history = read?.next;
       } else if (data.hasMore === false) {
         window.complete = true;
       } else {
@@ -570,13 +583,16 @@ export class ConversationScribeWork {
 
   historyAfter(key: string, result?: object) {
     const activity = this.listed.get(key);
-    if (result && (this.batch || this.defaultAfter !== undefined)) {
+    const window = this.windows.get(key);
+    if (result && window && outstanding(window)) {
       conversationReadActivity.set(result, {
         scan: this.inventoryScan,
+        history: window.history,
+        restarted: window.restarted,
         activity: validActivity(activity) ? activity : null,
       });
     }
-    const cursor = this.windows.get(key)?.cursor;
+    const cursor = window?.cursor;
     if (cursor?.partialBefore !== undefined) {
       return this.needsWiderCoverage(cursor)
         ? this.defaultAfter

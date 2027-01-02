@@ -6,6 +6,7 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
+import { scribeHistory } from "../agents/tools/sessions-history-tool.scribe.test-support.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -14,6 +15,7 @@ import {
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
+import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
 import { prepareModelPromptProjection } from "../sessions/user-turn-transcript.message.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
@@ -22,7 +24,9 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { decodeChatHistoryPageCursor } from "./chat-history-page-cursor.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
+import { prepareChatHistoryResponsePage } from "./chat-history-response-page.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import * as claudeSource from "./cli-session-history.claude-snapshot.js";
 import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
@@ -472,6 +476,161 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
+const modes = [
+  "append",
+  "late",
+  "rewrite",
+  "evict",
+  "silent tail",
+  "native only",
+  "archive",
+  "recovery",
+];
+it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
+  await withPagingHistory("cli-knowledge", async (fixture) => {
+    using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
+    const { scope, entry, readers, filePath } = fixture;
+    const key = scope.sessionKey;
+    const count = mode === "silent tail" ? 8 : 7;
+    const canonical = [
+      local("first", null, "First", 1, "user"),
+      local("second", "first", "Second", 2, "user"),
+      ...(mode === "recovery"
+        ? [
+            {
+              ...local("failed", "second", "", 3),
+              message: {
+                role: "assistant",
+                content: [],
+                timestamp: 3,
+                stopReason: "error",
+                errorMessage: "Temporary provider failure",
+                __openclaw: { runId: "recovered-run" },
+              },
+            },
+            {
+              ...local("recovered", "failed", "Recovered answer", 4),
+              message: {
+                role: "assistant",
+                content: "Recovered answer",
+                timestamp: 4,
+                stopReason: "stop",
+                __openclaw: { runId: "recovered-run" },
+              },
+            },
+          ]
+        : []),
+      ...(mode === "silent tail" ? [local("silent", "second", "NO_REPLY", 8, "assistant")] : []),
+    ];
+    await fixture.setEvents(mode === "native only" || mode === "archive" ? [] : canonical);
+    if (mode === "archive") {
+      const file = path.join(fixture.state.sessionsDir(), `${scope.sessionId}.jsonl`);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(
+        file,
+        [fixture.header, ...canonical].map((row) => JSON.stringify(row)).join("\n") + "\n",
+      );
+      expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
+    }
+    const imported = (n: number) =>
+      native(`row-${n}`, n === 1 ? "First" : n === 2 ? "Second" : `Row ${n}`, n, "user");
+    const imports =
+      mode === "native only"
+        ? [1, 2, 3, 4, 5, 6, 7]
+        : mode === "recovery"
+          ? [5, 6, 7]
+          : [3, 4, 5, 6, 7];
+    await fs.writeFile(filePath, imports.map(imported).join("\n"));
+    const { work, read } = scribeHistory(key, count, async ({ params }) => {
+      const { cursor, limit, offset } = params as {
+        cursor?: string;
+        limit: number;
+        offset?: number;
+      };
+      const pageCursor = decodeChatHistoryPageCursor(cursor) ?? undefined;
+      const options = {
+        ...historyParams({ scope, entry }, fixture.homeDir, limit),
+        offset,
+        pageCursor,
+        messageId: pageCursor?.messageId,
+      };
+      return fixture.owner.run(fixture.target.database, () =>
+        withCliReader(options, readers, async (cli) => {
+          const page = await readPreparedPage(options, cli);
+          cli.applyPagination(page);
+          return {
+            ...prepareChatHistoryResponsePage(page, options),
+            offset: page.responseOffset,
+            windowReset: page.windowReset,
+          };
+        }),
+      );
+    });
+    const size = 2;
+    const turns = [
+      "First",
+      "Second",
+      ...(mode === "recovery" ? ["Recovered answer"] : ["Row 3", "Row 4"]),
+      "Row 5",
+      "Row 6",
+      "Row 7",
+    ];
+    const offsets =
+      mode === "silent tail" ? [0, 3, 5, 7] : mode === "recovery" ? [0, 2, 4] : [0, 2, 4, 6];
+    for (const [pageIndex, offset] of offsets.entries()) {
+      const end = turns.length - pageIndex * size;
+      const page = turns.slice(Math.max(0, end - size), end);
+      if (
+        (offset > 0 && ["append", "native only", "archive", "recovery"].includes(mode)) ||
+        (offset === 4 && mode === "late")
+      ) {
+        await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);
+      }
+      if (pageIndex === 1 && mode === "silent tail") {
+        await fs.appendFile(filePath, "\n" + imported(9));
+      }
+      if (offset === 2 && mode === "rewrite") {
+        await fs.writeFile(
+          filePath,
+          (await fs.readFile(filePath, "utf8")).replace("Row 7", "Replacement"),
+        );
+        expect(await read(offset, size)).toMatchObject({ windowReset: true, messages: [] });
+        expect(() => work.publicationWindow(key, 7)).toThrow("No complete read");
+        return;
+      }
+      if (offset === 2 && mode === "evict") {
+        for (let i = 0; i < 32; i++) {
+          const nativeId = "native-eviction-" + i;
+          const other = await historyFixture(fixture.state, nativeId, "other-eviction-" + i);
+          try {
+            await other.setEvents([local("other-local", null, "Other local", 0, "user")]);
+            await fs.writeFile(
+              path.join(path.dirname(filePath), nativeId + ".jsonl"),
+              native("other-row", "Other", 1),
+            );
+            await fixture.owner.run(other.target.database, () =>
+              readNativePage(historyParams(other, fixture.homeDir, 1), other.readers),
+            );
+          } finally {
+            other.owner.close();
+          }
+        }
+      }
+      const before = builds.mock.calls.length;
+      expect(await read(offset, size)).toMatchObject({
+        messages: page.map((content) => ({ content })),
+        ...(end <= size ? { hasMore: false } : { nextOffset: offsets[pageIndex + 1] }),
+      });
+      if (offset === 2 && mode === "evict") {
+        expect(builds.mock.calls.length).toBeGreaterThan(before);
+      }
+    }
+    expect(work.publicationWindow(key, count)).toEqual(
+      mode === "silent tail" ? { through: 7, listedAt: 8 } : 7,
+    );
+  });
+});
+
 it("captures the local prefix after prompt recording and observes later appends on the next read", async () => {
   await withPagingHistory("cli-prefix", async (fixture) => {
     const { scope, entry, readers: base, filePath } = fixture;
@@ -598,7 +757,7 @@ it("applies native history eligibility to actual empty, message, and marker-only
   });
 });
 
-it("observes newly available reset archives and refuses changed archive bodies under older identities", async () => {
+it.each(["released", "replaced"])("preserves archive cursor behavior: %s", async (scenario) => {
   await withPagingHistory("cli-archive", async (fixture) => {
     const { scope, entry, readers } = fixture;
     await fixture.setEvents([]);
@@ -606,7 +765,7 @@ it("observes newly available reset archives and refuses changed archive bodies u
     const params = historyParams({ scope, entry }, fixture.homeDir);
     const read = () => readNativePage(params, readers);
     const archive = (id: string, content: string) =>
-      [fixture.header, local(id, null, content, 0)]
+      [fixture.header, local(`${id}-older`, null, content, 0), local(id, `${id}-older`, content, 0)]
         .map((event) => JSON.stringify(event))
         .join("\n") + "\n";
     await fixture.owner.run(fixture.target.database, async () => {
@@ -626,10 +785,48 @@ it("observes newly available reset archives and refuses changed archive bodies u
         generation: revision.generation,
         indexedSeq: revision.indexedSeq,
       });
-      expect((await read()).messages.map(readChatHistoryMessageId)).toEqual([
-        "retained",
-        "native-only",
-      ]);
+      const first = await readNativePage({ ...params, max: 2 }, readers);
+      expect(first.messages.map(readChatHistoryMessageId)).toEqual(["retained", "native-only"]);
+      if (scenario === "released") {
+        const nativeSource = expectDefined(
+          await claudeSource.resolveClaudeCliHistorySource({
+            cliSessionId: fixture.nativeId,
+            projectsDir: params.cliHistoryProjectsDir,
+            localSessionId: scope.sessionId,
+          }),
+          "native history source",
+        );
+        const releasedSource = createTranscriptDisplaySource([
+          JSON.stringify([
+            JSON.stringify([
+              revision.generation,
+              revision.updatedAt,
+              revision.indexedSeq,
+              revision.leafEventId,
+            ]),
+            nativeSource[1],
+            params.entry?.sessionStartedAt,
+          ]),
+        ]);
+        const released = await readNativePage(
+          {
+            ...params,
+            messageId: "native-only",
+            pageCursor: {
+              sessionId: scope.sessionId,
+              messageId: "native-only",
+              direction: "older",
+              source: releasedSource,
+            },
+          },
+          readers,
+        );
+        expect(released.messages.map(readChatHistoryMessageId)).toEqual([
+          "retained-older",
+          "retained",
+        ]);
+        return;
+      }
 
       await withCliReader(params, readers, async (cli) => {
         const replacement = `${archived.archivedPath}.replacement`;
@@ -640,8 +837,27 @@ it("observes newly available reset archives and refuses changed archive bodies u
           reason: "window-changed",
         });
       });
+      const continued = await readNativePage(
+        {
+          ...params,
+          messageId: "native-only",
+          pageCursor: {
+            sessionId: scope.sessionId,
+            messageId: "native-only",
+            direction: "older",
+            source: first.anchor!.source,
+            read: {
+              expectedReadWindow: expectDefined(first.readWindow, "captured archive window"),
+              beforeSeq: 3,
+            },
+          },
+        },
+        readers,
+      );
+      expect(continued.windowReset).toBe(true);
       const refreshed = await read();
       expect(refreshed.messages).toMatchObject([
+        { __openclaw: { id: "replacement-older" } },
         { content: "Replacement body", __openclaw: { id: "replacement" } },
         { __openclaw: { id: "native-only" } },
       ]);

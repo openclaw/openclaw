@@ -63,21 +63,23 @@ it("reuses a history page when budgeting does not replace or omit messages", () 
 
 it("keeps oversized cursor identities inside the response byte limit", () => {
   const messageId = "x".repeat(1_000_000);
+  const latest = { role: "assistant", content: "Visible", __openclaw: { id: messageId, seq: 2 } };
   const page = prepareChatHistoryResponsePage(
     {
-      messages: [{ role: "assistant", content: "Visible", __openclaw: { id: messageId, seq: 2 } }],
+      messages: [{ role: "user", content: "Older", __openclaw: { id: "first" } }, latest],
       anchor: {
         sessionId: "bounded-cursor",
         source: "source",
-        hasOlder: true,
+        direction: "older",
+        hasOlder: false,
         hasNewer: true,
-        oldestMessageId: messageId,
         newestMessageId: messageId,
       },
     },
     { entry: undefined, maxHistoryBytes: 512 * 1024, messageId },
   );
   expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1_000_000);
+  expect(page.hasMore).toBe(true);
   expect([page.olderCursor, page.newerCursor]).toEqual([undefined, undefined]);
 });
 

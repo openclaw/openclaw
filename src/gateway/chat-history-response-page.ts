@@ -110,15 +110,22 @@ function selectChatHistoryResponsePage(
     compactionMetrics,
     maxHistoryBytes,
     responseHistoryBytes = maxHistoryBytes,
-    messageId,
+    messageId: requestedMessageId,
+    pageCursor,
   }: Pick<
     ChatHistoryPageParams,
-    "entry" | "compactionMetrics" | "maxHistoryBytes" | "responseHistoryBytes" | "messageId"
+    | "entry"
+    | "compactionMetrics"
+    | "maxHistoryBytes"
+    | "responseHistoryBytes"
+    | "messageId"
+    | "pageCursor"
   >,
   messageSequences: MessageSequences | undefined = historyPage.pagination?.messageSequences ??
     historyPage.anchor?.messageSequences,
   measureJsonBytes = jsonUtf8Bytes,
 ) {
+  const messageId = pageCursor?.read ? undefined : requestedMessageId;
   const normalized = enrichChatHistoryCompactionMarkers(
     historyPage.messages,
     historyEntry,
@@ -319,7 +326,7 @@ export function prepareChatHistoryResponsePage(
       (!historyPage.anchor || historyPage.anchor.hasOlder || byteLimited);
   } else if (
     historyPage.anchor?.direction === "older" &&
-    historyPage.anchor.hasOlder &&
+    (historyPage.anchor.hasOlder || byteLimited) &&
     !cursors.olderCursor
   ) {
     hasMore = true;
@@ -340,6 +347,7 @@ export function prepareChatHistoryResponsePage(
   }
   return {
     messages: composeTranscriptDisplay(capped),
+    ...(historyPage.readWindow ? { readWindow: historyPage.readWindow } : {}),
     ...(selectedActivity.length ? { activity: selectedActivity } : {}),
     messagesBytes:
       (capped.length ? 1 + cost : 2) +

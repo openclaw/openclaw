@@ -122,6 +122,10 @@ it("keeps every source fragment when a one-message tail is followed by older his
     const tail = await read({ limit: 1 });
     expect(tail.nextOffset).toBe(1);
     const older = await read({ offset: tail.nextOffset, limit: 1 });
+    expect(asOptionalRecord(tail.readWindow)?.source).toEqual(expect.any(String));
+    expect(asOptionalRecord(older.readWindow)?.source).toBe(
+      asOptionalRecord(tail.readWindow)?.source,
+    );
     expect(tail.messages).toMatchObject([
       {
         role: "assistant",

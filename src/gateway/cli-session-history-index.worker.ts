@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -6,6 +7,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
@@ -74,6 +76,7 @@ export class CliSessionHistoryIndex {
   private readonly localRuns = new ChatTurnVisibility();
   private nextLocal = 0;
   private nextImport = 0;
+  private readonly importHashes: (string | null)[] = [];
   private expanded = false;
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
@@ -211,6 +214,7 @@ export class CliSessionHistoryIndex {
     this.importedTextChecksums.clear();
     this.pendingImports.length = 0;
     this.nativeToolResultImports.length = 0;
+    this.importHashes.length = 0;
     this.database.close();
   }
 
@@ -255,6 +259,8 @@ export class CliSessionHistoryIndex {
   appendImported(message: unknown): void {
     this.nativeTurns.observeNative(message);
     const row = createCliHistoryRow(message, this.nextImport++);
+    this.importHashes[row.id] =
+      row.payload === null ? null : createHash("sha256").update(row.payload).digest("base64url");
     for (const text of [row.text, row.drift_text]) {
       if (text !== null) {
         this.importedTextChecksums.add(crc32(text));
@@ -548,6 +554,24 @@ export class CliSessionHistoryIndex {
         .where("ordinal", "<", end)
         .orderBy("ordinal"),
     ).rows;
+  }
+
+  *prefixRows(count: number) {
+    const rows = iterateSqliteQuerySync(
+      this.database,
+      this.db
+        .selectFrom("messages")
+        .select(["local_seq", "metadata", "import_ref"])
+        .where("messages.ordinal", "<", count)
+        .orderBy("messages.ordinal"),
+    );
+    for (const { local_seq, metadata, import_ref } of rows) {
+      yield {
+        local_seq,
+        metadata,
+        payloadHash: import_ref === null ? null : this.importHashes[import_ref]!,
+      };
+    }
   }
 
   message(id: number): unknown {

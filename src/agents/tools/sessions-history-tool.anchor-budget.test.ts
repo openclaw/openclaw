@@ -10,6 +10,7 @@ import {
   toolResultFitsBudget,
 } from "../tool-result-limits.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
+import { scribeHistory } from "./sessions-history-tool.scribe.test-support.js";
 import {
   type CallGatewayRequest,
   historyFixture,
@@ -556,6 +557,7 @@ function pagedSource(source: HistoryRow[], defaultLimit: number) {
     const end = Math.max(0, source.length - offset);
     const start = Math.max(0, end - limit);
     return {
+      readWindow: { source: JSON.stringify(source), latestResetRawSeq: null },
       messages: source.slice(start, end),
       offset,
       ...(start > 0 ? { nextOffset: source.length - start } : {}),
@@ -571,6 +573,49 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
     historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
   });
 }
+
+it("ignores late replies after a restart and leaves a sibling chat publishable", async () => {
+  const key = "agent:main:editing";
+  const sibling = "agent:main:stable";
+  const rows = [1, 2, 3].map((timestamp) => ({
+    role: "user",
+    timestamp,
+    content: `row ${timestamp}`,
+  }));
+  const stable = pagedSource(rows.slice(), 1);
+  const changing = pagedSource(rows, 1);
+  const { work, read, request, observe } = scribeHistory(
+    key,
+    3,
+    (call) =>
+      asOptionalRecord(call.params)?.sessionKey === sibling ? stable(call) : changing(call),
+    { sibling },
+  );
+  expect(await read(0, 1, 8000, sibling)).toMatchObject({ nextOffset: 1 });
+  await read(0);
+  const late = await request(1);
+  expect(late.details).toMatchObject({ messages: [{ content: "row 2" }] });
+  rows[2] = { role: "user", timestamp: 3, content: "edited" };
+  const reset = await request(1);
+  expect(observe(reset)).toMatchObject({ windowReset: true, messages: [] });
+  expect(reset.content).toMatchObject([
+    { text: expect.stringContaining("Reread this chat from offset 0") },
+  ]);
+  await read(0);
+  observe(late);
+  expect(await read(1)).toMatchObject({ nextOffset: 2 });
+  expect(work.publicationWindow(key, 3, true)).toMatchObject({ partialBefore: 2 });
+  rows[2] = { role: "user", timestamp: 3, content: "edited again" };
+  const exhausted = await request(2);
+  expect(observe(exhausted)).toMatchObject({ windowReset: true, messages: [] });
+  expect(exhausted.content).toMatchObject([
+    { text: expect.stringContaining("checkpoint unchanged and continue with other chats") },
+  ]);
+  expect(() => work.publicationWindow(key, 3, true)).toThrow("No contiguous unread pages");
+  expect(await read(1, 2, 8000, sibling)).toMatchObject({ hasMore: false });
+  expect(work.publicationWindow(sibling, 3)).toBe(3);
+  expect(work.check()).not.toContain(key);
+});
 
 it.each([0, 4])(
   "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",
