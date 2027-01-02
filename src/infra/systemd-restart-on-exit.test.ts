@@ -59,7 +59,7 @@ const reply = (properties: Record<string, string>) => ({
 
 function exit(code: number) {
   const before = process.listeners("exit");
-  restartSystemdUserUnitOnCleanExit();
+  restartSystemdUserUnitOnCleanExit(750);
   const added = process.listeners("exit").filter((listener) => !before.includes(listener));
   expect(spawnSync).not.toHaveBeenCalled();
   for (const listener of added) {
@@ -109,7 +109,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
       ],
     ]);
     for (const call of spawnSync.mock.calls) {
-      expect(call[2]).toMatchObject({ timeout: 500, killSignal: "SIGKILL" });
+      expect(call[2]).toMatchObject({ timeout: 750, killSignal: "SIGKILL" });
     }
   });
 

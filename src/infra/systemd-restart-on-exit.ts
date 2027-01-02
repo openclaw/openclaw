@@ -9,7 +9,6 @@ import {
 } from "../daemon/systemd-unit-dependents.js";
 import { parseSystemdCgroupUnit } from "./systemd-stop-timeout.js";
 
-const SYSTEMCTL_TIMEOUT_MS = 500;
 const GENERATED_RESTART_DELAY_MS = 5_000;
 const SIGTERM_NUMBER = "15";
 const UNIT_PROPERTIES = [
@@ -48,11 +47,11 @@ const UNIT_PROPERTIES = [
   "JobRunningTimeoutUSec",
 ].join(",");
 
-function systemctlUser(args: string[]) {
+function systemctlUser(timeoutMs: number, args: string[]) {
   return spawnSync("systemctl", ["--user", "--no-ask-password", ...args], {
     encoding: "utf8",
     env: resolveServiceManagerEnv(),
-    timeout: SYSTEMCTL_TIMEOUT_MS,
+    timeout: timeoutMs,
     killSignal: "SIGKILL",
   });
 }
@@ -77,12 +76,17 @@ function hasOnlyGeneratedDependencies(unit: Record<string, string>): boolean {
   );
 }
 
-function restartOwnSystemdUserUnit(): void {
+function restartOwnSystemdUserUnit(timeoutMs: number): void {
   const { cgroupUnit, scope } = parseSystemdCgroupUnit(readFileSync("/proc/self/cgroup", "utf8"));
   if (!cgroupUnit || scope !== "user") {
     return;
   }
-  const show = systemctlUser(["show", `--property=${UNIT_PROPERTIES}`, "--", cgroupUnit]);
+  const show = systemctlUser(timeoutMs, [
+    "show",
+    `--property=${UNIT_PROPERTIES}`,
+    "--",
+    cgroupUnit,
+  ]);
   if (show.status !== 0) {
     return;
   }
@@ -111,17 +115,17 @@ function restartOwnSystemdUserUnit(): void {
   ) {
     return;
   }
-  systemctlUser(["--no-block", "--job-mode=fail", "try-restart", "--", cgroupUnit]);
+  systemctlUser(timeoutMs, ["--no-block", "--job-mode=fail", "try-restart", "--", cgroupUnit]);
 }
 
-export function restartSystemdUserUnitOnCleanExit(): void {
+export function restartSystemdUserUnitOnCleanExit(timeoutMs: number): void {
   process.once("exit", (code) => {
     if (code !== 0) {
       return;
     }
     process.on("SIGTERM", () => {});
     try {
-      restartOwnSystemdUserUnit();
+      restartOwnSystemdUserUnit(timeoutMs);
     } catch {}
   });
 }

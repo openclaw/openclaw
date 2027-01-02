@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { getCliParentPid } from "../../../cli-parent-lifetime.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import * as restartTrace from "../../gateway/restart-trace.js";
 import type { GatewayServer } from "../../gateway/server-public.js";
 import type { GatewayInstallationReplacement } from "../../gateway/stale-install.js";
@@ -95,7 +96,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let releaseOutputOwner: (() => void) | undefined;
   const requestWatchdogs = new Set<() => void>();
   let forcedExitStarted = false;
-  let restartSystemdUnit = false;
+  let supervisedRestart = false;
+  let systemdRestartTimeoutMs: number | undefined;
   let restartResolver: (() => void) | null = null;
   let pendingStartupRequest: GatewayRunSignalRequest | null = null;
   let activeRestartRequest: GatewayRunSignalRequest | null = null;
@@ -556,8 +558,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       }
       gatewayLog.info("restart mode: full process restart (supervisor restart)");
       updateSuccessor.commit(true);
-      restartSystemdUnit =
-        "supervisor" in restartDecision && restartDecision.supervisor === "systemd";
+      supervisedRestart = true;
       return finishLoopAfterCleanup(respawn.exitCode ?? 0);
     }
     if (respawn.mode === "failed") {
@@ -607,6 +608,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     const acceptedStartupOperations = startupOperations;
     if (action === "restart") {
       activeRestartRequest = acceptedRequest;
+      if ("supervisor" in restartDecision && restartDecision.supervisor === "systemd") {
+        systemdRestartTimeoutMs = resolveTimeoutMs("gateway.systemd-restart-on-exit", 500);
+      }
     } else if (!isRestart) {
       acceptedStartupOperations.close();
       restartTrace.startGatewayRestartTrace("stop.signal.received", [
@@ -1275,13 +1279,14 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   const exitCode = cleanup.finish(code, failures, loopFailure);
   if (
     ownsProcessLifecycle &&
-    restartSystemdUnit &&
+    supervisedRestart &&
+    systemdRestartTimeoutMs !== undefined &&
     exitCode === 0 &&
     !cleanup.retained &&
     !forcedExitStarted &&
     !stopRequested()
   ) {
-    restartSystemdUserUnitOnCleanExit();
+    restartSystemdUserUnitOnCleanExit(systemdRestartTimeoutMs);
   }
   return exitCode;
 }

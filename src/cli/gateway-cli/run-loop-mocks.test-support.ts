@@ -166,7 +166,7 @@ vi.mock("../../daemon/systemd-exec.js", () => ({
 }));
 // mock-isolation: Fixture restarts must not ask the runner's systemd to restart a unit.
 vi.mock("../../infra/systemd-restart-on-exit.js", () => ({
-  restartSystemdUserUnitOnCleanExit: () => m.restartSystemdUserUnitOnCleanExit(),
+  restartSystemdUserUnitOnCleanExit: forward(() => m.restartSystemdUserUnitOnCleanExit),
 }));
 // mock-isolation: Do not query the runner's launchd domains for fixture stop deadlines.
 vi.mock("../../infra/launchd-stop-timeout.js", () => ({

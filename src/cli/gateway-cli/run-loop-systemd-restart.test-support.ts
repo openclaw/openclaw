@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
+import { setRuntimeTimeoutDefaults } from "../../../packages/normalization-core/src/timeout-defaults.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runLoopFixture as f } from "./run-loop-mocks.test-support.js";
 import { setPlatform } from "./run-loop.test-support.js";
@@ -9,12 +10,23 @@ function useSystemdService() {
 }
 
 export function registerSystemdRestartOnExitTests() {
-  it("asks systemd to restart the unit after a clean supervised restart", async () => {
+  it.each([
+    [undefined, 500],
+    [100, 100],
+    [750, 750],
+    [0, 500],
+    [1.5, 500],
+  ] as const)("uses systemd restart timeout setting %s", async (configured, expected) => {
     useSystemdService();
     await f.withRunningGateway(async ({ captureSignal, close, exited }) => {
+      if (configured !== undefined) {
+        setRuntimeTimeoutDefaults({ "gateway.systemd-restart-on-exit": configured });
+        onTestFinished(() => setRuntimeTimeoutDefaults(undefined));
+      }
       const closing = createDeferredCore();
       const entered = createDeferredCore();
       close.mockImplementationOnce(() => {
+        setRuntimeTimeoutDefaults(undefined);
         entered.resolve();
         return closing.promise;
       });
@@ -23,7 +35,7 @@ export function registerSystemdRestartOnExitTests() {
       expect(f.restartSystemdUserUnitOnCleanExit).not.toHaveBeenCalled();
       closing.resolve();
       await expect(exited).resolves.toBe(0);
-      expect(f.restartSystemdUserUnitOnCleanExit).toHaveBeenCalledOnce();
+      expect(f.restartSystemdUserUnitOnCleanExit).toHaveBeenCalledExactlyOnceWith(expected);
     }, true);
   });
 
