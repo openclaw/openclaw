@@ -8,6 +8,7 @@ import type { PluginHookBeforePromptBuildResult } from "../../../plugins/hook-be
 import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -285,6 +286,41 @@ describe("prompt-build hook context input provenance", () => {
     });
     expect(captured).toMatchObject([{ trigger: "user", inputProvenance }]);
   });
+
+  it.each([
+    ["direct input", true, false, "user", undefined, { kind: "external_user" }],
+    [
+      "explicit system input",
+      true,
+      false,
+      "user",
+      { kind: "internal_system" as const },
+      { kind: "internal_system" },
+    ],
+    ["internal retry", true, true, "user", undefined, undefined],
+    ["non-user trigger", true, false, "cron", undefined, undefined],
+    ["unattributed input", false, false, "user", undefined, undefined],
+  ] as const)(
+    "exposes only the current admitted user-turn origin to before_prompt_build: %s",
+    async (_label, stamped, skip, trigger, explicit, expected) => {
+      const recorder = createUserTurnTranscriptRecorder({
+        target: () => undefined,
+        input: { text: "probe", ...(stamped ? { provenance: { kind: "external_user" } } : {}) },
+      });
+      if (!stamped && recorder.message) {
+        recorder.message.provenance = { kind: "external_user" };
+      }
+      const { captured } = await assembleWithCapturedHookCtx({
+        attempt: {
+          trigger,
+          skipPreparedUserTurnMessage: skip,
+          userTurnTranscriptRecorder: recorder,
+          inputProvenance: explicit,
+        },
+      });
+      expect(captured).toMatchObject([{ trigger, inputProvenance: expected }]);
+    },
+  );
 
   const ENVELOPE_HEADER = /\[(Inter-session message|Spawning-parent assignment)\]/g;
   const ENVELOPE_EXPLANATION = /This content was routed by OpenClaw|OpenClaw verified this sender/g;

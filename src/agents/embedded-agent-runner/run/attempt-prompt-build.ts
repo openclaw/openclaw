@@ -25,6 +25,7 @@ import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { McpToolCatalogDiagnostic } from "../../agent-bundle-mcp-catalog.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
+import { readCurrentUserInputProvenance } from "../../harness/host-requester.js";
 import {
   buildAgentInternalEventContext,
   resolveInternalEventPromptBody,
@@ -156,7 +157,9 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     modelProviderId: attempt.model.provider,
     modelId: attempt.model.id,
     contextTokenBudget: attempt.contextTokenBudget ?? attempt.model.contextWindow,
-    inputProvenance: attempt.inputProvenance,
+    inputProvenance:
+      attempt.inputProvenance ??
+      readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage),
   };
   const promptBuildMessages = input.activeSession.messages;
   const promptEvent = {
