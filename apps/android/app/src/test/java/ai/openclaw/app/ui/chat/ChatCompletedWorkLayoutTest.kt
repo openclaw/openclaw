@@ -24,7 +24,6 @@ import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -33,19 +32,18 @@ import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -104,7 +102,6 @@ class ChatCompletedWorkLayoutTest {
   private lateinit var controller: ChatController
   private var previousRuntime: NodeRuntime? = null
   private var restoreAnimatorScale: (() -> Unit)? = null
-  private val chatVisible = mutableStateOf(true)
 
   @Volatile private var historyResponse = HISTORY
 
@@ -186,18 +183,15 @@ class ChatCompletedWorkLayoutTest {
     composeRule.setContent {
       ClawDesignTheme {
         Box(Modifier.size(width = 360.dp, height = 800.dp).background(ClawTheme.colors.canvas).clipToBounds()) {
-          if (chatVisible.value) {
-            ChatScreen(
-              viewModel = model,
-              offlineNotice = ChatOfflineNoticeKind.None,
-              talkActive = false,
-              showSidebarButton = true,
-              onOpenSidebar = {},
-              onToggleTalk = {},
-              onOpenDashboard = {},
-              onOpenGatewaySettings = {},
-            )
-          }
+          ChatScreen(
+            viewModel = model,
+            offlineNotice = ChatOfflineNoticeKind.None,
+            talkActive = false,
+            showSidebarButton = true,
+            onOpenSidebar = {},
+            onOpenDashboard = {},
+            onOpenGatewaySettings = {},
+          )
         }
       }
     }
@@ -212,10 +206,10 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   @Config(sdk = [31])
-  fun browserDismissalSurvivesRefreshAndSessionSwitchUntilReopenedOrNewToolPresentation() {
-    fun browserResult(id: String) =
+  fun browserTabStaysUnderItsReplyAndReopensFromTheChatMenu() {
+    val tab =
       JsonObject(
-        toolResult(id, "browser", "Browser ready", false) +
+        toolResult("browser-first", "browser", "Browser ready", false) +
           (
             "details" to
               buildJsonObject {
@@ -231,35 +225,19 @@ class ChatCompletedWorkLayoutTest {
               }
           ),
       )
-
-    val original = browserResult("browser-first")
-    showToolResults(listOf(original))
-    composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
-    capture("browser-unavailable")
-    composeRule.onNodeWithText("Browser view unavailable. Update your Gateway and use its bundled web app.").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Control browser").assertIsNotEnabled()
-    val reader = composeRule.onNode(hasScrollToIndexAction())
-    val boundsWithBrowser = reader.getUnclippedBoundsInRoot()
-    composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
-    val boundsWithoutBrowser = reader.getUnclippedBoundsInRoot()
-    assertTrue(boundsWithoutBrowser.bottom - boundsWithoutBrowser.top > boundsWithBrowser.bottom - boundsWithBrowser.top)
-    composeRule.runOnIdle { chatVisible.value = false }
-    composeRule.runOnIdle { chatVisible.value = true }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
-
-    showToolResults(listOf(JsonObject(original + ("content" to JsonPrimitive("Refreshed browser result")))))
-    composeRule.waitUntil {
-      composeRule.runOnIdle {
-        model.chatMessages.value
-          .singleOrNull()
-          ?.content
-          ?.singleOrNull()
-          ?.toolActivity
-          ?.result == "Refreshed browser result"
+    val reply =
+      buildJsonObject {
+        put("role", "assistant")
+        put("content", "The travel page is open.")
+        put("timestamp", 1783555003000L)
+        put("__openclaw", buildJsonObject { put("id", "browser-reply") })
       }
-    }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+    showToolResults(listOf(tab, reply))
+    composeRule.onNodeWithText("example.test").performTouchInput { click() }
+    composeRule.onNodeWithText("Browser").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
+    composeRule.onNodeWithText("Browser").assertDoesNotExist()
+
     for (session in listOf(OTHER_SESSION, SESSION)) {
       composeRule.runOnIdle { model.switchChatSession(session, "main") }
       composeRule.waitUntil {
@@ -267,22 +245,15 @@ class ChatCompletedWorkLayoutTest {
           model.chatSessionKey.value == session && !model.chatHistoryLoading.value &&
             model.chatMessages.value
               .lastOrNull()
-              ?.entryId == if (session == SESSION) "browser-first" else "work-final"
+              ?.entryId == if (session == SESSION) "browser-reply" else "work-final"
         }
       }
-      composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+      if (session == OTHER_SESSION) composeRule.onNodeWithText("example.test").assertDoesNotExist()
     }
-
+    composeRule.onNodeWithText("example.test").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Chat actions").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
-    showToolResults(listOf(browserResult("browser-next")))
-    composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
-
-    composeRule.runOnIdle { runtime.disconnect() }
-    composeRule.waitUntil { composeRule.runOnIdle { !model.gatewayConnectionDisplay.value.isConnected } }
-    composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+    composeRule.onNodeWithText("Browser").performTouchInput { click() }
+    composeRule.onNodeWithContentDescription("Close").assertIsDisplayed()
   }
 
   @Test
@@ -306,18 +277,19 @@ class ChatCompletedWorkLayoutTest {
     val once = composeRule.onNodeWithText(nativeString("Allow once"))
     val always = composeRule.onNodeWithText(nativeString("Always allow"))
     once.assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
     always.assertDoesNotExist()
     composeRule.onNode(activityLine).assertDoesNotExist()
     composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
-    always.assertIsDisplayed()
     composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
+    always.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Approval for future runs")).performScrollTo().performClick()
+    always.performScrollTo().assertIsDisplayed()
 
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
     always.assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Command approval")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Review command")).assertIsDisplayed()
 
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
@@ -436,7 +408,7 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds {
       composeRule.onNodeWithText(FIRST_FINAL).assertIsDisplayed()
       composeRule.onNodeWithText(SECOND_FINAL).assertIsDisplayed()
-      composeRule.onAllNodes(hasText("Read 1 file") and hasClickAction()).assertCountEquals(2)
+      composeRule.onAllNodes(hasText("Read files") and hasClickAction()).assertCountEquals(2)
     }
   }
 
@@ -578,7 +550,7 @@ class ChatCompletedWorkLayoutTest {
         toolResult("read-error", "read", "", isError = true),
       ),
     )
-    composeRule.onNode(activityLine).assert(hasText("2 failed", substring = true)).performClick()
+    composeRule.onNode(activityLine).assert(hasText("Read files, commands · 2 failed")).performClick()
     composeRule.onNodeWithText("Command could not finish.", useUnmergedTree = true).assertDoesNotExist()
     step("Exec").assert(hasText(nativeString("Failed"))).performClick()
     composeRule.onNodeWithText("Command could not finish.").assertIsDisplayed()
@@ -596,13 +568,22 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    composeRule.onNode(activityLine).assert(hasText("Read 1 file, ran 1 command")).performClick()
+    composeRule.onNode(activityLine).assert(hasText("Read files, ran commands")).performClick()
     composeRule.onNodeWithText("failed", substring = true, ignoreCase = true, useUnmergedTree = true).assertDoesNotExist()
     step("Read").performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
+    press("Close")
+    showToolResults(
+      listOf(toolResult("unknown", "exec", "Retained output", isError = false)),
+      Json.parseToJsonElement("""[{"messageId":"unknown","items":[{"itemId":"tool:unknown","toolCallId":"unknown","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""") as JsonArray,
+    )
+    composeRule.onNode(activityLine).assert(hasText("Commands"))
   }
 
-  private fun showToolResults(results: List<JsonObject>) {
+  private fun showToolResults(
+    results: List<JsonObject>,
+    activity: JsonArray? = null,
+  ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
       results.map {
@@ -614,7 +595,7 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results))).toString()
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + (activity?.let { mapOf("activity" to it) } ?: emptyMap())).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =

@@ -34,7 +34,7 @@ internal data class ChatMessageDetails(
 )
 
 internal fun chatMessageDetails(message: ChatMessage): ChatMessageDetails {
-  val base = ChatMessageDetails(message.timestampMs, sent = message.role == "user")
+  val base = ChatMessageDetails(message.timestampMs, sent = message.role == "user" && message.entryId != null)
   if (message.role != "assistant" || message.isSyntheticDisplay || message.isTranscriptOnlyOpenClawAssistant() || message.isForwardedBoundary()) return base
   return base.copy(
     provider = message.provider?.takeIf(String::isNotBlank),

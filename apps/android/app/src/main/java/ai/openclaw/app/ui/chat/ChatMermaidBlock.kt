@@ -147,7 +147,7 @@ internal fun ChatMermaidBlock(source: String) {
                   .then(anchor?.modifier ?: Modifier),
             )
           }
-          ChatMoreButton(nativeString("Show full diagram"), onClick = open)
+          ChatMoreButton(nativeString("Show full diagram"), Modifier.fillMaxWidth(), onClick = open)
         }
       }
 

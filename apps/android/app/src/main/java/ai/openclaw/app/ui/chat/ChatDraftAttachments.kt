@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
@@ -61,11 +63,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import coil3.size.Scale
 import kotlinx.coroutines.flow.first
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 // Photos carry fixed white over black in every theme, like the media viewer.
@@ -221,8 +225,8 @@ private fun BoxScope.PhotoVeil(failed: Boolean) {
       Icon(ImageVector.vectorResource(R.drawable.ic_symbol_refresh), contentDescription = null, modifier = Modifier.size(23.dp), tint = Color.White)
       Text(
         nativeString("Retry"),
-        modifier = Modifier.clearAndSetSemantics {},
-        style = ClawTheme.type.captionSmall.copy(fontWeight = FontWeight.Bold, lineHeight = 1.24.em),
+        modifier = Modifier.clearAndSetSemantics {}.tightLine(ClawTheme.type.captionSmall.fontSize, baseline = 11.sp),
+        style = ClawTheme.type.captionSmall.copy(fontWeight = FontWeight.Bold),
         color = Color.White,
       )
     } else {
@@ -265,17 +269,18 @@ private fun FileTile(
         else -> Icon(ImageVector.vectorResource(attachment.symbol), contentDescription = null, modifier = Modifier.size(26.dp), tint = ClawTheme.colors.textMuted)
       }
     }
-    Column(Modifier.weight(1f, fill = false)) {
+    Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       // The end of the name tells versions and formats apart, so only the middle gives way.
       val split = name.lastIndexOf('.').let { dot -> if (dot > 0) maxOf(1, dot - 3) else name.length }
-      val style = ClawTheme.type.label.copy(lineHeight = 1.24.em)
-      Row {
+      val style = ClawTheme.type.label
+      Row(Modifier.tightLine(style.fontSize)) {
         Text(name.take(split), Modifier.weight(1f, fill = false), style = style, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (split < name.length) Text(name.drop(split), style = style, color = ClawTheme.colors.text, maxLines = 1, softWrap = false)
       }
       Text(
         text = if (failed) nativeString("Retry") else detail,
-        style = ClawTheme.type.captionSmall.copy(fontWeight = if (failed) FontWeight.Bold else FontWeight.Medium, lineHeight = 1.24.em),
+        modifier = Modifier.tightLine(ClawTheme.type.captionSmall.fontSize, baseline = 11.sp),
+        style = ClawTheme.type.captionSmall.copy(fontWeight = if (failed) FontWeight.Bold else FontWeight.Medium),
         color = if (failed) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -284,6 +289,15 @@ private fun FileTile(
   }
   if (details) AttachmentDetails(attachment, name, onDismiss = { details = false })
 }
+
+private fun Modifier.tightLine(
+  fontSize: TextUnit,
+  baseline: TextUnit = fontSize,
+): Modifier =
+  layout { measurable, constraints ->
+    val text = measurable.measure(constraints)
+    layout(text.width, (fontSize.toPx() * 1.24f).roundToInt()) { text.place(0, baseline.roundToPx() - text[FirstBaseline]) }
+  }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

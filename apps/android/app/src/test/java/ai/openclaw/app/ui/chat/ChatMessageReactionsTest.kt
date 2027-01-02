@@ -70,12 +70,13 @@ class ChatMessageReactionsTest {
   fun choosingAnotherEmojiReplacesTheViewersReaction() {
     val actions = mutableListOf<Triple<String, String, Boolean>>()
     composeRule.setContent {
-      ClawDesignTheme { Message(reactions = listOf(ownReaction), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) }) }
+      ClawDesignTheme { Message(reactions = listOf(ownReaction, ownReaction.copy(emoji = "👀")), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) }) }
     }
     composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
-    composeRule.onNodeWithContentDescription("Remove 👍").assertIsSelected()
     composeRule.onNodeWithContentDescription("React with 🎉").performClick()
-    assertEquals(listOf(Triple("saved-reply", "🎉", false)), actions)
+    composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
+    composeRule.onNodeWithContentDescription("Remove 👍").assertIsSelected().performClick()
+    assertEquals(listOf(Triple("saved-reply", "🎉", false), Triple("saved-reply", "👍", true)), actions)
   }
 
   @Test

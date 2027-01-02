@@ -439,6 +439,28 @@ describe("transcript display metadata", () => {
         },
       ]),
     ).toEqual([userRow("Visible", metadata)]);
+
+    const note = "[media attached: media://inbound/photo.png (image/png)]";
+    const image = { type: "image", artifactId: "photo" };
+    const steer = (caption: string, prompt: string) => ({
+      ...userRow("", {
+        steerTargetRunId: "turn-1",
+        media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
+        modelPromptProjection: { version: 1, text: prompt },
+      }),
+      content: [text(caption), image],
+    });
+    const ambiguous = "[User sent media without caption]";
+    for (const [caption, prompt, shown] of [
+      [note, note, ""],
+      [note, `${note}\n${note}`, note],
+      [`${note}\n${note}`, `${note}\n${note}`, note],
+      [`${note}\n${ambiguous}`, `${note}\n${ambiguous}`, ambiguous],
+    ] as const) {
+      expect(projectStable([steer(caption, prompt)])).toMatchObject([
+        { content: [text(shown), image] },
+      ]);
+    }
   });
 
   it.each([
@@ -680,6 +702,20 @@ it.each([
   expect(sanitizeChatHistoryMessages(toolRows(block({ mcpConnect, extra: "drop" })))).toEqual(
     toolRows(block(shown ? { mcpConnect } : undefined)),
   );
+});
+
+it("keeps a node permission refusal so reopened chats can still explain it", () => {
+  const permissionMissing = {
+    capabilities: ["screenRecording"],
+    state: "denied",
+    nodeId: "node-1",
+    command: "screen.snapshot",
+    nodeName: "Workshop",
+  };
+  const block = (details: object) => toolResult("nodes", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(block({ permissionMissing, error: "drop" }))),
+  ).toEqual(toolRows(block({ permissionMissing })));
 });
 
 it("keeps the local exec destination through history projection but not for pending approval", () => {

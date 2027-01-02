@@ -757,7 +757,8 @@ class ChatReaderScrollOwnershipLayoutTest {
     shortViewport: Boolean = false,
   ) {
     var viewportHeight by mutableStateOf(480.dp)
-    showReader(initialStreamingLines = 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
+    if (shortViewport) olderReadingLines = 4
+    showReader(initialStreamingLines = if (shortViewport) 6 else 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val clip = transcript.fetchSemanticsNode().boundsInRoot
@@ -802,7 +803,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     val beforeStreamHeight = renderedReaderText("S001 Synthetic", requireVisible = false).second.size.height
 
     if (shortViewport) {
-      val reducedHeight = 48.dp
+      val reducedHeight = 120.dp
       val reducedPixels = with(composeRule.density) { reducedHeight.toPx() }
       assertTrue("The caption gap must put the original reading target below the smaller viewport", reading.top - clip.top > reducedPixels)
       assertTrue("The smaller viewport must still fit a full reading glyph", reading.height < reducedPixels)
@@ -1211,7 +1212,9 @@ class ChatReaderScrollOwnershipLayoutTest {
 
   private fun streamText(lines: Int): String = (1..lines).joinToString("\n") { "S%03d Synthetic reader text describes ordinary objects without tools or provider execution.".format(it) }
 
-  private fun olderReadingText(): String = (1..8).joinToString("\n") { "O%03d Earlier response stays readable while the later reply grows.".format(it) }
+  private var olderReadingLines = 8
+
+  private fun olderReadingText(): String = (1..olderReadingLines).joinToString("\n") { "O%03d Earlier response stays readable while the later reply grows.".format(it) }
 
   private fun renderedStream(): Pair<SemanticsNode, TextLayoutResult> = renderedReaderText("S001 Synthetic")
 

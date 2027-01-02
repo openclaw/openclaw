@@ -1,14 +1,21 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayExecApprovalRecord
+import ai.openclaw.app.chat.ChatCommandReviewStatus
+import ai.openclaw.app.chat.ChatConnectorSignInRequest
 import ai.openclaw.app.chat.ChatDeliveryMirror
+import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageOrigin
+import ai.openclaw.app.chat.ChatNodePermission
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatSubagentCompletion
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.providerDisplayName
@@ -17,6 +24,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
+  val recordedResultFailed: Boolean? = if (activity.result != null) activity.isError else null,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -78,19 +86,48 @@ internal sealed class ChatTimelineItem {
     val prompt: ChatQuestionPrompt,
   ) : ChatTimelineItem()
 
+  data class ConnectorSignIn(
+    val request: ChatConnectorSignInRequest,
+  ) : ChatTimelineItem()
+
+  data class WorkspaceConflict(
+    val key: String,
+    val conflict: ChatWorkspaceConflict,
+  ) : ChatTimelineItem()
+
+  data class CommandReceipt(
+    val receipt: ChatCommandReceipt,
+  ) : ChatTimelineItem()
+
   data class WorkedSummary(
     val key: String,
     val durationMs: Long?,
     val outcomes: Map<WorkedToolOutcome, Int>,
-    /** Null when notes sit between the steps; the time worked describes that stretch better. */
-    val summary: String? = null,
     /** Tool calls and notes, oldest first. They open in Activity. */
     val work: List<ChatTimelineItem> = emptyList(),
-  ) : ChatTimelineItem()
+  ) : ChatTimelineItem() {
+    /** Null when notes sit between the steps; the time worked describes that stretch better. */
+    val tools: ToolActivity?
+      get() {
+        val groups = work.filterIsInstance<ToolActivity>()
+        return if (groups.size == work.size) groups.firstOrNull()?.copy(tools = groups.flatMap { it.tools }) else null
+      }
+  }
 
   /** The source keeps only part of a long reply. This is not a message the app can expand. */
   data class CatalogLimit(
     val messageId: String,
+  ) : ChatTimelineItem()
+
+  data class NodePermission(
+    val permission: ChatNodePermission,
+  ) : ChatTimelineItem()
+
+  /** Children that finished and brought the turn back. It stays visible above the reply. */
+  data class DelegationReceipt(
+    val key: String,
+    val children: List<ChatSubagentCompletion>,
+    val waitedMs: Long?,
   ) : ChatTimelineItem()
 
   data class SystemNotice(
@@ -118,8 +155,10 @@ internal sealed class ChatTimelineItem {
 internal enum class SystemDividerKind {
   Compaction,
   Reset,
+  Resumed,
   ProjectMove,
   ModelChange,
+  GatewayRestart,
 }
 
 internal data class ChatTimeline(
@@ -140,6 +179,7 @@ internal data class PreparedChatHistory(
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
   val liveDisclosureKeys: Map<String, String>,
+  val nodePermission: ChatNodePermission? = null,
 )
 
 internal fun prepareChatHistory(
@@ -192,8 +232,12 @@ internal fun prepareChatHistory(
     toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
     toolScopesByRun = toolScopesByRun,
     liveDisclosureKeys = liveDisclosureKeys,
+    nodePermission = currentNodePermission(messages),
   )
 }
+
+/** Newest rows come first, so a decision goes just below the last message sent before it. */
+private fun List<ChatTimelineItem>.decisionIndex(created: Long): Int = indexOfFirst { item -> ((item as? ChatTimelineItem.Message)?.message?.timestampMs ?: Long.MAX_VALUE) <= created }.takeIf { it >= 0 } ?: size
 
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
@@ -202,8 +246,11 @@ internal fun PreparedChatHistory.buildTimeline(
   outboxItems: List<ChatOutboxItem> = emptyList(),
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
+  connectorSignIns: List<ChatConnectorSignInRequest> = emptyList(),
+  approvals: List<GatewayExecApprovalRecord> = emptyList(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
+  display: ChatDisplayOptions = ChatDisplayOptions(),
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
@@ -212,6 +259,7 @@ internal fun PreparedChatHistory.buildTimeline(
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
       questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
+      connectorSignIns.asReversed().forEach { request -> add(ChatTimelineItem.ConnectorSignIn(request)) }
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
@@ -231,8 +279,8 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             val work = span.workRowIndexes.map { rows[it] }
-            val summary = if (work.all { it is ChatTimelineItem.ToolActivity }) toolGroupSummary(work.flatMap { (it as ChatTimelineItem.ToolActivity).tools }.map { it.activity }) else null
-            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.outcomes, summary, work))
+            addAll(work.asReversed().flatMap { it.stoppedReviews() })
+            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.outcomes, work))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -240,8 +288,22 @@ internal fun PreparedChatHistory.buildTimeline(
           add(rows[rowIndex--])
         }
       }
+      approvals
+        .sortedBy { it.request.createdAtMs ?: it.resolvedAtMs }
+        .map { decisionIndex(it.request.createdAtMs ?: it.resolvedAtMs) to ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Approval(it)) }
+        .sortedByDescending { it.first }
+        .forEach { (index, receipt) -> add(index, receipt) }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withIncomingGroups().withCatalogLimits()
+  // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
+  val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
+  val activity =
+    projectToolActivity(sourceItems, pendingToolCalls)
+      .withDisplayOptions(display)
+      .withLiveActivity()
+      .withAutomaticReviews()
+      .withIncomingGroups()
+      .withCatalogLimits()
+  val items = listOfNotNull(permissionNotice) + activity
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -266,7 +328,7 @@ internal fun PreparedChatHistory.buildTimeline(
           outboxItems + recoveryOutboxItems,
           questions,
           waitingForSubagents,
-        )
+        ) + (items.first() as? ChatTimelineItem.CommandReceipt)?.let { ":decision=${it.receipt.key}" }.orEmpty()
       },
   )
 }
@@ -324,6 +386,22 @@ private fun List<ChatTimelineItem>.withCatalogLimits(): List<ChatTimelineItem> =
     if (message?.catalogTruncated == true) listOf(ChatTimelineItem.CatalogLimit(message.id), item) else listOf(item)
   }
 
+/** A command stopped by its reviewer keeps that decision under the work it belongs to. */
+private fun List<ChatTimelineItem>.withAutomaticReviews(): List<ChatTimelineItem> = flatMap { it.stoppedReviews() + it }
+
+private fun ChatTimelineItem.stoppedReviews(): List<ChatTimelineItem.CommandReceipt> =
+  (this as? ChatTimelineItem.ToolActivity)
+    ?.tools
+    .orEmpty()
+    .mapNotNull { tool ->
+      val review =
+        tool.activity.reviews
+          .lastOrNull()
+          ?.takeUnless { it.status == ChatCommandReviewStatus.Allowed || it.status == ChatCommandReviewStatus.Reviewing } ?: return@mapNotNull null
+      val command = completedCommandText(tool.activity) ?: readableToolName(tool.activity.name)
+      ChatTimelineItem.CommandReceipt(ChatCommandReceipt.Automatic("${tool.identity.first}:${tool.identity.second}:${review.id}", command, review))
+    }.asReversed()
+
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
   role.trim().equals("assistant", ignoreCase = true) &&
@@ -333,6 +411,21 @@ internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
   role == "user" &&
     provenance?.kind == "internal_system" &&
     provenance.sourceTool == "cli_harness_context"
+
+/** Known only when children woke the turn and both ends of the wait carry a time. */
+private fun waitedForSubagents(
+  messages: List<ChatMessage>,
+  index: Int,
+): Long? {
+  val resumedAt = messages[index].takeIf { it.continuation == "subagent" }?.timestampMs ?: return null
+  val stoppedAt =
+    messages
+      .subList(0, index)
+      .takeLastWhile { it.role != "user" && !it.turnBoundary && !it.isForwardedBoundary() }
+      .lastOrNull { it.completedSubagents.isEmpty() }
+      ?.timestampMs ?: return null
+  return (resumedAt - stoppedAt).takeIf { it > 0 }
+}
 
 /** Build transcript rows in source order so hidden turn boundaries fence tool groups. */
 private fun buildTranscriptTimeline(
@@ -375,6 +468,19 @@ private fun buildTranscriptTimeline(
       if (message.turnBoundary || message.isForwardedBoundary() || message.isHiddenHarnessContext()) {
         flushToolActivity()
         pendingTurnBoundary = true
+      }
+      if (message.completedSubagents.isNotEmpty()) {
+        flushToolActivity()
+        val earlier = lastOrNull() as? ChatTimelineItem.DelegationReceipt
+        if (earlier != null) removeAt(lastIndex)
+        add(
+          ChatTimelineItem.DelegationReceipt(
+            key = earlier?.key ?: message.entryId ?: message.id,
+            children = (earlier?.children.orEmpty() + message.completedSubagents).associateBy { it.sessionKey to it.runId }.values.toList(),
+            waitedMs = earlier?.waitedMs ?: waitedForSubagents(messages, index),
+          ),
+        )
+        return@forEachIndexed
       }
       val projection = toolsByMessage[index]
       val tools = projection.displayedTools
@@ -578,8 +684,13 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
+    is ChatTimelineItem.WorkspaceConflict -> item.key
+    is ChatTimelineItem.CommandReceipt -> "command-review:${item.receipt.key}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
+    is ChatTimelineItem.NodePermission -> "node-permission:${item.permission.nodeId}:${item.permission.command}"
     is ChatTimelineItem.CatalogLimit -> "catalog-limit:${item.messageId}"
+    is ChatTimelineItem.DelegationReceipt -> "delegation:${item.key}"
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
@@ -621,6 +732,10 @@ private fun classifyTranscriptMessage(
         )
       }
 
+      "workspace-conflict" -> {
+        marker.conflict?.let { ChatTimelineItem.WorkspaceConflict("workspace-conflict:$keySuffix", it) }
+      }
+
       "project-move" -> {
         ChatTimelineItem.SystemDivider(
           key = "divider:project-move:$keySuffix",
@@ -638,27 +753,24 @@ private fun classifyTranscriptMessage(
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
     if (message.isHiddenHarnessContext()) return null
-    val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
-    val (label, body) =
-      when (provenance.sourceTool) {
-        "main_session_restart_recovery" -> {
-          nativeString("System · restart recovery") to
-            nativeString("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
-        }
-
-        "restart-sentinel" -> {
-          nativeString("Gateway restarted") to rawBody
-        }
-
-        else -> {
-          nativeString("System") to rawBody
-        }
-      }
-    if (body.isBlank()) return null
     val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
+    if (provenance.sourceTool == "main_session_restart_recovery") {
+      return ChatTimelineItem.SystemDivider(key = "resumed:$keySuffix", kind = SystemDividerKind.Resumed, label = nativeString("Resumed after reconnecting"))
+    }
+    val body = chatMessagePlainText(message.content).removePrefix("[System] ")
+    if (provenance.sourceTool == "restart-sentinel") {
+      return ChatTimelineItem.SystemDivider(
+        key = "divider:gateway-restart:$keySuffix",
+        kind = SystemDividerKind.GatewayRestart,
+        label = nativeString("Gateway restarted"),
+        // The Gateway sends this exact sentence when it has no reason to give.
+        secondary = body.takeIf { it.isNotBlank() && it != "Gateway restarted." },
+      )
+    }
+    if (body.isBlank()) return null
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:$keySuffix",
-      label = label,
+      label = nativeString("System"),
       body = body,
     )
   }
@@ -698,6 +810,7 @@ private class TranscriptTool(
   var runId: String?,
   var pending: Boolean,
   var lastFailureMessageIndex: Int,
+  var hasRecordedResult: Boolean,
 )
 
 private class TranscriptMessageTools {
@@ -753,6 +866,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
         owner.pending = false
+        owner.hasRecordedResult = true
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -768,7 +882,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         if (!emptyOrphan) {
           val preparedStatus = tool.activity?.takeIf { it.phase == "end" }?.status
           val settled = result || tool.result != null || preparedStatus in setOf("completed", "failed", "blocked", "skipped")
-          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1)
+          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1, result || tool.result != null)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -792,6 +906,7 @@ private fun mergeToolActivity(
     exitCode = next.exitCode ?: previous.exitCode,
     durationMs = next.durationMs ?: previous.durationMs,
     catalogTruncated = next.catalogTruncated || previous.catalogTruncated,
+    reviews = next.reviews.ifEmpty { previous.reviews },
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )
@@ -806,15 +921,16 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, if (part.hasRecordedResult) part.activity.isError else null)
       } else {
-        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
+        val activity = mergeToolActivity(previous.activity, part.activity)
+        previous.copy(activity = activity, recordedResultFailed = if (previous.recordedResultFailed != null || part.hasRecordedResult) activity.isError else null)
       }
   }
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsUserTurn(): Boolean =
+internal fun ChatMessage.startsUserTurn(): Boolean =
   role.equals("user", ignoreCase = true) &&
     (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
 

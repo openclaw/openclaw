@@ -123,6 +123,32 @@ class ChatControllerAbortTest {
     }
 
   @Test
+  fun stopTargetsTheRunningReplyWhileALocalMessageWaits() =
+    runTest {
+      val fixture = Fixture(this)
+      fixture.gateway.respondChatSend("queued")
+      fixture.controller.switchSession("thread-1", "research")
+      runCurrent()
+      fixture.controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","session":{"key":"thread-1","agentId":"research","hasActiveRun":true,"activeRunIds":["remote"]}}""",
+      )
+      val owner = ChatComposerOwner("gateway-test", "research", "thread-1")
+      assertTrue(fixture.controller.sendMessageAwaitAcceptance("later", "off", emptyList(), owner, idempotencyKey = "follow-up"))
+      assertEquals(1, fixture.controller.pendingRunCount.value)
+      fixture.controller.abort()
+      runCurrent()
+      assertEquals(
+        "remote",
+        fixture.aborts
+          .single()
+          .params
+          .getValue("runId")
+          .jsonPrimitive.content,
+      )
+    }
+
+  @Test
   fun stopUsesTheAdvertisedRunIdForAQueuedSwarmWorker() =
     runTest {
       val fixture = Fixture(this)

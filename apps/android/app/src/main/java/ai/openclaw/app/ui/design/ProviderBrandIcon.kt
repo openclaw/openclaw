@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -64,11 +65,13 @@ internal fun providerFallbackLabel(provider: String): String =
     ?.toString()
     .orEmpty()
 
-internal fun providerBrandTintArgb(slug: String?): Long? =
+internal fun providerBrandTintArgb(
+  slug: String?,
+  dark: Boolean,
+): Long? =
   when (slug) {
-    "codex" -> 0xFF10A37FL
-    "claude" -> 0xFFD97757L
-    "gemini" -> 0xFF4285F4L
+    "claude" -> if (dark) 0xFFFFAB82L else 0xFFB54B24L
+    "gemini" -> if (dark) 0xFF9BBFFFL else 0xFF335DA5L
     else -> null
   }
 
@@ -123,7 +126,7 @@ internal fun ProviderBrandIcon(
   val slug = providerIconSlug(provider)
   val painter = rememberAsyncImagePainter(slug?.let { "file:///android_asset/ProviderIcon-$it.svg" })
   val painterState by painter.state.collectAsState()
-  val iconTint = tint ?: providerBrandTintArgb(slug)?.let { argb -> Color(argb) } ?: ClawTheme.colors.text
+  val iconTint = tint ?: providerBrandTintArgb(slug, dark = ClawTheme.colors.canvas.luminance() < 0.5f)?.let { argb -> Color(argb) } ?: ClawTheme.colors.text
 
   Box(
     modifier = modifier.size(size),

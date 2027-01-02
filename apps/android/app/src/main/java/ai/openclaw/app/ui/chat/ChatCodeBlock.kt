@@ -97,7 +97,7 @@ fun ChatCodeBlock(
       val latestCode by rememberUpdatedState(code)
       val latestRenders by rememberUpdatedState(renders && isComplete)
       val label = if (lineCount > PREVIEW_LINES) nativeString("Show all \$count lines", lineCount) else nativeString("Show all code")
-      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(latestCode, language, readers.quote, onDismiss, renders = latestRenders) } }
+      ChatMoreButton(label, Modifier.fillMaxWidth()) { readers.open { onDismiss -> ChatCodeReader(latestCode, language, readers.quote, onDismiss, renders = latestRenders) } }
     }
   }
 }

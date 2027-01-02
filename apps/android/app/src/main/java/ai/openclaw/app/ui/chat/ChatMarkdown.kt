@@ -1158,7 +1158,7 @@ internal fun ChatMarkdownText(
           }
         }
     }
-  Text(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+  ChatLinkText(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
 }
 
 private val hexColorRegex = Regex("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")

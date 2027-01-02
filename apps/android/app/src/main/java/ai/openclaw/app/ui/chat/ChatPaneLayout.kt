@@ -18,12 +18,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -37,9 +43,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.window.layout.DisplayFeature
+
+private data class TranscriptClip(
+  val dockGap: Dp,
+) : Shape {
+  override fun createOutline(
+    size: Size,
+    layoutDirection: LayoutDirection,
+    density: Density,
+  ): Outline = Outline.Rectangle(Rect(0f, 0f, size.width, size.height + with(density) { dockGap.toPx() }))
+}
 
 /** Messages fade out behind the header, so its controls stay readable over any content. */
 private fun Modifier.floatingHeaderFade(canvas: Color): Modifier =
@@ -63,7 +80,7 @@ internal fun ChatPaneLayout(
   touchTarget: Dp,
   modifier: Modifier = Modifier,
   header: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
-  transcript: @Composable (headerInset: () -> Dp) -> Unit,
+  transcript: @Composable (dockGap: Dp, headerInset: () -> Dp) -> Unit,
   status: @Composable () -> Unit,
   composer: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
 ) {
@@ -74,7 +91,7 @@ internal fun ChatPaneLayout(
   val readHeaderInset = remember(density) { { with(density) { headerInset.toDp() } } }
   val canvas = ClawTheme.colors.canvas
   val transcriptModifier =
-    Modifier.recalculateWindowInsets().clipToBounds().pointerInput(keyboard) {
+    Modifier.pointerInput(keyboard) {
       awaitEachGesture {
         val down = awaitFirstDown()
         val up = waitForUpOrCancellation() ?: return@awaitEachGesture
@@ -120,17 +137,18 @@ internal fun ChatPaneLayout(
           composerPadding
         }
       val composerSpacing = if (tabletop || compact) 0 else composerGap
+      val dockGap = composerSpacing.toDp()
       subcompose(Unit) {
         Layout(
           content = {
             Box(if (tabletop || compact) Modifier else Modifier.floatingHeaderFade(canvas)) { header(compact, tabletop) }
-            Box(transcriptModifier) {
-              Box(Modifier.chatReadingColumn(tabletop)) { transcript(readHeaderInset) }
+            Box(Modifier.recalculateWindowInsets().clip(TranscriptClip(dockGap)).then(transcriptModifier)) {
+              Box(Modifier.chatReadingColumn(tabletop)) { transcript(dockGap, readHeaderInset) }
             }
             Box(Modifier.clipToBounds().verticalScroll(rememberScrollState())) {
               if (tabletop) Column { status() }
             }
-            Box(Modifier.clipToBounds()) { composer(compact, tabletop) }
+            Box(Modifier.clipOutside(top = composerSpacing, bottom = composerInset)) { composer(compact, tabletop) }
           },
         ) { measurables, _ ->
           val upperHeight = (upperBounds.height - inset * 2).coerceAtLeast(0)
@@ -175,6 +193,11 @@ private val chatColumnMaxWidth = 768.dp
 private val wideChatPane = 600.dp
 
 private fun Density.chatComposerWidth(paneWidth: Int): Int = if (paneWidth < wideChatPane.roundToPx()) paneWidth else minOf(paneWidth, chatColumnMaxWidth.roundToPx()) - 32.dp.roundToPx()
+
+private fun Modifier.clipOutside(
+  top: Int,
+  bottom: Int,
+): Modifier = drawWithContent { clipRect(top = -top.toFloat(), bottom = size.height + bottom) { this@drawWithContent.drawContent() } }
 
 private fun Modifier.chatReadingColumn(tabletop: Boolean): Modifier =
   layout { measurable, constraints ->

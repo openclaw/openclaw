@@ -74,7 +74,7 @@ class ChatCodeBlockLayoutTest {
   fun longCodeOpensInFullAndQuotesLinesPickedInAnyOrder() {
     val code = "FIRST_LINE\r\n\n" + (3..699).joinToString("\n") { "line $it" } + "\nLAST_LINE\n"
     var quoted: String? = null
-    val readers = ChatReaders { quoted = it }
+    val readers = ChatReaders(quote = { quoted = it })
     show {
       CompositionLocalProvider(LocalChatReaders provides readers) {
         readers.Sheet()

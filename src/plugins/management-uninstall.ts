@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { ok, err, type Result } from "@openclaw/normalization-core/result";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   assertConfigWriteAllowedInCurrentMode,
@@ -176,6 +178,15 @@ export async function preparePluginUninstall(
     requestedPluginId,
   );
   if (!ownership.ok) {
+    if (cli && plugin?.origin === "bundled" && !Object.hasOwn(installRecords, requestedPluginId)) {
+      const disable = formatRecoveryCommand(
+        `openclaw plugins disable ${quoteCliArg(requestedPluginId)}`,
+        env,
+      );
+      return err(
+        `Plugin "${requestedPluginId}" ships with OpenClaw, so it can't be uninstalled. To turn it off, run ${disable}`,
+      );
+    }
     return ownership;
   }
   const { installOwner: pluginId, pluginIds } = ownership.value;

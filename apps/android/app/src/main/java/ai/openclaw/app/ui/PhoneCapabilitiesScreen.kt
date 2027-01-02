@@ -2,28 +2,24 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.SensitiveFeatureConfig
 import ai.openclaw.app.hasPermission
-import ai.openclaw.app.hasPhotoReadPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.locationModeAfterBackgroundSettings
-import ai.openclaw.app.photoReadPermissionsForRequest
+import ai.openclaw.app.readAndroidAccess
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSegmentedControl
 import ai.openclaw.app.ui.design.ClawTheme
 import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Text
@@ -34,10 +30,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
+
+private enum class PhonePermissionPage {
+  Android,
+  Photos,
+}
 
 @Composable
 internal fun PhoneCapabilitiesScreen(
@@ -49,12 +52,13 @@ internal fun PhoneCapabilitiesScreen(
   val cameraEnabled by viewModel.cameraEnabled.collectAsState()
   val locationMode by viewModel.locationMode.collectAsState()
   val locationPreciseEnabled by viewModel.locationPreciseEnabled.collectAsState()
-  val preventSleep by viewModel.preventSleep.collectAsState()
   val installedAppsSharingEnabled by viewModel.installedAppsSharingEnabled.collectAsState()
   val photosAvailable = remember { SensitiveFeatureConfig.photosEnabled }
   val backgroundLocationAvailable = remember { SensitiveFeatureConfig.backgroundLocationEnabled }
-  val photoPermissions = remember { photoReadPermissionsForRequest() }
-  var photosGranted by remember { mutableStateOf(photosAvailable && hasPhotoReadPermission(context)) }
+  var access by remember { mutableStateOf(readAndroidAccess(context)) }
+  var pages by rememberSaveable { mutableStateOf(emptyList<PhonePermissionPage>()) }
+  val closePage = { pages = pages.dropLast(1) }
+  val openPage = { page: PhonePermissionPage -> pages = pages + page }
   var pendingLocationModeRaw by rememberSaveable { mutableStateOf<String?>(null) }
   var pendingAlwaysPreviousModeRaw by rememberSaveable { mutableStateOf<String?>(null) }
   var awaitingBackgroundSettings by rememberSaveable { mutableStateOf(false) }
@@ -69,6 +73,7 @@ internal fun PhoneCapabilitiesScreen(
   val cameraPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       viewModel.setCameraEnabled(granted)
+      access = readAndroidAccess(context)
     }
   val locationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
@@ -106,10 +111,6 @@ internal fun PhoneCapabilitiesScreen(
       }
       viewModel.setLocationPreciseEnabled(fineGranted)
     }
-  val photoPermissionLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-      photosGranted = photosAvailable && hasPhotoReadPermission(context)
-    }
 
   RefreshOnResume(
     lifecycleOwner,
@@ -120,7 +121,7 @@ internal fun PhoneCapabilitiesScreen(
     awaitingBackgroundSettings,
     pendingAlwaysPreviousModeRaw,
   ) {
-    photosGranted = photosAvailable && hasPhotoReadPermission(context)
+    access = readAndroidAccess(context)
     val foregroundGranted = hasLocationPermission(context)
     val backgroundGranted = hasBackgroundLocationPermission(context)
     if (awaitingBackgroundSettings && pendingAlwaysPreviousModeRaw != null) {
@@ -208,14 +209,6 @@ internal fun PhoneCapabilitiesScreen(
     }
   }
 
-  fun setPhotoAccess(checked: Boolean) {
-    if (checked && !hasPhotoReadPermission(context)) {
-      photoPermissionLauncher.launch(photoPermissions.toTypedArray())
-    } else {
-      openAppPermissionSettings(context)
-    }
-  }
-
   fun setInstalledAppsSharing(checked: Boolean) {
     if (checked) {
       showInstalledAppsDisclosure = true
@@ -224,23 +217,27 @@ internal fun PhoneCapabilitiesScreen(
     }
   }
 
+  BackHandler(enabled = pages.isNotEmpty(), onBack = closePage)
+  when (pages.lastOrNull()) {
+    PhonePermissionPage.Android -> {
+      AndroidPermissionsPage(access, photosAvailable, onManagePhotos = { openPage(PhonePermissionPage.Photos) }, onBack = closePage)
+      return
+    }
+
+    PhonePermissionPage.Photos -> {
+      PhotoAccessPage(access.photos, onAccessChange = { access = readAndroidAccess(context) }, onBack = closePage)
+      return
+    }
+
+    null -> {}
+  }
+
   SettingsDetailFrame(subtitle = nativeString("Choose what this phone can share."), route = SettingsRoute.PhoneCapabilities, onBack = onBack) {
     SettingsTogglePanel(
       rows =
-        listOfNotNull(
+        listOf(
           SettingsToggleRow(nativeString("Camera"), nativeString("Allow camera tools when requested."), Icons.Default.CameraAlt, cameraEnabled, ::setCameraAccess),
           SettingsToggleRow(nativeString("Precise Location"), nativeString("Share precise location while location is enabled."), Icons.Default.LocationOn, locationPreciseEnabled, ::setPreciseLocation),
-          if (photosAvailable) {
-            SettingsToggleRow(
-              nativeString("Photos"),
-              if (photosGranted) nativeString("Selected or full photo access granted.") else nativeString("Allow photo library access."),
-              Icons.Default.Image,
-              photosGranted,
-              ::setPhotoAccess,
-            )
-          } else {
-            null
-          },
           SettingsToggleRow(
             nativeString("Installed Apps"),
             if (installedAppsSharingEnabled) nativeString("OpenClaw can list launcher-visible apps.") else nativeString("App list stays on this phone."),
@@ -248,7 +245,6 @@ internal fun PhoneCapabilitiesScreen(
             installedAppsSharingEnabled,
             ::setInstalledAppsSharing,
           ),
-          SettingsToggleRow(nativeString("Keep Awake"), nativeString("Keep the node available during active work."), Icons.Default.Bolt, preventSleep, viewModel::setPreventSleep),
         ),
     )
     if (SensitiveFeatureConfig.accessibilityControlEnabled) {
@@ -269,6 +265,21 @@ internal fun PhoneCapabilitiesScreen(
           color = ClawTheme.colors.textMuted,
         )
       }
+    }
+    SettingsGroup {
+      if (photosAvailable) {
+        SettingsRow(
+          title = nativeString("Photos"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_photo_library),
+          detail = photoAccessLabel(access.photos),
+          onClick = { openPage(PhonePermissionPage.Photos) },
+        )
+      }
+      SettingsRow(
+        title = nativeString("Android app permissions"),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_settings),
+        onClick = { openPage(PhonePermissionPage.Android) },
+      )
     }
   }
 
@@ -360,12 +371,3 @@ internal fun hasLocationPermission(context: Context): Boolean =
     context.hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
 
 private fun hasBackgroundLocationPermission(context: Context): Boolean = context.hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-
-private fun openAppPermissionSettings(context: Context) {
-  val intent =
-    Intent(
-      Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-      Uri.fromParts("package", context.packageName, null),
-    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-  context.startActivity(intent)
-}

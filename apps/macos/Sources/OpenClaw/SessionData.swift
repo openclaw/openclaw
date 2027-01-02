@@ -22,6 +22,7 @@ struct SessionRow: Identifiable {
     let verboseLevel: String?
     let tokens: SessionTokenStats
     var color: String?
+    var agentId: String?
 
     var label: String {
         self.displayName ?? self.key
@@ -107,7 +108,12 @@ enum SessionLoader {
             model: decoded.defaults?.model ?? self.fallbackModel,
             contextTokens: decoded.defaults?.contextTokens ?? self.fallbackContextTokens)
 
-        let rows = decoded.sessions.map { entry -> SessionRow in
+        let rows = Self.rows(from: decoded.sessions, defaults: defaults)
+        return SessionStoreSnapshot(storePath: storePath, defaults: defaults, rows: rows)
+    }
+
+    static func rows(from entries: [OpenClawChatSessionEntry], defaults: SessionDefaults) -> [SessionRow] {
+        entries.map { entry -> SessionRow in
             SessionRow(
                 id: entry.key,
                 key: entry.key,
@@ -120,10 +126,9 @@ enum SessionLoader {
                 tokens: SessionTokenStats(
                     total: entry.totalTokens ?? (entry.inputTokens ?? 0) + (entry.outputTokens ?? 0),
                     contextTokens: entry.contextTokens ?? defaults.contextTokens),
-                color: entry.color)
+                color: entry.color,
+                agentId: entry.agentId)
         }.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-
-        return SessionStoreSnapshot(storePath: storePath, defaults: defaults, rows: rows)
     }
 }
 

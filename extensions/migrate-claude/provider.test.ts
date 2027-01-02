@@ -254,7 +254,7 @@ it("expands tilde using literal OS home bytes, independent of OPENCLAW_HOME", ()
 it("rejects missing Claude sources before planning", async () => {
   const source = path.join(root, "missing");
   await expect(provider.plan(contextFor(source, { workspaceDir: root }))).rejects.toThrow(
-    "Claude state was not found",
+    `Claude state was not found at ${source}. If it lives elsewhere, pass its path with --from (openclaw migrate) or --import-source (openclaw onboard).`,
   );
 });
 

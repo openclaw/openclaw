@@ -117,7 +117,7 @@ internal fun ChatReactionPicker(
   val react = reactions.onReact
   if (react != null) {
     val select = { emoji: String ->
-      if (emoji in own) own.forEach { react(it, true) } else react(emoji, false)
+      react(emoji, emoji in own)
       onDone()
     }
     FlowRow(

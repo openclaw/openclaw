@@ -183,7 +183,6 @@ class ChatFullMessageOwnershipLayoutTest {
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},
-            onToggleTalk = {},
             onOpenDashboard = {},
             onOpenGatewaySettings = {},
           )
@@ -209,7 +208,7 @@ class ChatFullMessageOwnershipLayoutTest {
     val input = composeRule.onNode(hasSetTextAction())
     input.performTextInput(draft)
     composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    val rewind = clickRewindAndAwaitRequest()
+    val rewind = clickRewindAndAwaitRequest(replacesDraft = true)
     input.performTextClearance()
     input.performTextInput(draft)
     gateway.releaseFullResponses()
@@ -268,7 +267,7 @@ class ChatFullMessageOwnershipLayoutTest {
     assertEquals("Rewound chat's composer after returning", earlier, inputText())
   }
 
-  private fun clickRewindAndAwaitRequest(): Job {
+  private fun clickRewindAndAwaitRequest(replacesDraft: Boolean = false): Job {
     // Capture the caller at the real RPC: its lifetime includes applying the result after history returns.
     val field = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
@@ -282,6 +281,8 @@ class ChatFullMessageOwnershipLayoutTest {
     field.set(runtime.chat, observe)
     try {
       composeRule.onNodeWithText("Rewind to here").performClick()
+      composeRule.onAllNodes(hasText("replace what you have", substring = true)).assertCountEquals(if (replacesDraft) 1 else 0)
+      composeRule.onNodeWithText("Rewind").performClick()
       awaitRewind { gateway.heldResponses.value.isNotEmpty() }
       return checkNotNull(rewind.get())
     } finally {
@@ -1273,7 +1274,8 @@ class ChatFullMessageOwnershipLayoutTest {
     val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     fun assertMediaOrder() {
-      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT, FULL_MESSAGE_AUDIO)
+      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT)
+      val audio = composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)[0]
       val tops =
         labels.map { label ->
           val matcher = hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw"))
@@ -1282,9 +1284,8 @@ class ChatFullMessageOwnershipLayoutTest {
             .onNode(matcher, useUnmergedTree = true)
             .fetchSemanticsNode()
             .positionInRoot.y
-        }
+        } + audio.fetchSemanticsNode().positionInRoot.y
       assertTrue("Expansion must preserve image/text/file/text/history-audio order without duplicates", tops.all { it.isFinite() } && tops.zipWithNext().all { (before, after) -> before < after })
-      composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)
       labels.forEach { label ->
         composeRule.onNode(hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
       }

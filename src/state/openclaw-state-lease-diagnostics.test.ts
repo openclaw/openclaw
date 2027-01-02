@@ -34,10 +34,12 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
     ...actual,
-    createSubsystemLogger: (...args: Parameters<typeof actual.createSubsystemLogger>) => ({
-      ...actual.createSubsystemLogger(...args),
-      warn,
-    }),
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "state/lease" || subsystem === "sqlite/transaction"
+        ? { ...logger, warn }
+        : logger;
+    },
   };
 });
 

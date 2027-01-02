@@ -198,6 +198,11 @@ export function renderChatComposerView(
       props.disabledBanner?.kind !== "composer-replacement",
   );
   const disabledReasonId = () => paneDomId(props.paneId, "disabled-reason");
+  const visibleReasonId = () =>
+    showComposerInput() && props.disabledReason ? disabledReasonId() : undefined;
+  const queue = () => (
+    <regions.ComposerQueue composer={props} disabledReasonId={visibleReasonId()} />
+  );
   const composerAlerts = createMemo(() =>
     showComposerInput() ? (
       <>
@@ -278,7 +283,7 @@ export function renderChatComposerView(
         return (
           <div class="agent-chat__composer-status" data-tone={status().tone}>
             <div
-              id={props.disabledReason ? disabledReasonId() : undefined}
+              id={visibleReasonId()}
               class={[
                 "agent-chat__composer-status-band",
                 {
@@ -423,9 +428,7 @@ export function renderChatComposerView(
           <ComposerQuestionDock panel={context().questionPanelProps} />
           <ChatComposerGuidance banner={props.disabledBanner} />
           <regions.ComposerProgress composer={props} shown={context().showComposerProgress} />{" "}
-          <Show when={!props.mobileComposer}>
-            <regions.ComposerQueue composer={props} />
-          </Show>
+          <Show when={!props.mobileComposer}>{queue()}</Show>
           <Show when={!props.mobileActivityPills?.goal && props.selectedSession?.goal}>
             {(goal) => (
               <div class="agent-chat__goal-float">
@@ -476,9 +479,7 @@ export function renderChatComposerView(
         {props.mobileComposer ? activityPills : null}
         {props.mobileApprovalContent}
       </div>
-      <Show when={props.mobileComposer}>
-        <regions.ComposerQueue composer={props} />
-      </Show>
+      <Show when={props.mobileComposer}>{queue()}</Show>
       {showComposerInput() ? (
         <regions.ComposerInputScope>
           <div

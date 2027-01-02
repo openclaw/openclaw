@@ -1,5 +1,15 @@
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import {
@@ -7,16 +17,31 @@ import {
   withAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
 import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
+import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+  runWithDiagnosticSpanParent,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { withBeforeAgentReplyObserver } from "../plugins/before-agent-reply.js";
 import { readClaimingHookAdmission } from "../plugins/hook-claim-admission.js";
 import type { HookRunner } from "../plugins/hooks.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { reserveSessionControllerSource } from "../sessions/session-controller.mailbox.js";
+import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -349,6 +374,120 @@ describe("runCliAgent before_agent_reply seam", () => {
     },
   );
 
+  it.each([
+    "earlier message",
+    "unrelated tool",
+    "no message trace",
+    "sessions_send",
+    "inter-session input",
+    "tracing off",
+  ] as const)("uses the Claude CLI user turn's trace with %s", async (scenario) => {
+    const message = scenario === "no message trace" ? undefined : createDiagnosticTraceContext();
+    const ambient = createDiagnosticTraceContext();
+    const runId = "cli-user-turn";
+    const input = runWithDiagnosticTraceContext(message, () =>
+      reserveSessionControllerSource(runParams.sessionKey, {
+        policy: { mode: "followup" },
+        protocolRunId: runId,
+      }),
+    );
+    if (scenario !== "tracing off") {
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          prepareEvent: () => {},
+          resolveTraceContext: () => undefined,
+        }),
+      );
+    }
+    executeMock.mockResolvedValueOnce({ text: "ok" });
+    const harness: DiagnosticTraceContext[] = [];
+    onTestFinished(
+      onTrustedInternalDiagnosticEvent((event) => {
+        if (event.type === "harness.run.started" && event.runId === runId && event.trace) {
+          harness.push(event.trace);
+        }
+      }),
+    );
+    await withSessionTurn(
+      { sessionId: runParams.sessionId, sessionKey: runParams.sessionKey, controllerInput: input },
+      async (operation) => {
+        assert(operation);
+        const launch = () =>
+          runCliAgent({
+            provider: "claude-cli",
+            trigger: "user",
+            runId,
+            replyOperation: operation,
+            inputProvenance:
+              scenario === "sessions_send"
+                ? { kind: "external_user", sourceTool: "sessions_send" }
+                : scenario === "inter-session input"
+                  ? { kind: "inter_session" }
+                  : undefined,
+          });
+        return scenario === "unrelated tool"
+          ? runWithDiagnosticSpanParent(ambient, "01", launch)
+          : runWithDiagnosticTraceContext(ambient, launch);
+      },
+    );
+    await waitForDiagnosticEventsDrained();
+    expect(harness).toHaveLength(1);
+    const [trace] = harness;
+    assert(trace);
+    if (
+      scenario === "sessions_send" ||
+      scenario === "inter-session input" ||
+      scenario === "tracing off"
+    ) {
+      expect(trace).toMatchObject({ traceId: ambient.traceId, parentSpanId: ambient.spanId });
+    } else if (message) {
+      expect(trace).toMatchObject({ traceId: message.traceId, parentSpanId: message.spanId });
+    } else {
+      expect(trace.traceId).not.toBe(ambient.traceId);
+      expect(trace.parentSpanId).toBeUndefined();
+    }
+  });
+
+  it("links a restarted Claude CLI harness and captures its own span for the next restart", async () => {
+    const runId = "cli-resume";
+    const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+    registerAgentRunContext(runId, { restartTraceparent });
+    onTestFinished(() => clearAgentRunContext(runId));
+    let harnessSpanId: string | undefined;
+    let link: string | undefined;
+    onTestFinished(
+      onTrustedInternalDiagnosticEvent(
+        (event, _metadata, data) => {
+          if (event.type === "harness.run.started" && event.runId === runId) {
+            harnessSpanId = event.trace?.spanId;
+            link = data.restartTraceparent;
+          }
+        },
+        { include: ["harness.run.started"] },
+      ),
+    );
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext(trace) {
+          return harnessSpanId && trace.spanId === harnessSpanId
+            ? {
+                traceId: "b".repeat(32),
+                spanId: "2".repeat(16),
+                traceFlags: "01",
+                exportEligible: true,
+              }
+            : undefined;
+        },
+      }),
+    );
+    executeMock.mockResolvedValueOnce({ text: "ok" });
+    await runCliAgent({ provider: "claude-cli", runId, trigger: "event" });
+    expect(link).toBe(restartTraceparent);
+    expect(getAgentRunContext(runId)?.harnessTraceparent).toBe(
+      "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01",
+    );
+  });
+
   it("attributes terminal run and harness spans to the resolved execution owner", async () => {
     const runId = "run-owner-attribution";
     const events: DiagnosticEventPayload[] = [];
@@ -511,15 +650,17 @@ describe("runCliAgent before_agent_reply seam", () => {
       decision: { outcome: "block", reason: "test policy", message: "Blocked by policy." },
     });
 
+    const onCommandStart = vi.fn(async () => {});
     const handedOff = vi.fn();
     const beforePrompt = async () => {
       await Promise.resolve();
       handedOff();
     };
     await expect(
-      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt }),
+      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt, onCommandStart }),
     ).resolves.toMatchObject({ meta: { livenessState: "blocked" } });
     expect(handedOff).toHaveBeenCalledBefore(beforeRunMock);
+    expect(onCommandStart).toHaveBeenCalledBefore(beforeRunMock);
 
     expect(executeMock).not.toHaveBeenCalled();
     expect(authFailureMock).not.toHaveBeenCalled();
@@ -595,6 +736,34 @@ describe("runCliAgent before_agent_reply seam", () => {
     expect(executeMock).not.toHaveBeenCalled();
   });
 
+  it("records execution when Stop interrupts a Claude reply hook before provider launch", async () => {
+    const abort = new AbortController();
+    const reason = new DOMException("stopped during hook", "AbortError");
+    hasHooksMock.mockImplementation((name) => name === "before_agent_reply");
+    await withSessionTurn(
+      { sessionId: runParams.sessionId, sessionKey: runParams.sessionKey },
+      async (operation) => {
+        assert(operation);
+        const dispatched = vi.fn();
+        replyMock.mockImplementationOnce(async () => {
+          dispatched(hasReplyOperationExecutionStarted(operation));
+          abort.abort(reason);
+          return undefined;
+        });
+        await expect(
+          runCliAgent({
+            provider: "claude-cli",
+            trigger: "user",
+            replyOperation: operation,
+            abortSignal: abort.signal,
+          }),
+        ).rejects.toBe(reason);
+        expect(dispatched).toHaveBeenCalledExactlyOnceWith(true);
+        expect(executeMock).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it("lets before_agent_reply claim cron runs before the CLI subprocess is invoked", async () => {
     const logInfoSpy = vi.spyOn(cliBackendLog, "info").mockImplementation(() => undefined);
     hasHooksMock.mockImplementation((hookName) => hookName === "before_agent_reply");
@@ -603,6 +772,11 @@ describe("runCliAgent before_agent_reply seam", () => {
       reply: { text: "dreaming claimed via cli runner" },
     });
     const onExecutionPhase = vi.fn();
+    const admitted = vi.fn();
+    const onCommandStart = vi.fn(async () => {
+      await Promise.resolve();
+      admitted();
+    });
 
     try {
       const result = await runCliAgent({
@@ -610,9 +784,14 @@ describe("runCliAgent before_agent_reply seam", () => {
         jobId: "cron-job-123",
         chatId: "native-chat-123",
         onExecutionPhase,
+        onCommandStart,
       });
 
       expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(onCommandStart).toHaveBeenCalledOnce();
+      expect(admitted).toHaveBeenCalledBefore(replyMock);
+      expect(result.meta.providerStarted).toBe(false);
+      expect(onExecutionPhase).toHaveBeenCalledOnce();
       expect(onExecutionPhase).toHaveBeenCalledWith({
         phase: "before_agent_reply",
         provider: runParams.provider,

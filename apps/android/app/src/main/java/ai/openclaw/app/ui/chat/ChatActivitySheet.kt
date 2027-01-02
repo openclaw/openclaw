@@ -53,9 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -89,20 +89,23 @@ internal fun ChatActivityHost(
   SideEffect { source?.let { known = it.second } }
   val steps = source?.second ?: known
   if (steps.isEmpty()) return
-  ChatActivitySheet(steps, live = (source?.first as? ChatTimelineItem.ToolActivity)?.live == true, onReviewChanges, onDismiss)
+  ChatActivitySheet(steps, key, live = (source?.first as? ChatTimelineItem.ToolActivity)?.live == true, onReviewChanges, onDismiss)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatActivitySheet(
   steps: List<ChatActivityStep>,
+  openStep: String,
   live: Boolean,
   onReviewChanges: ((path: String?) -> Unit)?,
   onDismiss: () -> Unit,
 ) {
   var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
   val selected = steps.firstOrNull { it.key == selectedKey } as? ChatActivityStep.Tool
-  val list = rememberLazyListState()
+  val noteIndex = steps.indexOfFirst { it is ChatActivityStep.Note && it.key == openStep }
+  val countRows = if (steps.any { it is ChatActivityStep.Tool }) 1 else 0
+  val list = rememberLazyListState(initialFirstVisibleItemIndex = if (noteIndex > 0) noteIndex + countRows else 0)
   AppModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -221,7 +224,8 @@ private fun ColumnScope.StepDetail(
     }
   val name = if (kind == CompletedToolKind.Command) subject else subject?.substringAfterLast('/')
   val changesFiles = kind == CompletedToolKind.Command || kind == CompletedToolKind.Edit || kind == CompletedToolKind.Write
-  val minimumHeight = LocalConfiguration.current.screenHeightDp.dp * 0.68f - 42.dp
+  val windowHeight = LocalWindowInfo.current.containerSize.height
+  val minimumHeight = with(LocalDensity.current) { windowHeight.toDp() } * 0.68f - 42.dp
   Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = minimumHeight), verticalArrangement = Arrangement.SpaceBetween) {
     Column(Modifier.weight(1f, fill = false)) {
       Row(

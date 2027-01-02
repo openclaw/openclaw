@@ -1,8 +1,12 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.SkippedAttachment
+import ai.openclaw.app.SkippedAttachmentReason
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.SessionEditorAttachment
+import ai.openclaw.app.chat.afterTrim
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +33,7 @@ internal data class ChatComposerSendRequest(
   val owner: ChatComposerOwner,
   val message: String,
   val attachments: List<PendingAttachment>,
+  val mentions: List<ChatHumanMention> = emptyList(),
   /** Carries only [attachments]; the draft it was sent from keeps its text and files. */
   val standalone: Boolean = false,
   val reply: ChatReplyTarget? = null,
@@ -81,6 +86,9 @@ internal class ChatComposerStateStore(
     )
   val sendStates: StateFlow<Map<ChatComposerOwner, ChatComposerSendState>> = sendStatesState.asStateFlow()
 
+  private val shareReviewStore = ChatShareReviewStore()
+  val shareReviews = shareReviewStore.reviews
+
   fun recoveredSends(): List<PendingChatComposerSend> = recoveredSends
 
   fun resolveRecoveredSend(
@@ -89,7 +97,7 @@ internal class ChatComposerStateStore(
     admitted: Boolean,
   ) {
     synchronized(lock) {
-      val pending = textDrafts.resolveAdmission(commandId, admitted)
+      val pending = textDrafts.resolveAdmission(commandId, admitted, recovered = true)
       val resolvedOwner = pending?.owner ?: fallbackOwner
       // A voice note has no text, and it never carries the reply waiting in the draft.
       val sent = pending?.inputSnapshot.orEmpty().trim()
@@ -140,9 +148,10 @@ internal class ChatComposerStateStore(
       if (inputSnapshot.isBlank() && attachments.isEmpty()) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.Unavailable)
       }
-      val text = inputSnapshot.trim()
-      val reply = replies[owner]?.takeIf { it.goesWith(text) }
-      val message = reply?.messageFor(text) ?: text
+      val draft = inputSnapshot.trim()
+      val reply = replies[owner]?.takeIf { it.goesWith(draft) }
+      val message = reply?.messageFor(draft) ?: draft
+      val quoteLength = message.length - draft.length
       if (maxOf(inputSnapshot.length, message.length) > CHAT_COMPOSER_MAX_SEND_CHARS) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.MessageTooLong)
       }
@@ -154,7 +163,21 @@ internal class ChatComposerStateStore(
         sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
       ChatComposerSendStart(
         result = ChatComposerSendStartResult.Started,
-        request = ChatComposerSendRequest(commandId, owner, message, attachments, reply = reply),
+        request =
+          ChatComposerSendRequest(
+            commandId,
+            owner,
+            message = message,
+            attachments = attachments,
+            mentions =
+              textDrafts
+                .pendingAdmission(commandId)
+                ?.mentions
+                .orEmpty()
+                .afterTrim(inputSnapshot)
+                .map { it.copy(start = it.start + quoteLength, end = it.end + quoteLength) },
+            reply = reply,
+          ),
       )
     }
 
@@ -196,6 +219,7 @@ internal class ChatComposerStateStore(
           resolvedOwner,
           request.attachments.mapTo(linkedSetOf()) { attachment -> attachment.id },
         )
+        shareReviewStore.removeOwners { it == resolvedOwner }
       } else if (request.standalone) {
         // A refused recording exists nowhere else, so it waits in the draft.
         addAttachments(resolvedOwner, request.attachments)
@@ -313,7 +337,12 @@ internal class ChatComposerStateStore(
   ): List<String> =
     synchronized(lock) {
       items.forEach { (item, source) -> sources[item.id] = source }
-      completeMediaImport(importId, items.map { it.first }, omittedCount, unsupportedCount, unreadableMetadataCount)
+      attachmentStore.completeImport(importId, items.map { it.first })?.let { (owner, omitted) ->
+        val staged = attachmentStore.get(owner).mapTo(mutableSetOf()) { it.id }
+        val named = skipLocked(owner, items.map { it.first }.filterNot { it.id in staged }, SkippedAttachmentReason.TooMany)
+        recordImportOmissionsLocked(owner, omittedCount + if (named) 0 else omitted, unsupportedCount, unreadableMetadataCount)
+        if (omitted < items.size) importedMedia.tryEmit(owner)
+      }
       releaseUnusedSourcesLocked()
       items.map { it.first.id }.filter { it in sources }
     }
@@ -325,8 +354,11 @@ internal class ChatComposerStateStore(
   ) {
     synchronized(lock) {
       val owner = attachmentStore.ownerOf(id)
+      val waiting = owner?.let(attachmentStore::get)?.filter { it.id == id }.orEmpty()
       val fits = attachmentStore.settle(id) { loaded.copy(id = id, preparation = AttachmentPreparation.Ready) }
-      if (!fits && owner != null) recordAttachmentOmissionLocked(owner, 1, setOf(ChatComposerAttachmentNotice.Attachment))
+      if (!fits && owner != null && !skipLocked(owner, waiting, SkippedAttachmentReason.TooLarge)) {
+        recordAttachmentOmissionLocked(owner, 1, setOf(ChatComposerAttachmentNotice.Attachment))
+      }
       releaseUnusedSourcesLocked()
     }
   }
@@ -339,12 +371,13 @@ internal class ChatComposerStateStore(
   fun rejectPreparation(
     id: String,
     notice: ChatComposerAttachmentNotice,
+    reason: SkippedAttachmentReason? = null,
   ): PendingAttachment? =
     synchronized(lock) {
       val owner = attachmentStore.ownerOf(id) ?: return@synchronized null
       val rejected = attachmentStore.get(owner).first { it.id == id }
       removeAttachments(owner, setOf(id))
-      recordAttachmentOmissionLocked(owner, 1, setOf(notice))
+      if (reason == null || !skipLocked(owner, listOf(rejected), reason)) recordAttachmentOmissionLocked(owner, 1, setOf(notice))
       rejected
     }
 
@@ -355,6 +388,23 @@ internal class ChatComposerStateStore(
       attachmentStore.settle(id) { it.copy(preparation = AttachmentPreparation.Preparing) }
       sources[id]
     }
+
+  fun addShareReview(
+    owner: ChatComposerOwner,
+    skipped: List<SkippedAttachment>,
+  ) = synchronized(lock) { shareReviewStore.add(owner, skipped) }
+
+  fun clearShareReview(owner: ChatComposerOwner) = synchronized(lock) { shareReviewStore.removeOwners { it == owner } }
+
+  private fun skipLocked(
+    owner: ChatComposerOwner,
+    items: List<PendingAttachment>,
+    reason: SkippedAttachmentReason,
+  ): Boolean {
+    if (owner !in shareReviews.value) return false
+    shareReviewStore.add(owner, items.map { SkippedAttachment(it.fileName.ifBlank { null }, reason) })
+    return true
+  }
 
   private fun releaseUnusedSourcesLocked() {
     val waiting =
@@ -441,11 +491,12 @@ internal class ChatComposerStateStore(
         attachmentNoticesState.value.keys.filterTo(linkedSetOf()) { source ->
           shouldMigrateComposerDraft(source, to, mainSessionKey)
         }
+      val reviewSources = shareReviewStore.migrateMatching(to, mainSessionKey)
       val replySources =
         replies.targets.value.keys
           .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
       replies.migrate(replySources, to)
-      val sources = textSources + replySources + attachmentMigration.sources + sendSources + mediaSources + noticeSources
+      val sources = textSources + replySources + attachmentMigration.sources + sendSources + mediaSources + noticeSources + reviewSources
 
       if (sendSources.isNotEmpty()) {
         val owners = sendSources + to
@@ -478,6 +529,7 @@ internal class ChatComposerStateStore(
     synchronized(lock) {
       removeMediaOwnersLocked(matches)
       textDrafts.removeOwners(matches)
+      shareReviewStore.removeOwners(matches)
       replies.removeOwners(matches)
       val currentSendStates = sendStatesState.value
       var nextSendStates = currentSendStates.filterKeys { !matches(it) }

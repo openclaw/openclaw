@@ -18,7 +18,7 @@ import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
-import { resolveScheduledRequester } from "./execution-context.js";
+import { checksCronOwnerAtStart, resolveScheduledRequester } from "./execution-context.js";
 import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
@@ -106,7 +106,8 @@ export async function runCronSessionTurn(
       assertCurrent,
       ...(guest
         ? { operatorAuthority: guest.authority }
-        : requester.kind === "unknown"
+        : requester.kind === "unknown" ||
+            (requester.kind === "profile" && !checksCronOwnerAtStart(job))
           ? {}
           : { scheduledRequester: requester }),
     });

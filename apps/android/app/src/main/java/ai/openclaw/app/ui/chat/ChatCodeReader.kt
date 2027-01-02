@@ -45,9 +45,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,7 +59,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import kotlinx.coroutines.Dispatchers
@@ -213,13 +212,7 @@ internal fun ChatCodeReader(
 @Composable
 private fun rememberDiagramSource(code: String): RenderedSource {
   val background = ClawTheme.colors.surfaceRaised
-  val widthPx =
-    with(LocalDensity.current) {
-      (
-        LocalConfiguration.current.screenWidthDp.dp
-          .coerceAtMost(640.dp) - 40.dp
-      ).roundToPx()
-    }
+  val widthPx = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.width - 40.dp.roundToPx()).coerceIn(1, 600.dp.roundToPx()) }
   var attempt by remember { mutableIntStateOf(0) }
   val result = rememberChatDiagram(code, widthPx, background, attempt)
   return RenderedSource(nativeString("Diagram"), nativeString("Source")) { modifier ->

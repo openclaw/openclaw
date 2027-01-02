@@ -22,6 +22,17 @@ function commitBase(root: string) {
   }
 }
 
+it.each([
+  ["event kind inequality", 'event.kind !== "sessionId"'],
+  ["event kind equality", 'event.kind === "sessionId"'],
+  ["parameter kind", 'params.kind === "sessionId"'],
+  ["local kind", 'kind === "sessionId"'],
+  ["wait outcome", 'snapshot.waitOutcome === "generation-changed"'],
+  ["object key", 'key !== "sessionId"'],
+])("does not count a quoted %s discriminator", (_name, source) => {
+  expect(countSessionIdentityPins(source)).toBe(0);
+});
+
 it("distinguishes ID presence and type checks from identity comparisons", () => {
   const cases: [string, number][] = [
     ["target.sessionId !== undefined", 0],
@@ -47,6 +58,18 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
     ["key === identity?.sessionKey", 1],
     ["identity.sessionKey === undefined", 0],
     ["entry.sessionKey === target.sessionKey", 0],
+    ['request.operation === "generation"', 0],
+    ["request.operation !== 'generation'", 0],
+    ["request.operation === `generation`", 0],
+    ['request.operation === "generation" && previous.sessionId === target.sessionId', 2],
+    ['target.sessionId === "generation"', 1],
+    ["target === generation", 1],
+    ["target !== generation", 1],
+    ['target === entries["generation"]', 1],
+    ["target !== entries['sessionId']", 1],
+    ["target === entries[generation]", 1],
+    ['identity.sessionKey === "generation"', 1],
+    ['throw new Error("session was replaced"); request.operation === "generation"', 1],
   ];
   for (const [source, expected] of cases) {
     expect(countSessionIdentityPins(source), source).toBe(expected);

@@ -8,7 +8,7 @@ import type {
 } from "./diagnostic-process-types.js";
 import type { PostgresTrace } from "./diagnostic-trace-propagation.js";
 import type { PostgresPoolEndpoints } from "./postgres-sync/pool-state.js";
-import { readProcessClockNs } from "./process-clock.js";
+import { readLocalElapsedNs } from "./process-clock.js";
 import type { SqliteDatabaseAdmissions } from "./sqlite-database-admission.js";
 import {
   SQLITE_WORKER_SOURCE_FENCE,
@@ -231,10 +231,10 @@ export function readSqliteWorkerAdmissionDecision(message: unknown):
   const decision = new Int32Array(message.decision);
   const deadlineNs =
     typeof message.deadlineMs === "number" && Number.isFinite(message.deadlineMs)
-      ? readProcessClockNs() + BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
+      ? readLocalElapsedNs() + BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
       : undefined;
   const expired = () => {
-    if (deadlineNs !== undefined && readProcessClockNs() >= deadlineNs) {
+    if (deadlineNs !== undefined && readLocalElapsedNs() >= deadlineNs) {
       if (Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT) === REQUESTED) {
         Atomics.notify(decision, 0);
       }

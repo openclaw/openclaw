@@ -56,7 +56,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Stop
@@ -73,6 +72,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -537,9 +539,11 @@ class ChatCameraActivity : ComponentActivity() {
     Box(
       Modifier
         .padding(horizontal = 3.dp)
-        .drawBehind { drawCircle(fill, radius = size.minDimension / 2 + 3.dp.toPx(), style = Stroke(2.dp.toPx())) }
-        .size(58.dp)
-        .clip(CircleShape)
+        .drawBehind {
+          val gap = 3.dp.toPx()
+          drawRoundRect(fill, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), CornerRadius(27.dp.toPx()), Stroke(2.dp.toPx()))
+        }.size(58.dp)
+        .clip(RoundedCornerShape(24.dp))
         .background(fill)
         .clickable(enabled = !busy || (stopping && !stoppingVideo), role = Role.Button) {
           if (stopping) {

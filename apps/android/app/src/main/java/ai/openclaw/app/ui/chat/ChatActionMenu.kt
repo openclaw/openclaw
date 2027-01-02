@@ -49,6 +49,8 @@ internal data class ChatMessageAction(
 private class HeldMessage(
   val author: String,
   val text: String,
+  /** What the bubble shows, also while the whole text is still out of reach. */
+  val preview: String,
   /** People type plain text, so only replies are Markdown. */
   val isMarkdown: Boolean,
   val photo: (@Composable () -> Unit)?,
@@ -77,6 +79,7 @@ internal fun ChatMessageActionHost(
   onReply: (ChatReplyTarget) -> Unit,
   modifier: Modifier = Modifier,
   author: String = "",
+  preview: String = text,
   entryId: String? = null,
   onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
   photo: (@Composable () -> Unit)? = null,
@@ -84,12 +87,12 @@ internal fun ChatMessageActionHost(
   showSessionActions: Boolean = false,
   onRewind: (() -> Unit)? = null,
   onFork: (() -> Unit)? = null,
+  peer: Boolean = false,
   enabled: Boolean = true,
   speechPhase: MessageSpeechPhase? = null,
   onToggleListen: (() -> Unit)? = null,
   reactions: ChatMessageReactionState? = null,
   user: Boolean = false,
-  peer: Boolean = false,
   onReadFull: (() -> Unit)? = null,
   mediaActions: List<ChatMessageAction> = emptyList(),
   onShareMedia: (() -> Unit)? = null,
@@ -137,7 +140,7 @@ internal fun ChatMessageActionHost(
 
       if (reactions?.onReact != null) row(R.drawable.ic_symbol_add_reaction, nativeString("React"), HeldMessagePage.Reactions)
       if (text.isNotBlank() || entryId != null) {
-        row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(ChatReplyTarget(author, if (text.isBlank() && photo != null) photoLabel else text, entryId, own = own)) }
+        row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(ChatReplyTarget(author, if (text.isBlank() && photo != null) photoLabel else preview, entryId, own = own)) }
       }
       onReadFull?.let { row(R.drawable.ic_symbol_open_in_full, nativeString("Read full message"), onClick = it) }
       if (text.isNotBlank()) {
@@ -156,8 +159,8 @@ internal fun ChatMessageActionHost(
   }
 
   // The sheet outlives this row, so it reads the newest state the row had.
-  val held by rememberUpdatedState(HeldMessage(author, text, !user, photo, details, reactions, quotes, actions, moreActions))
-  val open = { page: HeldMessagePage -> readers.open { onDismiss -> HeldMessageSheet(held, page, onDismiss) } }
+  val held by rememberUpdatedState(HeldMessage(author, text, preview, !user, photo, details, reactions, quotes, actions, moreActions))
+  val open = { page: HeldMessagePage -> readers.open(reading = false) { onDismiss -> HeldMessageSheet(held, page, onDismiss) } }
   val currentOpen by rememberUpdatedState(open)
   val holdMessage = remember { { currentOpen(HeldMessagePage.Actions) } }
   Layout(
@@ -174,8 +177,8 @@ internal fun ChatMessageActionHost(
   ) { measurables, constraints ->
     val body = measurables.first().measure(constraints)
     val mark = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
-    // The mark overlaps the corner of a bubble, and hangs under a reply without adding a full row.
-    val markRow = if (mark == null || user) 0 else mark.height - 20.dp.roundToPx()
+    // The mark overlaps the corner of a bubble, and hangs under a reply in a row that grows with the text size.
+    val markRow = if (mark == null || user) 0 else (mark.height + (24.dp * fontScale).roundToPx()) / 2 - 8.dp.roundToPx()
     layout(maxOf(body.width, if (user) 0 else mark?.width ?: 0), body.height + markRow) {
       body.placeRelative(0, 0)
       if (user) {
@@ -216,7 +219,7 @@ private fun HeldMessageSheet(
     BackHandler(enabled = page != firstPage, onBack = back)
     when (page) {
       HeldMessagePage.Actions -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.actions.forEach { action -> ActionRow(action) { choose(action) } }
         if (message.actions.isNotEmpty() && message.moreActions.isNotEmpty()) {
           HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
@@ -229,12 +232,12 @@ private fun HeldMessageSheet(
       }
 
       HeldMessagePage.Details -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.details?.let { ChatMessageDetailRows(it) }
       }
 
       HeldMessagePage.Reactions -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.reactions?.let { ChatReactionPicker(it, onDone = onDismiss) }
       }
     }

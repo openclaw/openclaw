@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -102,7 +103,13 @@ internal fun ChatReplyReference(
   val excerpt = reply.text?.let(::chatMarkdownExcerpt)?.takeIf(String::isNotEmpty)
   val description = nativeString("Go to original from \$author: \$text", author, excerpt.orEmpty())
   val onHold = LocalChatHoldMessage.current
-  Box(Modifier.padding(bottom = 6.dp)) {
+  Box(
+    Modifier.layout { measurable, constraints ->
+      val placeable = measurable.measure(constraints)
+      val rise = 3.dp.roundToPx()
+      layout(placeable.width, placeable.height - rise + 2.dp.roundToPx()) { placeable.placeRelative(0, -rise) }
+    },
+  ) {
     Row(
       modifier =
         Modifier
