@@ -307,8 +307,9 @@ const repositoryScriptEntries = [
   "scripts/build-mac-swift.mts!",
   // CI passes this native test launcher through the Apple command log wrapper.
   "scripts/test-macos-native.mts!",
-  // CI invokes the settings owner and its per-source producer by path.
+  // CI invokes the settings driver, archive extractor and producer by path.
   "scripts/test-macos-mlx-settings.mts!",
+  "scripts/lib/macos-mlx-settings-source.mts!",
   "test/helpers/macos-mlx-settings-producer.ts!",
   "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
@@ -1478,6 +1479,8 @@ const config = {
         "openssl",
         // Native checkpoint measurements run their synthetic guest through the host engine.
         "podman",
+        // native-ci-budget.mts reads the macOS uptime clock with the host Ruby.
+        "ruby",
         "sleep",
         // usage-refresh-stats-measure.ts inspects benchmark fixtures with the host SQLite CLI.
         "sqlite3",

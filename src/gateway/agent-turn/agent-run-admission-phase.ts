@@ -370,6 +370,11 @@ export async function prepareAgentRunDispatch(
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
         replyOwnedByPeerSession,
+        peerRunJoinable:
+          delivery?.oneWay === true &&
+          controlUiVisible &&
+          !params.delivery.deliver &&
+          params.sessionEntry?.spawnedBy !== delivery.source.sessionKey,
         lifecycleGeneration: params.lifecycleGeneration,
         ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
         !params.request.deliver &&

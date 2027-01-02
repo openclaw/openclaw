@@ -10,6 +10,7 @@ const SESSION_MESSAGE_ORDER = "session-message-order-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
+  AGENT_RESEND_REPLY: "agent-resend-reply-v1",
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
   CHAT_IMAGE_UPLOAD: "chat-image-upload-v1",

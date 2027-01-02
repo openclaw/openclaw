@@ -561,6 +561,30 @@ it("keeps a rejected offline message ahead of the later ones until it is retried
   });
 });
 
+it.each([
+  { command: "/reset", confirmed: true },
+  { command: "/reset", confirmed: false },
+  { command: "/clear", confirmed: true },
+  { command: "/clear", confirmed: false },
+])(
+  "drops the old position behind an own $command only once it succeeded: $confirmed",
+  async ({ command, confirmed }) => {
+    const queue = await saveOffline("anchor", command, "After");
+    expect(queue.at(-1)).toMatchObject({ text: "After", expectedLeafEntryId: "anchor" });
+    const send = vi.fn(ack("ok"));
+    const host = makeAnchoredHost({
+      "chat.send": send,
+      "sessions.reset": { ok: true, key: "agent:main", entry: { sessionId: "original" } },
+    });
+    host.confirmConversationReset = async () => confirmed;
+    await subscribeAndResume(host);
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    const sent = requireRecord(send.mock.lastCall?.[0], "message behind the command");
+    expect(sent.message).toBe("After");
+    expect(sent.expectedLeafEntryId === "anchor").toBe(!confirmed);
+  },
+);
+
 async function restoreFromEarlierPage(handlers: Record<string, unknown>) {
   const [started, waiting] = await saveOffline("anchor", "Started before the update", "Still here");
   for (let index = 0; index < sessionStorage.length; index += 1) {

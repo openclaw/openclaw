@@ -5,6 +5,7 @@ import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeRestartToolCalls } from "./gateway-restart.test-support.js";
+import { DISCORD_LOOPBACK, startDiscordLoopback } from "./helpers/discord-loopback.js";
 import { closeHttpServer, listenLoopback } from "./helpers/gateway-integration-fixtures.js";
 import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
 import {
@@ -134,22 +135,83 @@ async function sendThreadMessage(gatewayUrl: string, text: string) {
   expect(response.ok, `Slack event refused: ${response.status}`).toBe(true);
 }
 
+async function startSlackChannel() {
+  const slack = await startSlackApi();
+  return {
+    id: "slack",
+    owner: `slack:${USER}`,
+    env: { SLACK_API_URL: `${slack.url}/api/` },
+    posts: slack.posts,
+    diagnostics: () => "",
+    config: (key: string, rule: object) => ({
+      enabled: true,
+      mode: "http",
+      botToken: "xoxb-loopback",
+      signingSecret: SECRET,
+      groupPolicy: "allowlist",
+      channels: { [key]: rule },
+    }),
+    send: (gatewayUrl: string, text: string) => sendThreadMessage(gatewayUrl, text),
+  };
+}
+
+async function startDiscordChannel(target: string) {
+  const discord = await startDiscordLoopback();
+  cleanups.push(() => discord.close());
+  return {
+    id: "discord",
+    owner: `discord:${DISCORD_LOOPBACK.user}`,
+    env: { DISCORD_API_URL: discord.apiUrl },
+    posts: discord.posts,
+    diagnostics: () => `unhandled=${[...new Set(discord.unhandled)].join(", ")}`,
+    config: (key: string, rule: object) => ({
+      enabled: true,
+      token: DISCORD_LOOPBACK.token,
+      groupPolicy: "allowlist",
+      commands: { native: false },
+      guilds: { [DISCORD_LOOPBACK.guild]: { requireMention: false, channels: { [key]: rule } } },
+    }),
+    send: async (_gatewayUrl: string, text: string) => discord.send(target, text),
+  };
+}
+
+const D = DISCORD_LOOPBACK;
+const slackRow = { channel: "slack", target: CHANNEL } as const;
+const discordRow = { channel: "discord", target: D.channel } as const;
+const discordThread = { channel: "discord", target: D.thread } as const;
+const kept = { restart: false, update: "none" } as const;
+const restarted = { restart: true, update: "none" } as const;
+
 it.skipIf(process.platform === "win32").each([
-  { name: "while the Gateway keeps running", restart: false, key: CHANNEL, update: "none" },
-  { name: "across a Gateway restart", restart: true, key: CHANNEL, update: "none" },
+  { name: "Slack channel", ...slackRow, ...kept, key: CHANNEL },
+  { name: "Slack channel across a restart", ...slackRow, ...restarted, key: CHANNEL },
+  { name: "Slack channel by name across a restart", ...slackRow, ...restarted, key: "#ops" },
+  { name: "edited Slack rule", ...slackRow, restart: false, key: CHANNEL, update: "edited" },
+  { name: "removed Slack rule", ...slackRow, restart: false, key: CHANNEL, update: "removed" },
+  { name: "Discord channel", ...discordRow, ...kept, key: D.channel },
+  { name: "Discord channel across a restart", ...discordRow, ...restarted, key: D.channel },
+  { name: "Discord channel by name across a restart", ...discordRow, ...restarted, key: "ops" },
+  { name: "Discord wildcard", ...discordRow, ...kept, key: "*" },
+  { name: "Discord thread by parent ID", ...discordThread, ...kept, key: D.channel },
   {
-    name: "with a rule by channel name across a restart",
-    restart: true,
-    key: "#ops",
-    update: "none",
+    name: "Discord thread by parent ID across a restart",
+    ...discordThread,
+    ...restarted,
+    key: D.channel,
   },
-  { name: "after the rule was edited", restart: false, key: CHANNEL, update: "edited" },
-  { name: "after the rule was removed", restart: false, key: CHANNEL, update: "removed" },
+  { name: "edited Discord rule", ...discordRow, restart: false, key: D.channel, update: "edited" },
+  {
+    name: "removed Discord rule",
+    ...discordRow,
+    restart: false,
+    key: D.channel,
+    update: "removed",
+  },
 ])(
-  "sends a Slack channel's current instruction when its background command ends $name",
+  "sends the current instruction when a background command ends: $name",
   { timeout: 240_000 },
-  async ({ restart, key, update }) => {
-    const slack = await startSlackApi();
+  async ({ channel, target, restart, key, update }) => {
+    const chat = await (channel === "slack" ? startSlackChannel() : startDiscordChannel(target));
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
     const model = await startModel(
@@ -167,8 +229,8 @@ it.skipIf(process.platform === "win32").each([
       name: "channel-instructions",
       config: {
         ...config,
-        plugins: { ...config.plugins, entries: { slack: { enabled: true } } },
-        commands: { ownerAllowFrom: [`slack:${USER}`] },
+        plugins: { ...config.plugins, entries: { [chat.id]: { enabled: true } } },
+        commands: { ownerAllowFrom: [chat.owner] },
         tools: {
           profile: "coding",
           codeMode: false,
@@ -176,29 +238,22 @@ it.skipIf(process.platform === "win32").each([
           exec: { host: "gateway", security: "full", ask: "off" },
         },
         channels: {
-          slack: {
-            enabled: true,
-            mode: "http",
-            botToken: "xoxb-loopback",
-            signingSecret: SECRET,
-            groupPolicy: "allowlist",
-            channels: { [key]: { enabled: true, systemPrompt: INSTRUCTION } },
-          },
+          [chat.id]: chat.config(key, { enabled: true, systemPrompt: INSTRUCTION }),
         },
       },
       env: {
         OPENCLAW_SKIP_CHANNELS: undefined,
         OPENCLAW_SKIP_PROVIDERS: undefined,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-        SLACK_API_URL: `${slack.url}/api/`,
+        ...chat.env,
       },
     });
     cleanups.push(() => instance.cleanup());
     await instance.startGateway();
     const evidence = () =>
-      `requests=${model.requests.length} posts=${slack.posts.length}\n${instance.logs().slice(-6000)}`;
+      `requests=${model.requests.length} posts=${chat.posts.length} ${chat.diagnostics()}\n${instance.logs().slice(-6000)}`;
 
-    await vi.waitFor(() => sendThreadMessage(instance.url, "Start the check."), {
+    await vi.waitFor(() => chat.send(instance.url, "Start the check."), {
       timeout: 60_000,
       interval: 500,
     });
@@ -206,7 +261,7 @@ it.skipIf(process.platform === "win32").each([
       timeout: 60_000,
     });
     expect(model.requests[0]!.split(INSTRUCTION)).toHaveLength(2);
-    await vi.waitFor(() => expect(slack.posts.length, evidence()).toBeGreaterThan(0), {
+    await vi.waitFor(() => expect(chat.posts.length, evidence()).toBeGreaterThan(0), {
       timeout: 30_000,
     });
 
@@ -216,10 +271,10 @@ it.skipIf(process.platform === "win32").each([
     }
     if (update !== "none") {
       const savedConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
-      savedConfig.channels.slack.channels[key] = {
+      savedConfig.channels[chat.id] = chat.config(key, {
         enabled: true,
         ...(update === "edited" ? { systemPrompt: EDITED } : {}),
-      };
+      });
       await fs.writeFile(instance.configPath, JSON.stringify(savedConfig, null, 2));
       await vi.waitFor(
         () => expect(instance.logs()).toMatch(/config source revision \d+ accepted/u),

@@ -184,7 +184,7 @@ Environment variables:
   OPENCLAW_INSTALL_METHOD=git|npm
   OPENCLAW_HOME=...
   OPENCLAW_PREFIX=...
-  OPENCLAW_VERSION=latest|next|<semver>
+  OPENCLAW_VERSION=latest|beta|<semver>
   OPENCLAW_GIT_DIR=...
   OPENCLAW_GIT_UPDATE=0|1
 EOF
@@ -1211,6 +1211,7 @@ commit_wrapper_backup() {
 }
 
 install_openclaw() {
+  installer_warn_blank_npm_version "$OPENCLAW_VERSION"
   local requested="${OPENCLAW_VERSION:-latest}"
   if is_openclaw_source_package_install_spec "$requested"; then
     if [[ "$(os_detect)" == "freebsd" ]]; then

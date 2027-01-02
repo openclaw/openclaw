@@ -141,15 +141,14 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderUsername = sender.isPluralKit
     ? (sender.tag ?? sender.name ?? author.username)
     : author.username;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
-    buildDiscordInboundAccessContext({
-      channelConfig,
-      guildInfo,
-      sender: { id: sender.id, name: sender.name, tag: sender.tag },
-      allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
-      isGuild: isGuildMessage,
-      channelTopic: channelInfo?.topic,
-    });
+  const { ownerAllowFrom, channelStructuredContext } = buildDiscordInboundAccessContext({
+    channelConfig,
+    guildInfo,
+    sender: { id: sender.id, name: sender.name, tag: sender.tag },
+    allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
+    isGuild: isGuildMessage,
+    channelTopic: channelInfo?.topic,
+  });
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
@@ -552,7 +551,6 @@ export async function buildDiscordMessageProcessContext(params: {
         label: threadLabel,
         senderAllowed: true,
       },
-      groupSystemPrompt: isGuildMessage ? groupSystemPrompt : undefined,
     },
     extra: {
       MessageSids: batchMessageIds,
