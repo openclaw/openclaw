@@ -2174,6 +2174,10 @@ describe("check-workflows", () => {
           expect(select({ language: "node" })).toMatch(/^private /u);
           writeCommand(caller, "npm", ["exit 1"]);
           expect(select({ language: "node" })).toMatch(/^private /u);
+          runnerHome = temp + "/.";
+          expect(select({ language: "node" })).toBe(retained);
+          runnerHome = temp + "//";
+          expect(select({ language: "node" })).toMatch(/^private /u);
           runnerHome = caller;
           runnerPath = home + "/../caller";
           expect(select({ language: "node" })).toBe(retained);

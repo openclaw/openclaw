@@ -1151,17 +1151,14 @@ function defaultNodeVersion() {
   ) {
     return undefined;
   }
-  const lexicalPath = (value: string) =>
-    value
-      .split(sep)
-      .filter((part) => part && part !== ".")
-      .join(sep);
-  const user = lexicalPath(home);
+  const user = home.replace(/\/+$/u, "");
   const system = ["node", "npm"].every((command) => {
     const file = findExecutableOnPath(command, path, process.platform, process.env, process.cwd());
-    return (
-      file && !/[/\\]shims[/\\]/u.test(file) && (!user || !lexicalPath(file).startsWith(user + sep))
-    );
+    if (!file || /[/\\]shims[/\\]/u.test(file)) {
+      return false;
+    }
+    const parts = file.split(sep).filter((part) => part && part !== ".");
+    return !user || !(sep + parts.join(sep)).startsWith(user + sep);
   });
   return system ? "system" : "default";
 }
