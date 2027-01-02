@@ -58,6 +58,8 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
 
     By default the progress draft shows a status headline, plan steps, and approval requests. Failed tool calls along the way are hidden; errors that end the task are still reported.
 
+    When the agent asks you a question, its preceding explanation stays in a separate message above the question, including when streaming is `off`.
+
     | Key under `channels.telegram.streaming`       | Default  | Description                                                       |
     | --------------------------------------------- | -------- | ----------------------------------------------------------------- |
     | `progress.toolProgress`                       | `false`  | Add a rolling tool log, including failures, to the progress draft |

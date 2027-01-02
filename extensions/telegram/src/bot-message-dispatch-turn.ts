@@ -414,6 +414,7 @@ function createTelegramDispatchReplyOptions(
       : () => false,
     onQueuedFollowupAdmitted: () => {
       hasRepliedRef.value = false;
+      turn.pendingQuestionContext = undefined;
       beginDraftQueuedFollowup(turn);
       turn.previewLifecycle.reset();
       turn.finalDispatchClaimed = false;
@@ -441,7 +442,7 @@ function createTelegramDispatchReplyOptions(
     },
     commentaryProgressEnabled:
       turn.streamMode === "progress" ? turn.commentaryProgressEnabled : undefined,
-    progressPreambleEnabled: turn.progressPreambleEnabled,
+    progressPreambleEnabled: true,
     commentaryPayloadsEnabled: turn.progressPreambleEnabled,
     shouldDeliverCommentaryPayloads:
       turn.progressPreambleEnabled === true ? () => false : undefined,

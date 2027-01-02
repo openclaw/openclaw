@@ -391,6 +391,16 @@ export async function handleItemEvent(
       return;
     }
     if (
+      payload.kind === "preamble" &&
+      (payload.phase === "end" || payload.phase === undefined) &&
+      payload.suppressDurableProgress !== true
+    ) {
+      turn.pendingQuestionContext =
+        turn.streamMode !== "progress" && (await turn.verboseProgressActive())
+          ? undefined
+          : payload.progressText?.trim();
+    }
+    if (
       payload.phase === "start" &&
       payload.kind === "tool" &&
       turn.answerLane.stream &&

@@ -458,6 +458,51 @@ const buttons = [[{ text: "Continue", callback_data: "ask:continue" }]];
 const settled = "The question has settled.";
 
 describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
+  it.each(["progress", "partial", "block", "off"] as const)(
+    "keeps the preceding context separate from a question with streaming %s",
+    async (streamMode) => {
+      vi.useFakeTimers();
+      const context =
+        "Ann asked to move the viewing to Friday. Proposed reply: Friday at 10 works.";
+      const register = vi
+        .spyOn(questionGatewayRuntime, "registerChannelDelivery")
+        .mockImplementation(() => {});
+      try {
+        const { bot, messages } = await observeTransport();
+        let visibleWhileWaiting: string[] = [];
+        dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions, replyOptions }) => {
+          await replyOptions?.onPartialReply?.({ text: context });
+          await replyOptions?.onItemEvent?.({
+            kind: "preamble",
+            itemId: "decision-context",
+            phase: "end",
+            progressText: context,
+          });
+          await toolStart(replyOptions, "ask_user", "decision");
+          await dispatcherOptions.deliver(
+            { ...question, channelData: { ...question.channelData, telegram: { buttons } } },
+            { kind: "tool" },
+          );
+          visibleWhileWaiting = [...messages.values()];
+          await replyOptions?.onAssistantMessageStart?.();
+          await dispatcherOptions.deliver({ text: settled }, { kind: "final" });
+          return { queuedFinal: true };
+        });
+        await dispatchTurn(bot, {
+          streamMode,
+          cfg: { channels: { telegram: { botToken: "123456:question-fixture" } } },
+        });
+        await vi.runOnlyPendingTimersAsync();
+        expect(visibleWhileWaiting).toEqual([context, question.text]);
+        expect([...messages.values()]).toEqual([context, question.text, settled]);
+      } finally {
+        register.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("delivers a question once while an in-flight progress draft is retired", async () => {
     vi.useFakeTimers();
     const editStarted = createDeferred<void>();

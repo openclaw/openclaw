@@ -305,6 +305,9 @@ async function deliverReplyWithNormalization(
   if (turn.isSuperseded()) {
     return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
   }
+  if (info.kind === "final") {
+    turn.pendingQuestionContext = undefined;
+  }
   let payload = incomingPayload;
   if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
     payload = applyTextToPayload(
@@ -458,6 +461,24 @@ async function deliverReplyWithNormalization(
       const verbose = await turn.verboseProgressActive();
       if (turn.isSuperseded()) {
         return await settleTerminalNoVisibleDelivery(turn, info, { abandonBufferedFinal: true });
+      }
+      if (effectivePayload.channelData?.askUser !== undefined && turn.pendingQuestionContext) {
+        const text = turn.pendingQuestionContext;
+        turn.pendingQuestionContext = undefined;
+        const contextPayload = { text };
+        const contextDelivery = await turn.deliverLaneText({
+          laneName: "answer",
+          text,
+          payload: contextPayload,
+          infoKind: "tool",
+          finalizePreview: true,
+          onPlatformSendDispatch: info.onPlatformSendDispatch,
+          assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
+        });
+        await handlePreviewFinalizedResult(turn, contextDelivery, contextPayload);
+        if (!contextDelivery.deliveryResult.visibleReplySent) {
+          return contextDelivery.deliveryResult;
+        }
       }
       if (verbose) {
         const delivery = await sendPayload(
