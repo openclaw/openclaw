@@ -396,7 +396,11 @@ export function UsageCreators(props: UsageCreatorsProps) {
                       }
                       fallback={
                         <Show
-                          when={suspended() && tokens(group()) > 0}
+                          when={
+                            !props.modelScope &&
+                            (suspended() || props.retainingRanking) &&
+                            tokens(group()) > 0
+                          }
                           fallback={formatUsageTokens(tokens(group()))}
                         >
                           <span class="usage-creator-tokens-paused">

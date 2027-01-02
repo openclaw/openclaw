@@ -54,6 +54,65 @@ describe("Usage at phone width", () => {
     expect(trigger(root)!.classList.contains("active")).toBe(active);
   });
 
+  const group = (key: string, tokens: number) => ({
+    key,
+    actor: { type: "human" as const, id: key, label: key },
+    totals: usageTotals(tokens, 0),
+    sessionCount: 1,
+    daily: [],
+    sessionActivity: [],
+  });
+
+  it.each([400, 820])(
+    "keeps closed token totals aligned across partial refresh at %i px",
+    async (width) => {
+      const { page } = await import("vitest/browser");
+      await page.viewport(width, 900);
+      const [partial, setPartial] = createSignal(false);
+      const groups = [group("Avery", 100), group("Jordan", 60)];
+      const toggle = vi.fn();
+      const { container } = mountSolid(() =>
+        UsageCreators({
+          groups,
+          models: [],
+          modelScope: null,
+          selectedKey: null,
+          mode: "tokens",
+          onSelect: vi.fn(),
+          onModelChange: vi.fn(),
+          get retainingRanking() {
+            return partial();
+          },
+          get onToggleBreakdown() {
+            return partial() ? undefined : toggle;
+          },
+        }),
+      );
+      flush();
+      await document.fonts.ready;
+      const positions = () =>
+        Array.from(container.querySelectorAll("tbody th + td"), (cell) => {
+          const range = document.createRange();
+          const text = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT).nextNode()!;
+          range.selectNodeContents(text);
+          const { left, top } = range.getBoundingClientRect();
+          return [left, top];
+        });
+      const buttons = () => container.querySelectorAll("td button[aria-expanded=false]");
+      expect(buttons()).toHaveLength(2);
+      const original = positions();
+      expect(original).toHaveLength(2);
+      setPartial(true);
+      flush();
+      expect(container.querySelectorAll("td button")).toHaveLength(0);
+      expect(positions()).toEqual(original);
+      setPartial(false);
+      flush();
+      expect(buttons()).toHaveLength(2);
+      expect(positions()).toEqual(original);
+    },
+  );
+
   it.each(["same", "promoted", "demoted", "omitted", "overflow omitted"] as const)(
     "reserves model list height without stale shares when totals change (%s)",
     async (scenario) => {
@@ -61,14 +120,6 @@ describe("Usage at phone width", () => {
       const displaced = scenario === "demoted" || scenario === "omitted";
       const { page } = await import("vitest/browser");
       await page.viewport(400, 900);
-      const group = (key: string, tokens: number) => ({
-        key,
-        actor: { type: "human" as const, id: key, label: key },
-        totals: usageTotals(tokens, 0),
-        sessionCount: 1,
-        daily: [],
-        sessionActivity: [],
-      });
       const rest = displaced
         ? [
             ...Array.from({ length: 7 }, (_, i) => group("Creator " + i, 90)),
