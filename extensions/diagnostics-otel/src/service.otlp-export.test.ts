@@ -618,11 +618,9 @@ test.each(["completed", "error"] as const)(
     const peerTracer = peerProvider.getTracer("openclaw-otel-peer");
     const peerRoot = peerTracer.startSpan("peer.request");
     const peerRootContext = peerRoot.spanContext();
-    const inboundParent = createDiagnosticTraceContext({
-      traceId: peerRootContext.traceId,
-      spanId: peerRootContext.spanId,
-      traceFlags: peerRootContext.traceFlags.toString(16).padStart(2, "0"),
-    });
+    const inboundParent = parseDiagnosticTraceparent(
+      `00-${peerRootContext.traceId}-${peerRootContext.spanId}-${peerRootContext.traceFlags.toString(16).padStart(2, "0")}`,
+    )!;
 
     const { service, ctx } = await startOtelService({ endpoint, traces: true });
 
@@ -1114,7 +1112,7 @@ test("keeps harness, usage and delivery under the turn or caller after tool chur
       ...completed,
     });
   }
-  const caller = createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID });
+  const caller = parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`)!;
   const usage = {
     type: "model.usage",
     ...runBase,
@@ -1251,9 +1249,7 @@ test("keeps the exported turn after eviction without accepting changed copies", 
   await waitForDiagnosticEventsDrained();
   const original = sdk.exporter.getFinishedSpans()[0]!.spanContext();
   const wire = createDiagnosticTraceContext({
-    traceId: original.traceId,
-    spanId: original.spanId,
-    traceFlags: "01",
+    traceparent: `00-${original.traceId}-${original.spanId}-01`,
   });
   expect(local.traceId).not.toBe(original.traceId);
   expect(local.spanId).not.toBe(original.spanId);
@@ -1301,6 +1297,7 @@ test("keeps the exported turn after eviction without accepting changed copies", 
     trace: queued,
   });
   const changed = { ...queued, parentSpanId: "aabbccddeeff0011" };
+  const reconstructed = createDiagnosticTraceContext(structuredClone(local));
   for (const scope of [
     queued,
     createChildDiagnosticTraceContext(wire),
@@ -1308,6 +1305,7 @@ test("keeps the exported turn after eviction without accepting changed copies", 
     changed,
     publicClone,
     createChildDiagnosticTraceContext(publicCopy!),
+    createChildDiagnosticTraceContext(reconstructed),
   ]) {
     emit({ type: "model.usage", usage: { input: 1 }, trace: scope });
   }
@@ -1321,8 +1319,8 @@ test("keeps the exported turn after eviction without accepting changed copies", 
       .soft(span?.parentSpanContext, name)
       .toMatchObject({ traceId: original.traceId, spanId: original.spanId });
   }
-  expect(children).toHaveLength(6);
-  expect(observed).toHaveLength(6);
+  expect(children).toHaveLength(7);
+  expect(observed).toHaveLength(7);
   expect(JSON.stringify(observed[0])).not.toContain(original.traceId);
   expect(JSON.stringify(observed[0])).not.toContain("traceHandoff");
   for (const child of children.slice(0, 3)) {
@@ -1343,7 +1341,7 @@ test("does not use public, malformed or unresolved local IDs as remote parents",
   await startOtelService({ traces: true });
   const usage = { type: "model.usage", ...runBase, usage: { input: 1 } } as const;
   const caller = createChildDiagnosticTraceContext(
-    createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: SPAN_ID }),
+    parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`)!,
   );
   emitDiagnosticEvent({ ...usage, trace: caller });
   emit({ ...usage, trace: { ...caller, parentSpanId: "0000000000000000" } });

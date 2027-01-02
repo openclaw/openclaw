@@ -67,7 +67,7 @@ export function prepareRpcDispatch(
       { startTimeMs: evt.ts, parentContext },
     );
     dispatchSpans.start(traceContext, span, evt.ts);
-    runtime.captureTurn(metadata, span, true);
+    runtime.captureTurn(metadata, span, "dispatch");
   }
 }
 

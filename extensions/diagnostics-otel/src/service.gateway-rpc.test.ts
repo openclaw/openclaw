@@ -497,9 +497,9 @@ test("keeps runtime phase parents explicit when observations arrive under anothe
   const tracer = sdk.provider.getTracer("phase-caller");
   const caller = tracer.startSpan("catalog.caller");
   const unrelated = tracer.startSpan("unrelated.drain");
+  const callerIds = { traceId: caller.spanContext().traceId, spanId: caller.spanContext().spanId };
   const parent = createDiagnosticTraceContext({
-    traceId: caller.spanContext().traceId,
-    spanId: caller.spanContext().spanId,
+    traceparent: formatDiagnosticTraceparent(callerIds),
   });
   const requestTrace = createChildDiagnosticTraceContext(parent);
   const parentlessRequestTrace = createDiagnosticTraceContext();
@@ -529,6 +529,11 @@ test("keeps runtime phase parents explicit when observations arrive under anothe
         name: "sessions.catalog.list.delivery",
         trace: parentlessRequestTrace,
       });
+      emit({
+        ...phase,
+        name: "sessions.catalog.list.unbound",
+        trace: createChildDiagnosticTraceContext(createDiagnosticTraceContext(callerIds)),
+      });
       emitDiagnosticEvent({ ...phase, name: "startup.fixture", cpuTotalMs: 10 });
       await waitForDiagnosticEventsDrained();
     });
@@ -539,6 +544,9 @@ test("keeps runtime phase parents explicit when observations arrive under anothe
     const planning = phaseNamed("sessions.catalog.list.planning");
     const delivery = phaseNamed("sessions.catalog.list.delivery");
     const startup = phaseNamed("startup.fixture");
+    const unbound = phaseNamed("sessions.catalog.list.unbound");
+    expect(unbound.parentSpanContext).toBeUndefined();
+    expect(unbound.attributes["openclaw.parent_missing"]).toBe(true);
     expect(provider.parentSpanContext?.spanId).toBe(caller.spanContext().spanId);
     expect(provider.spanContext().traceId).toBe(caller.spanContext().traceId);
     expect(provider.endTime).toEqual([
@@ -842,9 +850,11 @@ test("exports Gateway RPC phase metrics with real SDK aggregation and upstream t
   const upstream = sdk.provider.getTracer("rpc-peer").startSpan("peer.request");
   const upstreamContext = upstream.spanContext();
   const parent = createDiagnosticTraceContext({
-    traceId: upstreamContext.traceId,
-    spanId: upstreamContext.spanId,
-    traceFlags: "01",
+    traceparent: formatDiagnosticTraceparent({
+      traceId: upstreamContext.traceId,
+      spanId: upstreamContext.spanId,
+      traceFlags: "01",
+    }),
   });
   const base = {
     type: "gateway.rpc" as const,
@@ -1293,6 +1303,45 @@ const sqliteWriter = {
 
 const dispatched = (durationMs: number) =>
   ({ phase: "dispatch", outcome: "returned", durationMs, response: "sent" }) as const;
+
+test("keeps acknowledged chat.send phases on the run or a root, never the RPC dispatch", async () => {
+  await startOtelService({ traces: true });
+  const request = createDiagnosticTraceContext();
+  const rpc = chatSend(request);
+  const phase = (stage: string, scope: DiagnosticTraceContext) =>
+    emit({
+      type: "diagnostic.phase.completed",
+      name: "chat.send.dispatch",
+      details: { stage, interval: true },
+      trace: scope,
+      startedAt: Date.now() - 1,
+      durationMs: 1,
+    });
+  emit({ ...rpc, phase: "received" });
+  emit({ ...rpc, ...dispatched(1) });
+  await waitForDiagnosticEventsDrained();
+  phase("request", request);
+  for (const stage of ["startup", "steer", "queued"]) {
+    phase(stage, request);
+  }
+  const run = { runId: "queued", trace: createChildDiagnosticTraceContext(request) };
+  emit({ type: "run.started", ...run });
+  phase("queued", run.trace);
+  await waitForDiagnosticEventsDrained();
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const dispatch = finishedSpansNamed("openclaw.gateway.rpc.dispatch")[0]!.spanContext();
+  const owner = finishedSpansNamed("openclaw.run")[0]!.spanContext();
+  const phases = finishedSpansNamed("openclaw.diagnostic.phase");
+  expect(phases.map((item) => item.parentSpanContext?.spanId)).toEqual([
+    dispatch.spanId,
+    undefined,
+    undefined,
+    undefined,
+    owner.spanId,
+  ]);
+  expect(phases.some((item) => item.attributes["openclaw.parent_missing"])).toBe(false);
+});
 
 test("nests request phases and SQLite worker requests under the live Gateway RPC dispatch span", async () => {
   await startOtelService({

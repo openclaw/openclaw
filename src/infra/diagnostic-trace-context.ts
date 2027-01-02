@@ -147,11 +147,7 @@ export function createDiagnosticTraceContext(
   const parsed = parseDiagnosticTraceparent(input.traceparent);
   let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
   let spanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId) ?? parsed?.spanId;
-  const origin = !spanId
-    ? "local"
-    : traceId && !input.parentSpanId && !input.httpRequest && !isLocalDiagnosticSpan(input)
-      ? "remote"
-      : input;
+  const source = spanId ? (parsed ?? input) : "local";
   const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
   traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
   spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
@@ -170,7 +166,8 @@ export function createDiagnosticTraceContext(
         parsed?.traceFlags ??
         DEFAULT_TRACE_FLAGS,
     },
-    origin,
+    source,
+    "unbound",
   );
 }
 
