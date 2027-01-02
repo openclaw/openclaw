@@ -242,8 +242,6 @@ export async function runSkillsSyncFilesystem(
       const next = { ...manifest, runtime: retirement };
       let checkpoint = manifest;
       if (remaining.length !== copies.length) {
-        // Once guest cleanup succeeds, persist that fact before removing the
-        // local files needed to authenticate any subsequent cleanup attempt.
         const recorded = { ...runtime, guestCopies: remaining };
         checkpoint = { ...manifest, runtime: recorded };
         await target.writeJson(MANIFEST, checkpoint, { trailingNewline: true, durable: true });

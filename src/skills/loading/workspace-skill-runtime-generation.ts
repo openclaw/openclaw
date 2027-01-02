@@ -32,8 +32,6 @@ type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity
   destination: string | null;
 };
 
-// A guest can own a released helper before its first JavaScript generation.
-// Keep the creation proof until retirement, independent of prompt eligibility.
 export type SyncedGuestCopy = {
   owner: string;
   destination: string;

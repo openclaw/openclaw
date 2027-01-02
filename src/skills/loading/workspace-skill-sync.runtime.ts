@@ -596,8 +596,6 @@ export async function syncWorkspaceSkills(params: {
           }
         : undefined;
     const knownRuntimeDestinations = skillRuntimeDestinations(runtimeState(generations));
-    // A revoked copy no longer selects a skill. Keep its local bytes for the
-    // exclusive cleanup pass, even if this was the last enabled skill.
     const pendingGuestCleanup = guestCopies.some(
       (copy) => !knownRuntimeDestinations.has(copy.destination),
     );
@@ -1094,6 +1092,7 @@ export async function syncWorkspaceSkills(params: {
     const transport = publisher?.skillRuntimeTransport;
     const publishSelection = transport?.publish;
     const deliver =
+      publisher &&
       publishSelection &&
       (async ({ usage, generation }: RuntimeChoice, verifyOnly = false) => {
         const folder = path.dirname(usage.readPath);
@@ -1122,7 +1121,17 @@ export async function syncWorkspaceSkills(params: {
             return result;
           }
           if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
-            return { created: result.created, revision: bundle.revision };
+            const owner = guestCopyOwner(publisher);
+            const copy = { owner, destination, revision: bundle.revision, receipt: result.created };
+            const previous = guestCopies.findIndex(
+              (row) => row.owner === owner && row.destination === destination,
+            );
+            if (previous < 0) {
+              guestCopies.push(copy);
+            } else {
+              guestCopies[previous] = copy;
+            }
+            return "verified" as const;
           }
           if (result === "occupied") {
             return { files, revision: bundle.revision };
@@ -1149,7 +1158,6 @@ export async function syncWorkspaceSkills(params: {
       Awaited<ReturnType<NonNullable<typeof deliver>>>
     >();
     const publish =
-      publisher &&
       deliver &&
       (async (choice: RuntimeChoice, phase: "publish" | "confirm" | "upgrade" = "publish") => {
         const { usage, generation } = choice;
@@ -1168,19 +1176,6 @@ export async function syncWorkspaceSkills(params: {
           if (phase !== "confirm" || result !== "failed") {
             deliveriesByPathAndRevision.set(key, result);
           }
-        }
-        if (typeof result === "object" && "created" in result) {
-          const owner = guestCopyOwner(publisher);
-          const destination = path.basename(path.dirname(usage.readPath));
-          const copy = { owner, destination, revision: result.revision, receipt: result.created };
-          const previous = guestCopies.findIndex(
-            (row) => row.owner === owner && row.destination === destination,
-          );
-          if (previous >= 0) {
-            guestCopies.splice(previous, 1);
-          }
-          guestCopies.push(copy);
-          return "verified" as const;
         }
         return result;
       });
