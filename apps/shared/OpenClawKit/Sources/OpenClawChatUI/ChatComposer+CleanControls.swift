@@ -602,8 +602,7 @@ private struct CleanComposerModelChipLabel: View {
     let effort: String?
     let speed: ChatSpeedBolt?
     @ScaledMetric(relativeTo: .callout) private var minimumWidth: CGFloat = 64
-    /// One point under the name's size, like the Control UI's trigger mark beside its label.
-    @ScaledMetric(relativeTo: .callout) private var markSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .callout) private var markSlot: CGFloat = 14
     @ScaledMetric(relativeTo: .callout) private var markGap: CGFloat = 5
 
     var body: some View {
@@ -615,7 +614,8 @@ private struct CleanComposerModelChipLabel: View {
                         .renderingMode(.template)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: self.markSize, height: self.markSize)
+                        .frame(width: self.markSlot, height: self.markSlot)
+                        .scaleEffect(1.3)
                         .accessibilityHidden(true)
                 }
                 // One point under the other composer labels, so the name sits back next to the draft.
@@ -633,14 +633,14 @@ private struct CleanComposerModelChipLabel: View {
             }
             if let speed {
                 speed.image.resizable().scaledToFit()
-                    .frame(width: self.markSize, height: self.markSize)
+                    .frame(width: self.markSlot, height: self.markSlot)
                     .accessibilityHidden(true)
             }
         }
         .foregroundStyle(CleanChatComposerMetrics.footerInk)
         .padding(.trailing, 1)
         .frame(
-            minWidth: self.minimumWidth + (self.markAsset == nil ? 0 : self.markSize + self.markGap),
+            minWidth: self.minimumWidth + (self.markAsset == nil ? 0 : self.markSlot + self.markGap),
             minHeight: CleanChatComposerMetrics.controlTouchSize)
         .contentShape(Rectangle())
     }
