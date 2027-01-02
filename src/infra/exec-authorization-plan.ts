@@ -36,9 +36,8 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
-  isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
-  resolveInlineCommandMatch,
+  resolveShellPositionalCarrier,
 } from "./shell-inline-command.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
@@ -442,27 +441,11 @@ async function positionalCarrierSteps(params: {
   wrapper: CommandStepWithSegment;
   context: PlanningContext;
 }): Promise<CommandStepWithSegment[] | null> {
-  const inlineMatch = resolveInlineCommandMatch(
-    params.wrapper.segment.argv,
-    POSIX_INLINE_COMMAND_FLAGS,
-    { allowCombinedC: true },
-  );
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
+  const carrier = resolveShellPositionalCarrier(params.wrapper.segment.argv);
+  if (!carrier || !canUseWrapperShellInvocation(params.wrapper.segment)) {
     return null;
   }
-  if (!canUseWrapperShellInvocation(params.wrapper.segment)) {
-    return null;
-  }
-  if (!isDirectShellPositionalCarrierCommand(inlineMatch.command)) {
-    return null;
-  }
-  const carriedArgv = params.wrapper.segment.argv
-    .slice(inlineMatch.valueTokenIndex + 1)
-    .filter((token) => token.trim().length > 0);
-  if (carriedArgv.length === 0) {
-    return null;
-  }
-  const carriedName = normalizeExecutableToken(carriedArgv[0] ?? "");
+  const carriedName = normalizeExecutableToken(carrier.executable);
   if (
     isDispatchWrapperExecutable(carriedName) ||
     POSITIONAL_CARRIER_BLOCKED_EXECUTABLES.has(carriedName) ||
@@ -471,6 +454,7 @@ async function positionalCarrierSteps(params: {
   ) {
     return null;
   }
+  const carriedArgv = [carrier.executable, ...carrier.args];
   const raw = carriedArgv.join(" ");
   const carriedSpan = {
     startIndex: params.wrapper.step.span.endIndex,
@@ -480,7 +464,7 @@ async function positionalCarrierSteps(params: {
   };
   const step: CommandStep = {
     context: "wrapper-payload",
-    executable: carriedArgv[0] ?? "",
+    executable: carrier.executable,
     argv: carriedArgv,
     text: raw,
     span: carriedSpan,

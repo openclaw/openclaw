@@ -299,14 +299,43 @@ export function resolveInlineCommandMatch(
   return { command: null, valueTokenIndex: null };
 }
 
+const shellWhitespace = String.raw`[ \t]+`;
+const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
+const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
+const positionalCarrier = new RegExp(
+  `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?(${positionalZero})((?:${shellWhitespace}${positionalArg})*)$`,
+  "u",
+);
+
 export function isDirectShellPositionalCarrierCommand(command: string): boolean {
-  const shellWhitespace = String.raw`[ \t]+`;
-  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
-  const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
-  return new RegExp(
-    `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}(?:${shellWhitespace}${positionalArg})*$`,
-    "u",
-  ).test(trimShellBoundaryWhitespace(command));
+  return positionalCarrier.test(trimShellBoundaryWhitespace(command));
+}
+
+export function resolveShellPositionalCarrier(argv: readonly string[]) {
+  const { command, valueTokenIndex } = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+  });
+  const match = command && positionalCarrier.exec(trimShellBoundaryWhitespace(command));
+  if (!match || valueTokenIndex === null) {
+    return null;
+  }
+  const [, zero, tail] = match;
+  const forwardsAll = /^(?:\$(?:@|\{@\})|"\$(?:@|\{@\})")$/u.test(tail?.trim() ?? "");
+  let executable = argv[valueTokenIndex + 1] ?? "";
+  const args = argv.slice(valueTokenIndex + 2);
+  if (zero?.startsWith("$") && !["zsh", "fish"].includes(normalizeExecutableToken(argv[0] ?? ""))) {
+    executable = trimShellBoundaryWhitespace(executable);
+    if (/[ \t\n]/u.test(executable)) {
+      return null;
+    }
+    if (!executable && forwardsAll) {
+      executable = args.shift() ?? "";
+    }
+  }
+  if (!executable || executable !== executable.trim()) {
+    return null;
+  }
+  return { executable, args, durable: args.length === 0 ? !tail : forwardsAll };
 }
 
 function powerShellSwitchKey(token: string): string | undefined {

@@ -1397,6 +1397,29 @@ it("keeps generated positional carrier patterns bound to the carried argv", asyn
 });
 
 it.skipIf(process.platform === "win32")(
+  "checks the positional executable without changing the arguments a rule covers",
+  async () => {
+    const f = fixture(true);
+    const tool = f.exe("report");
+    const tail = ["", " ", "\u00a0", "data"];
+    const carrier = ["/bin/sh", "-c", '$0 "$@"'];
+    const saved = await f.patterns(await f.analyze([...carrier, "report", ...tail]));
+    expect(saved).toEqual([{ pattern: tool, argPattern: f.hash([tool, ...tail]) }]);
+    for (const executable of ["\u00a0report", "report\u00a0"]) {
+      const different = await f.analyze([...carrier, executable, ...tail]);
+      expect(await f.patterns(different)).toEqual([]);
+      expect(await f.allowed(different, saved)).toBe(false);
+    }
+    const run = "sh -c '$0 \"$@\"'";
+    const args = "'' ' ' '\u00a0' data";
+    await f.expectAllowed(run + " ' report ' " + args, saved, true);
+    await f.reject(run + " report data", saved);
+    await f.reject(run + " '\u00a0report' " + args, saved);
+    await f.reject('sh -c \'"$0" "$@"\' " report " ' + args, saved);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps a positional script grant on a verified receiver with the complete tail",
   async () => {
     const f = fixture(true);

@@ -84,7 +84,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   canUsePowerShellScriptRule,
   isDirectShellPositionalCarrierCommand,
-  resolveInlineCommandMatch,
+  resolveShellPositionalCarrier,
   resolvePowerShellFileOperand,
   resolvePowerShellInvocation,
 } from "./shell-inline-command.js";
@@ -1306,28 +1306,6 @@ type ShellWrapperPositionalArgvCandidate = {
   durable: boolean;
 };
 
-function isDurableShellPositionalCarrierCommand(command: string, tailArgv: string[]): boolean {
-  const trimmed = command.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-
-  const shellWhitespace = String.raw`[^\S\r\n]+`;
-  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
-  if (tailArgv.length === 0) {
-    return new RegExp(
-      `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}$`,
-      "u",
-    ).test(trimmed);
-  }
-
-  const positionalAll = String.raw`(?:\$(?:@|\{@\})|"\$(?:@|\{@\})")`;
-  return new RegExp(
-    `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}${shellWhitespace}${positionalAll}$`,
-    "u",
-  ).test(trimmed);
-}
-
 async function resolveShellWrapperPositionalArgvCandidate(params: {
   segment: ExecCommandSegment;
   cwd?: string;
@@ -1348,40 +1326,20 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
 
-  const inlineMatch = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
-    return undefined;
-  }
+  const carrier = resolveShellPositionalCarrier(argv);
   if (
-    !isDirectShellPositionalCarrierCommand(inlineMatch.command) ||
+    !carrier ||
     !(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))
   ) {
     return undefined;
   }
-
-  const carriedOffset = argv
-    .slice(inlineMatch.valueTokenIndex + 1)
-    .findIndex((token) => token.trim().length > 0);
-  if (carriedOffset === -1) {
-    return undefined;
-  }
-  const carriedIndex = inlineMatch.valueTokenIndex + 1 + carriedOffset;
-  const carriedExecutable = argv[carriedIndex]?.trim() ?? "";
-  if (!carriedExecutable) {
-    return undefined;
-  }
-  const carriedTailArgv = argv.slice(carriedIndex + 1);
-  const durable = isDurableShellPositionalCarrierCommand(inlineMatch.command, carriedTailArgv);
-
-  const carriedName = normalizeExecutableToken(carriedExecutable);
+  const carriedName = normalizeExecutableToken(carrier.executable);
   if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {
     return undefined;
   }
 
   const resolution = await resolveCommandResolutionFromArgv(
-    [carriedExecutable],
+    [carrier.executable],
     params.cwd,
     params.env,
     (params.platform ?? undefined) as NodeJS.Platform | undefined,
@@ -1395,8 +1353,8 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   return {
     path: candidatePath,
     trustPath,
-    argv: [trustPath, ...carriedTailArgv],
-    durable,
+    argv: [trustPath, ...carrier.args],
+    durable: carrier.durable,
   };
 }
 

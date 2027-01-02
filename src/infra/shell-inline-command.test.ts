@@ -5,6 +5,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
+  resolveShellPositionalCarrier,
 } from "./shell-inline-command.js";
 
 describe("resolveInlineCommandMatch", () => {
@@ -116,6 +117,18 @@ it.each([
   ['$0\u2003"$@"', false],
 ] as const)("recognizes shell separators in positional carriers %j", (script, expected) => {
   expect(isDirectShellPositionalCarrierCommand(script)).toBe(expected);
+});
+
+it.each([
+  ["sh", '$0 "$@"', "", true],
+  ["sh", '$0 "$@"', " \t\n", true],
+  ["sh", '"$0" "$@"', "", false],
+  ["zsh", '$0 "$@"', " ", false],
+] as const)("resolves %s -c %j with positional zero %j", (shell, script, zero, shifts) => {
+  const args = ["", " ", "result"];
+  expect(resolveShellPositionalCarrier([shell, "-c", script, zero, "report", ...args])).toEqual(
+    shifts ? { executable: "report", args, durable: true } : null,
+  );
 });
 
 const encoded = "VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIABoAGkA";
