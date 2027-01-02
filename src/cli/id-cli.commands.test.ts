@@ -302,7 +302,7 @@ describe("registered id commands", () => {
     }
   });
 
-  it.each([
+  it.each<[string, unknown]>([
     ["null reply", null],
     ["undefined reply", undefined],
     ["empty object", {}],
@@ -345,7 +345,7 @@ describe("registered id commands", () => {
     expect(output).toBe("");
   });
 
-  it.each([
+  it.each<[string, unknown]>([
     ["null reply", null],
     ["empty object", {}],
     ["array reply", []],
