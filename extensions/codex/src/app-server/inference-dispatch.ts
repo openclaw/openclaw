@@ -369,6 +369,7 @@ export function createCodexInferenceDispatch(params: {
               params.requireAdmission,
               projected && {
                 readField: (key) => readCodexInferenceRawField(bytes, projected.wire, key),
+                inputCount: projected.wire.inputCount,
                 materialize: () => {
                   materialized = true;
                   return readBody();
@@ -389,12 +390,18 @@ export function createCodexInferenceDispatch(params: {
       assertPrepared();
       let rewritten =
         prepared && projected && !materialized
-          ? rewriteCodexInferenceRequest(bytes, projected.wire, projected.body, prepared.body)
+          ? rewriteCodexInferenceRequest(
+              bytes,
+              projected.wire,
+              projected.body,
+              prepared.body,
+              prepared.insertion,
+            )
           : prepared && (prepared.body !== value || !validUtf8)
             ? Buffer.from(JSON.stringify(prepared.body))
             : bytes;
       if (prepared && projected && !materialized && rewritten.length > MAX_BODY_BYTES) {
-        rewritten = Buffer.from(JSON.stringify({ ...readBody(), ...prepared.body }));
+        rewritten = Buffer.from(JSON.stringify(JSON.parse(rewritten.toString("utf8"))));
       }
       prepared?.retain?.(projected ? Math.max(bytes.length, rewritten.length) : rewritten.length);
       if (rewritten.length > MAX_BODY_BYTES) {

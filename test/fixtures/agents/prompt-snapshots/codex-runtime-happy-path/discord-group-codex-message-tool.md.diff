@@ -1,5 +1,5 @@
---- telegram-direct-codex-message-tool.md	sha256=3606a7d639ff5fc45d78e5f4db4e21c772f0f14de27e8f16512ca0598a9878d6
-+++ discord-group-codex-message-tool.md	sha256=3624c4e390da7d13f247837ec6bfc9a86e531204160fc57618f718273eab33b6
+--- telegram-direct-codex-message-tool.md	sha256=5d300c71eab148d2a946003c39d7e23787fdc5f470bbeffca7344ad0e73a8dbd
++++ discord-group-codex-message-tool.md	sha256=2889a603431f3673bdbf87f4b5d8156b0d8e14a38ff4f1acf0f882bb39b0bc1c
 @@ -1,1 +1,1 @@
 -# Telegram Direct Codex Message Tool Turn
 +# Discord Group Codex Message Tool Turn
@@ -58,11 +58,11 @@
 -    "roughTokens": 220
 +    "chars": 1273,
 +    "roughTokens": 319
-@@ -375,3 +374,0 @@
+@@ -367,3 +366,0 @@
 -## UI Presentation
 -`message`: For app setup, install or update requests, explicit plugin/skill discovery, or a missing capability, follow the ClawHub skill when available. Preview plugin updates on the target profile. Get owner approval for source or permission changes. For installs, use the skill’s exact handoff when required. Otherwise offer a card with `message(action="send", clawhub={query:"capability"})` and let the user install it (omit channel/target; skip for routine tasks/errors/permissions).
 -
-@@ -389,4 +386,4 @@
+@@ -381,4 +378,4 @@
 -  "channel": "telegram",
 -  "provider": "telegram",
 -  "surface": "telegram",
@@ -71,22 +71,22 @@
 +  "provider": "discord",
 +  "surface": "discord",
 +  "chat_type": "group"
-@@ -398,1 +395,1 @@
+@@ -390,1 +387,1 @@
 -You are in a Telegram direct conversation. Normal final replies are private and are not automatically sent to this conversation. To post visible output here, use the message tool with action=send; the target defaults to this conversation. If no visible direct response is needed, do not call message(action=send). Your normal final answer stays private and will not be posted to the conversation. If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently. Do not use silence to abandon an outstanding request or hide a failure.
 +You are in a Discord group chat. Normal final replies are private and are not automatically sent to this group chat. To post visible output here, use the message tool with action=send; the target defaults to this group chat. Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Avoid Markdown tables. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \n sequences; use real line breaks sparingly. If addressed to someone else, stay silent unless invited or correcting key facts. Discord: wrap bare URLs like <https://example.com> to suppress embeds. When subagent or session-spawn tools are available and a directly requested group-chat task will require several tool calls, prefer delegating bounded side investigations early so the channel gets a responsive path forward. Keep the critical path local, avoid subagents for simple one-step work, and only surface concise group-visible updates when they add value. If no visible group response is needed, do not call message(action=send). If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently.
-@@ -399,0 +397,2 @@
+@@ -391,0 +389,2 @@
 +Activation: trigger-only (you are invoked only when explicitly mentioned; recent context may be included). Address the specific sender noted in the message context.
 +
-@@ -435,1 +434,1 @@
+@@ -427,1 +426,1 @@
 -<external_openclaw_current_sender>{"sender":{"id":"1000001","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
 +<external_openclaw_current_sender>{"sender":{"id":"424242","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
-@@ -461,1 +460,1 @@
+@@ -453,1 +452,1 @@
 -[OpenClaw conversation info: sender={"id":"1000001","name":"Pash","username":"pash"}]
 +[OpenClaw conversation info: sender={"id":"424242","name":"Pash","username":"pash"}]
-@@ -480,1 +479,1 @@
+@@ -472,1 +471,1 @@
 -{"chat_id":"user:1000001","message_id":"tg-msg-0001","sender":{"id":"1000001","name":"Pash","username":"pash"}}
 +{"chat_id":"channel:987654321","message_id":"discord-msg-0001","conversation_label":"OpenClaw/#agent-sandbox","sender":{"id":"424242","name":"Pash","username":"pash"},"sender_time_zone":null,"group_subject":"OpenClaw maintainers","group_channel":"#agent-sandbox","group_space":"OpenClaw","is_group_chat":true,"was_mentioned":true,"history_count":2}
-@@ -483,1 +482,5 @@
+@@ -475,1 +474,5 @@
 -Can you check whether the nightly build finished and tell me what happened?
 +Chat history since last reply: ⟦openclaw:ctx⟧
 +Peter: I pushed the Discord-side message-tool bridge.

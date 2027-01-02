@@ -5,12 +5,15 @@ import {
 } from "./inference-context.js";
 import { createCodexInferenceDispatch } from "./inference-dispatch.js";
 import { readCodexInferenceMetadata } from "./inference-metadata.js";
+import { CodexInferenceReplayError } from "./inference-transport.js";
 import type { JsonObject } from "./protocol.js";
+
+const nativeCatalog = { role: "developer", content: "native catalog collaboration" };
 
 function wire(nested: JsonObject, flat: JsonObject = {}, body: JsonObject = {}): JsonObject {
   return {
     instructions: "native base",
-    input: [{ role: "developer", content: "native catalog collaboration" }],
+    input: [nativeCatalog],
     ...body,
     client_metadata: { ...flat, "x-codex-turn-metadata": JSON.stringify(nested) },
   };
@@ -48,6 +51,12 @@ function fixture(assertCurrent = () => {}) {
     expect(() => prepare(body)).toThrow(message);
   return { context, controller, register, prepare, rejects };
 }
+
+const contextMessage = (text: string) => ({
+  type: "message",
+  role: "developer",
+  content: [{ type: "input_text", text }],
+});
 
 function forkContext(
   context: ReturnType<typeof createCodexInferenceContext>,
@@ -122,7 +131,7 @@ describe("native inference context", () => {
     if (text) {
       expect(JSON.parse(prepared.bytes.toString())).toEqual({
         ...source,
-        instructions: "native base\n\nprivate",
+        input: [...input, contextMessage("private")],
       });
     } else {
       expect(prepared.bytes).toBe(requestBytes);
@@ -260,7 +269,7 @@ describe("native inference context", () => {
       parentAuthority.signal.throwIfAborted(),
     );
     const parent = await register("private persona\n\nskills\n\nmemory");
-    const expectedInstructions = prepare(request("root", parent.generation)).body.instructions;
+    const expectedInput = prepare(request("root", parent.generation)).body.input;
     parent.release();
     controller.abort();
     parentAuthority.abort(new Error("parent authority ended"));
@@ -277,16 +286,16 @@ describe("native inference context", () => {
     });
     const source = request("fork", fork.generation);
     const prepared = prepare(source);
-    expect(prepared.body.instructions).toBe(expectedInstructions);
+    expect(prepared.body.input).toEqual(expectedInput);
     parent.release();
-    expect(prepare(source).body.instructions).toBe(expectedInstructions);
+    expect(prepare(source).body.input).toEqual(expectedInput);
     rejects(request("fork", parent.generation), "current admitted");
     await expect(
       forkContext(context, { sourceThreadId: "missing", threadId: "another" }),
     ).rejects.toThrow("prepared parent");
     context.forget("root");
     await expect(forkContext(context, { threadId: "later" })).rejects.toThrow("prepared parent");
-    expect(prepare(source).body.instructions).toBe(expectedInstructions);
+    expect(prepare(source).body.input).toEqual(expectedInput);
     forkActive = false;
     rejects(source, "fork authority ended");
     forkActive = true;
@@ -343,7 +352,12 @@ describe("native inference context", () => {
       ...request("fork", fork.generation),
       input: [{ ...declarations, tools: [] }, ...history],
     }).body;
-    expect(prepared.input).toEqual([declarations, ...history]);
+    expect(prepared.input).toEqual([
+      declarations,
+      history[0],
+      contextMessage("private"),
+      ...history.slice(1),
+    ]);
     expect(prepared.tools).toEqual(declarations.tools);
     expect(prepared.tool_choice).toBe("none");
     expect(prepared).not.toHaveProperty("previous_response_id");
@@ -356,11 +370,12 @@ describe("native inference context", () => {
     const payload = "x".repeat(perSnapshot - Buffer.byteLength(JSON.stringify(text)) - 4096);
     const prepareParent = async (index: 0 | 1 | 2) => {
       const { context, controller, register } = contexts[index];
-      const parent = await register(text, "parent");
+      const parent = await register("private", "parent");
       const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
       const requestBytes = Buffer.from(
         JSON.stringify({
           ...request("parent", parent.generation),
+          instructions: text,
           input: [{ role: "user", content: payload }],
         }),
       );
@@ -392,12 +407,38 @@ describe("native inference context", () => {
         ],
       };
       const prepared = contexts[index].prepare(rebuilt).body;
-      expect(
-        prepared.instructions === `${index === 1 ? "rebuilt" : "native base"}\n\n${text}`,
-      ).toBe(true);
-      expect(prepared.input).toHaveLength(2);
+      expect(prepared.instructions === (index === 1 ? "rebuilt" : text)).toBe(true);
+      expect(prepared.input).toHaveLength(3);
       child.release();
     }
+  });
+
+  it("charges the sampled context to the snapshot budget after a continuation", async () => {
+    const context = createCodexInferenceContext(() => {});
+    onTestFinished(() => context.close());
+    const { signal } = new AbortController();
+    const assertCurrent = () => {};
+    const dispatch = createCodexInferenceDispatch({ context, assertCurrent });
+    const text = "x".repeat(256 * 1024);
+    for (let index = 0; index < 65; index += 1) {
+      const threadId = `thread-${index}`;
+      const parent = await context.register({ threadId, text, signal, assertCurrent });
+      for (const extra of [{}, { previous_response_id: "r1" }]) {
+        const bytes = Buffer.from(
+          JSON.stringify({ ...request(threadId, parent.generation), ...extra }),
+        );
+        (await dispatch.prepare(bytes, "/responses", {}, signal, "websocket")).release();
+      }
+      (await context.register({ threadId, text: "newer", signal, assertCurrent })).release();
+    }
+    const forkedText = async (sourceThreadId: string) => {
+      const fork = await forkContext(context, { sourceThreadId });
+      const { body } = context.prepare({ ...request("fork", fork.generation), input: [] });
+      fork.release();
+      return body.input;
+    };
+    expect(await forkedText("thread-64")).toEqual([contextMessage(text)]);
+    expect(await forkedText("thread-0")).toEqual([contextMessage("newer")]);
   });
 
   it("keeps inherited declarations charged across successive continuations", async () => {
@@ -417,9 +458,7 @@ describe("native inference context", () => {
       });
     }
     const fork = await forkContext(context);
-    expect(prepare(request("fork", fork.generation)).body.instructions).toBe(
-      "native base\n\nprivate",
-    );
+    expect(prepare(request("fork", fork.generation)).body.instructions).toBe("native base");
     fork.release();
 
     const other = await register("", "other");
@@ -431,7 +470,7 @@ describe("native inference context", () => {
     expect(
       prepare({ ...request("fork", rebuilt.generation), instructions: "rebuilt" }).body
         .instructions,
-    ).toBe("rebuilt\n\nprivate");
+    ).toBe("rebuilt");
   });
 
   it("refreshes and removes parent instructions without rewriting native history or affecting children", async () => {
@@ -440,16 +479,20 @@ describe("native inference context", () => {
     const source = request("root", first.generation);
     const original = structuredClone(source);
     const prepared = prepare(source);
-    expect(prepared.body).toEqual({ ...source, instructions: "native base\n\npersona A" });
+    expect(prepared.body).toEqual({
+      ...source,
+      input: [nativeCatalog, contextMessage("persona A")],
+    });
     expect(source).toEqual(original);
     const second = await register("persona B");
     first.release();
     expect(prepared.signal?.aborted).toBe(true);
     expect(() => prepared.assertCurrent()).toThrow();
     rejects(source, "current admitted");
-    expect(prepare(request("root", second.generation)).body.instructions).toBe(
-      "native base\n\npersona B",
-    );
+    expect(prepare(request("root", second.generation)).body.input).toEqual([
+      nativeCatalog,
+      contextMessage("persona B"),
+    ]);
     const child = request("child", second.generation, {
       parent_thread_id: "root",
       subagent_kind: "collab_spawn",
@@ -460,6 +503,125 @@ describe("native inference context", () => {
     expect(prepare(after).body).toEqual(after);
     context.close();
     rejects(after, "closed");
+  });
+
+  describe("on the wire", () => {
+    const item = (content: string): JsonObject => ({ type: "message", role: "user", content });
+    const base = item("native base");
+    const added = (text: string): JsonObject => contextMessage(text);
+    const prewarm = { request_kind: "prewarm", [CODEX_INFERENCE_GENERATION_KEY]: null };
+    const wireFixture = async (text: string, unregistered = false) => {
+      const { context, register } = fixture();
+      const dispatch = createCodexInferenceDispatch({ context, assertCurrent: () => {} });
+      let registration = await register(text, unregistered ? "other" : "root");
+      const send = async (
+        input: JsonObject[] | string,
+        extra: JsonObject = {},
+        metadata: JsonObject = {},
+        threadId = "root",
+        generation: string | undefined = registration.generation,
+      ) => {
+        const {
+          instructions: _instructions,
+          input: _input,
+          ...body
+        } = request(threadId, generation, metadata);
+        const encoded = typeof input === "string" ? input : JSON.stringify(input);
+        const source = Buffer.from(
+          `${JSON.stringify({ ...body, ...extra }).slice(0, -1)},"input":${encoded}}`,
+        );
+        const signal = new AbortController().signal;
+        const prepared = await dispatch.prepare(source, "/responses", {}, signal, "websocket");
+        prepared.release();
+        const sent = JSON.parse(prepared.bytes.toString());
+        expect(sent).not.toHaveProperty("instructions");
+        return sent.input as JsonObject[];
+      };
+      const nextTurn = async (next: string) => {
+        registration.release();
+        registration = await register(next);
+      };
+      return { context, send, nextTurn };
+    };
+
+    it("keeps unchanged context in place and moves only changed or compacted context", async () => {
+      const { send, nextTurn } = await wireFixture("A");
+      const history = [base, item("one 🦞")];
+      expect(await send(history)).toEqual([...history, added("A")]);
+      expect(await send([item("tool")], { previous_response_id: "r1" })).toEqual([item("tool")]);
+
+      await nextTurn("A");
+      const second = [...history, item("tool"), item("two")];
+      const kept = [...history, added("A"), item("tool"), item("two")];
+      expect(await send(second)).toEqual(kept);
+
+      await nextTurn("B");
+      await expect(send([item("x")], { previous_response_id: "r2" })).rejects.toThrow("in full");
+      expect(await send(second)).toEqual([...second, added("B")]);
+
+      expect(await send([base], {}, { request_kind: "compaction" })).toEqual([base]);
+      const compacted = [base, item("summary")];
+      expect(await send(compacted)).toEqual([...compacted, added("B")]);
+
+      await nextTurn("");
+      await expect(send([item("x")], { previous_response_id: "r3" })).rejects.toThrow("in full");
+      expect(await send(compacted)).toEqual(compacted);
+      expect(await send([item("x")], { previous_response_id: "r4" })).toEqual([item("x")]);
+    });
+
+    it.each(["before", "after"])(
+      "replays the first request in full when prewarm runs %s registration",
+      async (order) => {
+        const { context, send, nextTurn } = await wireFixture("A", order === "before");
+        const history = [base, item("old")];
+        await send(history, { generate: false }, prewarm);
+        if (order === "before") {
+          await nextTurn("A");
+        }
+        await expect(send([item("new")], { previous_response_id: "warm" })).rejects.toBeInstanceOf(
+          CodexInferenceReplayError,
+        );
+        const first = [...history, item("new")];
+        expect(await send(first)).toEqual([...first, added("A")]);
+        await send([item("tool")], { previous_response_id: "r1" });
+        const next = [...first, added("A"), item("tool"), item("later")];
+        expect(await send([...first, item("tool"), item("later")])).toEqual(next);
+        const fork = await forkContext(context);
+        const question = [...first, item("tool"), item("later"), item("side question")];
+        expect(await send(question, {}, {}, "fork", fork.generation)).toEqual([
+          ...next,
+          item("side question"),
+        ]);
+      },
+    );
+
+    it("does not mistake an earlier turn's chain for a resumed thread's prewarm", async () => {
+      const { send, nextTurn } = await wireFixture("A");
+      const history = [base, item("old")];
+      await send(history);
+      await send(history, { generate: false }, prewarm);
+      await nextTurn("A");
+      await expect(send([item("new")], { previous_response_id: "warm" })).rejects.toBeInstanceOf(
+        CodexInferenceReplayError,
+      );
+    });
+
+    it("reuses the parent's sent prefix in a fork, also after a continuation", async () => {
+      const { context, send } = await wireFixture("A");
+      const history = [base, item("one")];
+      const sent = await send(history);
+      const question = item("side question");
+      const forked = async () => {
+        const fork = await forkContext(context);
+        const input = [...history, question];
+        const result = await send(input, {}, {}, "fork", fork.generation);
+        fork.release();
+        return result;
+      };
+      expect(await forked()).toEqual([...sent, question]);
+      await send([item("tool")], { previous_response_id: "r1" });
+      expect(await forked()).toEqual([...sent, question]);
+    });
   });
 
   it("requires exact physical owner, root identity and admitted generation", async () => {
@@ -536,12 +698,11 @@ describe("native inference context", () => {
     const rootWithClassifierHint = request("root", registration.generation, {
       guardian_classifier_source_thread_id: "root",
     });
-    expect(prepare(rootWithClassifierHint).body.instructions).toContain("persona B");
+    const expectedInput = [nativeCatalog, contextMessage("persona B")];
+    expect(prepare(rootWithClassifierHint).body.input).toEqual(expectedInput);
     const startup = { ...request("root", undefined, { request_kind: "prewarm" }), generate: false };
     expect(prepare(startup).body).toEqual(startup);
-    expect(prepare(request("root", registration.generation)).body.instructions).toContain(
-      "persona B",
-    );
+    expect(prepare(request("root", registration.generation)).body.input).toEqual(expectedInput);
   });
 
   it("bounds retained prefixes independently of completed turn registrations", async () => {
@@ -559,9 +720,10 @@ describe("native inference context", () => {
       threadId: "side",
       signal: controller.signal,
     });
-    expect(context.prepare(request("side", fork.generation)).body.instructions).toBe(
-      "native base\n\nprepared",
-    );
+    expect(context.prepare(request("side", fork.generation)).body.input).toEqual([
+      nativeCatalog,
+      contextMessage("prepared"),
+    ]);
     context.close();
     await expect(
       forkContext(context, { sourceThreadId: "replacement", threadId: "after-close" }),
