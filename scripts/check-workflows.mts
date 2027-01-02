@@ -674,7 +674,7 @@ function runHookRunner(
   if (installed) {
     return invoke(installed);
   }
-  const local = installedPrek(env);
+  const local = plan.kind === "stock" && tool === "actionlint" ? undefined : installedPrek(env);
   if (!local) {
     return bootstrapPreCommit(tool, env, invoke);
   }

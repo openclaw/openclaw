@@ -2335,6 +2335,15 @@ describe("check-workflows", () => {
       { phase: "stock-build-error", status: 0, calls: ["venv", "pip", "hook"] },
       { phase: "stock-cargo-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
       { phase: "stock-build-signal", status: 1, calls: [] },
+      ...(process.getuid?.() === 0
+        ? []
+        : [
+            {
+              phase: "stock-prek-actionlint",
+              status: 0,
+              calls: ["version", "venv", "pip", "hook"],
+            },
+          ]),
       ...(hasPrekPackage()
         ? [
             ...(process.getuid?.() === 0
@@ -2356,6 +2365,7 @@ describe("check-workflows", () => {
     mkdirSync(stage, { mode: 0o700 });
     const stock = phase.startsWith("stock-");
     const npm = phase.startsWith("stock-npm-");
+    const readOnly = phase === "stock-npm-readonly" || phase === "stock-prek-actionlint";
     const tool = npm || phase.endsWith("-actionlint") ? "actionlint" : "zizmor";
     if (!stock) {
       writeFileSync(
@@ -2375,7 +2385,14 @@ describe("check-workflows", () => {
       writeCommand(temp, "cargo", ["exit 101"]);
     } else if (phase === "stock-build-signal") {
       writeCommand(temp, "cargo", ["kill -TERM $$"]);
-    } else if (phase === "stock-npm-readonly") {
+    } else if (readOnly) {
+      if (!npm) {
+        writeCommand(temp, "prek", [
+          'if [ "$1" = --version ]; then echo version >> calls; echo "prek 0.6.2"; exit 0; fi',
+          "echo unexpected >> calls",
+          "exit 91",
+        ]);
+      }
       mkdirSync(path.join(temp, ".cache"), { mode: 0o500 });
       mkdirSync(path.join(temp, "pre-commit"), { mode: 0o700 });
       writeCommand(temp, "pnpm", ["echo unexpected >> calls", "exit 99"]);
@@ -2443,8 +2460,7 @@ describe("check-workflows", () => {
           TMPDIR: stage,
           SKIP: tool === "zizmor" ? "actionlint" : "zizmor",
           TOOL: tool,
-          PRE_COMMIT_HOME:
-            phase === "stock-npm-readonly" ? path.join(temp, "pre-commit") : undefined,
+          PRE_COMMIT_HOME: readOnly ? path.join(temp, "pre-commit") : undefined,
           PREK_BINARY: "ignored",
           PHASE: phase,
           VERSION: phase === "old" ? "3.9.20" : phase === "python310" ? "3.10.20" : "3.11.0",
