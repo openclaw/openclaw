@@ -13,6 +13,7 @@ import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PreparedStatusSessionStores } from "../status/session-stores.js";
 import type { StatusSummary } from "../status/summary.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { buildChannelsTable as buildChannelsTableFn } from "./status-all/channels.js";
 import type {
   AgentLocalStatusesResult,
@@ -276,16 +277,20 @@ export async function collectStatusScanOverview(params: {
     !configDiagnostics &&
     snapshot.exists &&
     gatewaySnapshot.gatewayMode === "local" &&
-    !gatewaySnapshot.gatewayReachable
+    gatewaySnapshot.gatewayConnection.urlSource === "local loopback" &&
+    !gatewaySnapshot.gatewayReachable &&
+    resolveStatusGatewayProbeTimeoutMs(params.opts) > 0
   ) {
     configDiagnostics = await measureCliCommandStartup(
       "status.config-validation",
       async () => {
         const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
-        const validated = await readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(
-          () => null,
+        const validated = await awaitWithinDeadline(
+          () => readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(() => null),
+          params.opts.gatewayProbeDeadlineMs,
+          () => performance.now(),
         );
-        return validated && !validated.snapshot.valid
+        return validated && validated !== ABSOLUTE_DEADLINE_EXPIRED && !validated.snapshot.valid
           ? { path: validated.snapshot.path, issues: validated.snapshot.issues }
           : null;
       },

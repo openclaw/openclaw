@@ -277,12 +277,14 @@ describe("status scans", () => {
   });
 
   it.each([
-    { gatewayReachable: false, validateOfflineConfig: undefined, fullRead: true },
-    { gatewayReachable: true, validateOfflineConfig: undefined, fullRead: false },
-    { gatewayReachable: false, validateOfflineConfig: false, fullRead: false },
+    { scenario: "offline", fullRead: true },
+    { scenario: "reachable", gatewayReachable: true },
+    { scenario: "full report", validateOfflineConfig: false },
+    { scenario: "expired budget", expired: true },
+    { scenario: "explicit remote target", override: "wss://gateway.example.com" },
   ])(
-    "checks channel config when offline unless the report owns validation (reachable=$gatewayReachable, validate=$validateOfflineConfig)",
-    async ({ gatewayReachable, validateOfflineConfig, fullRead }) => {
+    "checks channel config only for an offline local target with time left ($scenario)",
+    async ({ gatewayReachable = false, validateOfflineConfig, expired, override, fullRead }) => {
       const snapshot = createTestConfigSnapshot(cfg, cfg, "/tmp/openclaw.json");
       const issues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
       mocks.readConfigFileSnapshotWithPluginMetadata.mockImplementation(async (options) => ({
@@ -290,12 +292,16 @@ describe("status scans", () => {
       }));
       const result = await collectStatusScanOverview({
         commandName: "status",
-        opts: createStatusGatewayProbeBudget(1234),
+        opts: createStatusGatewayProbeBudget(expired ? 0 : 1234),
         showSecrets: false,
         validateOfflineConfig,
         gatewaySnapshot: {
           ...baseStatusGatewaySnapshot,
-          gatewayConnection: { url, urlSource: "local loopback", message: "" },
+          gatewayConnection: {
+            url: override ?? url,
+            urlSource: override ? "env OPENCLAW_GATEWAY_URL" : "local loopback",
+            message: "",
+          },
           gatewayMode: "local",
           gatewayProbe: gatewayReachable ? reachableProbe : null,
           gatewayReachable,
