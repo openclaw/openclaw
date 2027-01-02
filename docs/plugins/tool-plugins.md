@@ -188,7 +188,7 @@ Context fields are facts for your plugin's policy, not authority. Never take the
 | `requesterProfile?.id`               | On a personal Control UI turn, the person who started it. `requesterSenderId` remains the transport sender.                                                                                                                                                               |
 | `senderIsOwner`                      | Whether the sender is the owner. Use it for availability, not as the final check before an effect.                                                                                                                                                                        |
 
-A background exec completion wake carries `{ kind: "internal_system", sourceTool: "exec", runId }`. Compare that `runId` with the one your factory saw earlier in the session to recognize work that turn started. A wake is never an owner turn.
+A background exec completion wake carries `{ kind: "internal_system", sourceTool: "exec", runId }`. Compare that `runId` with the one your factory saw earlier in the session to recognize work that turn started. Turns covering several runs omit `runId`. A wake is never an owner turn.
 
 On Claude CLI, another participant can steer an owner's active turn. Once that happens, tool factories stop reporting a direct user origin and `before_tool_call` hooks stop attesting owner authorship. A run ID alone does not prove the owner asked for a later action.
 
