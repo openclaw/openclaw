@@ -11,6 +11,7 @@ import {
   changeCanonicalUserChannelIdentity,
   publishCanonicalUserChannelPolicy,
 } from "../state/user-channel-identity-operations.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
@@ -34,16 +35,24 @@ const slackOwner: Source = {
   sender: { channelId: "slack", accountId: "default", senderId: "U1" },
 };
 
-async function saveLinkedRequester(link: "linked" | "unlinked"): Promise<Source> {
+const roles: NonNullable<NonNullable<OpenClawConfig["gateway"]>["roles"]> = {
+  default: "member",
+  definitions: {
+    member: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
+    blocked: { scopes: [], agents: "*", sessions: { others: "none" } },
+  },
+};
+
+async function saveLinkedRequester(link: "linked" | "unlinked" | "revoked"): Promise<Source> {
   const { id: profileId } = ensureProfileForEmail("person@example.test");
-  await publishCanonicalUserChannelPolicy(undefined);
+  await publishCanonicalUserChannelPolicy({ roles });
   await changeCanonicalUserChannelIdentity("link", profileId, person);
   const reference = await authorizeCanonicalUserChannelIdentity(
     {
       action: "authorize",
       identity: person,
       profileId,
-      policy: { roles: null, identityScopes: null },
+      policy: { roles, identityScopes: null },
       grant: null,
     },
     { assertCurrent() {} },
@@ -54,13 +63,16 @@ async function saveLinkedRequester(link: "linked" | "unlinked"): Promise<Source>
   if (link === "unlinked") {
     await changeCanonicalUserChannelIdentity("unlink", profileId, person);
   }
+  if (link === "revoked") {
+    setUserProfileRole(profileId, "blocked");
+  }
   return { kind: "channel", snapshot: { reference, profileId, scopes: ["operator.write"] } };
 }
 
 async function withRefusedResume(
   params: {
     sessionKey: string;
-    source: Source | "linked" | "unlinked";
+    source: Source | "linked" | "unlinked" | "revoked";
     route?: { channel?: string; to?: string; accountId?: string | undefined; threadId?: string };
     defaultAccount?: string;
     external?: boolean;
@@ -83,6 +95,7 @@ async function withRefusedResume(
     const target = { agentId: "main", sessionKey };
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} } },
+      ...(typeof params.source === "string" && { gateway: { roles } }),
       commands: {
         ownerAllowFrom: params.ownerRemoved
           ? ["discord:111"]
@@ -196,6 +209,12 @@ it.for([
     name: "a requester whose link was removed",
     sessionKey: MAIN,
     source: "unlinked" as const,
+    notices: [],
+  },
+  {
+    name: "a linked requester whose role no longer allows anything",
+    sessionKey: MAIN,
+    source: "revoked" as const,
     notices: [],
   },
   {
