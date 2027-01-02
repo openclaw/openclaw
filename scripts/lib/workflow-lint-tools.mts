@@ -961,8 +961,9 @@ function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
   if (!value) {
     return fallbackMs;
   }
-  const ms = Math.round(Number(value) * 1000);
-  if (!/^(?:\d+|\d*\.\d{1,3}0*)$/u.test(value) || !(ms >= 1 && ms <= 2_147_483_647)) {
+  const seconds = Number(value);
+  const ms = Math.round(seconds * 1000);
+  if (ms / 1000 !== seconds || !(ms >= 1 && ms <= 2_147_483_647)) {
     throw new Error(
       "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS must be 0.001 to 2147483.647 seconds at millisecond precision",
     );

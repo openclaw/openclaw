@@ -162,6 +162,11 @@ describe("check-workflows", () => {
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
     { store: "installed-secondary", expected: ["probe", "checkout", "offline"], status: 7 },
     {
+      store: "npm-acquired",
+      expected: ["probe", "acquire", "probe", "checkout", "offline"],
+      status: 7,
+    },
+    {
       store: "installed-secondary-misplaced",
       expected: ["probe", "checkout", "offline"],
       status: 7,
@@ -206,7 +211,8 @@ describe("check-workflows", () => {
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
-      const secondary = store.startsWith("installed-secondary");
+      const acquire = store === "npm-acquired";
+      const secondary = acquire || store.startsWith("installed-secondary");
       const home =
         secondary || store.includes("-same-")
           ? path.join(base, ".cache", "openclaw", "check-workflows", "prek")
@@ -240,15 +246,31 @@ describe("check-workflows", () => {
       mkdirSync(bin);
       mkdirSync(tools, { recursive: true });
       writeCommand(bin, "node", ["exit 0"]);
-      writeCommand(bin, "pre-commit", [
-        'if [ "$1" = "--version" ]; then exit 0; fi',
-        "echo fallback >> calls",
-      ]);
+      if (!acquire) {
+        writeCommand(bin, "pre-commit", [
+          'if [ "$1" = "--version" ]; then exit 0; fi',
+          "echo fallback >> calls",
+        ]);
+      }
       writeCommand(bin, "pnpm", [
+        ...(acquire
+          ? [
+              'if [ "$1 $2 $3" = "dlx @j178/prek@0.6.2 --version" ]; then',
+              "  echo acquire >> calls",
+              '  echo "prek 0.6.2" > cached',
+              "  /bin/cat cached",
+              "  exit 0",
+              "fi",
+            ]
+          : []),
         'test "$1 $2 $3" = "--offline dlx @j178/prek@0.6.2" || exit 21',
         'if [ "$4" = --version ]; then',
         "  echo probe >> calls",
-        store === "missing-runner" ? "  exit 1" : "  echo 'prek 0.6.2'",
+        acquire
+          ? "  exec /bin/cat cached"
+          : store === "missing-runner"
+            ? "  exit 1"
+            : "  echo 'prek 0.6.2'",
         "  exit 0",
         "fi",
         'if [ "$4" = validate-config ]; then',
@@ -337,7 +359,7 @@ describe("check-workflows", () => {
           PATH: bin,
           HOME: base,
           PROBED_STORE: home,
-          EXPECTED_STORE: secondary && store !== "installed-secondary" ? configured : home,
+          EXPECTED_STORE: store.startsWith("installed-secondary-") ? configured : home,
           PREK_HOME: configured,
           PREK_QUIET: "1",
           SKIP: "zizmor",
@@ -3304,7 +3326,9 @@ describe("check-workflows", () => {
       expect(probe()).toBe("3.14");
       expect(probe("0.01")).toBeUndefined();
       expect(probe("10")).toBe("3.14");
-      expect(probe("0.5000")).toBe("3.14");
+      for (const seconds of ["0.5000", "1.", "1e0", "1.001"]) {
+        expect(probe(seconds)).toBe("3.14");
+      }
       for (const invalid of ["no", "0", "-1", "0.0001", "0.50001", "2147483.648"]) {
         expect(() => probe(invalid)).toThrow("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS");
       }
