@@ -191,7 +191,7 @@ internal fun OpenClawSidebar(
           },
         ).takeIf { children.isNotEmpty() },
     )
-    if (expanded) children.forEach { child -> SessionNode(child, depth + 1) }
+    if (expanded) children.forEach { child -> key(child.key) { SessionNode(child, depth + 1) } }
   }
 
   LaunchedEffect(connection.isConnected, gatewayStableId, selectedAgentId, visible) {
@@ -202,7 +202,7 @@ internal fun OpenClawSidebar(
   }
   val sectionRows: @Composable (String, List<ChatSessionEntry>) -> Unit = { token, entries ->
     val window = sidebarSectionWindow(entries, visibleLimits[token] ?: SIDEBAR_SESSION_PAGE_SIZE, recentPresentation.rootKeyOf(activeSessionKey))
-    window.rows.forEach { SessionNode(it, depth = 0) }
+    window.rows.forEach { session -> key(session.key) { SessionNode(session, depth = 0) } }
     if (window.canShowMore) {
       SidebarActionRow(nativeString("Show more"), onClick = {
         visibleLimits[token] = (visibleLimits[token] ?: SIDEBAR_SESSION_PAGE_SIZE) + SIDEBAR_SESSION_PAGE_SIZE
@@ -324,81 +324,85 @@ internal fun OpenClawSidebar(
 
       if (pinnedSessions.isNotEmpty()) {
         SidebarSectionLabel(nativeString("Pinned"))
-        pinnedSessions.forEach { SessionNode(it, depth = 0) }
+        pinnedSessions.forEach { session -> key(session.key) { SessionNode(session, depth = 0) } }
       }
 
       for (token in sectionOrder) {
-        when {
-          token.startsWith("category:") -> {
-            val group = groupsByName[token.removePrefix("category:")] ?: continue
-            val expanded = group.name !in collapsedGroups
-            SidebarCollapsibleHeader(
-              label = group.name,
-              request = if (expanded) null else requests.ofAll(recentPresentation.withDescendants(group.entries)),
-              expanded = expanded,
-              hiddenSignal = if (expanded) null else recentPresentation.hiddenSectionSignal(group.entries),
-              onClick = { collapsedGroups = toggleSidebarExpansion(collapsedGroups, group.name) },
-            )
-            if (expanded) sectionRows(token, group.entries)
-          }
-
-          token == "groups" && recentPresentation.chatGroups.isNotEmpty() -> {
-            SidebarCollapsibleHeader(
-              label = nativeString("Groups"),
-              request = if (chatGroupsExpanded) null else requests.ofAll(recentPresentation.withDescendants(recentPresentation.chatGroups)),
-              expanded = chatGroupsExpanded,
-              hiddenSignal = if (chatGroupsExpanded) null else recentPresentation.hiddenSectionSignal(recentPresentation.chatGroups),
-              onClick = { chatGroupsExpanded = !chatGroupsExpanded },
-            )
-            if (chatGroupsExpanded) sectionRows(token, recentPresentation.chatGroups)
-          }
-
-          token == "ungrouped" && recentRows.isNotEmpty() -> {
-            SidebarSectionLabel(nativeString("Recent"))
-            sectionRows(token, recentRows)
-          }
-
-          token.startsWith("catalog:") -> {
-            val section = catalogSections.firstOrNull { it.catalog.id == token.removePrefix("catalog:") } ?: continue
-            val catalog = section.catalog
-            key("catalog:${catalog.id}") {
-              SidebarCollapsibleHeader(
-                label = catalog.label,
-                request = if (section.expanded) null else requests.of(sidebarVisibleCatalogSessionKeys(listOf(catalog))),
-                expanded = section.expanded,
-                leading = { ProviderBrandIcon(provider = catalog.id, size = 18.dp) },
-                trailing =
-                  if (sidebarCatalogSessionCreationEnabled(catalog, canMutateSessions) && catalogState.continuingEntryId == null) {
-                    {
-                      ClawPlainIconButton(
-                        icon = ImageVector.vectorResource(R.drawable.ic_symbol_add),
-                        contentDescription = nativeString("New session"),
-                        onClick = { onCreateCatalogSession(catalog.id) },
-                        enabled = !sessionCreating,
-                        iconSize = 20.dp,
-                      )
-                    }
-                  } else {
-                    null
-                  },
-                onClick = { expandedCatalogIds = toggleSidebarExpansion(expandedCatalogIds, catalog.id) },
-              )
-              if (section.expanded) {
-                SidebarSessionCatalog(
-                  requests = requests,
-                  state = catalogState,
-                  catalog = catalog,
-                  activeSessionKey = activeSessionKey,
-                  liveSessionsByKey = liveSessionsByKey,
-                  collapsedHostIds = collapsedCatalogHostIds.toSet(),
-                  collapsedWorkspaceIds = collapsedCatalogWorkspaceIds.toSet(),
-                  onToggleHost = { collapsedCatalogHostIds = toggleSidebarExpansion(collapsedCatalogHostIds, it) },
-                  onToggleWorkspace = { collapsedCatalogWorkspaceIds = toggleSidebarExpansion(collapsedCatalogWorkspaceIds, it) },
-                  onSelectSession = onSelectCatalogSession,
-                  onLoadMore = viewModel::loadMoreSessionCatalog,
-                  canMutateSessions = canMutateSessions,
-                  onOpenActions = onOpenSessionActions,
+        key(token) {
+          when {
+            token.startsWith("category:") -> {
+              val group = groupsByName[token.removePrefix("category:")]
+              if (group != null) {
+                val expanded = group.name !in collapsedGroups
+                SidebarCollapsibleHeader(
+                  label = group.name,
+                  request = if (expanded) null else requests.ofAll(recentPresentation.withDescendants(group.entries)),
+                  expanded = expanded,
+                  hiddenSignal = if (expanded) null else recentPresentation.hiddenSectionSignal(group.entries),
+                  onClick = { collapsedGroups = toggleSidebarExpansion(collapsedGroups, group.name) },
                 )
+                if (expanded) sectionRows(token, group.entries)
+              }
+            }
+
+            token == "groups" && recentPresentation.chatGroups.isNotEmpty() -> {
+              SidebarCollapsibleHeader(
+                label = nativeString("Groups"),
+                request = if (chatGroupsExpanded) null else requests.ofAll(recentPresentation.withDescendants(recentPresentation.chatGroups)),
+                expanded = chatGroupsExpanded,
+                hiddenSignal = if (chatGroupsExpanded) null else recentPresentation.hiddenSectionSignal(recentPresentation.chatGroups),
+                onClick = { chatGroupsExpanded = !chatGroupsExpanded },
+              )
+              if (chatGroupsExpanded) sectionRows(token, recentPresentation.chatGroups)
+            }
+
+            token == "ungrouped" && recentRows.isNotEmpty() -> {
+              SidebarSectionLabel(nativeString("Recent"))
+              sectionRows(token, recentRows)
+            }
+
+            token.startsWith("catalog:") -> {
+              val section = catalogSections.firstOrNull { it.catalog.id == token.removePrefix("catalog:") }
+              if (section != null) {
+                val catalog = section.catalog
+                SidebarCollapsibleHeader(
+                  label = catalog.label,
+                  request = if (section.expanded) null else requests.of(sidebarVisibleCatalogSessionKeys(listOf(catalog))),
+                  expanded = section.expanded,
+                  leading = { ProviderBrandIcon(provider = catalog.id, size = 18.dp) },
+                  trailing =
+                    if (sidebarCatalogSessionCreationEnabled(catalog, canMutateSessions) && catalogState.continuingEntryId == null) {
+                      {
+                        ClawPlainIconButton(
+                          icon = ImageVector.vectorResource(R.drawable.ic_symbol_add),
+                          contentDescription = nativeString("New session"),
+                          onClick = { onCreateCatalogSession(catalog.id) },
+                          enabled = !sessionCreating,
+                          iconSize = 20.dp,
+                        )
+                      }
+                    } else {
+                      null
+                    },
+                  onClick = { expandedCatalogIds = toggleSidebarExpansion(expandedCatalogIds, catalog.id) },
+                )
+                if (section.expanded) {
+                  SidebarSessionCatalog(
+                    requests = requests,
+                    state = catalogState,
+                    catalog = catalog,
+                    activeSessionKey = activeSessionKey,
+                    liveSessionsByKey = liveSessionsByKey,
+                    collapsedHostIds = collapsedCatalogHostIds.toSet(),
+                    collapsedWorkspaceIds = collapsedCatalogWorkspaceIds.toSet(),
+                    onToggleHost = { collapsedCatalogHostIds = toggleSidebarExpansion(collapsedCatalogHostIds, it) },
+                    onToggleWorkspace = { collapsedCatalogWorkspaceIds = toggleSidebarExpansion(collapsedCatalogWorkspaceIds, it) },
+                    onSelectSession = onSelectCatalogSession,
+                    onLoadMore = viewModel::loadMoreSessionCatalog,
+                    canMutateSessions = canMutateSessions,
+                    onOpenActions = onOpenSessionActions,
+                  )
+                }
               }
             }
           }
