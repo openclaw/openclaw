@@ -19,7 +19,6 @@ export async function importFixtureHistory(
       stdio: ["pipe", log, log],
     });
     const [input, exit] = await Promise.allSettled([
-      // Numeric log descriptors select the nullable spawn overload. Stdin is explicitly piped.
       pipeline(records, child.stdin!),
       once(child, "close"),
     ]);
