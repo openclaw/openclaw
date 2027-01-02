@@ -132,7 +132,7 @@ export type TurnAdoptionLifecycle = {
     read: (signal: AbortSignal) => Promise<string | undefined>;
   };
   originatingLeafEntryId?: string | null;
-  onAdopted: () => void | Promise<void>;
+  onAdopted: (startsAsOwner?: boolean) => void | Promise<void>;
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;

@@ -216,8 +216,11 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       ? { originatingLeafEntryId: params.originatingLeafEntryId }
       : {}),
     ownerKey: params.ownerKey,
-    onAdopted: () => {
+    onAdopted: (startsAsOwner) => {
       params.sourceRef.input.abortSignal.throwIfAborted();
+      if (params.requesterContext && startsAsOwner === false) {
+        params.requesterContext.ownerOrigin = undefined;
+      }
     },
     onDeferred: () => {
       if (params.hasCronCreatorAuthority) {

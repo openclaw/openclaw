@@ -1,9 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../agents/internal-runtime-context.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
@@ -107,9 +109,15 @@ function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey)
     ownedSources.push(registration.entry);
     return registration;
   }
-  function enqueue(runId: string, dropPolicy: "old" | "new" = "old", cap = 10) {
+  function enqueue(
+    runId: string,
+    dropPolicy: "old" | "new" = "old",
+    cap = 10,
+    requesterContext?: { ownerOrigin?: RequesterOrigin },
+  ) {
     const { controller, entry: sourceRef } = register(runId);
     const adoption = createChatSendTurnAdoptionLifecycle({
+      requesterContext,
       accountId: undefined,
       context,
       sourceRef,
@@ -171,6 +179,21 @@ function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey)
   };
   return { context, register, enqueue, terminals, execution, waitResult };
 }
+
+it.each([
+  { scope: "operator.admin", kept: true },
+  { scope: "operator.write", kept: false },
+] as const)("keeps the owner for a queued reply only if it starts with $scope", async (row) => {
+  const requesterContext: { ownerOrigin?: RequesterOrigin } = {
+    ownerOrigin: { messageProvider: "webchat", operatorProfileId: "person" },
+  };
+  const { run } = fixture().enqueue("queued-owner", "old", 10, requesterContext);
+  await admitFollowupRunLifecycle({
+    ...run,
+    operatorAuthority: createTestOperatorAuthority({ profileId: "person", scopes: [row.scope] }),
+  });
+  expect(requesterContext.ownerOrigin !== undefined).toBe(row.kept);
+});
 
 it("settles failed progress without retiring its transferred recovery delivery", async () => {
   const { context, enqueue, terminals } = fixture();
