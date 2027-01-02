@@ -86,6 +86,10 @@ const repositoryScriptEntries = [
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
   "test/scripts/fixtures/mantis-telegram-failure.mts",
+  // Mantis spawns the Test DC user driver and the recorder fixtures by path.
+  ".agents/skills/telegram-e2e-userbot/scripts/user-driver.mjs!",
+  "test/fixtures/mantis-telegram-recorder.mjs!",
+  "test/scripts/mantis-telegram-proof-child.node.mjs!",
   // Spawned directly by beam-handoff.joined.e2e.test.ts.
   "test/fixtures/beam-live-handoff-client/beam.mjs",
   // Run directly by the model profile parity fixture guide.

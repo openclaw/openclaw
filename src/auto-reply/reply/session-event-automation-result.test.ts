@@ -41,6 +41,7 @@ import { unadmittedScheduledOccurrence } from "../../cron/scheduled-occurrence.j
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { resolveDeliveryState } from "../../cron/service/timer-trigger.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
@@ -52,6 +53,7 @@ import {
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
@@ -67,7 +69,11 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import {
+  noteReplyOperationJoinedChannelInput,
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../../sessions/reply-operation-steered-input.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
@@ -1133,31 +1139,163 @@ it.for([
   },
 );
 
-it.for([
-  { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
+const joined = { text: "Joined answer", quiet: true, meta: { durationMs: 1 } };
+it.for<{
+  label: string;
+  text?: string;
+  quiet?: boolean;
+  reported?: boolean;
+  late?: boolean;
+  own?: boolean;
+  rejected?: Error;
+  noId?: boolean;
+  meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
+  sent: string[];
+}>([
+  { label: "announces a conflict notice", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
   {
-    label: "keeps deliberate silence over",
+    label: "keeps deliberate silence over a conflict notice",
     meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
     sent: [],
   },
-])("$label a conflict notice when a session job has no reply", ({ meta, sent }, { signal }) =>
+  { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
+  {
+    ...joined,
+    label: "answers a person who joined after the report was sent",
+    reported: true,
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "answers a person who joined a job that started hours late",
+    late: true,
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps the job's own text back from everyone who joined",
+    own: true,
+    sent: ["First answer", "Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps the job's own text back in a job that started hours late",
+    late: true,
+    own: true,
+    sent: ["First answer", "Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the chat rejects the joined person's answer",
+    rejected: new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined }),
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the chat returns no message id for the joined answer",
+    noId: true,
+    sent: ["Joined answer"],
+  },
+])("$label", ({ text, quiet, reported, late, own, rejected, noId, meta, sent }, { signal }) =>
   withOpenClawTestState(
     { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const { scope } = await prepareAutomationSession(state, "notice-only");
+      const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
       const { sendText, restore } = useTelegram();
+      if (rejected) {
+        sendText.mockRejectedValue(rejected);
+      }
+      if (noId) {
+        sendText.mockResolvedValue({ channel: "telegram", messageId: "" });
+      }
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
-        return { payloads: [{ text: "Workspace conflict" }], meta };
+        const route = { provider: "telegram", to: "-100001", accountId: "default" };
+        if (quiet) {
+          const operation = expectDefined(params.replyOperation, "job operation");
+          if (reported) {
+            noteReplyOperationSourceReply(operation);
+          }
+          noteReplyOperationJoinedChannelInput(operation);
+          const tool = createCronTool({
+            config: params.config,
+            runId: expectDefined(params.runId, "automation run id"),
+            agentId: params.agentId,
+            agentSessionKey: params.sessionKey,
+            selfRemoveOnlyJobId: "notice-only-job",
+          });
+          await tool.execute("result", { action: "record_result", outcome: "no_change" });
+          await tool.execute("next", { action: "next_check", in: "5m" });
+        }
+        return {
+          payloads: [
+            ...(own
+              ? [
+                  setReplyPayloadMetadata(
+                    { text: "Nothing new here" },
+                    { precedingInputAnswer: true, beforeFirstInput: true },
+                  ),
+                  setReplyPayloadMetadata({ text: "First answer" }, { precedingInputAnswer: true }),
+                ]
+              : []),
+            { text: text ?? "Workspace conflict" },
+          ],
+          meta,
+          ...(reported
+            ? {
+                didSendViaMessagingTool: true,
+                messagingToolSentTargets: [{ tool: "message", ...route }],
+              }
+            : {}),
+        };
       });
-      const job = {
+      const job = makeCronJob({
         ...silentJob("notice-only-job", scope.sessionKey, request),
+        pacing: { min: "1m" },
         delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
-      };
+        ...(late && {
+          schedule: { kind: "every" as const, everyMs: 3_600_000 },
+          state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
+        }),
+      });
       try {
         const outcome = await runScheduledEvent(state, signal, job, request);
-        expect(outcome, outcome.error).toMatchObject({ status: "ok" });
-        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
+        expect(outcome, outcome.error).toMatchObject({
+          status: "ok",
+          ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
+        });
+        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
+          sent.map((line) => expect.stringContaining(line)),
+        );
+        const saved = JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId }));
+        expect(saved.includes("Joined answer")).toBe(sent.includes("Joined answer"));
+        expect(saved).not.toContain("Nothing new here");
+        if (late) {
+          expect(outcome).toMatchObject({
+            delivered: false,
+            deliveryError: expect.stringContaining("started 240m late"),
+          });
+        }
+        if (rejected || noId) {
+          const delivery =
+            outcome.deliveryState ??
+            resolveDeliveryState({
+              job,
+              runStatus: outcome.status,
+              delivered: outcome.delivered,
+              error: outcome.deliveryError,
+              deliverySuppressionReason: outcome.deliverySuppressionReason,
+            });
+          expect(delivery.status).toBe(rejected ? "not-delivered" : "unknown");
+          expect(
+            resolveAdmittedCronCompletionStatus(
+              job,
+              outcome.status,
+              delivery.status,
+              delivery.deliverySuppressionReason,
+            ),
+          ).toBe("succeeded");
+        }
       } finally {
         await restore();
       }
