@@ -21,7 +21,7 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
     if (!node) {
       continue;
     }
-    if (["link", "image", "linkReference", "imageReference", "definition"].includes(node.type)) {
+    if (isMarkdownLinkNode(node)) {
       const start = node.position?.start?.offset;
       const end = node.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
@@ -35,6 +35,10 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
   }
 
   return spans.toSorted((left, right) => left[0] - right[0]);
+}
+
+export function isMarkdownLinkNode({ type }: { type: string }): boolean {
+  return ["link", "image", "linkReference", "imageReference", "definition"].includes(type);
 }
 
 const SANDBOX_PATH_LINK = /^sandbox:\/(?!\/)/i;
