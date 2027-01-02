@@ -91,6 +91,7 @@ it("commits lifecycle in one request while preserving a queued goal update", () 
 it.each([
   "same run",
   "next run",
+  "next run, same start time",
   "reused run ID",
   "reused run ID, start never saved",
   "reset chat",
@@ -152,11 +153,13 @@ it.each([
       const replacement =
         change === "next run"
           ? { ...entry, lifecycleRunId: "next-run", startedAt: 300 }
-          : change === "reused run ID" || change === "reused run ID, start never saved"
-            ? { ...entry, startedAt: 300 }
-            : change === "reset chat"
-              ? { sessionId: "reset", updatedAt: 300 }
-              : undefined;
+          : change === "next run, same start time"
+            ? { ...entry, lifecycleRunId: "next-run" }
+            : change === "reused run ID" || change === "reused run ID, start never saved"
+              ? { ...entry, startedAt: 300 }
+              : change === "reset chat"
+                ? { sessionId: "reset", updatedAt: 300 }
+                : undefined;
       if (replacement) {
         replaceSessionEntrySync(f.scope, replacement);
       } else if (change === "deleted chat") {
