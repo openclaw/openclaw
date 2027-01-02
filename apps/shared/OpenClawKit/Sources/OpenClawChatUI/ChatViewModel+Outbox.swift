@@ -1143,6 +1143,11 @@ extension OpenClawChatViewModel {
             let result = await outbox.confirmCommand(id: command.id, attemptVersion: command.attemptVersion)
             if result == .updated || result == .confirmed {
                 self.clearOutboxState(forCommandID: command.id)
+                let scope = Self.outboxBranchScope(for: command)
+                if command.startsConversation, self.startingChatChecks.removeValue(forKey: scope) != nil {
+                    self.heldOutboxScopes[scope] = nil
+                    self.flushOutboxIfNeeded()
+                }
             }
         }
     }
