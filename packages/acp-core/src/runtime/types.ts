@@ -156,8 +156,20 @@ export type AcpRuntimeConfigOptionResult = {
   }>;
 };
 
+/** Token counts one ACP turn consumed, as the backend reported them. */
+export type AcpRuntimeTurnUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  thoughtTokens?: number;
+  totalTokens?: number;
+};
+
 export type AcpRuntimeStatus = {
   lastRequestId?: string;
+  /** Per-turn token usage, keyed by the request id the turn was admitted with. */
+  usage?: { perRequest?: Record<string, AcpRuntimeTurnUsage> };
   summary?: string;
   acpxRecordId?: string;
   backendSessionId?: string;
