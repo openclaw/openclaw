@@ -24,6 +24,7 @@ import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
@@ -32,6 +33,7 @@ registerChatSessionEnglish();
 registerChatSystemNoticeEnglish();
 
 type SubmittedModel = { provider: string; model: string };
+type SubmittedModelState = [SubmittedModel | null | false, boolean, boolean];
 
 function readSubmittedModel(value: unknown): SubmittedModel | undefined {
   const model = asRecord(value);
@@ -43,14 +45,15 @@ function readSubmittedModel(value: unknown): SubmittedModel | undefined {
     : undefined;
 }
 
-export function createSubmittedModelNoticeProjector(seed = "[null,false]") {
-  let [previous, hasConversation]: [SubmittedModel | null | undefined, boolean] = JSON.parse(seed);
+export function createSubmittedModelNoticeProjector(seed = "[null,false,false]") {
+  let [previous, hasConversation, hasPlainPrompt]: SubmittedModelState = JSON.parse(seed);
   const project = (item: Extract<ChatItem, { kind: "message" }>): ChatItem | undefined => {
     const raw = asRecord(item.message);
     const metadata = asRecord(raw?.["__openclaw"]);
     if (metadata?.kind === "reset") {
-      previous = undefined;
+      previous = null;
       hasConversation = false;
+      hasPlainPrompt = false;
       return undefined;
     }
     if (
@@ -70,8 +73,17 @@ export function createSubmittedModelNoticeProjector(seed = "[null,false]") {
     }
     const selection = asRecord(metadata?.modelSelection);
     const selected = readSubmittedModel(selection);
+    const steer = steerTargetRunId(item.message);
     if (!selected) {
+      if (!steer) {
+        hasPlainPrompt = true;
+        previous ||= null;
+      }
       hasConversation = true;
+      return undefined;
+    }
+    if (steer) {
+      previous ??= hasPlainPrompt ? (readSubmittedModel(selection?.previous) ?? null) : false;
       return undefined;
     }
     const from =
@@ -95,7 +107,7 @@ export function createSubmittedModelNoticeProjector(seed = "[null,false]") {
       text: "",
     };
   };
-  const state = () => JSON.stringify([previous, hasConversation]);
+  const state = () => JSON.stringify([previous, hasConversation, !previous && hasPlainPrompt]);
   return Object.assign(project, { state });
 }
 

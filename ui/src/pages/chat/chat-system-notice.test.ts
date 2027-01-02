@@ -832,6 +832,88 @@ it("records only submitted model transitions and coalesces repeated queued selec
   expect(labels([submitted("3", "c"), submitted("4", "c")])).toEqual([]);
 });
 
+it.each([
+  ["accepted steer", "run", false, "b", 4],
+  ["switch back", "run", false, "a", null],
+  ["history starts at the steer", "run", true, "b", null],
+  ["another pick after a steer at the start of history", "run", true, "c", null],
+  ["queued as a normal prompt", undefined, false, "b", 2],
+] as const)("places the model notice for %s", (_, target, truncated, model, expected) => {
+  const a = { provider: "fixture", model: "a" };
+  const b = { provider: "fixture", model: "b" };
+  const history = [
+    nativeMessage("user", "start", 1, { modelSelection: a }),
+    nativeMessage("assistant", "working", 2, { runId: "run" }),
+    nativeMessage("user", "follow-up", 3, {
+      modelSelection: { ...b, previous: a },
+      ...(target ? { steerTargetRunId: target } : {}),
+    }),
+    nativeMessage("assistant", "done", 4, { runId: target ?? "other" }),
+    nativeMessage("user", "next", 5, { modelSelection: { ...b, model, previous: b } }),
+  ];
+  const items = render(truncated ? history.slice(2) : history, []);
+  const notices = items.flatMap((item, index) => {
+    const next = items[index + 1];
+    return item.kind === "notice" && item.modelChange
+      ? [[item.label, next?.kind === "group" && next.messages[0]?.message]]
+      : [];
+  });
+  expect(notices).toEqual(
+    expected === null ? [] : [["Model changed from fixture/a to fixture/b.", history[expected]]],
+  );
+});
+
+it.each([undefined, "a", "b"])(
+  "keeps the channel prompt's model when the steer selects %s",
+  (model) => {
+    const a = { provider: "fixture", model: "a" };
+    const selection = model && { provider: "fixture", model };
+    const next = nativeMessage("user", "next", 4, {
+      modelSelection: { provider: "fixture", model: "b", previous: selection ?? a },
+    });
+    const items = render(
+      [
+        nativeMessage("user", "start", 1, {}),
+        nativeMessage("user", "follow-up", 2, {
+          steerTargetRunId: "run",
+          ...(selection ? { modelSelection: { ...selection, previous: a } } : {}),
+        }),
+        nativeMessage("assistant", "done", 3, { runId: "run" }),
+        next,
+      ],
+      [],
+    );
+    expect(items.flatMap((item) => (item.kind === "notice" ? [item.label] : []))).toEqual([
+      "Model changed from fixture/a to fixture/b.",
+    ]);
+    const following = items[items.findIndex((item) => item.kind === "notice") + 1];
+    expect(following?.kind === "group" && following.messages[0]?.message).toBe(next);
+  },
+);
+
+it("waits for the original prompt when history starts at the second steer", () => {
+  const a = { provider: "fixture", model: "a" };
+  const b = { provider: "fixture", model: "b" };
+  const c = { provider: "fixture", model: "c" };
+  const history = [
+    nativeMessage("user", "start", 1, { modelSelection: a }),
+    nativeMessage("user", "first", 2, {
+      steerTargetRunId: "run",
+      modelSelection: { ...b, previous: a },
+    }),
+    nativeMessage("user", "second", 3, {
+      steerTargetRunId: "run",
+      modelSelection: { ...c, previous: b },
+    }),
+    nativeMessage("assistant", "done", 4, { runId: "run" }),
+    nativeMessage("user", "next", 5, { modelSelection: { ...c, previous: c } }),
+  ];
+  expect(render(history.slice(2), []).some((item) => item.kind === "notice")).toBe(false);
+  expect(
+    render(history, []).flatMap((item) => (item.kind === "notice" ? [item.label] : [])),
+  ).toEqual(["Model changed from fixture/a to fixture/c."]);
+});
+
 it("does not invent a model change without a previous selection", () => {
   const first = nativeMessage("user", "First input", 1, {
     id: "first",
