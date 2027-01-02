@@ -98,7 +98,9 @@ final class ChatPhotoGridLoadingTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
-        _ = try await self.renderedPreviews(local.content.prefix(4).compactMap(ChatUserImageSource.pageID), in: host.view)
+        _ = try await self.renderedPreviews(
+            local.content.prefix(4).compactMap(ChatUserImageSource.pageID),
+            in: host.view)
 
         let adopted = try XCTUnwrap(OpenClawChatViewModel.reconcileMessageIDs(
             previous: [local], incoming: [canonical]).first)
