@@ -24,6 +24,7 @@ import {
   hasAssistantVisibleReply,
   readPendingToolMediaReply,
   restorePendingToolMediaReply,
+  selectConsumedPendingToolMedia,
 } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import type {
   AssistantStreamData,
@@ -386,8 +387,13 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   };
   const deferredToolMediaReplies = new WeakMap<
     BlockReplyPayload,
-    { pendingToolMedia: BlockReplyPayload; autoDeliveryMediaUrls: string[] }
+    {
+      pendingToolMedia: BlockReplyPayload;
+      autoDeliveryMediaUrls: string[];
+    }
   >();
+  const reservedToolMedia = new Set<BlockReplyPayload>();
+  let reservedToolMediaOrder: string[] = [];
   const emitBlockReplySafely = (
     payload: Parameters<NonNullable<SubscribeEmbeddedAgentSessionParams["onBlockReply"]>>[0],
     options?: {
@@ -408,10 +414,16 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       log,
       pending: pendingBlockReplyTasks,
       onSuccess: () => {
+        if (options?.pendingToolMedia) {
+          reservedToolMedia.delete(options.pendingToolMedia);
+        }
         if (!payload.isReasoning && hasAssistantVisibleReply(payload)) {
           state.visibleBlockReplyCount += 1;
           if (options?.pendingToolMedia) {
-            state.pendingToolMediaDeliveryFailed = false;
+            for (const url of options.pendingToolMedia.mediaUrls ?? []) {
+              state.pendingToolMediaFailedUrls?.delete(url);
+            }
+            state.pendingToolMediaDeliveryFailed = Boolean(state.pendingToolMediaFailedUrls?.size);
             state.hasToolMediaBlockReply = true;
           }
           for (const url of options?.autoDeliveryMediaUrls ?? []) {
@@ -421,7 +433,11 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       },
       onError: () => {
         if (options?.pendingToolMedia) {
-          restorePendingToolMediaReply(state, options.pendingToolMedia);
+          restorePendingToolMediaReply(state, options.pendingToolMedia, reservedToolMediaOrder);
+          for (const url of options.pendingToolMedia.mediaUrls ?? []) {
+            (state.pendingToolMediaFailedUrls ??= new Set()).add(url);
+          }
+          reservedToolMedia.delete(options.pendingToolMedia);
         }
       },
     });
@@ -429,14 +445,27 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   const emitBlockReply: EmbeddedAgentSubscribeContext["emitBlockReply"] = (payload, options) => {
     flushAssistantStream();
     const withAssistantDirectives = consumePendingAssistantReplyDirectivesIntoReply(state, payload);
-    const pendingToolMedia =
+    const pendingSnapshot =
       payload.isReasoning || options?.consumePendingToolMedia === false
         ? null
         : readPendingToolMediaReply(state);
     const withToolMedia =
       options?.consumePendingToolMedia === false
         ? withAssistantDirectives
-        : consumePendingToolMediaIntoReply(state, withAssistantDirectives);
+        : consumePendingToolMediaIntoReply(state, withAssistantDirectives, {
+            selectedOnly: options?.consumeSelectedToolMediaOnly === true,
+          });
+    const pendingToolMedia = selectConsumedPendingToolMedia(pendingSnapshot, state);
+    if (pendingToolMedia) {
+      const snapshotUrls = pendingSnapshot?.mediaUrls ?? [];
+      reservedToolMediaOrder = reservedToolMedia.size
+        ? [
+            ...reservedToolMediaOrder,
+            ...snapshotUrls.filter((url) => !reservedToolMediaOrder.includes(url)),
+          ]
+        : [...snapshotUrls];
+      reservedToolMedia.add(pendingToolMedia);
+    }
     const sentMediaUrls = new Set(state.messagingToolSentMediaUrls.map((url) => url.trim()));
     const autoDeliveryMediaUrls =
       params.sourceReplyDeliveryMode === "message_tool_only"
@@ -501,7 +530,10 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       state.deferredBlockReplies.push(taggedPayload);
       return;
     }
-    emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
+    emitBlockReplySafely(taggedPayload, {
+      pendingToolMedia,
+      autoDeliveryMediaUrls,
+    });
   };
   const releaseDeferredReplies = () => {
     const isSuperseded = (index: number | undefined) => {
@@ -551,6 +583,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
   };
   const clearDeferredBlockReplies = () => {
     state.deferredBlockReplies.length = 0;
+    reservedToolMedia.clear();
   };
 
   const rememberAssistantText = (text: string, normalizedText?: string) => {

@@ -470,7 +470,9 @@ export function handleAgentEnd(
   };
 
   const flushPendingMediaAndChannel = () => {
-    if (ctx.params.onBlockReply && !ctx.state.pendingToolMediaDeliveryFailed) {
+    const pausedTurn =
+      ctx.params.isYieldDetected?.() === true || ctx.state.lastAssistant?.stopReason === "toolUse";
+    if (ctx.params.onBlockReply && !ctx.state.pendingToolMediaDeliveryFailed && !pausedTurn) {
       const pendingToolMediaReply = readPendingToolMediaReply(ctx.state);
       if (pendingToolMediaReply && hasAssistantVisibleReply(pendingToolMediaReply)) {
         ctx.emitBlockReply(pendingToolMediaReply);

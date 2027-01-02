@@ -359,6 +359,7 @@ export function prepareEmbeddedRunTerminal(input: {
             toolCreatedMediaUrls: attempt.toolCreatedMediaUrls,
             sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
             finalAnswerOnly: runParams.finalAnswerOnly,
+            allowImplicitToolMedia: !cleanYield,
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );

@@ -491,7 +491,7 @@ export function createStreamRendering({
       replyToCurrent,
     } = splitResult;
     const hasPendingFinalMedia = Boolean(
-      options?.finalReply?.text && state.pendingToolMediaUrls.length,
+      options?.finalReply?.text && !options.precedesToolCall && state.pendingToolMediaUrls.length,
     );
     if (
       !cleanedText &&
@@ -538,9 +538,10 @@ export function createStreamRendering({
           : undefined,
       blockSourceRange: emittedBlockSourceRange,
       consumePendingToolMedia:
-        options?.finalReply !== undefined ||
+        (options?.finalReply !== undefined && options.precedesToolCall !== true) ||
         hasPendingAudioDirective ||
         Boolean(mediaUrls?.length || audioAsVoice),
+      consumeSelectedToolMediaOnly: options?.precedesToolCall === true,
     });
     if (emittedBlockSourceRange) {
       const covered = coveredBlockSources.get(assistantMessageIndex) ?? [];
@@ -583,6 +584,7 @@ export function createStreamRendering({
               sourceStart: pendingChunk.sourceStart,
               sourceEnd: pendingChunk.sourceEnd,
               assistantMessageIndex: options?.assistantMessageIndex,
+              precedesToolCall: options?.precedesToolCall,
             });
           }
           pendingChunk = { text, ...metadata };

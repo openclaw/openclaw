@@ -78,6 +78,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   }) => void;
   terminalLifecyclePhase?: "end" | "finishing";
   isTerminalAborted?: () => boolean | undefined;
+  isYieldDetected?: () => boolean;
   resolveTerminalStopReason?: () => string | undefined;
   deferTerminalDelivery?: boolean;
   onBeforeTerminalDelivery?: (event: {

@@ -26,12 +26,16 @@ export function hasReplyDirectiveMetadata(
 export function consumePendingToolMediaIntoReply(
   state: PendingToolMediaState,
   payload: BlockReplyPayload,
+  options?: { selectedOnly?: boolean },
 ): BlockReplyPayload {
   if (payload.isReasoning) {
     return payload;
   }
   const pendingMedia = readPendingToolMediaReply(state);
   if (!pendingMedia) {
+    return payload;
+  }
+  if (options?.selectedOnly && !(payload.mediaUrls ?? []).some((url) => url.trim().length > 0)) {
     return payload;
   }
   let mergedPayload: BlockReplyPayload;
@@ -72,6 +76,25 @@ export function consumePendingToolMediaIntoReply(
       setReplyPayloadMetadata(mergedPayload, { toolVoiceMediaUrls });
     }
   }
+  const sent = new Set((payload.mediaUrls ?? []).map((url) => url.trim()).filter(Boolean));
+  if (options?.selectedOnly && sent.size) {
+    const kept = state.pendingToolMediaUrls.flatMap((url, index) =>
+      sent.has(url.trim())
+        ? []
+        : [{ url, attachment: state.pendingToolMediaAttachments?.[index] ?? {} }],
+    );
+    if (kept.length) {
+      state.pendingToolMediaUrls = kept.map((entry) => entry.url);
+      state.pendingToolMediaAttachments = kept.map((entry) => entry.attachment);
+      for (const url of sent) {
+        state.pendingToolMediaTrustByUrl.delete(url);
+        if (state.pendingToolVoiceUrls?.delete(url)) {
+          state.pendingToolAudioAsVoice = state.pendingToolVoiceUrls.size > 0;
+        }
+      }
+      return mergedPayload;
+    }
+  }
   state.pendingToolMediaUrls = [];
   state.pendingToolMediaAttachments = [];
   state.pendingToolMediaTrustByUrl.clear();
@@ -84,19 +107,23 @@ export function restorePendingToolMediaReply(
   state: PendingToolMediaState &
     Pick<EmbeddedAgentSubscribeState, "pendingToolMediaDeliveryFailed">,
   payload: BlockReplyPayload,
+  snapshotUrls: readonly string[] = [],
 ): void {
   const pendingUrls = state.pendingToolMediaUrls;
   const pendingAttachments = state.pendingToolMediaAttachments ?? [];
   const restoredUrls = payload.mediaUrls ?? [];
   const restoredAttachments = payload.attachments ?? [];
   const seen = new Set(restoredUrls);
-  state.pendingToolMediaUrls = [...restoredUrls, ...pendingUrls.filter((url) => !seen.has(url))];
-  state.pendingToolMediaAttachments = [
-    ...restoredUrls.map((_, index) => restoredAttachments[index] ?? {}),
+  const position = new Map(snapshotUrls.map((url, index) => [url, index]));
+  const rank = (url: string) => position.get(url) ?? position.size;
+  const entries = [
+    ...restoredUrls.map((url, index) => ({ url, attachment: restoredAttachments[index] ?? {} })),
     ...pendingUrls.flatMap((url, index) =>
-      seen.has(url) ? [] : [pendingAttachments[index] ?? {}],
+      seen.has(url) ? [] : [{ url, attachment: pendingAttachments[index] ?? {} }],
     ),
-  ];
+  ].toSorted((a, b) => rank(a.url) - rank(b.url));
+  state.pendingToolMediaUrls = entries.map((entry) => entry.url);
+  state.pendingToolMediaAttachments = entries.map((entry) => entry.attachment);
   for (const [index, url] of restoredUrls.entries()) {
     if (payload.trustedLocalMedia || restoredAttachments[index]?.trustedLocalMedia) {
       state.pendingToolMediaTrustByUrl.set(url, true);
@@ -212,4 +239,45 @@ export function resolveManagedStreamMediaUrls(
   return uniqueStrings(
     mediaUrls.filter((url) => state.pendingToolMediaTrustByUrl.get(url.trim()) === true),
   );
+}
+
+export function selectConsumedPendingToolMedia(
+  before: BlockReplyPayload | null,
+  state: PendingToolMediaState,
+): BlockReplyPayload | null {
+  if (!before) {
+    return null;
+  }
+  const remaining = new Set(state.pendingToolMediaUrls);
+  const urls = before.mediaUrls ?? [];
+  const consumed = urls.flatMap((url, index) =>
+    remaining.has(url) ? [] : [{ url, attachment: before.attachments?.[index] }],
+  );
+  const voiceFlagConsumed = before.audioAsVoice === true && !state.pendingToolAudioAsVoice;
+  if (consumed.length === 0 && !voiceFlagConsumed) {
+    return null;
+  }
+  if (consumed.length === urls.length && (voiceFlagConsumed || !before.audioAsVoice)) {
+    return before;
+  }
+  const mediaUrls = consumed.map((entry) => entry.url);
+  const voiceUrls = (getReplyPayloadMetadata(before)?.toolVoiceMediaUrls ?? []).filter((url) =>
+    mediaUrls.includes(url),
+  );
+  const attachments = before.attachments
+    ? consumed.map((entry) => entry.attachment ?? {})
+    : undefined;
+  const trusted =
+    mediaUrls.length > 0 &&
+    (before.trustedLocalMedia === true ||
+      Boolean(attachments?.every((attachment) => attachment.trustedLocalMedia === true)));
+  const selected: BlockReplyPayload = {
+    mediaUrls: mediaUrls.length ? mediaUrls : undefined,
+    attachments,
+    audioAsVoice: voiceFlagConsumed || voiceUrls.length > 0 || undefined,
+    ...(trusted ? { trustedLocalMedia: true } : {}),
+  };
+  return voiceUrls.length
+    ? setReplyPayloadMetadata(selected, { toolVoiceMediaUrls: voiceUrls })
+    : selected;
 }
