@@ -1128,14 +1128,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         "}",
         "",
       ].join("\n");
-    sdkMocks.runSshSandboxCommand
-      .mockImplementationOnce(ssh)
-      .mockImplementationOnce((params) =>
-        ssh({
-          ...params,
-          stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
-        }),
-      );
+    sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
+      ssh({
+        ...params,
+        stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
+      }),
+    );
     await expect(g.publish!(replaced)).resolves.toBe("occupied");
     expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
     expect(
