@@ -361,7 +361,7 @@ const saveSessionToMemory: HookHandler = async (event) => {
       sessionKey: event.sessionKey,
       modelProvider: sessionEntry?.modelProvider,
       modelId: sessionEntry?.model,
-      pluginMetadataSnapshot: getPluginRuntimeLoadContext(registry)?.metadataSnapshot,
+      pluginMetadataSnapshot: getPluginRuntimeLoadContext(registry ?? undefined)?.metadataSnapshot,
     }),
     toolNames: ["write", "edit", "apply_patch", ...memoryTools],
     toolMeta: ({ name }) =>
