@@ -572,7 +572,12 @@ function bootstrapPreCommit(
   }
 }
 
-function runHookRunner(plan: WorkflowPlan, selected: string[], env: NodeJS.ProcessEnv) {
+function runHookRunner(
+  plan: WorkflowPlan,
+  selected: string[],
+  env: NodeJS.ProcessEnv,
+  installed = installedPreCommit(env),
+) {
   const { tool, configText } = plan;
   const invoke = (runner: PreCommitRunner) => {
     const usesDefaultPython = (hook: (typeof plan.caches)[number]) =>
@@ -583,9 +588,12 @@ function runHookRunner(plan: WorkflowPlan, selected: string[], env: NodeJS.Proce
     const version = plan.caches.some(usesDefaultPython)
       ? defaultPreCommitPython(runner.command, env)
       : undefined;
-    const caches = plan.caches.map((hook) =>
-      usesDefaultPython(hook) ? { ...hook, languageVersion: version } : hook,
-    );
+    const caches = plan.caches.map((hook) => {
+      if (plan.kind === "stock" && tool === "actionlint") {
+        return { ...hook, check: hasPinnedActionlint };
+      }
+      return usesDefaultPython(hook) ? { ...hook, languageVersion: version } : hook;
+    });
     return withConfiguredHook(configText, caches, ({ home, file }) => {
       env.PRE_COMMIT_HOME = home;
       run(
@@ -595,9 +603,8 @@ function runHookRunner(plan: WorkflowPlan, selected: string[], env: NodeJS.Proce
       );
     });
   };
-  const runner = installedPreCommit(env);
-  if (runner) {
-    return invoke(runner);
+  if (installed) {
+    return invoke(installed);
   }
   const local = installedPrek(env);
   if (!local) {
@@ -629,9 +636,15 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   if (plan.kind === "configured" || tool === "zizmor") {
     return runHookRunner(plan, selected, env);
   }
+  const local = installedPrek(env);
+  if (!local && hasPrekPackage()) {
+    const runner = installedPreCommit(env);
+    if (runner) {
+      return runHookRunner(plan, selected, env, runner);
+    }
+  }
   const { home, file } = preparePrekConfig(configText, plan.cache);
   env.PREK_HOME = home;
-  const local = installedPrek(env);
   const args = ["run", "--config", file, tool, "--files0-from", "-"];
   if (!local && !hasPrekPackage()) {
     return runCargoTool("prek", PREK_VERSION, (command) =>

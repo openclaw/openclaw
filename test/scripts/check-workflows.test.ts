@@ -113,6 +113,49 @@ function readWindowsProbe() {
 }
 
 describe("check-workflows", () => {
+  it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
+    { command: "pre-commit", status: 0 },
+    { command: "python3", status: 13 },
+  ])("runs stock actionlint once via installed $command before npm", ({ command, status }) => {
+    const { temp, workflowDir } = workflowFixture();
+    const bin = path.join(temp, "bin");
+    mkdirSync(bin);
+    mkdirSync(path.join(workflowDir, "directory.yml"));
+    symlinkSync("a.yaml", path.join(workflowDir, "symlink.yml"));
+    writeFileSync(path.join(workflowDir, "b c.yml"), "");
+    writeCommand(bin, "pnpm", ["echo npm >> commands", "exit 41"]);
+    writeCommand(bin, "node", ["echo check >> commands"]);
+    writeCommand(bin, command, [
+      ...(command === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
+      'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 23',
+      'if [ "$1" = --version ]; then echo probe >> commands; exit 0; fi',
+      'test "$1 $2" = "run --config" && test -f "$3" && test -d "$PRE_COMMIT_HOME" || exit 24',
+      "shift 3",
+      'printf "%s\\n" "$@" >> commands',
+      `exit ${status}`,
+    ]);
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: {
+        PATH: bin,
+        HOME: temp,
+        SKIP: "zizmor",
+        PREK_SKIP: "actionlint",
+        PREK_BINARY: "ignored",
+      },
+    });
+    expect(result.status, result.stderr).toBe(status);
+    expect(readFileSync(path.join(temp, "commands"), "utf8").trimEnd().split("\n")).toEqual([
+      "probe",
+      "actionlint",
+      "--files",
+      ".github/workflows/a.yaml",
+      ".github/workflows/b c.yml",
+      ...(status ? [] : ["check", "check", "check"]),
+    ]);
+  });
+
   it
     .skipIf(process.platform === "win32")
     .each([
@@ -1603,6 +1646,17 @@ describe("check-workflows", () => {
         expect(repeat(filtered)).toMatch(/^private /u);
         rmSync(missing);
         mkdirSync(missing, { mode: 0o700 });
+        expect(repeat(filtered)).toBe(warmed);
+        const staging = path.join(missing, ".install_state_v1staging");
+        writeFileSync(staging, "partial", { mode: 0o600 });
+        expect(repeat(filtered)).toBe(warmed);
+        chmodSync(staging, 0o770);
+        expect(repeat(filtered)).toMatch(/^private /u);
+        rmSync(staging);
+        symlinkSync(head, staging);
+        expect(repeat(filtered)).toMatch(/^private /u);
+        rmSync(staging);
+        writeFileSync(path.join(missing, ".install_state_v1"), "{}");
         expect(repeat(filtered)).toMatch(/^private /u);
         rmSync(missing, { recursive: true });
         expect(repeat(filtered)).toBe(warmed);
@@ -1637,7 +1691,10 @@ describe("check-workflows", () => {
           index.close();
         }
         expect(run()).toBe(skipped);
-        mkdirSync(path.join(pinned, "golangenv-system"), { mode: 0o700 });
+        const partial = path.join(pinned, "golangenv-system");
+        mkdirSync(partial, { mode: 0o700 });
+        expect(run()).toBe(skipped);
+        writeFileSync(path.join(partial, ".install_state_v2"), "");
         expect(run()).not.toBe(skipped);
       }
     },
@@ -1686,9 +1743,14 @@ describe("check-workflows", () => {
       writeCommand(dir, "python3", ['test "$*" = "-I -S --version" && echo Python 3.14.4']);
       writeCommand(dir, "python3.13.exe", ["exit 1"]);
       expect(resolve()).toBe("default");
-      writeCommand(dir, "py.exe", ['test "$*" = "-3.14 -I -S --version" && echo Python 3.13.5']);
-      expect(resolve()).toBeUndefined();
-      writeCommand(dir, "py.exe", ['test "$*" = "-3.14 -I -S --version" && echo Python 3.14.1']);
+      writeCommand(dir, "py.exe", ["exit 103"]);
+      expect(resolve()).toBe("default");
+      writeCommand(dir, "py.exe", ["echo ' '"]);
+      expect(resolve()).toBe("default");
+      writeCommand(dir, "py.exe", [
+        'test "$PYTHONIOENCODING" = UTF-8 || exit 1',
+        'test "$*" = "-3.14 -c import sys; print(sys.executable)" && echo "C:/Python314/python.exe"',
+      ]);
       expect(resolve()).toBe("python3.14");
       writeCommand(dir, "python3.exe", ["exit 1"]);
       expect(resolve()).toBe("python3");

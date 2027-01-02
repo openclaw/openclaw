@@ -839,11 +839,9 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
   if (!executable) {
     return undefined;
   }
-  const version = (file: string, args: string[] = []) => {
-    const result = spawnSync(file, [...args, "-I", "-S", "--version"], { encoding: "utf8", env });
-    return result.status === 0 ? /^Python (\d+\.\d+)\./u.exec(result.stdout)?.[1] : undefined;
-  };
-  const minor = version(executable);
+  const version = spawnSync(executable, ["-I", "-S", "--version"], { encoding: "utf8", env });
+  const minor =
+    version.status === 0 ? /^Python (\d+\.\d+)\./u.exec(version.stdout)?.[1] : undefined;
   if (!minor) {
     return undefined;
   }
@@ -872,7 +870,11 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
   if (!launcher) {
     return "default";
   }
-  return version(launcher, ["-" + minor]) === minor ? preferred : undefined;
+  const probe = spawnSync(launcher, ["-" + minor, "-c", "import sys; print(sys.executable)"], {
+    encoding: "utf8",
+    env: { ...env, PYTHONIOENCODING: "UTF-8" },
+  });
+  return probe.status === 0 && probe.stdout.trim() ? preferred : "default";
 }
 
 const pythonLauncher = /^python(?:\d+(?:\.\d+)?)?t?$/u;
@@ -1338,6 +1340,7 @@ function onCheckoutDrive(path: string) {
 type ConfiguredHook = Omit<HookCache, "languageVersion"> & {
   requirement: "checkout" | "script" | "environment";
   languageVersion?: unknown;
+  check?: CheckHook;
 };
 
 export function withConfiguredHook<T>(
@@ -1640,19 +1643,25 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
         continue;
       }
       const environment = hook.requirement === "environment" ? hookEnvironment(hook) : undefined;
-      if (
-        environment &&
-        !readCachedHook(row, root, hook, "execute", () => true)?.command &&
-        hookEnvironments(row.checkout, hook).length
-      ) {
-        return undefined;
-      }
       const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {
         if (!protectedCacheTree(row.checkout, environment)) {
           return undefined;
         }
         checkedTrees.add(tree);
+      }
+      if (environment) {
+        for (const name of hookEnvironments(row.checkout, hook)) {
+          const installed = [".install_state_v1", ".install_state_v2"].some((marker) =>
+            lstatSync(join(row.checkout, name, marker), { throwIfNoEntry: false }),
+          );
+          if (
+            installed &&
+            !readCachedHook(row, root, hook, "execute", hook.check ?? (() => true), [name])?.command
+          ) {
+            return undefined;
+          }
+        }
       }
     }
     return root;
@@ -1671,13 +1680,14 @@ function readCachedHook(
   hook: HookCache,
   mode: CacheUse,
   usable?: CheckHook,
+  names = hookEnvironments(row.checkout, hook),
 ): HookSelection | undefined {
   const { tool, dependencies } = hook;
   const { checkout, trusted } = row;
   const bin = process.platform === "win32" && tool === "zizmor" ? "Scripts" : "bin";
   let hookPath: string | undefined;
   let runPinnedZizmor: HookSelection["runPinnedZizmor"];
-  for (const name of hookEnvironments(checkout, hook)) {
+  for (const name of names) {
     const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
     try {

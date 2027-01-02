@@ -342,8 +342,10 @@ a previous local run used.
 To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
 The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
-cleared after selection. If prek 0.6.2 is missing, pnpm runs the pinned
-package on platforms where it supplies a binary.
+cleared after selection. On platforms with a prek npm package, the checker
+tries an installed prek 0.6.2, then an installed `pre-commit` or
+`python3 -m pre_commit`, before asking pnpm for the pinned prek package.
+An installed runner can still need Git or Go downloads on its first run.
 
 If you change a hook, repeat its ID or add global settings, the checker
 uses a hook runner. It passes that scanner's hooks together in
@@ -424,9 +426,9 @@ On Windows, the checker asks the installed pre-commit command to write a
 to identify its own Python interpreter. It reads the template without executing it
 or installing hooks in your checkout. It uses the interpreter's version and
 [pre-commit's search order](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/python.py#L99-L121)
-to check the selected environment. If the interpreter is known and the search finds
-neither a versioned command nor the Windows launcher, pre-commit uses
-`py_env-default`. An unused environment left over after an upgrade
+to check the selected environment. If the interpreter is known but no versioned
+command or matching interpreter in the Windows launcher is available, pre-commit
+uses `py_env-default`. An unused environment left over after an upgrade
 does not block offline reuse when the selection is known. If selection is uncertain,
 the checker still verifies all candidate environments.
 
@@ -453,7 +455,9 @@ If the store does not qualify, the checker uses a private store for this
 configuration. It checks the indexed checkouts there before reusing them.
 An interrupted download can resume with a new checkout in the same store.
 A hook skipped on its first run can install there later if its checkout is
-protected and the requested environment is absent.
+protected and the requested environment is absent. Pre-commit can also
+[rebuild an interrupted install](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L42-L96)
+from that checkout when the environment is protected and has no completion marker.
 If you moved that store or the cache is read-only, the checker uses a private
 temporary directory and removes it after the command. On Windows, the hook configuration
 stays on the checkout drive so [pre-commit can resolve its relative path](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/main.py#L170-L185)
@@ -536,8 +540,8 @@ the error without running lint again.
 
 Keep a copied cache at its original absolute path because its index records
 full checkout paths. A busy index gets a brief wait. An unreadable index
-produces a warning and the checker tries the next source. With the repository's
-default settings the workflow check does not run Python, pip or pre-commit.
+produces a warning and the checker tries the next source. The standard checks
+can run without Python, pip or pre-commit.
 
 ## Surface ratchets
 
