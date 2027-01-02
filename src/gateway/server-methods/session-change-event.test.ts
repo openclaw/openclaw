@@ -23,7 +23,10 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
+import {
+  emitSessionIdentityMutation,
+  onSessionIdentityMutation,
+} from "../../sessions/session-lifecycle-events.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
@@ -48,6 +51,8 @@ const mocks = vi.hoisted(() => ({
   rowLabel: "first",
 }));
 let unblockBurst: (() => void) | undefined;
+
+const stopGenerationWatches: Array<() => void> = [];
 
 const { emitSessionsChanged, flushPendingSessionsChangedEvents } =
   await import("./session-change-event.js");
@@ -81,6 +86,30 @@ function createContext(
       storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
     },
   });
+  const generations = new Map<string, symbol>();
+  const rowId = (row: { key: string; agentId: string; storeTarget: { storePath: string } }) =>
+    `${row.agentId}\0${row.storeTarget.storePath}\0${row.key}`;
+  const generation = (id: string) => {
+    if (!generations.has(id)) {
+      generations.set(id, Symbol(id));
+    }
+    return generations.get(id);
+  };
+  stopGenerationWatches.push(
+    onSessionIdentityMutation((mutation) => {
+      for (const id of generations.keys()) {
+        const [agentId, storePath, key] = id.split("\0");
+        if (
+          agentId === mutation.agentId &&
+          mutation.databaseIdentity === `file:${storePath}` &&
+          key !== undefined &&
+          mutation.previous.sessionKeys.includes(key)
+        ) {
+          generations.set(id, Symbol(id));
+        }
+      }
+    }),
+  );
   const projection = {
     get state() {
       return { rowContext: { projectedAgentRuns: buildProjectedAgentRunIndex() } };
@@ -89,7 +118,16 @@ function createContext(
     withPreparedExactRows: async (_queries: unknown, consume: (read: unknown) => unknown) =>
       consume(projection),
     describe: describeRow,
-    capture: describeRow,
+    capture: (query: { key: string; agentId: string }) => {
+      const row = describeRow(query);
+      return { ...row, generation: generation(rowId(row)) };
+    },
+    isCurrent: (row: {
+      key: string;
+      agentId: string;
+      storeTarget: { storePath: string };
+      generation: symbol;
+    }) => generations.get(rowId(row)) === row.generation,
     present: ({ key }: { key: string }) => mocks.loadRow(key),
   };
   return {
@@ -185,6 +223,9 @@ beforeEach((context) => {
 });
 
 afterEach(async () => {
+  for (const stop of stopGenerationWatches.splice(0)) {
+    stop();
+  }
   // A timed-out burst must release its held row before the global publication drain.
   unblockBurst?.();
   unblockBurst = undefined;
@@ -685,6 +726,16 @@ describe("sessions.changed coalescing", () => {
 describe("sessions.changed settlement notices", () => {
   const sessionKey = "agent:main:chat";
 
+  function commitReset(storePath = resolveSessionStorePathCore(undefined, { agentId: "main" })) {
+    emitSessionIdentityMutation({
+      databaseIdentity: `file:${storePath}`,
+      agentId: "main",
+      kind: "reset",
+      previous: { sessionId: "before", sessionKeys: [sessionKey] },
+      current: { sessionId: "before", sessionKeys: [sessionKey] },
+    });
+  }
+
   async function publish(context: GatewayRequestContext, ...reasons: string[]) {
     for (const reason of reasons) {
       if (reason === "patch") {
@@ -813,6 +864,7 @@ describe("sessions.changed settlement notices", () => {
     mocks.rowLabel = "patched";
     emitSessionsChanged(context, { ...target, reason: "patch" });
     await vi.advanceTimersByTimeAsync(100);
+    commitReset();
     emitSessionsChanged(context, { ...target, reason: "reset" });
     held.resolve();
     await flushPendingSessionsChangedEvents(context);
@@ -834,13 +886,7 @@ describe("sessions.changed settlement notices", () => {
     mocks.rowLabel = "patched";
     emitSessionsChanged(context, { ...target, reason: "patch" });
     await vi.advanceTimersByTimeAsync(100);
-    emitSessionIdentityMutation({
-      databaseIdentity: "sessions",
-      agentId: "main",
-      kind: "reset",
-      previous: { sessionId: "before", sessionKeys: [sessionKey] },
-      current: { sessionId: "before", sessionKeys: [sessionKey] },
-    });
+    commitReset();
     held.resolve();
     await flushPendingSessionsChangedEvents(context);
     const reasons = () =>
@@ -861,13 +907,7 @@ describe("sessions.changed settlement notices", () => {
     const target = { sessionKey, agentId: "main" };
     await emitAndSettleLeading(context, { ...target, reason: "send" });
     emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
-    emitSessionIdentityMutation({
-      databaseIdentity: "sessions",
-      agentId: "main",
-      kind: "reset",
-      previous: { sessionId: "before", sessionKeys: [sessionKey] },
-      current: { sessionId: "before", sessionKeys: [sessionKey] },
-    });
+    commitReset();
     mocks.rowLabel = "patched";
     emitSessionsChanged(context, { ...target, reason: "patch" });
     await vi.advanceTimersByTimeAsync(100);
@@ -929,6 +969,43 @@ describe("sessions.changed settlement notices", () => {
       .map(([, payload]) => payload as { reason?: string; label?: string });
     expect(published.map(({ reason }) => reason)).toEqual(["send", "patch"]);
     expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a waiting settlement when another store commits a reset for the same key", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    commitReset("/stores/other.sqlite");
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "patch"]);
+  });
+
+  it("keeps a kept settlement through another store's reset and its notice", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    commitReset("/stores/other.sqlite");
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(
+      broadcasts(context)
+        .filter(([event]) => event === "sessions.changed")
+        .map(([, payload]) => (payload as { reason?: string }).reason),
+    ).toEqual(["send", "agent.input.settled", "reset"]);
   });
 
   it("lets a newer row update replace a waiting row update as before", async () => {

@@ -3,10 +3,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import {
-  onSessionIdentityMutation,
-  type SessionIdentityMutation,
-} from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -64,9 +60,7 @@ type SessionChange = {
   payload: SessionChangedPayload;
   scope: SessionEventAgentScope | null;
   incognito: IncognitoEventOwner;
-  lifecycleRevision?: number;
   row?: Row;
-  superseded?: () => boolean;
 };
 
 type SessionChangeOwner = {
@@ -81,7 +75,6 @@ type PendingSessionChange = {
   key: string;
   latest?: SessionChange;
   settlement?: SessionChange;
-  lifecycleRevision: number;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -95,28 +88,6 @@ const SESSIONS_CHANGED_MAX_WAIT_MS = 500;
 const log = createSubsystemLogger("gateway/session-events");
 const sessionChangeOwners = new WeakMap<object, SessionChangeOwner>();
 const pendingSessionChanges = new Set<PendingSessionChange>();
-let stopCommittedLifecycleWatch: (() => void) | undefined;
-
-function supersedeCommittedLifecycle(mutation: SessionIdentityMutation): void {
-  const sessionKeys =
-    mutation.kind === "delete"
-      ? mutation.previous.sessionKeys
-      : [...mutation.previous.sessionKeys, ...mutation.current.sessionKeys];
-  const scope: SessionEventAgentScope = [mutation.agentId, mutation.agentId, undefined];
-  for (const pending of pendingSessionChanges) {
-    const cfg = pending.context.getRuntimeConfig();
-    if (
-      sessionKeys.some(
-        (sessionKey) =>
-          sessionChangeKey(cfg, { sessionKey, reason: mutation.kind }, scope) === pending.key,
-      )
-    ) {
-      pending.settlement = undefined;
-      pending.lifecycleRevision += 1;
-    }
-  }
-}
-
 function ownerFor(context: object): SessionChangeOwner {
   let owner = sessionChangeOwners.get(context);
   if (!owner) {
@@ -175,6 +146,13 @@ function holdsSettledRow(change: SessionChange, read: SessionRowReadView | undef
   const query = snapshotTarget(change.payload, change.scope);
   const described = change.row && query ? read?.describe(query, change.row) : undefined;
   return Boolean(described && change.row && identity(described) === identity(change.row));
+}
+
+function isSettlementCurrent(context: SessionChangeContext, change: SessionChange) {
+  const projection = getSessionRowProjection(context);
+  return change.incognito
+    ? isCurrentIncognitoEvent(change.incognito, projection, "unprepared")
+    : Boolean(change.row && projection?.isCurrent(change.row));
 }
 
 function resolveSessionDrain(
@@ -361,10 +339,6 @@ function broadcastSessionsChanged(
 
 function releasePendingSessionChange(pending: PendingSessionChange): void {
   pendingSessionChanges.delete(pending);
-  if (pendingSessionChanges.size === 0) {
-    stopCommittedLifecycleWatch?.();
-    stopCommittedLifecycleWatch = undefined;
-  }
   pending.owner.pending.delete(pending.key);
   if (pending.owner.pending.size === 0) {
     pending.owner.unregister?.();
@@ -403,7 +377,7 @@ async function publishSessionChange(
     publicationStarted = true;
     if (
       settlement &&
-      !settlement.superseded?.() &&
+      isSettlementCurrent(context, settlement) &&
       (settlement.incognito
         ? isCurrentIncognitoEvent(settlement.incognito, getSessionRowProjection(context), read)
         : holdsSettledRow(settlement, read))
@@ -468,11 +442,7 @@ function takePendingSessionChange(
   if (!settlement || SESSION_TRANSCRIPT_CHANGE_REASONS.has(latest.payload.reason)) {
     return { change: latest };
   }
-  const revision = settlement.lifecycleRevision;
-  return {
-    change: latest,
-    settlement: { ...settlement, superseded: () => pending.lifecycleRevision !== revision },
-  };
+  return { change: latest, settlement };
 }
 
 function startPendingSessionChange(pending: PendingSessionChange, leading?: SessionChange): void {
@@ -605,13 +575,12 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
-    if (SESSION_LIFECYCLE_REASONS.has(payload.reason)) {
+    if (pending.settlement && !isSettlementCurrent(context, pending.settlement)) {
       pending.settlement = undefined;
-      pending.lifecycleRevision += 1;
-    } else if (
+    }
+    if (
       pending.latest?.payload.reason === "agent.input.settled" &&
-      pending.latest.lifecycleRevision === pending.lifecycleRevision &&
-      (pending.latest.row !== undefined || pending.latest.incognito !== undefined)
+      isSettlementCurrent(context, pending.latest)
     ) {
       pending.settlement = pending.latest;
     }
@@ -623,7 +592,6 @@ export function emitSessionsChanged(
       payload: latestPayload,
       scope,
       incognito,
-      lifecycleRevision: pending.lifecycleRevision,
       ...(row ? { row } : {}),
     };
     if (pending.due) {
@@ -651,14 +619,12 @@ export function emitSessionsChanged(
     context,
     owner,
     key: publicationKey,
-    lifecycleRevision: 0,
     catalogChanged: payload.catalogChanged === true,
     due: false,
     timer: null,
   };
   owner.pending.set(publicationKey, next);
   pendingSessionChanges.add(next);
-  stopCommittedLifecycleWatch ??= onSessionIdentityMutation(supersedeCommittedLifecycle);
   next.timer = setTimeout(
     () => finishPendingSessionChange(next),
     SESSIONS_CHANGED_DEBOUNCE_MS,
