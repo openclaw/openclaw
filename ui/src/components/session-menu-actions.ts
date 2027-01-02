@@ -5,6 +5,7 @@ import { EDITOR_IDS, type EditorId } from "../lib/editor-links.ts";
 import { resolveAsciiShortcutKey } from "../lib/keyboard-shortcuts.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
+import { projectSource } from "../lib/reactive/projection.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import {
@@ -109,6 +110,13 @@ export type SessionMenuActionsState = {
 export class SessionMenuActions {
   private readonly context = useOptionalApplication();
   private readonly gateway = this.context ? projectGateway(this.context.gateway) : undefined;
+  private readonly chats =
+    this.context &&
+    projectSource(this.context.sessions, {
+      read: (sessions) => sessions.state,
+      subscribe: (sessions, notify) => sessions.subscribeList({}, notify),
+      equality: "revision",
+    });
   readonly advanced;
   openCustomSnooze?: () => void;
   customSnoozeKeydown?: (event: KeyboardEvent) => boolean;
@@ -170,7 +178,7 @@ export class SessionMenuActions {
 
   handOverTargets(): GatewaySessionRow[] {
     const source = this.sourceRow();
-    const rows = this.context?.sessions.state.result?.sessions ?? [];
+    const rows = this.chats?.read().result?.sessions ?? [];
     const byKey = new Map(rows.map((row) => [row.key, row]));
     const isBelowSource = (target: GatewaySessionRow) => {
       const visited = new Set<string>();

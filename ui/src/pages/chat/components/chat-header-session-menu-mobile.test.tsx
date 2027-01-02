@@ -127,10 +127,16 @@ it.each([
   expect(retiredPage.textContent).not.toContain("Alpine");
 });
 
-it("opens the list of chats to hand over to on a phone", async () => {
+it("loads the chats to hand over to when the list opens on a phone", async () => {
   const gateway = createGatewayHarness(createTestGatewayClient(vi.fn()));
   gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch"]) });
-  const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
+  const { publish, sessions } = createSessionsHarness("main", []);
+  const subscribeList = vi
+    .spyOn(sessions, "subscribeList")
+    .mockImplementation((scope, listener) =>
+      sessions.subscribe(() => listener(sessions.listSnapshot(scope))),
+    );
+  const context = createContext(gateway.gateway, sessions);
   const { menu } = await menuFixture(true, "Alpha", context);
   menu.session = {
     ...menu.session,
@@ -142,9 +148,26 @@ it("opens the list of chats to hand over to on a phone", async () => {
   };
   await menu.updateComplete;
   flush();
+  expect(subscribeList).not.toHaveBeenCalled();
   menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
   flush();
   await waitForSolid(() => expect(menu.textContent).toContain("No matching chats"));
+  expect(subscribeList).toHaveBeenCalledOnce();
+  publish({
+    result: {
+      ...sessions.state.result!,
+      sessions: [
+        {
+          key: "agent:main:dashboard:supervisor",
+          kind: "direct",
+          sessionId: "supervisor",
+          label: "Release supervisor",
+        },
+      ],
+    },
+  });
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("Release supervisor"));
   expect(menu.querySelector('[value="mobile-copy"]')).toBeNull();
 });
 
