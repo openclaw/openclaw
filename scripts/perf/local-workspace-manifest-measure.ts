@@ -51,7 +51,8 @@ for (const directory of [env.HOME, env.TMPDIR]) {
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const operations = Number(callsArgument ?? 1);
 assert.ok(Number.isSafeInteger(operations) && operations > 0);
-const actionNames = ["materialize", "canonical", "projection", "replace"] as const;
+const defaultActions = ["materialize", "canonical", "projection", "replace"] as const;
+const actionNames = [...defaultActions, "expire"] as const;
 type ActionName = (typeof actionNames)[number];
 type MeasurementRequest = { kind: "warm" | "measure" | "stop"; action: ActionName; label: string };
 type ProjectionSeed = Parameters<LocalWorkspaceStore["create"]>[0];
@@ -288,7 +289,7 @@ if (mode === "seed-candidate") {
   const control = instrument === "control" || instrument === "control-all";
   const extra = instrument === "extra";
   const selectedActions =
-    actionName && actionName !== "all" ? [actionName as ActionName] : actionNames;
+    actionName && actionName !== "all" ? [actionName as ActionName] : defaultActions;
   assert.ok(selectedActions.every((name) => actionNames.includes(name)));
   for (const pass of instrument === "work"
     ? ["work"]
@@ -437,7 +438,7 @@ if (mode === "seed-candidate") {
     "prepare the fixture with OPENCLAW_BENCH_BASELINE_DIR before editing it for A/B runs",
   );
   const rawManifest = await fs.readFile(path.join(scratch, "manifest.json"), "utf8");
-  const actionFor = (name: ActionName): LocalWorkspaceManifestAction =>
+  const actionFor = (name: Exclude<ActionName, "expire">): LocalWorkspaceManifestAction =>
     name === "replace"
       ? {
           kind: "replace",
@@ -473,7 +474,23 @@ if (mode === "seed-candidate") {
   }
   const invoke = async (name: ActionName) => {
     assert.ok(store);
-    const value = await store.manifest(store.get()!, actionFor(name));
+    const action: LocalWorkspaceManifestAction =
+      name === "expire"
+        ? {
+            kind: "expire",
+            worktree: { path: root, repoRoot: root, removedAt: 1 },
+            checkReceipt: false,
+          }
+        : actionFor(name);
+    const pending = store.manifest(store.get()!, action);
+    if (name === "expire" && fixture.editedFiles > 0) {
+      await assert.rejects(pending, /Local sandbox has unaccepted edits/u);
+      return "rejected-edit" as const;
+    }
+    const value = await pending;
+    if (name === "expire") {
+      assert.deepEqual(value, { kind: "expire" });
+    }
     if (committing) {
       if (value.kind === "replace") {
         await store.accept(value.update);
@@ -542,12 +559,12 @@ if (mode === "seed-candidate") {
         otherWork.push({ script: other.script, ...result });
       }
       const after = await command("collect");
-      assert.ok(reply && reply.type === "localWorkspace.manifest");
-      const value = reply.value;
-      if (value.kind === "scan") {
+      assert.ok(reply);
+      const value = reply === "rejected-edit" ? undefined : reply.value;
+      if (value?.kind === "scan") {
         assert.equal(value.resultingRoot, fixture.resultingRoot);
       }
-      const bytes = serialize(reply);
+      const bytes = reply === "rejected-edit" ? undefined : serialize(reply);
       const result = {
         label: resultLabel,
         action: name,
@@ -560,9 +577,10 @@ if (mode === "seed-candidate") {
         otherWork,
         load: os.loadavg(),
         requestElapsedMs: elapsedMs,
-        replyPayloadBytes: bytes.byteLength,
-        replyDigest: digest(bytes),
-        resultingRoot: value.kind === "scan" ? value.resultingRoot : undefined,
+        ...(bytes
+          ? { replyPayloadBytes: bytes.byteLength, replyDigest: digest(bytes) }
+          : { outcome: "rejected-edit" }),
+        resultingRoot: value?.kind === "scan" ? value.resultingRoot : undefined,
         beforeGcHeapBytes: before.memory.heapUsed,
         afterGcHeapBytes: after.memory.heapUsed,
         ...measured,

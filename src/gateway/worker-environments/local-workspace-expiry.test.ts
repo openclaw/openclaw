@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { localWorkspaceDigestBytes } from "./local-workspace-cas.js";
 import { checkLocalWorkspaceExpiry } from "./local-workspace-expiry.js";
@@ -86,7 +86,16 @@ it.each([
     if (pending) {
       await fs.unlink(changed);
     }
-    await expect(check()).rejects.toThrow("unaccepted edits");
+    {
+      using encode = vi.spyOn(JSON, "stringify");
+      await expect(check()).rejects.toThrow("unaccepted edits");
+      expect(encode).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseCommit: base,
+          entries: expect.arrayContaining([current.at(-1)!]),
+        }),
+      );
+    }
     expect(metrics.contentHashCount).toBe(0);
     expect(await fs.readFile(path.join(root, "file-0.txt"), "utf8")).toBe("old");
     await fs.writeFile(changed, accepted);
