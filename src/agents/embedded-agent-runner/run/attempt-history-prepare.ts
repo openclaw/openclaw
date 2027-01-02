@@ -1,4 +1,6 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectSessionEntryMessage } from "../../../../packages/agent-core/src/harness/session/session.js";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { accountSessionGoalUsage } from "../../../config/sessions/goals-transitions.js";
 import { hasSessionActiveAutoModelFallback } from "../../../config/sessions/model-override-provenance.js";
@@ -40,7 +42,10 @@ import {
   selectSwitchView,
   sendsWholeHistoryOnSwitch,
 } from "../../harness/context-handoff.js";
-import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
+import {
+  historyLengthBeforeUser,
+  SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+} from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import {
   appliesOwnIdleSummary,
@@ -374,22 +379,35 @@ export async function prepareEmbeddedAttemptHistory(
       }
       const suspension = sessionEntry?.quotaSuspension;
       if (sessionEntry && suspension?.state === "resuming") {
-        const entries = await readSessionEntrySummariesInWorker({
-          agentId: sessionAgentId,
-          storePath,
-          spawnedBy: attempt.sessionKey,
-          fields: ["spawnedBy", "subagentRole"],
-        });
-        assertActive();
-        const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === attempt.sessionKey
-            ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
-            : [],
-        );
-        const hasSubagents = subagents.length > 0;
-        validated.push({
-          role: "user",
-          content: [
+        const alreadyPersisted = sessionManager
+          .getBranch()
+          .some(
+            (entry) =>
+              entry.type === "custom_message" &&
+              entry.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE &&
+              asOptionalRecord(entry.details)?.quotaHandoffSuspendedAt === suspension.suspendedAt,
+          );
+        if (!alreadyPersisted) {
+          const entries = await readSessionEntrySummariesInWorker({
+            agentId: sessionAgentId,
+            storePath,
+            spawnedBy: attempt.sessionKey,
+            fields: ["spawnedBy", "subagentRole"],
+          });
+          assertActive();
+          const subagents = entries.flatMap(({ entry }) =>
+            entry.spawnedBy === attempt.sessionKey
+              ? [
+                  {
+                    sessionId: entry.sessionId,
+                    role: entry.subagentRole,
+                    lastStatus: entry.status,
+                  },
+                ]
+              : [],
+          );
+          const hasSubagents = subagents.length > 0;
+          const briefing = [
             "[SYSTEM HANDOFF] The previous model is no longer active and a fallback model is now active.",
             ...(hasSubagents
               ? [
@@ -418,9 +436,28 @@ export async function prepareEmbeddedAttemptHistory(
                   "3. Do not repeat work already performed by subordinates.",
                 ]
               : []),
-          ].join("\n"),
-          timestamp: Date.now(),
-        });
+          ].join("\n");
+          const entryId = await sessionManager.appendCustomMessageEntryAsync(
+            SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+            briefing,
+            false,
+            {
+              kind: "runtime-context",
+              turnScoped: false,
+              replay: "append",
+              quotaHandoffSuspendedAt: suspension.suspendedAt,
+            },
+            Date.now(),
+          );
+          assertActive();
+          if (entryId) {
+            const persisted = sessionManager.getBranch().find((entry) => entry.id === entryId);
+            const message = persisted ? projectSessionEntryMessage(persisted) : undefined;
+            if (message) {
+              validated.push(message);
+            }
+          }
+        }
         await patchSessionEntryCore(
           { agentId: sessionAgentId, storePath, sessionKey: attempt.sessionKey },
           (entry) => {

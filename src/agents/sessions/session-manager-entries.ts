@@ -284,6 +284,10 @@ export class SessionManagerEntries extends SessionManagerAppend {
               ? originalDetails.turnScoped
               : undefined,
           replay: originalDetails?.replay === "append" ? "append" : undefined,
+          quotaHandoffSuspendedAt:
+            typeof originalDetails?.quotaHandoffSuspendedAt === "number"
+              ? originalDetails.quotaHandoffSuspendedAt
+              : undefined,
         }
       : isRuntimeContextCarrier(input)
         ? {
