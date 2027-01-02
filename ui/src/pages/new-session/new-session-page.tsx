@@ -547,8 +547,23 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
         const bindName = (element: HTMLDivElement) => (name = element);
         const canSwitchAgents = () =>
           !catalog.isTarget(page().data) && page().place.agents().length > 1;
+        const waitingForAgent = () => {
+          const agents = page().context?.agents.state;
+          return !page().place.selectedAgent() && !agents?.agentsList && !agents?.agentsError;
+        };
         const assistantNameControl = children(() => (
-          <Show when={canSwitchAgents()}>
+          <Show
+            when={canSwitchAgents()}
+            fallback={
+              waitingForAgent() && (
+                <span
+                  class="skeleton skeleton-line"
+                  aria-hidden="true"
+                  style={{ display: "block", width: "160px", margin: "15px auto" }}
+                />
+              )
+            }
+          >
             <DraftAgentSelect page={page} interactionRef={setPicker} />
           </Show>
         ));
@@ -573,6 +588,11 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
         );
         const assistantAvatarControl = children(() => (
           <Show
+            fallback={
+              waitingForAgent() && (
+                <span class="agent-chat__welcome-avatar skeleton" aria-hidden="true" />
+              )
+            }
             when={
               canSwitchAgents() &&
               page()
