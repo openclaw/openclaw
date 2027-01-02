@@ -660,7 +660,10 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   }
 });
 
-test("a reconnect cannot confirm a new recipient for a draft", async () => {
+test.each([
+  { id: "writer", name: "Writer" },
+  { id: "work", name: "Work" },
+])("a changed chip cannot confirm a draft when native resolves $name", async (resolved) => {
   const harness = createQuickChatHarness({ initialize: true });
   await harness.initialized();
   harness.setGatewayUp();
@@ -670,15 +673,17 @@ test("a reconnect cannot confirm a new recipient for a draft", async () => {
   harness.setDefaultAgent("writer", "Writer");
   harness.setGatewayUp();
   await harness.drain();
+  harness.setDefaultAgent(resolved.id, resolved.name);
+  assert.equal(harness.composerAgentName(), "Writer");
   const first = harness.send(false);
-  assert.equal(harness.callsFor("quickchat_send")[0].args.displayedRecipient.agentId, "work");
+  assert.equal(harness.callsFor("quickchat_send")[0].args.displayedRecipient, undefined);
   harness.rejectSend("Check the recipient and send again.");
   await first;
   await harness.drain();
-  expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
+  expectState(harness, { draft: "For Work", composerAgentName: resolved.name });
   const confirmed = harness.send(false);
-  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedRecipient.agentId, "writer");
-  harness.resolveSend({ ...chatTarget("confirmed"), agentId: "writer" });
+  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedRecipient.agentId, resolved.id);
+  harness.resolveSend({ ...chatTarget("confirmed"), agentId: resolved.id });
   await confirmed;
 });
 

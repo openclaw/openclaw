@@ -264,21 +264,7 @@ impl QuickChatState {
                 .selected_agent(gateway, MissingSelection::Fail, expected_reply.is_some())
                 .await?;
             let identity = agent.ok_or("Choose an agent before sending.")?;
-            if displayed_recipient
-                .is_some_and(|displayed| displayed.gateway != identity.recipient.gateway)
-            {
-                return Err(
-                    "Draft not sent. Your connection changed. Check the recipient and send again."
-                        .into(),
-                );
-            }
             let agent = identity.agent;
-            if displayed_recipient != Some(&identity.recipient) {
-                return Err(format!(
-                    "Draft not sent. The selected agent is now {}. Check the recipient and send again.",
-                    agent.name
-                ));
-            }
             let target = routing_target(&catalog.scope, &agent.id, &catalog.main_key);
             if expected_reply.as_ref().is_some_and(|reply| {
                 reply.gateway_generation != generation || reply.target != target
@@ -286,6 +272,14 @@ impl QuickChatState {
                 return Err(
                     "Stop not sent. The conversation changed. Open the original chat in OpenClaw to stop the reply.".into(),
                 );
+            }
+            if displayed_recipient != Some(&identity.recipient) {
+                return Err(match identity.recipient.gateway.display_address() {
+                    Some(address) => {
+                        format!("Draft kept. Send again to {} on {address}.", agent.name)
+                    }
+                    None => "Draft kept. Check Connection Settings, then send again.".into(),
+                });
             }
             let (mut identity, replay) = gateway.with_generation(generation, || {
                 self.begin_send(
@@ -1907,7 +1901,11 @@ mod tests {
 
     #[tokio::test]
     async fn refreshed_catalog_cannot_redirect_a_stop_from_the_streaming_reply() {
-        for (displayed, scope) in [("writer", "global"), ("work", "per-sender")] {
+        for (displayed, scope, changed_gateway) in [
+            ("writer", "global", false),
+            ("work", "per-sender", false),
+            ("work", "global", true),
+        ] {
             let mut fixture = RpcFixture::new().await;
             let state = QuickChatState::new(true);
             let gateway = fixture.client.clone();
@@ -1921,12 +1919,16 @@ mod tests {
                 gateway_generation: gateway.generation(),
                 retry_run_id: Some("original-run".into()),
             };
+            let displayed_recipient = recipient(&gateway, displayed);
+            if changed_gateway {
+                fixture.reconfigure("/other", None).await;
+            }
             let sending = tokio::spawn(async move {
                 state
                     .send(
                         &gateway,
                         "/stop".into(),
-                        Some(&recipient(&gateway, displayed)),
+                        Some(&displayed_recipient),
                         Some(expected),
                     )
                     .await
@@ -1941,7 +1943,10 @@ mod tests {
                 })))
                 .unwrap();
             tokio::select! {
-                result = sending => assert!(result.unwrap().unwrap_err().contains("Stop not sent")),
+                result = sending => {
+                    let error = result.unwrap().unwrap_err();
+                    assert!(error.contains("Open the original chat"), "{error}");
+                },
                 _ = fixture.request("chat.send") => panic!("redirected /stop"),
             }
         }

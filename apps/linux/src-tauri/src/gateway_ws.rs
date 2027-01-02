@@ -91,6 +91,22 @@ pub(crate) struct GatewayIdentity {
     ownership: GatewayOwnership,
 }
 
+impl GatewayIdentity {
+    pub(crate) fn display_address(&self) -> Option<String> {
+        if self.ownership == GatewayOwnership::Local {
+            return Some("this computer".into());
+        }
+        let url = url::Url::parse(&self.endpoint).ok()?;
+        url.host_str()?;
+        let end = if url.path() == "/" {
+            url::Position::AfterPort
+        } else {
+            url::Position::AfterPath
+        };
+        Some(format!("{}://{}", url.scheme(), &url[url::Position::BeforeHost..end]))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,

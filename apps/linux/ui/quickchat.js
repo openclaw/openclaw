@@ -1335,9 +1335,15 @@ async function send(openDashboard) {
       // The first typed stop is session-wide; replay may only stop the original run.
       draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
     }
+    const displayedRecipient = activeIdentity?.recipient;
+    const recipientChanged = draftRecipient !== undefined && (
+      draftRecipient.agentId !== displayedRecipient?.agentId ||
+      draftRecipient.gateway.endpoint !== displayedRecipient?.gateway?.endpoint ||
+      draftRecipient.gateway.ownership !== displayedRecipient?.gateway?.ownership
+    );
     const result = await invoke("quickchat_send", {
       message,
-      displayedRecipient: draftRecipient ?? activeIdentity?.recipient,
+      displayedRecipient: recipientChanged ? undefined : displayedRecipient,
       expectedReply,
     });
     if (!result || typeof result.sessionKey !== "string") {
