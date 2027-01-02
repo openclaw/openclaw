@@ -76,6 +76,16 @@ Onboarding verifies model access, creates the workspace, and configures the Gate
 
 OpenClaw works with hosted and local [model providers](https://docs.openclaw.ai/concepts/model-providers). Its [tools](https://docs.openclaw.ai/tools), [skills](https://docs.openclaw.ai/tools/skills), and [plugins](https://docs.openclaw.ai/tools/plugin) extend what an assistant can do.
 
+## Integrity gate: claim-and-merge task pool (experimental)
+
+[`integrity_gate/`](integrity_gate/README.md) holds a self-contained Python 3.11+ reference package
+that replaces lead-dispatcher orchestration with a claim-and-merge task pool. A shared SQLite
+queue holds the work. Workers claim their own tasks under heartbeated leases, so a crashed
+worker's task returns to the pool. A scheduler sequences dependencies, reaps expired leases, and
+merges results only when they were built on the current version. The scheduler never assigns
+work to a specific worker. See the [package README](integrity_gate/README.md) for the
+architecture change, task lifecycle, and failure handling.
+
 ## Security
 
 Treat inbound messages as untrusted input. DM-capable channels pair unknown senders by default; approve a pairing request with `openclaw pairing approve <channel> <code>`.
