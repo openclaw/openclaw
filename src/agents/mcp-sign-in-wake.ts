@@ -61,7 +61,8 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
       manifestRegistry: metadata?.pluginIds === undefined ? metadata?.manifestRegistry : undefined,
       logDiagnostics: false,
     }).safeServerNamesByServer.get(serverName);
-    const chat = JSON.stringify(target);
+    const { turnSourceChannel: channel, turnSourceTo: to } = caller;
+    const chat = JSON.stringify({ ...target, channel, to });
     const waiting = waitingChats.get(state);
     if (
       !requester ||
@@ -73,14 +74,9 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
       return false;
     }
     expectedTarget.toolsAllow = turnTools && [...turnTools, `${safeName}${TOOL_NAME_SEPARATOR}*`];
-    const { turnSourceChannel: channel, turnSourceTo: to } = caller;
     const askedInternally = isInternalRouteContext({ channel }) && (!to || to === sessionKey);
     const deliveryContext = askedInternally ? { channel: INTERNAL_MESSAGE_CHANNEL } : undefined;
     const wake = async () => {
-      const current = await captureSessionEventTargetForHost(agentId, sessionKey);
-      if (current.lifecycleRevision !== expectedTarget.lifecycleRevision) {
-        return;
-      }
       const text = `MCP server "${serverName}" is connected and its tools are available now. Continue the user's request.`;
       const contextKey = `mcp-sign-in:${randomUUID()}`;
       const { assertCurrent } = requester;

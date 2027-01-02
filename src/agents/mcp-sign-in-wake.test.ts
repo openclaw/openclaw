@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   release: vi.fn(),
   settings: vi.fn(),
-  revision: vi.fn(),
 }));
 
 // mock-isolation: The provider redirect is external I/O.
@@ -26,7 +25,6 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     agentId,
     sessionKey,
     settings: mocks.settings(),
-    lifecycleRevision: mocks.revision(),
     deliveryContext: { channel: "telegram", to: "42" },
   }),
   enqueueSessionEventForHost: mocks.enqueue,
@@ -65,7 +63,6 @@ beforeEach(() => {
   mocks.startLink.mockReset();
   mocks.release.mockReset();
   mocks.settings.mockReset();
-  mocks.revision.mockReset();
   mocks.enqueue.mockReset().mockResolvedValue({ settled: Promise.resolve({ status: "ok" }) });
 });
 afterEach(() => vi.useRealTimers());
@@ -118,12 +115,12 @@ it.each([
   expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toEqual(answers);
 });
 
-it("does not continue an old request in a chat that was reset", async () => {
-  mocks.revision.mockReturnValueOnce("before").mockReturnValue("after");
-  await signIn("agent:main:was-reset", "was-reset", ["read"]);
-  wakeChatAfterMcpSignIn("was-reset");
-  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledOnce());
-  expect(mocks.enqueue).not.toHaveBeenCalled();
+it("keeps the first destination when two channels share a chat", async () => {
+  expect(await signIn("agent:main:main", "both", ["read"], "telegram")).toContain(CONTINUES);
+  expect(await signIn("agent:main:main", "both", ["read"], "webchat")).toContain(NEXT_MESSAGE);
+  wakeChatAfterMcpSignIn("both");
+  await vi.waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
+  expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toBeUndefined();
 });
 
 it("stops waiting when the sign-in link expires", async () => {
