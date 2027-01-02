@@ -443,8 +443,6 @@ export function matchesVersion(...args: Parameters<typeof probeVersion>): boolea
 export function matchesCachedZizmor(platform: WheelPlatform, digest: string) {
   return (
     digest === wheels[platform].binary ||
-    // Pre-commit's Python and Node can run under different architectures on the same Mac.
-    // Only cached candidates may cross architectures. Both execution paths still probe --version.
     (platform === "macosx_11_0_arm64" && digest === wheels.macosx_10_12_x86_64.binary) ||
     (platform === "macosx_10_12_x86_64" && digest === wheels.macosx_11_0_arm64.binary) ||
     (platform === "win_amd64" && digest === wheels.win32.binary)
@@ -1875,8 +1873,6 @@ export function resolveCachedHook(
     const location = privateStockLocation(contents);
     return location && readIndexedHook({ ...hook, home: location.home }, usable);
   };
-  // A shared binary can only be probed after staging. Try the private store
-  // if none launch. A finding from a running scanner still stops the check.
   if (external?.staged) {
     return { ...external, readPrivate };
   }
@@ -2028,8 +2024,6 @@ function readCachedHook(
         }
         const bytes = readFileSync(exe);
         const digest = sha256(bytes);
-        // Keep environment order and at most one copy per pinned digest. A
-        // matching binary may still require a translator that isn't installed.
         if (matchesCachedZizmor(platform, digest) && !staged?.has(digest)) {
           staged ??= new Map();
           staged.set(digest, privateZizmor(exe, bytes));
