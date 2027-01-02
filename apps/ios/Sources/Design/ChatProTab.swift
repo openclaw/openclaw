@@ -175,6 +175,23 @@ struct ChatProTab: View {
                 self.discardSideChatDraft()
                 self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
             },
+            moveToTopLevel: { chat in
+                guard !self.sideChatOwnsVoiceNote, let route = self.sideChatRoute?.route else { return }
+                Task {
+                    do {
+                        _ = try await self.appModel.operatorSession.request(
+                            ChatSideChat.moveToTopLevelRequest(chat),
+                            ifCurrentRoute: route,
+                            distinguishPreDispatchRouteChange: true)
+                        self.foundSideChats?.remove(chat.key)
+                        guard self.sideChat?.model.sessionKey == chat.key else { return }
+                        self.sideChat = nil
+                        self.appModel.openChat(sessionKey: chat.key, preview: chat)
+                    } catch {
+                        self.appModel.toasts.post(.failure(error.localizedDescription))
+                    }
+                }
+            },
             archive: { self.archiveSideChat($0, parent: model, target: target, owner: owner) })
     }
 

@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { withdrawCronReport } from "../../infra/agent-run-registry.automation.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -57,6 +58,25 @@ describe("automation invocation tools", () => {
     releaseAgentRunContext(runId, ownedClaim);
     clearAgentRunContext(runId);
     ownedClaim = undefined;
+  });
+
+  it("limits an automation's report to that automation until another message joins", async () => {
+    registerAgentRunContext(runId, { cronReport: { jobId } });
+    const tool = createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
+    const use = (action: string, id = jobId) => tool.execute("report", { action, jobId: id });
+    const refusal =
+      "This turn allows only remove, and only for the automation that sent the message.";
+    callGatewayMock.mockResolvedValue({ ok: true, removed: true });
+
+    await tool.execute("report", { action: "remove" });
+    expect(readGatewayCall(0)).toMatchObject({ method: "cron.remove", params: { id: jobId } });
+    for (const action of ["status", "list", "get", "runs", "run", "update"]) {
+      await expect(use(action), action).rejects.toThrow(refusal);
+    }
+    await expect(use("remove", "another-job")).rejects.toThrow(refusal);
+    withdrawCronReport(runId);
+    await expect(use("remove")).rejects.toThrow("restricted to the current automation");
+    expect(callGatewayMock).toHaveBeenCalledOnce();
   });
 
   it.each(["inactive", "active", "paced"] as const)(

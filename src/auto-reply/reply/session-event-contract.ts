@@ -156,6 +156,7 @@ export type SessionEventOptions = {
   groupSpace?: string;
   groupParentId?: string;
   groupChannel?: string;
+  groupPolicyChannel?: string;
   restartReplyToId?: string;
   restartTraceparent?: string;
   restartProgress?: {
