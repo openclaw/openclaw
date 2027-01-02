@@ -56,6 +56,13 @@ The four plugins share the same modes:
 
 Use `transcribe` when the agent only needs meeting text. Use `agent` for normal OpenClaw reasoning and tools. Use `bidi` when fast, direct voice matters more than routing each turn through the regular agent. `bidi` supports GPT-Live.
 
+In `agent` mode, `realtime.toolPolicy: "none"` keeps consult history separate from
+the requesting chat. The consult receives the meeting transcript instead of
+forking that chat, including when an earlier consult for the same meeting had
+inherited chat history. Other tool policies retain their existing context behavior.
+The configured agent's workspace instructions still apply; use a separate agent
+when the meeting needs different workspace context.
+
 If a warning says that audio cleanup did not complete, check Chrome and the audio
 bridge on the host that runs Chrome before retrying. If leaving fails, run `leave`
 again.
