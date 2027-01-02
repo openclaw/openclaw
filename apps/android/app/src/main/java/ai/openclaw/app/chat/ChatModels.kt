@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.SessionObserverDigest
 import ai.openclaw.app.gateway.isInboundMediaSource
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
@@ -269,6 +270,8 @@ data class ChatToolActivity(
   /** Confirmed by the Gateway when this call saved an automation. */
   val createdAutomationId: String? = null,
   val pluginResult: ChatPluginResult? = null,
+  val askedQuestions: List<Question> = emptyList(),
+  val questionOutcome: ChatQuestionOutcome? = null,
 )
 
 @Serializable
@@ -732,6 +735,7 @@ data class ChatHistoryPosition(
   val source: String,
   val rawSeq: Long,
   val activity: ChatHistoryActivityPosition? = null,
+  val inherited: Boolean = false,
 )
 
 /**

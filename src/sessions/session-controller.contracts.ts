@@ -176,6 +176,8 @@ export type ReplyOperation = {
   captureOwnedSessionIds(): Set<string>;
   recordActivity(): void;
   setPhase(next: ReplyOperationActivePhase): void;
+  readonly backendReadinessHeld: boolean;
+  holdBackendReadiness(): () => void;
   markWaitingForDeferredMaintenance(): void;
   markDeferredMaintenanceWaitEnded(): void;
   markWaitingForGlobalLane(): void;

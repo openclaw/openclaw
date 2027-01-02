@@ -6,6 +6,16 @@ import org.junit.Test
 
 class ChatCommandControlsTest {
   @Test
+  fun sideChatCommandsRequireAnExactAliasAndKeepMultilineQuestions() {
+    assertEquals("", sideChatQuestion("/side"))
+    assertEquals("", sideChatQuestion(" /BTW:  "))
+    assertEquals("one\ntwo", sideChatQuestion("/side: one\ntwo"))
+    assertEquals("what changed?", sideChatQuestion("/btw what changed?"))
+    assertEquals(null, sideChatQuestion("/sidebar"))
+    assertEquals(null, sideChatQuestion("mention /btw"))
+  }
+
+  @Test
   fun matchingSlashCommandsFiltersByNameAndAliasPrefixes() {
     val commands =
       listOf(

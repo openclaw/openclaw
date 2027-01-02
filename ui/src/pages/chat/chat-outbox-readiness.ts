@@ -38,7 +38,7 @@ import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   chatOutboxRequiresIdle,
-  parkedChatQueueRows,
+  isChatQueueItemPaused,
   resumeParkedChatQueueItem,
 } from "./chat-queue-pause.ts";
 import {
@@ -99,6 +99,7 @@ const resetRetryState = (
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
     ...reviewed,
+    paused: undefined,
     ...(recording ? { sessionId: recording.sessionId, savedRecording: undefined } : {}),
     sendState,
   };
@@ -233,7 +234,7 @@ export async function retryChatDelivery(
     }
     return;
   }
-  if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
+  if (!userInitiated && isChatQueueItemPaused(host, located.scope, item)) {
     return;
   }
   if (

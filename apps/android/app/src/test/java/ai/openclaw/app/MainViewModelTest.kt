@@ -607,6 +607,21 @@ class MainViewModelTest {
     assertEquals("initial", viewModel.chatDraft.value?.text)
   }
 
+  @Test
+  fun rejectedNotificationReplyJoinsOnlyItsOwnChatDraft() {
+    val (viewModel, _) = createViewModel()
+    val target = ConversationNotificationTarget("gateway", "main", "agent:main:launch", "run")
+    val otherChat = target.toComposerOwner().copy(sessionKey = "agent:main:other")
+    val drafts = viewModel.chatComposerState.textDrafts
+    drafts[target.toComposerOwner()] = "Already typed"
+    drafts[otherChat] = "Other chat"
+
+    viewModel.openConversationNotification(target, "Put the checklist first.")
+
+    assertEquals("Already typed\n\nPut the checklist first.", drafts[target.toComposerOwner()])
+    assertEquals("Other chat", drafts[otherChat])
+  }
+
   private fun assertNodeServiceStopRequested() {
     val app = RuntimeEnvironment.getApplication()
     val intent: Intent? = shadowOf(app).nextStoppedService
@@ -679,7 +694,7 @@ class MainViewModelTest {
         description = "",
         enabled = true,
         deleteAfterRun = false,
-        schedule = GatewayCronScheduleEdit.At("2026-07-10T09:00:00Z"),
+        schedule = GatewayCronScheduleEdit.At(CronClock.from(sourceMs = 0L, fallbackMs = 0L)),
         sessionTarget = "isolated",
         wakeMode = "now",
         payload = GatewayCronPayloadEdit.SystemEvent("Wake up"),

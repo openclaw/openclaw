@@ -486,6 +486,12 @@ export async function listMemoryFiles(
         result.push(inputPath);
       }
     } catch (error) {
+      if (reportUnreadable && error instanceof MemorySourceScanError && error.path === inputPath) {
+        if (!isFileMissingError(error)) {
+          reportUnreadable(inputPath, error.code);
+        }
+        continue;
+      }
       if (!isFileMissingError(error)) {
         throw error;
       }
