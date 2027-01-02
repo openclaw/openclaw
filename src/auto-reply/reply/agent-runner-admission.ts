@@ -7,6 +7,7 @@ import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/tran
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { prepareCronRunAdmission } from "../../cron/run-admission.js";
+import { createCronCurrentCompletionKey } from "../../cron/run-id.js";
 import { isCronOneShotContinuationJob } from "../../cron/service/one-shot-schedule.js";
 import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -210,6 +211,7 @@ export function prepareReplyTurnRunSource(params: AgentTurnParams, runId: string
                   nextCheckEnabled:
                     automation.job.pacing !== undefined ||
                     isCronOneShotContinuationJob(automation.job),
+                  sameChatCompletionIdempotencyKey: createCronCurrentCompletionKey(runId),
                   assertCurrent: () => {
                     automation.assertCurrent();
                     if (

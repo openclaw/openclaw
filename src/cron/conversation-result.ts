@@ -4,7 +4,7 @@ import { commitBackgroundPayloadsToSession } from "../sessions/background-result
 import type { BackgroundSessionTurn } from "../sessions/background-session-result.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
-import { createCronExecutionId } from "./run-id.js";
+import { createCronCurrentCompletionKey, createCronExecutionId } from "./run-id.js";
 import type { CronRunDiagnostics } from "./types.js";
 
 export type CronConversationResultParams = {
@@ -33,7 +33,7 @@ export async function commitCronConversationResult(
     agentId: params.agentId,
     sessionKey: params.conversation.sessionKey,
     payloads: params.payloads,
-    idempotencyKey: params.idempotencyKey ?? `cron-current-completion:${runId}`,
+    idempotencyKey: params.idempotencyKey ?? createCronCurrentCompletionKey(runId),
     provenance: {
       kind: "cron",
       jobId: params.jobId,

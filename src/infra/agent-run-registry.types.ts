@@ -83,6 +83,7 @@ export type AgentRunContext = {
       closed?: boolean;
       result?: AutomationResult;
       checks?: AutomationChecks;
+      sameChatCompletionIdempotencyKey?: string;
     }
   >;
   cronReport?: { jobId: string; runId?: string; withdrawn?: true };
