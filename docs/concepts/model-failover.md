@@ -207,14 +207,14 @@ OPENCLAW_FALLBACK_SKIP_TTL_MS=60000
 
 ## Billing disables
 
-Billing failures, such as "insufficient credits" or "credit balance too low", **disable** the credential for ten minutes, and OpenClaw moves to the next profile or provider. Another failure starts a new ten minutes. Revoked keys and deactivated workspaces do the same.
+Billing failures ("insufficient credits", "credit balance too low") **disable** the credential for ten minutes. OpenClaw tries the next profile/provider. Each failure restarts the wait; revoked keys and deactivated workspaces behave likewise.
 
-Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait; with no fallback model, the failed reply says how long.
+Adding credit may not end the wait. Saved accounts for the primary provider can recover early; API keys in config must wait. Without a fallback model, the failed reply reports the remaining time.
 
-- Billing text counts as billing even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
-- A temporary `402` usage or spend limit counts as `rate_limit`, for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.
-- If a request needs more credits or fewer `max_tokens`, lower the maximum output tokens. The account may not be empty.
-- When a provider identifies a typed `402` as a request or end-user allowance limit, OpenClaw reports that the request exceeds the allowance without disabling the shared sign-in or suggesting an account top-up.
+- Billing text counts even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
+- Temporary `402` usage/spend limits count as `rate_limit`: `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.
+- For requests needing more credits or fewer `max_tokens`, lower maximum output tokens; the account may not be empty.
+- For a provider-recognized, typed request/end-user `402`, OpenClaw reports an allowance limit without disabling shared sign-in or suggesting a top-up.
 
 ## Model fallback
 

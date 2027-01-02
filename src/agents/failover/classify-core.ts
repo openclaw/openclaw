@@ -265,9 +265,6 @@ export function classifyFailoverSignalCore(
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
-  if (signal.errorType === "usage_limit_reached") {
-    return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
-  }
   const inferredStatus = inferSignalStatus(signal);
   if (
     inferredStatus === 402 &&
@@ -276,6 +273,9 @@ export function classifyFailoverSignalCore(
     matchesRequestScopedPaymentError?.(signal.provider, signal)
   ) {
     return { kind: "reason", reason: "format", sameModelRetry: false };
+  }
+  if (signal.errorType === "usage_limit_reached") {
+    return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
   }
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const requestBodyTooLarge =
