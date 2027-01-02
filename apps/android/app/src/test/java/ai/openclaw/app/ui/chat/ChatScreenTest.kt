@@ -199,13 +199,30 @@ class ChatScreenTest {
   @Test
   fun openHeaderMenuKeepsRowLayoutSteadyWhileUpdatingLiveActions() {
     var ran = ""
-    val opened = listOf(FoldAwareMenuItem("new-chat", "New chat", { ran = "stale" }, enabled = false), FoldAwareMenuItem("jump", "Jump to latest", { ran = "jump" }))
-    val latest = listOf(FoldAwareMenuItem("new-chat", "New chat", { ran = "live" }, enabled = true), FoldAwareMenuItem("archive", "Archive", {}))
+    val staleContextIcon: @androidx.compose.runtime.Composable () -> Unit = {}
+    val liveContextIcon: @androidx.compose.runtime.Composable () -> Unit = {}
+    val opened =
+      listOf(
+        FoldAwareMenuItem("new-chat", "New chat", { ran = "stale" }, enabled = false),
+        FoldAwareMenuItem("pin", "Pin", { ran = "pin" }),
+        FoldAwareMenuItem("context", "Context", { ran = "ctx-stale" }, iconContent = staleContextIcon),
+        FoldAwareMenuItem("jump", "Jump to latest", { ran = "jump" }),
+      )
+    val latest =
+      listOf(
+        FoldAwareMenuItem("new-chat", "New chat", { ran = "live" }, enabled = true),
+        FoldAwareMenuItem("pin", "Unpin", { ran = "unpin" }),
+        FoldAwareMenuItem("context", "Context", { ran = "ctx-live" }, iconContent = liveContextIcon),
+        FoldAwareMenuItem("archive", "Archive", {}),
+      )
     val stabilized = stabilizeChatHeaderMenuItems(opened, latest)
-    assertEquals(listOf("new-chat", "jump"), stabilized.map { it.id })
-    assertEquals(listOf("New chat", "Jump to latest"), stabilized.map { it.label })
-    assertEquals(listOf(true, false), stabilized.map { it.enabled })
-    stabilized.first().onClick()
+    assertEquals(listOf("new-chat", "pin", "context", "jump"), stabilized.map { it.id })
+    assertEquals(listOf("New chat", "Pin", "Context", "Jump to latest"), stabilized.map { it.label })
+    assertEquals(listOf(true, false, true, false), stabilized.map { it.enabled })
+    assertEquals(liveContextIcon, stabilized[2].iconContent)
+    stabilized[0].onClick()
+    assertEquals("live", ran)
+    stabilized[1].onClick()
     assertEquals("live", ran)
   }
 }

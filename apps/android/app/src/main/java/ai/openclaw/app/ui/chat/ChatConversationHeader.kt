@@ -116,8 +116,12 @@ internal fun stabilizeChatHeaderMenuItems(
   val byId = latest.associateBy { it.id }
   return opened.map { item ->
     val current = byId[item.id]
-    if (current != null) {
-      item.copy(onClick = current.onClick, enabled = current.enabled)
+    if (current != null && current.label == item.label) {
+      item.copy(
+        onClick = current.onClick,
+        enabled = current.enabled,
+        iconContent = current.iconContent ?: item.iconContent,
+      )
     } else {
       item.copy(onClick = {}, enabled = false)
     }
