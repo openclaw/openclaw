@@ -32,6 +32,7 @@ import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -54,6 +55,7 @@ import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
+import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -996,6 +998,7 @@ internal fun ChatScreen(
       }
     }
   }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId, fallbackToFirst = gatewayAgents.isNotEmpty()) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1081,7 +1084,14 @@ internal fun ChatScreen(
         desktopPromptOwner = prompt.promptOwner
       }
     },
-    onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
+    newChat = { modifier ->
+      NewChatAgent(
+        state = newChatAgents,
+        canChange = isUnsavedLocalChat(sessionKey, activeSession),
+        onSelectAgent = viewModel::changeNewChatAgent,
+        modifier = modifier,
+      )
+    },
     onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
     onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
     originalRequest = originalRequest,

@@ -25,17 +25,13 @@ import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
-import ai.openclaw.app.chat.isLocalChatKey
+import ai.openclaw.app.chat.isUnsavedLocalChat
 import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
-import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.TabletopPaneBounds
-import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -68,7 +64,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -110,7 +105,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -196,7 +190,7 @@ internal fun ChatMessageList(
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
-  onStarterPrompt: (String) -> Unit,
+  newChat: @Composable (Modifier) -> Unit = {},
   onReplyMessage: (ChatReplyTarget) -> Unit,
   onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
   originalRequest: ChatOriginalRequest? = null,
@@ -677,11 +671,11 @@ internal fun ChatMessageList(
             }
 
             if (findMatches == null && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
-              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = session == null && isLocalChatKey(sessionKey))
+              val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = isUnsavedLocalChat(sessionKey, session))
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(
                   state = empty,
-                  onStarterPrompt = onStarterPrompt,
+                  newChat = newChat,
                   onRefresh = onRefresh,
                   modifier = if (empty == EmptyChatState.Loading) Modifier.align(Alignment.TopCenter).padding(TranscriptPadding(headerInset)) else Modifier.align(Alignment.Center),
                 )
@@ -836,7 +830,7 @@ internal fun emptyChatState(
 @Composable
 private fun EmptyChatBody(
   state: EmptyChatState,
-  onStarterPrompt: (String) -> Unit,
+  newChat: @Composable (Modifier) -> Unit,
   onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -856,7 +850,8 @@ private fun EmptyChatBody(
       }
 
       EmptyChatState.Ready -> {
-        nativeString("Ready when you are") to nativeString("Start with a prompt, or use voice.")
+        newChat(modifier)
+        return
       }
 
       EmptyChatState.GatewayOffline -> {
@@ -885,81 +880,5 @@ private fun EmptyChatBody(
         textAlign = TextAlign.Center,
       )
     }
-    if (state == EmptyChatState.Ready) {
-      StarterPromptList(onStarterPrompt = onStarterPrompt)
-    }
   }
 }
-
-@Composable
-private fun StarterPromptList(onStarterPrompt: (String) -> Unit) {
-  ClawPanel(contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-    Column {
-      starterPrompts.forEachIndexed { index, prompt ->
-        val message = prompt.message.resolveNativeTextResource()
-        StarterPromptRow(prompt = prompt, onClick = { onStarterPrompt(message) })
-        if (index != starterPrompts.lastIndex) {
-          HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun StarterPromptRow(
-  prompt: StarterPrompt,
-  onClick: () -> Unit,
-) {
-  Surface(onClick = onClick, color = Color.Transparent, contentColor = ClawTheme.colors.text) {
-    Row(
-      modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Box(
-        modifier =
-          Modifier
-            .size(30.dp)
-            .background(ClawTheme.colors.surfacePressed, RoundedCornerShape(ClawTheme.radii.row)),
-        contentAlignment = Alignment.Center,
-      ) {
-        Text(text = prompt.mark, style = ClawTheme.type.label, color = ClawTheme.colors.text)
-      }
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(text = prompt.title.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1)
-        Text(text = prompt.subtitle.resolveNativeTextResource(), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-    }
-  }
-}
-
-internal data class StarterPrompt(
-  val mark: String,
-  val title: NativeText,
-  val subtitle: NativeText,
-  val message: NativeText,
-)
-
-/** Default prompts shown only for an empty, connected session. */
-internal val starterPrompts =
-  listOf(
-    StarterPrompt(
-      mark = "1",
-      title = nativeText("Catch me up"),
-      subtitle = nativeText("Summarize recent threads and next steps."),
-      message = nativeText("Catch me up on my recent OpenClaw threads and suggest next steps."),
-    ),
-    StarterPrompt(
-      mark = "2",
-      title = nativeText("Plan the work"),
-      subtitle = nativeText("Turn a goal into an actionable checklist."),
-      message = nativeText("Help me turn this goal into a practical checklist: "),
-    ),
-    StarterPrompt(
-      mark = "3",
-      title = nativeText("Use this phone"),
-      subtitle = nativeText("Ask OpenClaw to use Android capabilities."),
-      message = nativeText("What can you help me do from this phone right now?"),
-    ),
-  )

@@ -157,13 +157,13 @@ openclaw gateway call node.list --params "{}"
 
 **Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar shows **Home**, then **Sessions**, **Automations**, and **Usage**. Tap **More** to open any other page, or **Edit pages** to pin, unpin, and reorder them.
 
-- **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
-- **Offline queue**: sends go through a per-Gateway outbox in order. It holds 50 messages and 48 MB of attachments; unsent rows expire after 48 hours. If delivery is unclear, the app resends a message missing from the chat. Slash commands and older Gateways show **Retry** and **Delete** instead. **Delete** can't undo an accepted message.
+- During replies, **Send** (`chat.send`) follows [queue mode](/concepts/queue). Empty drafts show **Stop**. Hold **Send** for **Send now**, **Wait for reply**, or **Stop response**. Tap waiting messages above the field to edit or discard.
+- **Offline queue** saves locally, delivering in order on reconnect. Per Gateway: 50 messages, 48 MB of attachments. Unsent messages expire after 48 hours. **Not sent**? Hold to retry, edit, or discard. Missing messages resend automatically. **Delivery unconfirmed** (slash commands, older Gateways)? Hold and check before resending. **Discard** cannot undo delivery.
 - **Long replies**: tap **Show full message** on older previews (limit: 1,000,000 characters per field). Larger replies show **The full message is too large to display.**
 - **Model picker**: tap the model name to search and select a model for the session. **Default model** follows the Gateway default.
 - **Chat actions** (⋮): **New chat**, **Find in chat**, [**Dashboard**](/web/dashboards), **Browser**, **Pin**, **Rename**, **Move to folder**, **Archive**. **More**: **Context** usage, review, branch and worktree actions where available. **Chat not ready**? Recheck with **More → Refresh chat**.
 - **Find in chat** searches loaded messages. Tap a result or **Load earlier messages** to search further back.
-- **New chat** creates an independent chat for the selected agent without stopping the current response.
+- **New chat** doesn't interrupt replies. Before sending, tap the selected agent’s name to switch, keeping drafts and attachments. Offline chats are created on reconnect.
 - To delete a chat, archive it, filter **Sessions** by **Archived**, long-press it, and choose **Delete**.
 - Mermaid code blocks render as zoomable diagrams, offline.
 - **Listen**: long-press an assistant message to play it through Gateway `tts.speak`, falling back to on-device TTS.
