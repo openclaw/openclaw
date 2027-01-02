@@ -112,7 +112,7 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { beginChatSending, resetChatSending } from "./chat-send-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { isChatResetCommand } from "./chat-send-support.ts";
+import { chatResetCommandMode } from "./chat-send-support.ts";
 import { switchChatSetting } from "./chat-session.ts";
 import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -2463,13 +2463,15 @@ describe("handleSendChat", () => {
 
   it("matches reset modes after input cleanup", () => {
     for (const [input, hardReset] of CHAT_RESET_MODE_CASES) {
-      expect(isChatResetCommand(input), JSON.stringify(input)).toBe(hardReset);
+      expect(chatResetCommandMode(input) === "hard", JSON.stringify(input)).toBe(hardReset);
     }
   });
 
   it.each([
     { name: "soft", text: "/reset soft Keep this note", confirms: false },
     { name: "hard after input cleanup", text: "/reset soft\fReview this", confirms: true },
+    { name: "hard after newline cleanup", text: "/reset \r:soft Review this", confirms: true },
+    { name: "unknown stored command", text: "/resetsoft", confirms: true },
   ])("preserves reset mode after queue reload ($name)", async ({ text, confirms }) => {
     const first = makeChatHost({
       chatQueue: [createQueuedLocalCommand("reset-after-reload", text)],

@@ -90,7 +90,7 @@ import {
   chatSendAdmissionHoldReason,
   chatSendHoldReason,
   formatChatQueueAdmissionError,
-  isChatResetCommand,
+  chatResetCommandMode,
   prependReplyQuote,
   annotationMessageContext,
 } from "./chat-send-support.ts";
@@ -232,7 +232,7 @@ async function submitChat(
     (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
       rawParsedCommand.command.key === "models" ||
       (rawParsedCommand.command.key === "model" && rawParsedCommand.args === "") ||
-      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
+      (rawParsedCommand.command.key === "reset" && chatResetCommandMode(rawMessage) === "hard"));
   const draftCommand =
     !keepsDraftInput && !widgetPrompt && !forwardsInlineHelp ? rawParsedCommand : null;
   const draftPolicy =
@@ -569,7 +569,7 @@ async function submitChat(
           const queued = enqueueChatMessage(
             host,
             message,
-            isChatResetCommand(message),
+            chatResetCommandMode(message) === "hard",
             { args: parsed.args, name: key },
             resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser) ??
               undefined,
@@ -836,7 +836,7 @@ async function submitChat(
               : clip,
           )
         : attachments,
-      refreshSessions: Boolean(intent) || isChatResetCommand(message),
+      refreshSessions: Boolean(intent) || chatResetCommandMode(message) === "hard",
       sendAttempts: 0,
       sendRunId,
       ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),

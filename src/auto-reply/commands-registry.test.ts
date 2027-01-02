@@ -30,6 +30,7 @@ import type {
   NativeCommandSpec,
 } from "./commands-registry.types.js";
 import { parseSoftResetCommand } from "./reply/commands-reset-mode.js";
+import { finalizeInboundContext } from "./reply/inbound-context.js";
 
 type NativeNameParams = { commandKey: string; defaultName: string };
 const ollamaModel = { id: "glm-5.2:cloud", name: "GLM 5.2 Cloud", reasoning: true };
@@ -444,7 +445,9 @@ describe("commands registry", () => {
   it("matches Web Chat reset modes after input cleanup", () => {
     for (const [input, expectedHardReset] of CHAT_RESET_MODE_CASES) {
       const sanitized = sanitizeChatSendMessageInput(input);
-      const normalized = sanitized.ok ? normalizeCommandBody(sanitized.message) : "";
+      const normalized = sanitized.ok
+        ? normalizeCommandBody(finalizeInboundContext({ Body: sanitized.message }).commandText)
+        : "";
       const hardReset =
         /^\/(?:new|reset)(?:\s|$)/i.test(normalized) && !parseSoftResetCommand(normalized).matched;
       expect(hardReset, JSON.stringify(input)).toBe(expectedHardReset);

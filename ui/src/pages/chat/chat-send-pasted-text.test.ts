@@ -189,7 +189,7 @@ const registeredPasteCard = (text: string) =>
     file: new File([text], "pasted-text-2.txt", { type: "text/plain" }),
   });
 
-it.each(["/clear", "/reset", "/reset soft\fReview this"])(
+it.each(["/clear", "/reset", "/reset soft\fReview this", "/reset \r:soft Review this"])(
   "keeps a pasted-text card staged when %s is cancelled",
   async (command) => {
     const notes = "Meeting notes.\n".repeat(80);
