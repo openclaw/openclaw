@@ -1,10 +1,12 @@
 import { writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildElevenLabsSpeechProvider } from "../../extensions/elevenlabs/speech-provider-factory.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { connectUserModelAccount, listUserModelAccounts } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -142,12 +144,13 @@ describe("speech with a saved ElevenLabs key", () => {
           };
           expect(await provider?.resolveSavedApiKey?.(ctx)).toBeUndefined();
           if (id === "elevenlabs") {
+            const chosenProvider = buildElevenLabsSpeechProvider({ formatErrorMessage });
             const auth = await import("openclaw/plugin-sdk/provider-auth");
             const probe = vi.spyOn(auth, "isProviderAuthProfileConfiguredAsync");
             const chosen = { ...ctx, selectedExplicitly: true };
             try {
-              await expect(provider?.isConfiguredAsync?.(chosen)).resolves.toBe(false);
-              expect(await provider?.resolveSavedApiKey?.(chosen)).toBeUndefined();
+              await expect(chosenProvider.isConfiguredAsync?.(chosen)).resolves.toBe(false);
+              expect(await chosenProvider.resolveSavedApiKey?.(chosen)).toBeUndefined();
               expect(probe).toHaveBeenCalledOnce();
             } finally {
               probe.mockRestore();
