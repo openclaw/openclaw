@@ -19,6 +19,7 @@ import {
   applyMcpOAuthScopeLimit,
   confirmMcpOAuthGrantedScope,
   createMcpOAuthState,
+  registrationCoversMcpOAuthScopeLimit,
   resolveMcpOAuthRefreshScope,
   resolveMcpOAuthScopeLimit,
 } from "./mcp-oauth-scope-limit.js";
@@ -56,11 +57,20 @@ export class McpOAuthCredentialsRetainedError extends Error {
 }
 
 export class McpOAuthRegistrationUnavailableError extends Error {
-  constructor() {
+  constructor(uncovered: "callback" | "scope") {
     super(
-      "This sign-in uses a different callback address from your existing connection, and the service does not let OpenClaw register it. Your existing connection was kept. Sign in the way you first connected, or ask the provider to support dynamic client registration.",
+      uncovered === "callback"
+        ? "This sign-in uses a different callback address from your existing connection, and the service does not let OpenClaw register it. Your existing connection was kept. Sign in the way you first connected, or ask the provider to support dynamic client registration."
+        : "This sign-in asks for permissions that OpenClaw's registration with the service does not cover, and the service does not let OpenClaw register again. Your existing connection was kept. Ask the provider to allow these permissions or to support dynamic client registration.",
     );
     this.name = "McpOAuthRegistrationUnavailableError";
+  }
+}
+
+export class McpOAuthReplacementClientRequiredError extends Error {
+  constructor() {
+    super("The saved OAuth client cannot be used for this sign-in.");
+    this.name = "McpOAuthReplacementClientRequiredError";
   }
 }
 
@@ -112,6 +122,7 @@ export async function createMcpOAuthClientProvider(params: {
   allowCallbackRelay?: boolean;
   suppressStoredTokens?: boolean;
   retainStoredCredentials?: boolean;
+  forceReauthorization?: boolean;
   replaceAuthorization?: boolean;
   exchangesCode?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
@@ -128,7 +139,9 @@ export async function createMcpOAuthClientProvider(params: {
   let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
   let preparedClient: McpOAuthStore["clientInformation"];
-  const keepsSavedClient = params.retainStoredCredentials === true && !params.exchangesCode;
+  let consentNeedsNewClient = false;
+  const consentLimit =
+    params.allowAuthorizationRedirect === true && !params.exchangesCode ? scopeLimit : undefined;
   let prepared: { redirectUrl?: string } | { error: unknown } = {};
   const readStore = async () => {
     params.login?.assertCurrent();
@@ -224,7 +237,7 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async state() {
       assertAuthorizationRedirectAllowed();
-      if (params.login && !params.suppressStoredTokens && !params.retainStoredCredentials) {
+      if (params.login && !params.suppressStoredTokens && !params.forceReauthorization) {
         const store = await readStore();
         params.login.assertCurrent();
         if (
@@ -238,6 +251,9 @@ export async function createMcpOAuthClientProvider(params: {
             "Existing authentication could not be refreshed. Use the CLI sign-in flow.",
           );
         }
+      }
+      if (consentNeedsNewClient) {
+        throw new McpOAuthReplacementClientRequiredError();
       }
       if (
         params.allowCallbackRelay &&
@@ -270,28 +286,35 @@ export async function createMcpOAuthClientProvider(params: {
         return undefined;
       }
       const clientInUse =
-        !keepsSavedClient &&
+        !params.forceReauthorization &&
         store.tokens !== undefined &&
         (params.allowAuthorizationRedirect !== true ||
           projectMcpOAuthCredentialsStatus(store).state === "authorized");
-      if (
-        !clientInUse &&
+      const registration =
         clientInformation &&
         "redirect_uris" in clientInformation &&
-        Array.isArray(clientInformation.redirect_uris) &&
-        !hasRegisteredOAuthRedirect(
-          clientInformation.redirect_uris,
+        Array.isArray(clientInformation.redirect_uris)
+          ? clientInformation
+          : undefined;
+      const coversCallback =
+        !registration ||
+        hasRegisteredOAuthRedirect(
+          registration.redirect_uris,
           resolveOAuthRedirectUrl(config, store),
-        )
-      ) {
+        );
+      const coversConsent =
+        coversCallback && registrationCoversMcpOAuthScopeLimit(consentLimit, registration?.scope);
+      consentNeedsNewClient = consentLimit !== undefined && clientInUse && !coversConsent;
+      if (!clientInUse && !coversConsent) {
         const metadata = store.discoveryState?.authorizationServerMetadata;
         if (
-          keepsSavedClient &&
+          consentLimit &&
+          store.tokens &&
           metadata &&
           !metadata.registration_endpoint &&
           !(clientMetadataUrl && metadata.client_id_metadata_document_supported)
         ) {
-          throw new McpOAuthRegistrationUnavailableError();
+          throw new McpOAuthRegistrationUnavailableError(coversCallback ? "scope" : "callback");
         }
         return undefined;
       }
@@ -299,8 +322,9 @@ export async function createMcpOAuthClientProvider(params: {
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
-      if (keepsSavedClient) {
+      if (consentLimit && (await readStore()).tokens) {
         preparedClient = clientInformation;
+        consentNeedsNewClient = false;
       } else {
         await updateStore({ kind: "clientInformation", clientInformation });
       }
@@ -308,7 +332,7 @@ export async function createMcpOAuthClientProvider(params: {
       params.login?.assertCurrent();
     },
     async tokens() {
-      if (params.suppressStoredTokens) {
+      if (params.suppressStoredTokens || preparedClient) {
         params.login?.assertCurrent();
         await params.lease.assertOwned();
         params.login?.assertCurrent();

@@ -18,6 +18,7 @@ import {
 } from "./mcp-oauth-identity.js";
 import {
   createMcpOAuthClientProvider,
+  McpOAuthReplacementClientRequiredError,
   type McpOAuthConfig,
   type McpOAuthLoginLifecycle,
   withMcpOAuthLeaseSignal,
@@ -532,7 +533,8 @@ async function runMcpOAuthAuthorizationAttempt(
     allowAuthorizationRedirect: true,
     allowCallbackRelay: params.allowCallbackRelay,
     suppressStoredTokens: params.suppressStoredTokens,
-    retainStoredCredentials: params.forceReauthorization || params.retainStoredCredentials,
+    retainStoredCredentials: params.retainStoredCredentials,
+    forceReauthorization: params.forceReauthorization,
     replaceAuthorization: Boolean(params.authorizationCode) || params.suppressStoredTokens,
     exchangesCode: Boolean(params.authorizationCode),
     lease,
@@ -542,6 +544,7 @@ async function runMcpOAuthAuthorizationAttempt(
   });
   params.login?.assertCurrent();
   let result: Awaited<ReturnType<typeof auth>> | undefined;
+  let needsNewClient = false;
   try {
     result = await auth(provider, {
       serverUrl: params.identity.serverUrl,
@@ -560,8 +563,20 @@ async function runMcpOAuthAuthorizationAttempt(
         ),
       ),
     });
+  } catch (error) {
+    needsNewClient = error instanceof McpOAuthReplacementClientRequiredError;
+    if (!needsNewClient) {
+      throw error;
+    }
   } finally {
-    await boundary.finish({ redirected: result === "REDIRECT" });
+    await boundary.finish({ redirected: needsNewClient || result === "REDIRECT" });
+  }
+  if (needsNewClient) {
+    return await runMcpOAuthAuthorizationAttempt(
+      { ...params, forceReauthorization: true },
+      lease,
+      context,
+    );
   }
   params.login?.assertCurrent();
   await lease.assertOwned();
@@ -627,6 +642,7 @@ export async function startMcpOAuthAuthorization(
           : undefined,
         scope: normalizeOptionalString(pendingChallenge?.scope),
         forceReauthorization,
+        retainStoredCredentials: scopeLimit !== undefined && store.tokens !== undefined,
         suppressStoredTokens:
           pendingChallenge?.requiresAuthorization === true ||
           (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
@@ -740,8 +756,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
         : undefined,
       scope: normalizeOptionalString(pendingChallenge?.scope),
       suppressStoredTokens: pendingChallenge?.requiresAuthorization === true,
-      retainStoredCredentials:
-        scopeLimit !== undefined && projectMcpOAuthCredentialsStatus(store).state === "authorized",
+      retainStoredCredentials: scopeLimit !== undefined && store.tokens !== undefined,
       login,
     },
     lease,

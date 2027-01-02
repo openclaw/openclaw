@@ -26,6 +26,7 @@ export async function startScopedMcpServer() {
     refreshScope?: string;
     rejectsRefreshScope?: boolean;
     refusesRegistration?: boolean;
+    refusesCode?: boolean;
     rotatesOnlyForOfflineAccess?: boolean;
     expiresIn: number;
     unauthorizedError: string;
@@ -91,7 +92,7 @@ export async function startScopedMcpServer() {
       const refreshes = form.get("grant_type") === "refresh_token";
       const presented = form.get("refresh_token") ?? "";
       const originalScope = refreshes ? refreshScopes.get(presented) : authorizedScope;
-      if (originalScope === undefined) {
+      if (originalScope === undefined || (!refreshes && control.refusesCode)) {
         return respondJson(response, { error: "invalid_grant" }, 400);
       }
       const requestedScope = refreshes ? form.get("scope") : null;

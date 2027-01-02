@@ -78,6 +78,14 @@ export function coversMcpOAuthScopeLimit(
   return isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length;
 }
 
+export function registrationCoversMcpOAuthScopeLimit(
+  limit: McpOAuthScopeLimit | undefined,
+  registeredScope: string | undefined,
+): boolean {
+  const registered = scopeNames(registeredScope);
+  return !limit || registered.length === 0 || limit.every((name) => registered.includes(name));
+}
+
 export function createMcpOAuthState(limit: McpOAuthScopeLimit | undefined): string {
   return `${limit ? STRICT_STATE_PREFIX : ""}${randomUUID()}`;
 }

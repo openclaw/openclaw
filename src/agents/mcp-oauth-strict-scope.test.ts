@@ -39,6 +39,7 @@ import {
   type ScopedMcpOAuthConfig,
 } from "./mcp-oauth-strict-scope.test-support.js";
 import {
+  cancelMcpOAuthAuthorization,
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
   completeOAuthCallback,
@@ -1158,7 +1159,16 @@ describe("consent for added scopes from another callback", () => {
   });
 
   it.each([
-    { client: "already registered for it", saved: () => cliClient(), callback: CLI_CALLBACK },
+    {
+      client: "registered for the callback and every scope",
+      saved: () => ({ ...cliClient(), scope: "docs.write offline_access docs.read" }),
+      callback: CLI_CALLBACK,
+    },
+    {
+      client: "registered for the callback without recorded scopes",
+      saved: () => cliClient(),
+      callback: CLI_CALLBACK,
+    },
     {
       client: "identified by a metadata URL",
       saved: () => ({ client_id: "https://clients.example/openclaw", issuer: fixture.origin }),
@@ -1186,20 +1196,198 @@ describe("consent for added scopes from another callback", () => {
     expect(fixture.registrations).toHaveLength(1);
   });
 
-  it("explains a service without registration and keeps the saved sign-in", async () => {
-    fixture.control.refusesRegistration = true;
-    fixture.control.refreshScope = "docs.read";
-    seedGrant("docs.read", { clientInformation: cliClient(), tokenExpiresAt: 1 });
-    const { clientInformation, tokens } = await readStore();
-    await expect(
-      startOperatorMcpOAuthLink({ ...linkParams(READ_WRITE), requestFullScope: true }),
-    ).rejects.toThrow("the service does not let OpenClaw register it");
-    const kept = await readStore();
-    expect(kept).toMatchObject({ clientInformation, tokens });
-    expect(kept.lastAuthorizationUrl).toBeUndefined();
-    expect(await accessToken(READ_WRITE)).toBe("fixture-access-1");
-    expect(refreshClients()).toEqual(["cli-client"]);
+  it.each([
+    {
+      gap: "another callback",
+      granted: "docs.read",
+      client: {},
+      oauth: READ_WRITE,
+      earlier: READ_WRITE,
+      message: "the service does not let OpenClaw register it",
+    },
+    {
+      gap: "another callback for a withheld grant",
+      granted: "docs.read docs.write",
+      client: {},
+      oauth: READ_ONLY,
+      earlier: { scope: "docs.read docs.write" },
+      message: "the service does not let OpenClaw register it",
+    },
+    {
+      gap: "more scopes than it registered",
+      granted: "docs.read",
+      client: { redirect_uris: [redirectUrl], scope: "docs.read" },
+      oauth: READ_WRITE,
+      earlier: READ_WRITE,
+      message: "the service does not let OpenClaw register again",
+    },
+  ])(
+    "explains a service without registration and keeps the saved sign-in for $gap",
+    async ({ granted, client, oauth, earlier, message }) => {
+      fixture.control.refusesRegistration = true;
+      fixture.control.refreshScope = granted;
+      seedGrant(granted, {
+        clientInformation: { ...cliClient(), ...client },
+        tokenExpiresAt: 1,
+      });
+      const { clientInformation, tokens } = await readStore();
+      await expect(
+        startOperatorMcpOAuthLink({ ...linkParams(oauth), requestFullScope: true }),
+      ).rejects.toThrow(message);
+      const kept = await readStore();
+      expect(kept).toMatchObject({ clientInformation, tokens });
+      expect(kept.lastAuthorizationUrl).toBeUndefined();
+      expect(await accessToken(earlier)).toBe("fixture-access-1");
+      expect(refreshClients()).toEqual(["cli-client"]);
+    },
+  );
+
+  describe.each([
+    {
+      reason: "the saved grant has a scope outside the limit",
+      granted: "docs.read docs.write",
+      client: {},
+      oauth: READ_ONLY,
+      callback: redirectUrl,
+      earlier: { scope: "docs.read docs.write" },
+    },
+    {
+      reason: "the saved grant has no recorded scope",
+      granted: undefined,
+      client: {},
+      oauth: READ_ONLY,
+      callback: redirectUrl,
+      earlier: { scope: "docs.read" },
+    },
+    {
+      reason: "the saved client is registered for fewer scopes",
+      granted: "docs.read",
+      client: { scope: "docs.read" },
+      oauth: READ_WRITE,
+      callback: CLI_CALLBACK,
+      earlier: READ_WRITE,
+    },
+  ])("when $reason", ({ granted, client, oauth, callback, earlier }) => {
+    const begin = async () => {
+      seedGrant(granted, {
+        clientInformation: { ...cliClient(), ...client },
+        tokenExpiresAt: 1,
+      });
+      const { clientInformation, tokens } = await readStore();
+      const started = await startMcpOAuthAuthorization(operator(), configFor(oauth), {
+        redirectUrl: callback,
+        requestFullScope: true,
+      });
+      if (started.status !== "redirect") {
+        throw new Error("Expected a sign-in address");
+      }
+      const requested = new URL(started.authorizationUrl).searchParams;
+      expect(requested.get("client_id")).toBe("fixture-client");
+      expect(requested.get("scope")).toBe(oauth.scope);
+      const pending = await readStore();
+      expect(pending).toMatchObject({
+        clientInformation,
+        tokens,
+        pendingClientInformation: {
+          client_id: "fixture-client",
+          redirect_uris: [callback],
+          scope: oauth.scope,
+        },
+      });
+      fixture.authorize(oauth.scope);
+      fixture.control.codeScope = oauth.scope;
+      return { saved: { clientInformation, tokens }, pending, state: started.state };
+    };
+
+    it.each(["cancelled", "refused by the provider"])(
+      "keeps the saved client and grant together after consent is %s",
+      async (ending) => {
+        const { saved, state: attempt } = await begin();
+        if (ending !== "cancelled") {
+          fixture.control.refusesCode = true;
+          await expect(finishSignIn(oauth)).rejects.toThrow("Existing authentication was retained");
+          expect(await readStore()).toMatchObject(saved);
+        }
+        await cancelMcpOAuthAuthorization(operator(), attempt);
+        const kept = await readStore();
+        expect(kept).toMatchObject(saved);
+        expect(kept).not.toHaveProperty("pendingClientInformation");
+        expect(fixture.refreshRequests).toEqual([]);
+        fixture.control.refreshScope = granted ?? "docs.read";
+        expect(await accessToken(earlier)).toBe("fixture-access-1");
+        expect(refreshClients()).toEqual(["cli-client"]);
+      },
+    );
+
+    it("replaces the saved client and grant together once consent succeeds", async () => {
+      const { pending } = await begin();
+      fixture.control.expiresIn = 1;
+      await finishSignIn(oauth);
+      const replaced = await readStore();
+      expect(replaced.clientInformation).toEqual(pending.pendingClientInformation);
+      expect(replaced.tokens).toMatchObject({
+        access_token: "fixture-access-1",
+        scope: oauth.scope,
+      });
+      expect(replaced).not.toHaveProperty("pendingClientInformation");
+      fixture.control.refreshScope = oauth.scope;
+      expect(await accessToken(oauth)).toBe("fixture-access-2");
+      expect(refreshClients()).toEqual(["fixture-client"]);
+    });
   });
+
+  it.each([
+    { record: "no issuer", issuer: undefined },
+    { record: "another issuer", issuer: "https://other.example.test" },
+  ])(
+    "asks for consent instead of renewing when the saved client has $record",
+    async ({ issuer }) => {
+      seedGrant(READ_WRITE.scope, {
+        clientInformation: { ...cliClient(), scope: "docs.read", issuer },
+        tokenExpiresAt: 1,
+      });
+      const { clientInformation, tokens } = await readStore();
+      expect((await askForEveryScope(redirectUrl)).status).toBe("redirect");
+      expect(fixture.registrations).toHaveLength(1);
+      expect(fixture.refreshRequests).toEqual([]);
+      expect(await readStore()).toMatchObject({
+        clientInformation,
+        tokens,
+        pendingClientInformation: { client_id: "fixture-client" },
+      });
+    },
+  );
+
+  it.each([
+    { gap: "another callback", client: {}, callback: redirectUrl },
+    { gap: "fewer scopes", client: { scope: "docs.read" }, callback: CLI_CALLBACK },
+  ])(
+    "renews with a saved client registered for $gap and replaces it only for consent",
+    async ({ client, callback }) => {
+      const clientInformation = { ...cliClient(), ...client };
+      seedGrant(READ_WRITE.scope, { clientInformation, tokenExpiresAt: 1 });
+      fixture.control.refreshScope = READ_WRITE.scope;
+      expect(await askForEveryScope(callback)).toEqual({ status: "authorized" });
+      const renewed = await readStore();
+      expect(renewed.clientInformation).toEqual(clientInformation);
+      expect(fixture.registrations).toEqual([]);
+
+      fixture.revokeRefresh("fixture-refresh-1");
+      seedMcpOAuthStoreForTest(operator().storeKey, { ...renewed, tokenExpiresAt: 1 });
+      expect((await askForEveryScope(callback)).status).toBe("redirect");
+      expect(refreshClients()).toEqual(["cli-client"]);
+      expect(await readStore()).toMatchObject({
+        clientInformation,
+        tokens: renewed.tokens,
+        refreshClaim: expect.any(String),
+        pendingClientInformation: {
+          client_id: "fixture-client",
+          redirect_uris: [callback],
+          scope: READ_WRITE.scope,
+        },
+      });
+    },
+  );
 
   it("keeps an earlier attempt's client when a newer one stops after registration", async () => {
     seedGrant("docs.read", { clientInformation: cliClient() });
