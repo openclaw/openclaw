@@ -79,6 +79,10 @@ type BundledHealthApi = {
     explainToolAvailability: (
       params: ExplainToolAvailabilityParams,
     ) => Promise<ToolAvailabilityReport>;
+    resolveAgentCliRuntime: (params: {
+      config: OpenClawConfig;
+      agentId: string;
+    }) => Promise<{ harness: string; modelSource: string } | undefined>;
   }) => void;
 };
 
@@ -110,6 +114,7 @@ type BundledHealthCheckParams = {
   runWithPluginStateSnapshot?: <T>(
     run: (pluginMetadataEnv: NodeJS.ProcessEnv) => Promise<T>,
   ) => Promise<T>;
+  sourceEnv?: NodeJS.ProcessEnv;
 };
 
 const HEALTH_CHECK_REGISTRATIONS: readonly ((
@@ -321,7 +326,7 @@ function registerOpenAIHealthChecks(
 }
 
 function registerSkillWorkshopHealthChecks(
-  _params: BundledHealthCheckParams,
+  { sourceEnv }: BundledHealthCheckParams,
   registerCheck: typeof registerHealthCheck,
 ): void {
   loadBundledPluginPublicArtifactModuleFromCandidatesSync<BundledHealthApi>({
@@ -334,6 +339,11 @@ function registerSkillWorkshopHealthChecks(
       const { explainToolAvailability } =
         await import("../agents/tool-availability-explanation.js");
       return await explainToolAvailability(params);
+    },
+    async resolveAgentCliRuntime({ config, agentId }) {
+      const { resolveConfiguredAgentCliRuntime } =
+        await import("../agents/configured-cli-runtime.js");
+      return await resolveConfiguredAgentCliRuntime(config, agentId, sourceEnv);
     },
   });
 }
