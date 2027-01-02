@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
-import { runTtsPersonas, runTtsProviders, runTtsVoices } from "./tts-runtime.js";
+import { runTtsConvert, runTtsPersonas, runTtsProviders, runTtsVoices } from "./tts-runtime.js";
 
 it("distinguishes malformed Gateway TTS provider lists from empty and populated lists", async () => {
   using rpc = vi.spyOn(await import("../../gateway/call.js"), "callGateway");
@@ -59,9 +59,16 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
         },
       });
       let expectedKey = "synthetic-profile-key";
+      const received: unknown[] = [];
       await withServer(
         (request, response) => {
+          received.push(request.headers["xi-api-key"]);
           const authorized = request.headers["xi-api-key"] === expectedKey;
+          if (request.method === "POST") {
+            response.writeHead(authorized ? 200 : 401, { "content-type": "audio/mpeg" });
+            response.end(Buffer.from([1, 2, 3]));
+            return;
+          }
           response.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
           response.end(
             JSON.stringify({
@@ -79,9 +86,28 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
           await expect(runTtsVoices("elevenlabs")).resolves.toEqual([
             { id: "saved-voice", name: "Saved voice" },
           ]);
+          const models = {
+            providers: {
+              elevenlabs: {
+                baseUrl: baseUrl + "/",
+                models: [],
+                apiKey: "elevenlabs:manual",
+              },
+            },
+          };
+          cfg.models = models;
+          setRuntimeConfigSnapshot(cfg, cfg);
+          await expect(runTtsVoices("elevenlabs")).resolves.toHaveLength(1);
+          models.providers.elevenlabs.baseUrl = "https://models.example.test";
+          setRuntimeConfigSnapshot(cfg, cfg);
+          await expect(runTtsVoices("elevenlabs")).rejects.toThrow(
+            "cannot be used at a different speech URL",
+          );
+          expect(received).toEqual(["synthetic-profile-key", "synthetic-profile-key"]);
 
           expectedKey = "synthetic-config-key";
           const explicit: OpenClawConfig = {
+            models: cfg.models,
             tts: {
               provider: "elevenlabs",
               providers: { elevenlabs: { baseUrl, apiKey: expectedKey } },
@@ -91,6 +117,54 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
           await expect(runTtsVoices()).resolves.toEqual([
             { id: "saved-voice", name: "Saved voice" },
           ]);
+          for (const scope of ["matching", "root", "channel", "persona", "persona-key"] as const) {
+            received.length = 0;
+            expectedKey =
+              scope === "persona-key" ? "synthetic-config-key" : "synthetic-profile-key";
+            const tts = { providers: { elevenlabs: { baseUrl: baseUrl + "/different" } } };
+            const config: OpenClawConfig = {
+              models: {
+                providers: {
+                  elevenlabs: { baseUrl, models: [], apiKey: "elevenlabs:manual" },
+                },
+              },
+              tts: {
+                provider: "elevenlabs",
+                providers: { elevenlabs: { baseUrl: baseUrl + "/" } },
+                ...(scope === "root" ? tts : {}),
+                ...(scope.startsWith("persona")
+                  ? {
+                      persona: "narrator",
+                      personas: {
+                        narrator: {
+                          providers: {
+                            elevenlabs: {
+                              baseUrl: baseUrl + "/different",
+                              ...(scope === "persona-key" ? { apiKey: expectedKey } : {}),
+                            },
+                          },
+                        },
+                      },
+                    }
+                  : {}),
+              },
+              ...(scope === "channel" ? { channels: { telegram: { tts } } } : {}),
+            };
+            setRuntimeConfigSnapshot(config, config);
+            const result = runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "elevenlabs",
+              transport: "local",
+              ...(scope === "channel" ? { channel: "telegram" } : {}),
+            });
+            if (scope === "matching" || scope === "persona-key") {
+              await expect(result).resolves.toMatchObject({ ok: true });
+              expect(received).toEqual([expectedKey]);
+            } else {
+              await expect(result).rejects.toThrow("cannot be used at a different speech URL");
+              expect(received).toEqual([]);
+            }
+          }
         },
       );
     },

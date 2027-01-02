@@ -6,16 +6,29 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
 import { isLoopbackHost } from "../../gateway/net.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
-import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
+import {
+  canonicalizeSpeechProviderId,
+  getSpeechProvider,
+  listSpeechProviders,
+} from "../../tts/provider-registry.js";
+import {
+  getResolvedSpeechProviderConfig,
+  mergeProviderConfigWithPersona,
+} from "../../tts/tts-provider-resolution.js";
 import type { TtsResult } from "../../tts/tts-runtime-types.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
-import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
+import {
+  readTtsPrefsAsync,
+  resolveTtsPersonaFromPrefs,
+  resolveTtsPersonaList,
+} from "../../tts/tts-settings.js";
 import {
   getTtsProviderAsync,
   listTtsPersonas,
@@ -84,6 +97,7 @@ export async function runTtsConvert(params: {
       cfg,
       provider: ttsProvider,
       channelId: params.channel,
+      prefsPath,
     });
     if (effectiveCfg !== cfg) {
       pinRuntimeConfigSnapshot(effectiveCfg);
@@ -143,6 +157,7 @@ async function injectTtsAuthProfileApiKey(params: {
   cfg: OpenClawConfig;
   provider?: string;
   channelId?: string;
+  prefsPath?: string;
 }): Promise<OpenClawConfig> {
   const { cfg } = params;
   if (!params.provider) {
@@ -182,6 +197,44 @@ async function injectTtsAuthProfileApiKey(params: {
   }).catch(() => undefined);
   if (!auth?.apiKey || auth.mode !== "api-key") {
     return cfg;
+  }
+  const modelBaseUrl = normalizeOptionalString(
+    resolveMergedModelProviderConfig(cfg, providerId)?.baseUrl,
+  );
+  if (auth.profileId && modelBaseUrl) {
+    const provider = getSpeechProvider(providerId, cfg);
+    if (!provider) {
+      return cfg;
+    }
+    const { providerConfig: speechConfig } = mergeProviderConfigWithPersona({
+      providerConfig: getResolvedSpeechProviderConfig(effectiveTtsConfig, providerId, cfg),
+      persona: params.prefsPath
+        ? resolveTtsPersonaFromPrefs(effectiveTtsConfig, await readTtsPrefsAsync(params.prefsPath))
+        : undefined,
+      provider,
+    });
+    if (normalizeOptionalString(speechConfig.apiKey)) {
+      return cfg;
+    }
+    const normalizeDestination = (baseUrl: string) => {
+      const resolved = provider.resolveConfig?.({
+        cfg,
+        rawConfig: { providers: { [providerId]: { ...speechConfig, baseUrl } } },
+        timeoutMs: effectiveTtsConfig.timeoutMs,
+      });
+      return new URL(normalizeOptionalString(resolved?.baseUrl) ?? baseUrl).href.replace(
+        /\/+$/u,
+        "",
+      );
+    };
+    if (
+      normalizeDestination(normalizeOptionalString(speechConfig.baseUrl) ?? modelBaseUrl) !==
+      normalizeDestination(modelBaseUrl)
+    ) {
+      throw new Error(
+        `The saved Models key for ${providerId} cannot be used at a different speech URL. Configure tts.providers.${providerId}.apiKey for that URL.`,
+      );
+    }
   }
 
   if (channelProvider && channelKey) {
