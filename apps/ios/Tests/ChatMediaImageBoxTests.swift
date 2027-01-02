@@ -90,7 +90,7 @@ struct ChatMediaImageBoxTests {
         window.frame = CGRect(x: 0, y: 0, width: paneWidth, height: 852)
         let row = ChatMessageBubble(
             message: .init(role: role, content: [attachment], timestamp: nil),
-            style: .standard, markdownVariant: .standard, displayOptions: [], showsAssistantAvatar: false,
+            style: .standard, markdownVariant: .standard, displayOptions: [],
             contextWindowTokens: nil, userMessageExpanded: false, onToggleUserMessageExpanded: {},
             inlineWidgetScope: .init(
                 modelID: ObjectIdentifier(window),

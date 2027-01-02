@@ -2423,6 +2423,35 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun waitingMessagesLeaveOneAtATimeWithTheirLatestText() =
+    outboxTest {
+      val chat = controller()
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("agent:main:main")
+      runCurrent()
+      for (text in listOf("first", "second", "third")) assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList()))
+
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(listOf("first"), gateway.sentMessages)
+
+      val waiting = chat.outboxItems.value.filter { it.status == ChatOutboxStatus.Queued }
+      assertTrue(chat.editQueuedMessage(waiting.first().id, "second, edited"))
+      assertFalse(chat.editQueuedMessage(gateway.sentIdempotencyKeys.single(), "too late"))
+      runCurrent()
+      assertEquals(listOf("first"), gateway.sentMessages)
+
+      // A finished reply and a stopped one each release exactly the next message.
+      chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[0], 1))
+      runCurrent()
+      assertEquals(listOf("first", "second, edited"), gateway.sentMessages)
+      chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[1], 1, state = "aborted"))
+      runCurrent()
+      assertEquals(listOf("first", "second, edited", "third"), gateway.sentMessages)
+    }
+
+  @Test
   fun projectedSendAcrossSessionRoundTripIsReprojectedAfterAck() =
     outboxTest {
       val chat = controller()
@@ -2468,6 +2497,7 @@ class ChatControllerOutboxTest {
       chat.load("agent:main:main")
       advanceUntilIdle()
 
+      var saved = false
       val send =
         async {
           chat.sendMessageAwaitAcceptance(
@@ -2480,9 +2510,11 @@ class ChatControllerOutboxTest {
                 agentId = "main",
                 sessionKey = "agent:main:main",
               ),
+            onSaved = { saved = true },
           )
         }
       runCurrent()
+      assertTrue("The editor is free before the Gateway answers", saved)
       chat.switchSession("agent:other:main")
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())

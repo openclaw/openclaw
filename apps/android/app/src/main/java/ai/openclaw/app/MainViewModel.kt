@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatAccess
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatCompaction
@@ -8,24 +9,38 @@ import ai.openclaw.app.chat.ChatConnectorCatalog
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.ChatGoalAction
+import ai.openclaw.app.chat.ChatGoalChange
+import ai.openclaw.app.chat.ChatHistory
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatHistoryPart
 import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatMessageHit
+import ai.openclaw.app.chat.ChatMessageTarget
 import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
+import ai.openclaw.app.chat.ChatPeople
+import ai.openclaw.app.chat.ChatPeopleTarget
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
+import ai.openclaw.app.chat.ChatPullRequestFeed
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.chat.ChatSubagent
+import ai.openclaw.app.chat.ChatSubagentRoster
+import ai.openclaw.app.chat.ChatSuggestion
+import ai.openclaw.app.chat.ChatSuggestionResolution
+import ai.openclaw.app.chat.ChatSuggestionsState
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatWidgetResource
+import ai.openclaw.app.chat.ChatWorkspaceStart
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.SelectedTalkTarget
@@ -44,6 +59,7 @@ import ai.openclaw.app.gateway.GatewayProxyPrincipal
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gateway.gatewayProxyDestination
@@ -63,9 +79,12 @@ import ai.openclaw.app.ui.chat.ChatComposerAttachmentNotice
 import ai.openclaw.app.ui.chat.ChatComposerSendRequest
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
+import ai.openclaw.app.ui.chat.ChatTaskProgressVisibility
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
+import ai.openclaw.app.ui.chat.mergeSharedChatText
+import ai.openclaw.app.ui.chat.sharedAttachmentSource
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
@@ -115,9 +134,8 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 enum class ChatDraftPlacement {
-  Replace,
-  BeforeExisting,
   AfterExisting,
+  BeforeExisting,
 }
 
 internal data class ChatDraft(
@@ -168,9 +186,7 @@ data class ChatShareDraft(
   val id: Long,
   val text: String?,
   val attachments: List<SharedAttachment>,
-  val droppedAttachmentCount: Int,
-  val unsupportedAttachmentCount: Int = 0,
-  val unreadableMetadataCount: Int = 0,
+  val skipped: List<SkippedAttachment> = emptyList(),
 )
 
 internal const val MAX_PENDING_CHAT_SHARES = 16
@@ -377,20 +393,6 @@ class MainViewModel internal constructor(
   private val chatDraftState = MutableStateFlow<ChatDraft?>(null)
   internal val chatDraft: StateFlow<ChatDraft?> = chatDraftState
   private val chatDraftLock = Any()
-  private val chatBrowserDismissalsState = MutableStateFlow<Map<ChatComposerOwner, List<String>>>(emptyMap())
-  internal val chatBrowserDismissals = chatBrowserDismissalsState.asStateFlow()
-
-  internal fun dismissChatBrowser(
-    owner: ChatComposerOwner,
-    presentation: List<String>,
-  ) {
-    chatBrowserDismissalsState.update { it + (owner to presentation) }
-  }
-
-  internal fun reopenChatBrowser(owner: ChatComposerOwner) {
-    chatBrowserDismissalsState.update { it - owner }
-  }
-
   private var attachedComposerRuntime: NodeRuntime? = null
   private var removeChatSessionDeletionListener: (() -> Unit)? = null
 
@@ -599,6 +601,7 @@ class MainViewModel internal constructor(
     runtimeState(initial = SessionGroupCatalogSnapshot()) { it.chat.sessionGroupCatalog }
   internal val sessionRosterHasMore: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterHasMore }
   internal val sessionRosterLoadingMore: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterLoadingMore }
+  internal val sessionRosterRead: StateFlow<Boolean?> = runtimeState(initial = null) { it.chat.sessionRosterRead }
   internal val sessionRosterLoadFailed: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionRosterLoadFailed }
 
   internal fun refreshSessionGroups() = ensureRuntime().chat.refreshSessionGroups()
@@ -614,8 +617,7 @@ class MainViewModel internal constructor(
   internal suspend fun loadMoreChatSessions(): Boolean = ensureRuntime().chat.loadMoreSessions()
 
   val sessionCustomGroups: StateFlow<List<String>> = prefs.sessionCustomGroups
-  val sidebarPageOrder: StateFlow<List<String>> = prefs.sidebarPageOrder
-  val sidebarVisiblePages: StateFlow<List<String>> = prefs.sidebarVisiblePages
+  val sidebarPages: StateFlow<List<String>> = prefs.sidebarPages
   val sessionCatalogAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.sessionCatalogAvailable }
   internal val personalSessionPinAccess = runtimeState(initial = PersonalSessionPinAccess.Unsupported) { it.personalSessionPinAccess }
@@ -631,6 +633,7 @@ class MainViewModel internal constructor(
   val gatewayAgents: StateFlow<List<GatewayAgentSummary>> = runtimeState(initial = emptyList()) { it.gatewayAgents }
   val cronStatus: StateFlow<GatewayCronStatus> = runtimeState(initial = GatewayCronStatus(enabled = false, jobs = 0, nextWakeAtMs = null)) { it.cronStatus }
   val cronJobs: StateFlow<List<GatewayCronJobSummary>> = runtimeState(initial = emptyList()) { it.cronJobs }
+  internal val cronJobRevisions: StateFlow<Map<String, Int>> = runtimeState(initial = emptyMap()) { it.cronJobRevisions }
   val cronRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.cronRefreshing }
   val cronErrorText: StateFlow<String?> = runtimeState(initial = null) { it.cronErrorText }
   val cronJobDetailState: StateFlow<GatewayCronJobDetailState> = runtimeState(initial = GatewayCronJobDetailState.Idle) { it.cronJobDetailState }
@@ -747,8 +750,49 @@ class MainViewModel internal constructor(
   internal val chatMessageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = runtimeState(initial = emptyMap()) { it.chat.messageReactions }
   internal val chatCanReact: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canReact }
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
+
+  /** The person reading. Unlike [chatReactionViewerId], it stays known while disconnected. */
+  internal val chatReaderId: StateFlow<String?> =
+    combine(chatReactionViewerId, activeGatewayStableId) { live, gateway -> live ?: gateway?.let(prefs::loadGatewayProfileId) }
+      .stateIn(viewModelScope, SharingStarted.Eagerly, activeGatewayStableId.value?.let(prefs::loadGatewayProfileId))
+
+  internal val chatPeople: StateFlow<ChatPeople> = runtimeState(initial = ChatPeople()) { it.chatPeople.state }
+
+  internal val chatPullRequests: StateFlow<ChatPullRequestFeed> = runtimeState(initial = ChatPullRequestFeed()) { it.chatPullRequests.state }
+  internal val hiddenChatPullRequests: StateFlow<List<String>> = prefs.hiddenChatPullRequests
+
+  internal fun showChatPullRequests(owner: ChatComposerOwner?) {
+    runtimeRef.value?.chatPullRequests?.show(owner)
+  }
+
+  internal fun setChatPullRequestHidden(
+    id: String,
+    hidden: Boolean,
+  ) = prefs.setChatPullRequestHidden(id, hidden)
+
+  internal fun showChatPeople(
+    target: ChatPeopleTarget?,
+    visible: Boolean,
+  ) {
+    runtimeRef.value?.chatPeople?.show(target, visible)
+  }
+
+  internal fun chatPeopleTarget(): ChatPeopleTarget? = runtimeRef.value?.chatPeople?.currentTarget
+
+  internal suspend fun setChatAccess(
+    target: ChatPeopleTarget,
+    personId: String,
+    access: ChatAccess,
+    invite: Boolean,
+  ): Boolean = runtimeRef.value?.chatPeople?.setAccess(target, personId, access, invite) == true
+
+  internal fun setChatTyping(typing: Boolean) {
+    runtimeRef.value?.chatPeople?.setTyping(typing)
+  }
+
   val chatHistoryLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.historyLoading }
   internal val chatHistoryAccess: StateFlow<ChatHistoryAccess> = runtimeState(initial = ChatHistoryAccess.Unknown) { it.chat.historyAccess }
+  internal val chatMessageTarget: StateFlow<ChatMessageTarget?> = runtimeState(initial = null) { it.chat.messageTarget }
   internal val chatHistoryPaging: StateFlow<ChatHistoryPaging> = runtimeState(initial = ChatHistoryPaging()) { it.chat.historyPaging }
 
   internal fun loadChatHistoryPage(part: ChatHistoryPart) = ensureRuntime().chat.loadHistoryPage(part)
@@ -773,7 +817,16 @@ class MainViewModel internal constructor(
   val chatToolActivities: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.toolActivities }
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }
   val chatProgressCard: StateFlow<ChatProgressCard?> = runtimeState(initial = null) { it.chat.progressCard }
+  val chatWorkspaceStarts: StateFlow<Map<String, ChatWorkspaceStart>> = runtimeState(initial = emptyMap()) { it.chat.workspaceStarts }
+  private val _dismissedWorkspaceConflicts = MutableStateFlow(emptySet<String>())
+  val dismissedWorkspaceConflicts: StateFlow<Set<String>> = _dismissedWorkspaceConflicts
+  val chatProgressCardRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.progressCardRefreshing }
+  val chatSuggestions: StateFlow<ChatSuggestionsState> = runtimeState(initial = ChatSuggestionsState()) { it.chat.suggestions.state }
+
+  val chatGoalChanges: StateFlow<Map<String, ChatGoalChange>> = runtimeState(initial = emptyMap()) { it.chat.goalChanges.bySession }
+  internal val chatTaskProgress = ChatTaskProgressVisibility(prefs.chatTaskProgressVisible, prefs::setChatTaskProgressVisible)
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
+  internal val chatSubagents: StateFlow<ChatSubagentRoster?> = runtimeState(initial = null) { it.chat.subagents }
   val chatSwarmGroups: StateFlow<List<ChatSwarmGroup>> = runtimeState(initial = emptyList()) { it.chat.swarmGroups }
   val chatSessionBranches: StateFlow<List<SessionBranch>> = runtimeState(initial = emptyList()) { it.chat.sessionBranches }
   val chatSessionBranchesLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionBranchesLoading }
@@ -784,6 +837,7 @@ class MainViewModel internal constructor(
   val chatCommands: StateFlow<List<ChatCommandEntry>> = runtimeState(initial = emptyList<ChatCommandEntry>()) { it.chat.commands }
   val chatOutboxItems: StateFlow<List<ChatOutboxItem>> = runtimeState(initial = emptyList()) { it.chat.outboxItems }
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
+  internal val chatAdmittingMessageId: StateFlow<String?> = runtimeState(initial = null) { it.chat.admittingMessageId }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
     runtimeState(initial = null) { it.messageSpeechState }
   internal val chatDisplayOptions: StateFlow<ChatDisplayOptions> = prefs.chatDisplayOptions
@@ -893,7 +947,6 @@ class MainViewModel internal constructor(
     // Repeat after suspending share cleanup. Any callback that raced the first tombstone is
     // serialized with this final token-and-attachment purge before cleanup returns.
     chatComposerState.removeMediaOwners(matches)
-    chatBrowserDismissalsState.update { dismissals -> dismissals.filterKeys { !matches(it) } }
   }
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
@@ -1156,15 +1209,19 @@ class MainViewModel internal constructor(
   /** Routes assistant intents into chat, either as a draft or queued auto-send prompt. */
   fun handleAssistantLaunch(request: AssistantLaunchRequest) {
     _requestedHomeDestination.value = HomeDestination.Chat
-    chatShareDraftQueue.clear()
+    val prompt = request.prompt ?: return
     val owner = currentOrProvisionalChatComposerOwner()
     if (request.autoSend) {
-      pendingAssistantAutoSendMutable.value = request.prompt?.let { PendingAssistantAutoSend(prompt = it, owner = owner) }
+      pendingAssistantAutoSendMutable.value = PendingAssistantAutoSend(prompt = prompt, owner = owner)
       setChatDraft(null)
       return
     }
     pendingAssistantAutoSendMutable.value = null
-    setChatDraft(request.prompt?.let { ChatDraft(text = it, placement = ChatDraftPlacement.Replace, owner = owner) })
+    synchronized(chatDraftLock) {
+      val waiting = chatDraftState.value?.takeIf { it.owner == owner && it.placement == ChatDraftPlacement.AfterExisting }
+      chatDraftState.value =
+        ChatDraft(text = mergeSharedChatText(prompt, waiting?.text.orEmpty()), placement = ChatDraftPlacement.AfterExisting, owner = owner)
+    }
   }
 
   /**
@@ -1218,7 +1275,7 @@ class MainViewModel internal constructor(
     initial: Boolean,
   ): Boolean {
     val text = request.text.takeUnless { initial && restoredInitialShare != null }
-    if (text == null && request.attachments.isEmpty() && request.droppedAttachmentCount == 0) return true
+    if (text == null && request.attachments.isEmpty() && request.skipped.isEmpty()) return true
     val id = chatShareDraftSeq.incrementAndGet()
     val accepted =
       chatShareDraftQueue.enqueue(
@@ -1226,9 +1283,7 @@ class MainViewModel internal constructor(
           id = id,
           text = text,
           attachments = request.attachments,
-          droppedAttachmentCount = request.droppedAttachmentCount,
-          unsupportedAttachmentCount = request.unsupportedAttachmentCount,
-          unreadableMetadataCount = request.unreadableMetadataCount,
+          skipped = request.skipped,
         ),
         owner,
       )
@@ -1236,7 +1291,6 @@ class MainViewModel internal constructor(
     if (initial && text != null) initialShareDraftId = id
     _requestedHomeDestination.value = HomeDestination.Chat
     pendingAssistantAutoSendMutable.value = null
-    setChatDraft(null)
     return true
   }
 
@@ -1868,7 +1922,7 @@ class MainViewModel internal constructor(
     decision: String,
   ): Unit = ensureRuntime().resolveExecApproval(id = id, decision = decision)
 
-  fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice): Unit = ensureRuntime().dismissExecApprovalsNotice(expected)
+  internal fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice): Unit = ensureRuntime().dismissExecApprovalsNotice(expected)
 
   fun refreshChannels(): Unit = ensureRuntime().refreshChannels()
 
@@ -1891,9 +1945,7 @@ class MainViewModel internal constructor(
     archived: Boolean = false,
   ): Unit = ensureRuntime().chat.refreshSessions(limit = limit, archived = archived)
 
-  internal suspend fun patchChatSession(patch: ChatSessionPatch) {
-    ensureRuntime().chat.patchSession(patch)
-  }
+  internal suspend fun patchChatSession(patch: ChatSessionPatch): Boolean = ensureRuntime().chat.patchSession(patch)
 
   suspend fun deleteChatSession(
     key: String,
@@ -1944,10 +1996,32 @@ class MainViewModel internal constructor(
     fromLastCompleted: Boolean = false,
   ): String? = ensureRuntime().chat.forkSession(parentKey, ownerAgentId, fromLastCompleted)
 
+  /** Adds quoted text after the draft of [owner] while that chat is still open. */
+  internal fun addChatReference(
+    owner: ChatComposerOwner,
+    reference: String,
+  ): Boolean {
+    if (!isCurrentChatComposerOwner(owner)) return false
+    val draft = chatComposerState.textDrafts[owner]
+    chatComposerState.textDrafts[owner] = draft + (if (draft.isEmpty() || draft.endsWith("\n")) "" else "\n") + reference
+    return true
+  }
+
+  internal suspend fun resetChatHistory(
+    owner: ChatComposerOwner,
+    selectionGeneration: Long,
+    expectedSessionId: String,
+  ): Boolean {
+    if (!isCurrentChatSelection(owner, selectionGeneration)) return false
+    return ensureRuntime().chat.resetSessionHistory(owner.sessionKey, expectedSessionId)
+  }
+
   internal fun rewindChatAtEntry(
     entryId: String,
     owner: ChatComposerOwner,
+    selectionGeneration: Long,
   ) {
+    if (!isCurrentChatSelection(owner, selectionGeneration)) return
     val guard = chatComposerState.textDrafts.captureForRestore(owner)
     viewModelScope.launch {
       val result = ensureRuntime().rewindChatAtEntry(entryId) ?: return@launch
@@ -1966,6 +2040,18 @@ class MainViewModel internal constructor(
       chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments)
     }
   }
+
+  internal fun trackChatSubagents(): Unit = ensureRuntime().chat.trackSubagents()
+
+  internal suspend fun readChatSubagent(
+    owner: ChatComposerOwner,
+    sessionKey: String,
+  ): ChatHistory = ensureRuntime().chat.readSubagentTranscript(owner, sessionKey)
+
+  internal suspend fun stopChatSubagent(
+    owner: ChatComposerOwner,
+    child: ChatSubagent,
+  ): Unit = ensureRuntime().chat.stopSubagent(owner, child)
 
   internal suspend fun describeChatOrigin(sessionKey: String): ChatSessionEntry? = ensureRuntime().chat.describeChatOrigin(sessionKey)
 
@@ -2000,6 +2086,12 @@ class MainViewModel internal constructor(
       !runtime.chat.sessionBranchesLoading.value &&
       runtime.chat.sessionBranches.value
         .any { it.leafEntryId == leafEntryId && !it.active }
+  }
+
+  /** Null once another chat or Gateway is open. */
+  internal fun chatRequestLease(owner: ChatComposerOwner): GatewaySession.RequestLease? {
+    if (!isCurrentChatComposerOwner(owner)) return null
+    return runtimeRef.value?.captureChatRequestLease(owner.gatewayStableId ?: return null)
   }
 
   suspend fun loadSessionDiff(
@@ -2111,9 +2203,7 @@ class MainViewModel internal constructor(
     viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
 
-  fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)
-
-  fun setSidebarVisiblePages(pageIds: List<String>): Unit = prefs.setSidebarVisiblePages(pageIds)
+  fun setSidebarPages(pageIds: List<String>): Unit = prefs.setSidebarPages(pageIds)
 
   /** Reads the authoritative flows at commit time so stale Compose callbacks cannot cross chats. */
   private fun currentChatComposerOwner(): ChatComposerOwner? {
@@ -2239,6 +2329,17 @@ class MainViewModel internal constructor(
     sources: List<ChatAttachmentSource>,
   ): Job = prepareChatAttachments(chatComposerState.beginImport(owner), sources, sources.size)
 
+  internal fun importChatShare(
+    owner: ChatComposerOwner,
+    share: ChatShareDraft,
+  ) {
+    chatComposerState.textDrafts[owner] = mergeSharedChatText(share.text, chatComposerState.textDrafts[owner])
+    chatComposerState.addShareReview(owner, share.skipped)
+    if (share.attachments.isNotEmpty()) {
+      importChatComposerAttachments(owner, share.attachments.map { sharedAttachmentSource(nodeApp.contentResolver, it) })
+    }
+  }
+
   internal fun retryChatComposerAttachment(id: String): Job? {
     val source = chatComposerState.retryPreparation(id) ?: return null
     return viewModelScope.launch(attachmentPreparation) { prepareChatAttachment(id, source) }
@@ -2309,12 +2410,12 @@ class MainViewModel internal constructor(
     } catch (_: AttachmentMetadataReadException) {
       chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnreadableMetadata)
     } catch (_: UnsupportedSharedAttachmentException) {
-      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnsupportedType)
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.UnsupportedType, SkippedAttachmentReason.UnsupportedType)
     } catch (_: AttachmentTooLargeException) {
-      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment)
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment, SkippedAttachmentReason.TooLarge)
     } catch (_: SecurityException) {
       // The sender's access ended, so another attempt would be refused as well.
-      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment)
+      chatComposerState.rejectPreparation(id, ChatComposerAttachmentNotice.Attachment, SkippedAttachmentReason.AccessEnded)
     } catch (_: Exception) {
       chatComposerState.failPreparation(id)
     }
@@ -2355,6 +2456,14 @@ class MainViewModel internal constructor(
     archived: Boolean,
   ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
 
+  internal suspend fun searchChatMessages(query: String): List<ChatMessageHit>? = ensureRuntime().chat.searchMessages(query)
+
+  internal fun openChatMessage(hit: ChatMessageHit): Unit = ensureRuntime().chat.openMessage(hit)
+
+  internal fun clearChatMessageTarget() {
+    runtimeRef.value?.chat?.clearMessageTarget()
+  }
+
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 
   internal fun cancelNewChatFocus() {
@@ -2374,6 +2483,13 @@ class MainViewModel internal constructor(
 
   fun deleteChatOutboxCommand(id: String): Unit = ensureRuntime().chat.deleteOutboxCommand(id)
 
+  internal suspend fun editQueuedChatMessage(
+    id: String,
+    text: String,
+  ): Boolean = ensureRuntime().chat.editQueuedMessage(id, text)
+
+  internal suspend fun discardQueuedChatMessage(id: String): Boolean = ensureRuntime().chat.discardQueuedMessage(id)
+
   fun updateChatQuestionDraft(
     prompt: ChatQuestionPrompt,
     update: (ChatQuestionDraft) -> ChatQuestionDraft,
@@ -2383,6 +2499,51 @@ class MainViewModel internal constructor(
     prompt: ChatQuestionPrompt,
     answers: Map<String, List<String>>,
   ): Unit = ensureRuntime().chat.resolveQuestion(prompt, answers)
+
+  fun canRestartChatWorkspace(): Boolean = runtimeRef.value?.chat?.canRestartWorkspace() == true
+
+  fun restartChatWorkspace(): Unit = ensureRuntime().chat.restartWorkspace()
+
+  fun dismissChatWorkspaceStart(sessionId: String): Unit = ensureRuntime().chat.dismissWorkspaceStart(sessionId)
+
+  /** Hides the warning only. The conflict stays in its turn. */
+  fun dismissWorkspaceConflict(stagedResultRef: String): Unit = _dismissedWorkspaceConflicts.update { it + stagedResultRef }
+
+  fun canResolveChatSuggestions(): Boolean = runtimeRef.value?.chat?.advertises("session.suggestions.resolve") == true
+
+  fun showChatSuggestions() {
+    runtimeRef.value?.chat?.showSuggestions()
+  }
+
+  /** An edited suggestion joins the draft of the chat it was made in and is never sent for the person. */
+  internal fun resolveChatSuggestion(
+    suggestion: ChatSuggestion,
+    resolution: ChatSuggestionResolution,
+    owner: ChatComposerOwner,
+  ) = ensureRuntime().chat.resolveSuggestion(suggestion, resolution) { accepted ->
+    if (resolution == ChatSuggestionResolution.Edit) setChatDraft(ChatDraft(text = accepted.text, placement = ChatDraftPlacement.AfterExisting, owner = owner))
+  }
+
+  suspend fun addChatSuggestion(text: String): Boolean = ensureRuntime().chat.addSuggestion(text)
+
+  fun canChangeChatGoal(delete: Boolean): Boolean = runtimeRef.value?.chat?.advertises(if (delete) "sessions.goal.clear" else "sessions.goal.update") == true
+
+  fun changeChatGoal(
+    goalId: String,
+    action: ChatGoalAction,
+  ): Unit = ensureRuntime().chat.changeGoal(goalId, action)
+
+  fun checkChatGoalChange(): Unit = ensureRuntime().chat.checkGoalChange()
+
+  fun dismissChatGoalChange(sessionId: String): Unit = ensureRuntime().chat.goalChanges.dismiss(sessionId)
+
+  fun canChangeChatProgressCard(method: String): Boolean = runtimeRef.value?.chat?.advertises(method) == true
+
+  fun setChatTaskProgressVisible(value: Boolean): Unit = prefs.setChatTaskProgressVisible(value)
+
+  fun refreshChatProgressCard(): Unit = ensureRuntime().chat.requestProgressCardRefresh()
+
+  fun clearSavedChatProgressCard(card: ChatProgressCard): Unit = ensureRuntime().chat.clearSavedProgressCard(card)
 
   fun skipChatQuestion(prompt: ChatQuestionPrompt): Unit = ensureRuntime().chat.skipQuestion(prompt)
 
@@ -2426,6 +2587,7 @@ class MainViewModel internal constructor(
               attachments = outgoing,
               mentions = request.mentions,
               idempotencyKey = request.commandId,
+              onSaved = { chatComposerState.completeSend(request, accepted = true) },
             )
           }.getOrDefault(false)
       } finally {

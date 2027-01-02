@@ -98,6 +98,7 @@ internal fun PreparedChatHistory.projectToolActivity(
           tool.copy(
             arguments = tool.arguments ?: displayCall.args,
             isError = tool.isError || call.isError == true,
+            reviews = call.reviews.ifEmpty { tool.reviews },
             activity =
               if (call.activity?.status in setOf("blocked", "failed", "skipped")) {
                 call.activity
