@@ -71,6 +71,7 @@ export type SkillWorkshopToolOptions = {
   sessionKey?: string;
   runId?: string;
   readOnly?: boolean;
+  writeBlockedReason?: string;
   reviewOf?: string;
   assertInvocationCurrent?: () => void;
 };
@@ -126,6 +127,9 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         throw new WorkshopWriteError(
           operatorRefusalText("managed-skill-read-only", "change this skill"),
         );
+      }
+      if (options.writeBlockedReason) {
+        throw new WorkshopWriteError(options.writeBlockedReason);
       }
       return run();
     };

@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  noteReplyOperationJoinedChannelInput,
+  noteReplyOperationSourceReply,
+} from "../../sessions/reply-operation-steered-input.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { createTestFinalizationContext } from "./agent-runner-result-accounting.persistence.test-support.js";
@@ -70,6 +74,21 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
     }
     expect(failMock).not.toHaveBeenCalled();
     expect(onAgentRunTerminalOutcome).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { answered: false, expected: ["Joined answer."] },
+    { answered: true, expected: [] },
+  ])("shows a joined answer after no_change (answered=$answered)", async (row) => {
+    const { context } = createContext();
+    noteReplyOperationJoinedChannelInput(context.replyOperation);
+    if (row.answered) {
+      noteReplyOperationSourceReply(context.replyOperation);
+      context.execution.result.sourceReplyDeliveryState = "delivered";
+    }
+    context.execution.result.payloads = [{ text: "Joined answer." }];
+
+    expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
 
   it("keeps a terminal failure visible after record_result no_change", async () => {
