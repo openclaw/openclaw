@@ -545,6 +545,82 @@ it("keeps the archive receipt and its Undo when plugin keyed storage is unavaila
   }
 });
 
+it("refuses internal harness wrapper IDs and oversized total markdown across a skill", async () => {
+  await refuses(
+    create("1. Run openclaw_direct__node_exec to sign remotely."),
+    'internal harness wrapper "openclaw_direct__node_exec"',
+  );
+
+  await create("1. Run `git commit -S`.");
+  await refuses(
+    write("references/remote.md", "Call functions.exec with base64.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+
+  await write("references/part-a.md", `${"a".repeat(25_000)}\n`);
+  await refuses(
+    write("references/part-b.md", `${"b".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/part-c.markdown", `${"c".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/wrapper.markdown", "Call functions.exec here.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+  await create("1. Check nm.", "nm-budget");
+  await refuses(
+    lib.writeWorkshopSkillFile(ctx, {
+      name: "nm-budget",
+      filePath: "references/node_modules/a.md",
+      content: `${"n".repeat(25_000)}\n`,
+    }),
+    "node_modules is not a skill support directory",
+  );
+  const installedNm = skillPath("nm-budget", "scripts", "node_modules", "pkg", "README.md");
+  await fs.mkdir(path.dirname(installedNm), { recursive: true });
+  await fs.writeFile(installedNm, `${"n".repeat(49_000)}\n`);
+  await lib.patchWorkshopSkill(ctx, {
+    name: "nm-budget",
+    oldText: "1. Check nm.",
+    newText: "1. Check nm.\n2. Verify output.",
+  });
+  await write("scripts/helper.sh", `#!/usr/bin/env bash\n# ${"x".repeat(30_000)}\n`);
+
+  await fs.writeFile(skillPath("deploy", "references", "legacy.md"), `${"l".repeat(30_000)}\n`);
+  await refuses(
+    write("references/legacy.md", `${"l".repeat(30_001)}\n`),
+    "markdown files would total",
+  );
+  await write("references/legacy.md", `${"m".repeat(30_000)}\n`);
+  await write("references/legacy.md", `${"l".repeat(26_000)}\n`);
+
+  await seed(
+    "legacy-wrapper",
+    skill(
+      "legacy-wrapper",
+      "1. Run openclaw_direct__node_exec.\n2. Retry openclaw_direct__node_exec.",
+    ),
+  );
+  await lib.archiveWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  await lib.restoreWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  expect(await readLive("legacy-wrapper")).toContain("openclaw_direct__node_exec");
+
+  await patch(
+    "1. Run openclaw_direct__node_exec.",
+    "1. Run `git commit -S`.",
+    ctx,
+    "legacy-wrapper",
+  );
+  expect(await readLive("legacy-wrapper")).toContain("1. Run `git commit -S`.");
+  await refuses(
+    patch("2. Retry openclaw_direct__node_exec.", "2. Call functions.exec.", ctx, "legacy-wrapper"),
+    'internal harness wrapper "functions.exec"',
+  );
+});
+
 describe("archiveUnusedWorkshopSkills", () => {
   const DAY_MS = 24 * 60 * 60_000;
   function agentConfig(runtime = "openclaw", sandbox?: "non-main"): OpenClawConfig {
@@ -800,6 +876,59 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(await archiveUnused(codex, gapMs + 29 * DAY_MS)).toEqual([]);
     const archived = await archiveUnused(codex, gapMs + 31 * DAY_MS);
     expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it("counts a case-insensitive replacement once when lstat matches an existing file", async () => {
+    const skillDir = path.join(resolveWorkshopSkillsDir({}, "main"), "case-skill");
+    await lib.createWorkshopSkill(ctx, {
+      name: "case-skill",
+      content: skill("case-skill", "steps"),
+    });
+    await lib.writeWorkshopSkillFile(ctx, {
+      name: "case-skill",
+      filePath: "references/Guide.md",
+      content: `${"g".repeat(26_000)}\n`,
+    });
+    const canonicalPath = path.join(skillDir, "references", "Guide.md");
+    const aliasPath = path.join(skillDir, "references", "guide.md");
+    const canonicalStat = await fs.lstat(canonicalPath);
+    const origLstat = fs.lstat.bind(fs);
+    const spy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        return canonicalStat;
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    const missingSpy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).rejects.toThrow("markdown files would total");
+    } finally {
+      missingSpy.mockRestore();
+    }
   });
 
   it("keeps the observation window across observed turns", async () => {
