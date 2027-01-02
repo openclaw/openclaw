@@ -223,8 +223,10 @@ describe("collectDevicePairingHealthFindings", () => {
       command: "openclaw --profile default doctor --fix",
     },
     { profile: "dev", selected: "dev", command: "openclaw --profile dev doctor --fix" },
-    { profile: "work", command: "openclaw doctor --fix" },
-    { profile: "dev", command: "openclaw doctor --fix" },
+    { profile: "work", command: "openclaw doctor --fix with OPENCLAW_PROFILE=work set" },
+    { profile: "default", command: "openclaw doctor --fix with OPENCLAW_PROFILE=default set" },
+    { profile: "dev", command: "openclaw doctor --fix with OPENCLAW_PROFILE=dev set" },
+    { profile: "not valid", command: "openclaw doctor --fix" },
     {
       container: "gateway",
       command:

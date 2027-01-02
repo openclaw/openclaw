@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatNonDevRecoveryCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { isValidProfileName } from "../cli/profile-utils.js";
 import { getSelectedCliProfile } from "../cli/profile.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import {
@@ -431,11 +432,14 @@ async function collectLocalDeviceAuthFindings(
 }
 
 function formatOfflineRepairCommand(env: NodeJS.ProcessEnv = process.env): string {
-  const command = formatRecoveryCommand("openclaw doctor --fix", {
-    OPENCLAW_PROFILE: getSelectedCliProfile(),
-  });
-  return env.OPENCLAW_CONTAINER_HINT?.trim()
-    ? `${command} in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)`
+  const cliProfile = getSelectedCliProfile();
+  const command = formatRecoveryCommand("openclaw doctor --fix", { OPENCLAW_PROFILE: cliProfile });
+  if (env.OPENCLAW_CONTAINER_HINT?.trim()) {
+    return `${command} in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)`;
+  }
+  const envProfile = cliProfile ? undefined : env.OPENCLAW_PROFILE?.trim();
+  return envProfile && isValidProfileName(envProfile)
+    ? `${command} with OPENCLAW_PROFILE=${envProfile} set`
     : command;
 }
 

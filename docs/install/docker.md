@@ -360,7 +360,7 @@ podman run --rm -v <openclaw-state>:/home/node/.openclaw <image> openclaw doctor
 ```
 
 If your container sets `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, pass the same values with
-`-e` and use the same mount paths. Otherwise Doctor repairs the default directory.
+`-e` and use the same mount paths. Otherwise Doctor can use the wrong state directory or config.
 
 In Kubernetes, run it in a one-off Job that mounts the same PVC and sets the same environment.
 When Doctor finishes, start one Gateway again.
