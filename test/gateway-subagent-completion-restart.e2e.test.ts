@@ -120,6 +120,7 @@ it
     let crashedRequesterRunId: string | undefined;
     let refusedRequesterRunId: string | undefined;
     let refusalNoticeCount = 0;
+    let refusalsAfterRestart = 2;
     let finishCaptured: (() => void) | undefined;
     let finishChild: (() => void) | undefined;
     let heldResponse: ServerResponse | undefined;
@@ -237,7 +238,7 @@ it
                 text.includes("CAPTURED_CUSTODY_RESULT") &&
                 (kind !== "nested" || text.includes("NESTED_CHILD_RECONCILED"))
               ) {
-                if (retryingRequester && !restarted) {
+                if (retryingRequester && (!restarted || refusalsAfterRestart-- > 0)) {
                   response.writeHead(400, { "content-type": "application/json" });
                   response.end(
                     JSON.stringify({ error: { message: "Synthetic announce unavailable" } }),
@@ -248,8 +249,10 @@ it
                   heldResponse = response;
                   return;
                 }
-                expect(capturedCompletionInputs.length).toBeLessThanOrEqual(1);
-                if (!busyRequester) {
+                if (!retryingRequester) {
+                  expect(capturedCompletionInputs.length).toBeLessThanOrEqual(1);
+                }
+                if (!busyRequester && !retryingRequester) {
                   expect(capturedCompletionInputs).toHaveLength(1);
                 }
                 if (
@@ -572,7 +575,7 @@ it
         expect(JSON.stringify(messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
       }
     };
-    const isCapturedResultQueued = () => {
+    const isCapturedResultQueued = (suffix = "") => {
       const db = openNodeSqliteDatabase(
         path.join(instance.state.agentDir("main"), "openclaw-agent.sqlite"),
         { readOnly: true },
@@ -581,9 +584,9 @@ it
         return (
           db
             .prepare(
-              "SELECT 1 FROM session_pending_inputs WHERE session_key = ? AND idempotency_key = ? AND state = 'queued' AND consumed_event_id IS NULL",
+              "SELECT 1 FROM session_pending_inputs WHERE session_key = ? AND idempotency_key LIKE ? AND state = 'queued' AND consumed_event_id IS NULL",
             )
-            .get(rootKey, `subagent:${capturedRunId}`) !== undefined
+            .get(rootKey, `subagent:${capturedRunId}${suffix}`) !== undefined
         );
       } finally {
         db.close();
@@ -737,7 +740,8 @@ it
           phase = "retry pending after requester settled";
           await vi.waitFor(
             () => {
-              expect(readRun(capturedRunId!).delivery).toMatchObject({ status: "delivered" });
+              expect(isCapturedResultQueued(":retry-1")).toBe(true);
+              expect(readRun(capturedRunId!).delivery).toMatchObject({ status: "pending" });
               expect(
                 readRestartSession(instance.state.agentDir("main"), rootKey)?.lifecycleRunId,
               ).toBeUndefined();
@@ -827,9 +831,7 @@ it
         expect(readRun(capturedRunId)).toMatchObject({
           completion: { resultText: "CAPTURED_CUSTODY_RESULT" },
           delivery: {
-            status: retryingRequester
-              ? "delivered"
-              : expect.stringMatching(/^(pending|delivered)$/),
+            status: retryingRequester ? "pending" : expect.stringMatching(/^(pending|delivered)$/),
           },
         });
         if (asRecord(readRun(capturedRunId).delivery).status === "delivered") {
@@ -905,7 +907,19 @@ it
         await vi.waitFor(
           async () => {
             expectCapturedDelivery();
-            expect(readCapturedInputs()).toHaveLength(1);
+            if (retryingRequester) {
+              expect(isCapturedResultQueued(":retry-%")).toBe(false);
+              const inputs = readCapturedInputs() ?? [];
+              expect(inputs.length).toBeGreaterThan(1);
+              const lastInput = asRecord(inputs.at(-1)).id;
+              const events = readRequesterEvents() ?? [];
+              const read = events.findIndex((event) => asRecord(event).id === lastInput);
+              expect(JSON.stringify(events.slice(read + 1))).toContain(
+                "HUB_RECEIVED_RESTART_COMPLETION",
+              );
+            } else {
+              expect(readCapturedInputs()).toHaveLength(1);
+            }
             const history = await client!.request<{
               messages: unknown[];
               sessionInfo: { hasActiveRun: boolean };
@@ -1053,7 +1067,11 @@ it
           expect(instance.logs()).not.toContain("requester-source-unavailable");
           expect(rootReceivedRecovery).toBe(false);
         }
-        expect(readCapturedInputs()).toHaveLength(1);
+        if (retryingRequester) {
+          expect(rootRequests).toBe(settledRootRequests);
+        } else {
+          expect(readCapturedInputs()).toHaveLength(1);
+        }
         if (verifyRecoveryCount) {
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
