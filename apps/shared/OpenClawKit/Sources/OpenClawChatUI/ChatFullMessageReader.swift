@@ -207,6 +207,7 @@ struct ChatInlineMessageReader<Content: View>: View {
             do {
                 let full = try await self.request.load()
                 guard !Task.isCancelled else { return }
+                guard loadRevision == nil || self.request.revision() == loadRevision else { return }
                 if let full, let loadRevision { self.request.storeInCache(full, expectedRevision: loadRevision) }
                 self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
                 self.failed = self.expanded == nil && !self.preview.isOversizedPlaceholder

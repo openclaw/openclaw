@@ -269,8 +269,22 @@ struct ChatInlineMessageReaderTests {
             }
             window.rootViewController = nil
         }
-        try await mount(expecting: "Opening lines stale")
+        let staleReader = ChatInlineMessageReader(
+            preview: preview,
+            request: ChatFullMessageReaderRequest(viewModel: model, messageID: "m1"))
+        { message in
+            Text(verbatim: message.rawText).onChange(of: message.rawText, initial: true) { connection.shown = $1 }
+        }
+        .environment(\.openClawChatGateway, connection.resources)
+        window.rootViewController = UIHostingController(rootView: staleReader)
+        window.layoutIfNeeded()
+        while connection.requests < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(connection.shown == "Opening lines")
         #expect(model.cachedFullMessage(for: "m1") == nil)
+        window.rootViewController = nil
         connection.onRead = nil
         connection.text = "Opening lines edited"
         try await mount(expecting: "Opening lines edited")

@@ -968,6 +968,7 @@ public final class OpenClawChatViewModel {
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
         self.resetOlderHistory()
+        self.clearCachedFullMessages()
         self.sidebarData?.invalidate(clear: true)
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
