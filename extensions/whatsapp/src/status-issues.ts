@@ -5,7 +5,6 @@ import type {
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { collectIssuesForEnabledAccounts, isRecord } from "openclaw/plugin-sdk/status-helpers";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { isWhatsApp5xx } from "./session-errors.js";
 
 const RECENT_DISCONNECT_WARNING_WINDOW_MS = 15 * 60 * 1000;
@@ -55,13 +54,10 @@ export function collectWhatsAppStatusIssues(
       const addIssue = (kind: ChannelStatusIssue["kind"], message: string, fix: string) => {
         issues.push({ channel: "whatsapp", accountId, kind, message, fix });
       };
-      // cmd.exe does not treat single quotes as quoting, so names with spaces get double quotes.
-      const accountArg = /^[\w.-]+$/.test(accountId)
-        ? accountId
-        : /^[\w .-]+$/.test(accountId)
-          ? `"${accountId}"`
-          : shellEscape(accountId);
-      const relink = `Run: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${accountArg}`)} (scan QR on the gateway host).`;
+      // Account names are free text. Only plain ones go into the command, where no shell or flag parser changes them.
+      const plainName = /^\w[\w.-]*$/.test(accountId);
+      const login = `openclaw channels login${plainName ? ` --channel whatsapp --account ${accountId}` : ""}`;
+      const relink = `Run: ${formatCliCommand(login)} (scan QR on the gateway host).${plainName ? "" : " To choose this account, add --channel whatsapp --account with its name, quoted for your shell."}`;
       const repair =
         linked &&
         isWhatsApp5xx(lastDisconnect?.status) &&

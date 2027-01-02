@@ -6,8 +6,10 @@ import { buildRuntimeAccountStatusSnapshot } from "openclaw/plugin-sdk/status-he
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
-const relink = (account: string) =>
-  `Run: openclaw channels login --channel whatsapp --account ${account} (scan QR on the gateway host).`;
+const relink =
+  "Run: openclaw channels login --channel whatsapp --account work (scan QR on the gateway host).";
+const relinkOtherName =
+  "Run: openclaw channels login (scan QR on the gateway host). To choose this account, add --channel whatsapp --account with its name, quoted for your shell.";
 const repair =
   "Run: openclaw doctor (or restart the gateway). If it persists, relink via channels login and check logs.";
 const issue = (kind: ChannelStatusIssue["kind"], message: string, fix = repair) => ({
@@ -37,12 +39,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 it.each([
-  [
-    false,
-    "logged-out",
-    "status=401",
-    issue("auth", "Session logged out: status=401", relink("work")),
-  ],
+  [false, "logged-out", "status=401", issue("auth", "Session logged out: status=401", relink)],
   [
     true,
     "conflict",
@@ -75,22 +72,9 @@ it("reports unstable auth alongside reconnection", () => {
 
 it("reports unlinked auth alongside a stopped runtime", () => {
   check(
-    {
-      ...closed,
-      accountId: "Team Chat",
-      linked: false,
-      reconnectAttempts: 1,
-      healthState: "stopped",
-    },
-    issue("auth", "Not linked (no WhatsApp Web session).", relink('"Team Chat"')),
+    { ...closed, accountId: "$(id)", linked: false, reconnectAttempts: 1, healthState: "stopped" },
+    issue("auth", "Not linked (no WhatsApp Web session).", relinkOtherName),
     issue("runtime", "stopped (reconnectAttempts=1): socket closed"),
-  );
-});
-
-it("keeps shell characters in an account name out of the shell", () => {
-  check(
-    { accountId: "team $(id)", linked: false, healthState: "stopped" },
-    issue("auth", "Not linked (no WhatsApp Web session).", relink("'team $(id)'")),
   );
 });
 
