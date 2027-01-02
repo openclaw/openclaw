@@ -3,6 +3,11 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { disposeAllSessionMcpRuntimes } from "./agent-bundle-mcp-manager-api.js";
 import {
   bindSessionMcpRuntimeTestScheduler,
@@ -28,6 +33,10 @@ import {
 } from "./subagents/registry/subagent-registry-read.js";
 import { observeRootWork } from "./subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
+import {
+  createTelegramTopicTestRegistry,
+  telegramTopicSpawnCases,
+} from "./subagents/spawn/spawn-requester-telegram.test-support.js";
 
 const fastModeEnv = vi.hoisted(() => {
   const previous = process.env.OPENCLAW_TEST_FAST;
@@ -237,3 +246,55 @@ it("uses the target agent's bound account for a Matrix room", async () => {
     }
   }
 });
+
+it.each(telegramTopicSpawnCases)(
+  "routes a cross-agent Telegram child from $name as $accountId",
+  async ({ to, threadId, accountId }) => {
+    setSessionsSpawnConfigOverride({
+      session: { mainKey: "main", scope: "per-sender" },
+      messages: { queue: {} },
+      agents: {
+        defaults: {
+          model: { primary: "openai/gpt-6-astra" },
+          subagents: { allowAgents: ["jira-agent"] },
+        },
+        entries: { main: {}, "jira-agent": {} },
+      },
+      bindings: [
+        { type: "route", agentId: "jira-agent", match: { channel: "telegram", accountId: "jira" } },
+      ],
+    });
+    const registry = captureActivePluginRegistrySnapshot();
+    setActivePluginRegistry(createTelegramTopicTestRegistry());
+    let route: Record<string, unknown> | undefined;
+    const ctx = setupSessionsSpawnGatewayMock({
+      onAgentSubagentSpawn: (params) => {
+        route = params as Record<string, unknown> | undefined;
+      },
+    });
+    try {
+      await spawn(
+        {
+          agentSessionKey: "agent:main:main",
+          agentChannel: "telegram",
+          agentAccountId: "default",
+          agentTo: to,
+          agentThreadId: threadId,
+        },
+        { agentId: "jira-agent", cleanup: "keep" },
+      );
+      expect(route).toMatchObject({
+        channel: "telegram",
+        accountId,
+        to,
+        ...(threadId === undefined ? {} : { threadId }),
+      });
+    } finally {
+      restoreActivePluginRegistrySnapshot(registry);
+      const key = ctx.getChild().sessionKey;
+      if (key) {
+        await waitForCleanup(key);
+      }
+    }
+  },
+);

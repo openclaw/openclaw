@@ -20,6 +20,7 @@ import {
   mapToolContextToSpawnedRunMetadata,
   resolveSpawnedWorkspaceInheritance,
 } from "../../spawned-context.js";
+import { requesterAccountOwnsTelegramPrivateTopic } from "./spawn-requester-thread-owner.js";
 import type { SubagentLaunchAuthorization } from "./subagent-launch-authorization.js";
 import { resolveSpawnBillingRoute } from "./subagent-spawn-billing-route.js";
 import {
@@ -94,6 +95,14 @@ export async function resolveSubagentChildPlan(params: {
     requesterAccountId: params.ctx.agentAccountId,
     requesterTo: requesterConversation.to,
     requesterThreadId: requesterConversation.threadId,
+    requesterAccountOwnsThread: await requesterAccountOwnsTelegramPrivateTopic({
+      cfg: params.cfg,
+      requesterAgentId: params.requesterAgentId,
+      channel: params.ctx.agentChannel,
+      accountId: params.ctx.agentAccountId,
+      to: requesterConversation.to,
+      threadId: requesterConversation.threadId,
+    }),
     requesterGroupSpace: params.ctx.agentGroupSpace,
     requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
   });

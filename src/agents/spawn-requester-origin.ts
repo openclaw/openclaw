@@ -80,6 +80,7 @@ export function resolveRequesterOriginForChild(params: {
   requesterAccountId?: string;
   requesterTo?: string;
   requesterThreadId?: string | number;
+  requesterAccountOwnsThread?: boolean;
   requesterGroupSpace?: string | null;
   requesterMemberRoleIds?: string[];
 }) {
@@ -89,7 +90,9 @@ export function resolveRequesterOriginForChild(params: {
   );
   const rawPeerIdAlias = params.requesterTo?.trim();
   const boundAccountId =
-    params.requesterChannel && params.targetAgentId !== params.requesterAgentId
+    params.requesterChannel &&
+    params.targetAgentId !== params.requesterAgentId &&
+    !params.requesterAccountOwnsThread
       ? resolveFirstBoundAccountId({
           cfg: params.cfg,
           channelId: params.requesterChannel,

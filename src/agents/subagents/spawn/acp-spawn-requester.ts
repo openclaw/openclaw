@@ -18,6 +18,7 @@ import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
 } from "../../tools/sessions-helpers.js";
+import { requesterAccountOwnsTelegramPrivateTopic } from "./spawn-requester-thread-owner.js";
 
 type AcpSpawnRequesterContext = SpawnRequesterConversationSource & {
   agentChannel?: string;
@@ -108,6 +109,14 @@ export async function resolveAcpSpawnRequesterState(params: {
       requesterAccountId: params.ctx.agentAccountId,
       requesterTo: requesterConversation.to,
       requesterThreadId: requesterConversation.threadId,
+      requesterAccountOwnsThread: await requesterAccountOwnsTelegramPrivateTopic({
+        cfg: params.cfg,
+        requesterAgentId: params.requesterAgentId,
+        channel: params.ctx.agentChannel,
+        accountId: params.ctx.agentAccountId,
+        to: requesterConversation.to,
+        threadId: requesterConversation.threadId,
+      }),
       requesterGroupSpace: params.ctx.agentGroupSpace,
       requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
     }),

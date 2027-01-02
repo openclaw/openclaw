@@ -197,6 +197,16 @@ describe("telegram session route", () => {
   });
 
   it.each([
+    ["telegram:123456789:topic:42", undefined, 42],
+    ["telegram:123456789", "42", 42],
+    ["telegram:123456789", "not-a-topic", undefined],
+  ] as const)("resolves the direct send topic for %s with hint %s", async (target, hint, topic) => {
+    const route = await resolveRoute(target, { threadId: hint });
+    expect(route?.chatType).toBe("direct");
+    expect(route?.threadId).toBe(topic);
+  });
+
+  it.each([
     ["-1001:Topic:77", "77", "-1001:topic:77"],
     ["-1001:direct-topic:77", "direct-topic:77", "-1001:direct-topic:77"],
   ])("round-trips registered session topic %s", (rawId, expectedThread, target) => {

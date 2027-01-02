@@ -126,4 +126,20 @@ describe("resolveRequesterOriginForChild", () => {
       "bot-alpha",
     );
   });
+
+  it.each([
+    [true, "default"],
+    [false, "jira"],
+  ] as const)("keeps the requester thread when account ownership is %s", (owns, accountId) => {
+    expect(
+      resolve({
+        cfg: { bindings: [binding("telegram", "jira")] },
+        requesterChannel: "telegram",
+        requesterAccountId: "default",
+        requesterTo: "telegram:123456789",
+        requesterThreadId: 42,
+        requesterAccountOwnsThread: owns,
+      }),
+    ).toEqual({ channel: "telegram", accountId, to: "telegram:123456789", threadId: 42 });
+  });
 });
