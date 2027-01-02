@@ -13,6 +13,8 @@ import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import { createCodeRegionResolver, isInsideCode } from "../shared/text/code-regions.js";
 import { replaceOutsideCodeRegionParts } from "../utils/directive-tags.js";
 
+const REMOVED_TAG = "\uE000";
+
 function resolveTtsDirectiveBody(body: string): string | undefined {
   const text = body.trim();
   return text && !text.includes("=") && text.toLowerCase() !== "text" ? text : undefined;
@@ -35,6 +37,8 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   if (!/\[\[\s*\/?\s*tts(?:\s*:|\s*\]\])/iu.test(texts.join("\n"))) {
     return parts;
   }
+  const removed = texts.some((text) => text.includes(REMOVED_TAG)) ? "" : REMOVED_TAG;
+  const withoutRemoved = (text: string) => (removed ? text.replaceAll(removed, "") : text);
   const replaceStage = (
     regex: RegExp,
     replacement: (captures: unknown[], facts: AssistantDeliveryTtsFacts) => string,
@@ -44,7 +48,10 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
       regex,
       (_match, captures, _offset, _source, partIndex) => {
         const part = expectDefined(parts[partIndex], "TTS directive start part");
-        return replacement(captures, (part.facts ??= { tagged: true }));
+        const shown = captures.map((capture) =>
+          typeof capture === "string" ? withoutRemoved(capture) : capture,
+        );
+        return replacement(shown, (part.facts ??= { tagged: true })) || removed;
       },
     );
     cleanedTexts.forEach((cleanedText, index) => {
@@ -112,6 +119,16 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   const closingTagRegex = /\[\[\s*\/\s*tts(?:\s*:\s*[^\]]*)?\]\]/gi;
   replaceStage(closingTagRegex, () => "");
 
+  if (removed) {
+    for (const part of parts) {
+      part.cleanedText = withoutRemoved(
+        part.cleanedText.replace(
+          /^([ \t]*)\uE000[ \t\uE000]*/gmu,
+          (gap: string, indent: string) => indent || (/[ \t]/u.test(gap) ? " " : ""),
+        ),
+      );
+    }
+  }
   return parts;
 }
 
@@ -188,7 +205,9 @@ export function createTtsDirectiveTextStreamCleaner(
   let hiddenSource = "";
   let inlineCode = createInlineCodeState();
   let fence: FenceScanState = {};
-  let shown = "";
+  let source = "";
+  let line = "";
+  let gapAfterTag: string | undefined;
   let resolveCodeRegions = createCodeRegionResolver();
   const trackVisibleText = (
     text: string,
@@ -196,25 +215,35 @@ export function createTtsDirectiveTextStreamCleaner(
   ): string => {
     inlineCode = code.inlineState;
     fence = code.fenceState;
-    shown += text;
-    return text;
+    source += text;
+    let output = text;
+    if (gapAfterTag !== undefined) {
+      const rest = text.replace(/^[ \t]+/u, "");
+      const space = gapAfterTag || rest.length === text.length ? "" : " ";
+      output = space + rest;
+      gapAfterTag = rest ? undefined : gapAfterTag + space;
+    }
+    line = (line + output).slice((line + output).lastIndexOf("\n") + 1);
+    return output;
   };
   const isInsideBlockCode = (segment: string, offset: number): boolean =>
     isInsideCode(
-      shown.length + offset,
-      resolveCodeRegions(shown + segment).filter((region) => region.block),
+      source.length + offset,
+      resolveCodeRegions(source + segment).filter((region) => region.block),
     );
 
   return {
     push(text: string): string {
       if (
-        shown &&
-        !shown.endsWith("\n") &&
+        source &&
+        !source.endsWith("\n") &&
         !pending &&
         !insideHiddenTextBlock &&
         startsIndentedCode(text)
       ) {
-        shown += "\n\n";
+        source += "\n\n";
+        line = "";
+        gapAfterTag = undefined;
       }
       const input = pending + text;
       pending = "";
@@ -279,6 +308,10 @@ export function createTtsDirectiveTextStreamCleaner(
             input.slice(index, keepTag ? tagEnd + 2 : tagStart),
             keepTag ? code : undefined,
           );
+          if (!keepTag) {
+            source += input.slice(tagStart, tagEnd + 2);
+            gapAfterTag = line.trim() ? undefined : line;
+          }
         }
 
         if (tag === "hidden-open") {
@@ -308,7 +341,9 @@ export function createTtsDirectiveTextStreamCleaner(
       insideHiddenTextBlock = false;
       inlineCode = createInlineCodeState();
       fence = {};
-      shown = "";
+      source = "";
+      line = "";
+      gapAfterTag = undefined;
       resolveCodeRegions = createCodeRegionResolver();
       return tail;
     },

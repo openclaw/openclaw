@@ -154,6 +154,36 @@ describe("createTtsDirectiveTextStreamCleaner", () => {
     expect(cleaner.flush()).toBe("");
   });
 
+  it.each([
+    ["[[tts:voice=alloy]]    [[tts:text]]hidden[[/tts:text]] Done.", " Done."],
+    ["[[tts:text]]hidden[[/tts:text]]    [[tts:voice=alloy]] Done.", " Done."],
+    ["Hi.\n[[tts:text]]hidden[[/tts:text]]\t[[tts:text]]more[[/tts:text]] Done.", "Hi.\n Done."],
+    [
+      "- Item\n\n    [[tts:voice=alloy]]    Text [[tts:text]]hidden[[/tts:text]]",
+      "- Item\n\n    Text ",
+    ],
+    [
+      "[[tts:voice=alloy]]\n\n    [[tts:text]]example[[/tts:text]]",
+      "\n\n    [[tts:text]]example[[/tts:text]]",
+    ],
+  ])("does not mistake the gap between two tags for indented code: %j", (input, expected) => {
+    expect(extractTtsDirectiveFacts(input).cleanedText).toBe(expected);
+    for (let cut = 0; cut <= input.length; cut += 1) {
+      if (/^(?: {4}|\t)/u.test(input.slice(cut))) {
+        continue;
+      }
+      const cleaner = createTtsDirectiveTextStreamCleaner();
+      const streamed = cleaner.push(input.slice(0, cut)) + cleaner.push(input.slice(cut));
+      expect(streamed + cleaner.flush(), `cut ${cut}`).toBe(expected);
+    }
+  });
+
+  it("keeps its separator character when the reply already contains it", () => {
+    expect(extractTtsDirectiveFacts("[[tts:voice=alloy]]Icon \uE000 here").cleanedText).toBe(
+      "Icon \uE000 here",
+    );
+  });
+
   it("preserves an indented example that starts its own block", () => {
     const cleaner = createTtsDirectiveTextStreamCleaner();
     const example = "    [[tts:text]]hello[[/tts:text]]";

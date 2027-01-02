@@ -372,6 +372,7 @@ it("keeps speech tags out of live previews", async () => {
         "Write `[[tts:text]]hi[[/tts:text]]` or [[a link]].",
         "Example:\n\n    [[tts:text]]hi[[/tts:text]]",
         "    [[tts:text]]hi[[/tts:text]]",
+        `[[tts:voice=alloy]]    [[tts:text]]${speech}[[/tts:text]] Done.`,
       ]) {
         await opts?.onPartialReply?.({ text });
       }
@@ -389,6 +390,7 @@ it("keeps speech tags out of live previews", async () => {
     "Write `[[tts:text]]hi[[/tts:text]]` or [[a link]].",
     "Example:\n\n    [[tts:text]]hi[[/tts:text]]",
     "    [[tts:text]]hi[[/tts:text]]",
+    "Done.",
   ]);
 });
 
