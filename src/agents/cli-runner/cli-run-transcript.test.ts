@@ -1,7 +1,11 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
-import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+} from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
@@ -32,7 +36,11 @@ import {
   collectCliNativeReplies,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
-import { loadCliSessionContextEngineMessages } from "./session-history.js";
+import {
+  loadCliSessionContextEngineMessages,
+  loadCliSessionPromptContext,
+  prepareCliSessionHistoryInput,
+} from "./session-history.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-coordination-transcript-");
 afterEach(() => resetGlobalHookRunner());
@@ -90,6 +98,51 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
+it.each([undefined, "unmarked", "withheld"] as const)(
+  "reseeds exec results and commentary without replaying unseen questions (%s)",
+  async (privateExecWake) => {
+    const { target, runParams, persist } = await transcriptFixture("exec-reseed");
+    const provenance = { kind: "internal_system", sourceTool: "exec" } as const;
+    const now = Date.now();
+    await appendTranscriptMessage(target, {
+      eventId: "exec-result",
+      now,
+      message: { ...makeUserMessage("Command result: EXIT_OK", now), provenance },
+    });
+    await persist({
+      runParams: { ...runParams, privateExecWake, inputProvenance: provenance },
+      nativeReplies: [
+        {
+          cliSessionId: "native",
+          externalId: "progress",
+          phase: "commentary",
+          text: "Checking output.",
+          timestamp: now + 1,
+        },
+      ],
+      text: "Choose 1 for retry or 2 for cancel?",
+    });
+    const context = await loadCliSessionPromptContext({
+      sessionTarget: target,
+      sessionKey: target.sessionKey,
+      provider: "claude-cli",
+      allowRawTranscriptReseed: true,
+      rawTranscriptReseedReason: "missing-transcript",
+    });
+    const input = await prepareCliSessionHistoryInput({
+      messages: context.reseedMessages,
+      prompt: "1",
+      maxHistoryChars: 64000,
+      workspaceDir: runParams.workspaceDir,
+      config: {},
+    });
+    const history = input?.openClawHistoryPrompt;
+    expect(history).toContain("EXIT_OK");
+    expect(history).toContain("Checking output.");
+    expect(history?.includes("Choose 1 for retry")).toBe(privateExecWake === undefined);
+  },
+);
+
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
   const { persist, target } = await transcriptFixture("tool-narration");
   const registry = createEmptyPluginRegistry();
@@ -138,6 +191,28 @@ it("saves missing narration outside model context and gives transcript hooks eac
     expectedFinal,
   ]);
 });
+
+it.each([undefined, "unmarked", "withheld"] as const)(
+  "keeps the exec final on record and respects its display policy (%s)",
+  async (privateExecWake) => {
+    const { target, runParams, persist, updates } = await transcriptFixture("exec-wake");
+    await persist({
+      runParams: {
+        ...runParams,
+        privateExecWake,
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      },
+      text: "command result",
+    });
+    const messages = await transcriptMessages(target);
+    expect(messages).toMatchObject([{ role: "assistant", content: [{ text: "command result" }] }]);
+    expect(Reflect.get(messages[0]!, "display") === false).toBe(privateExecWake !== undefined);
+    expect(updates).toHaveLength(1);
+    expect(Reflect.get(updates[0]!.message!, "display") === false).toBe(
+      privateExecWake !== undefined,
+    );
+  },
+);
 
 it.each([
   { sourceTool: "sessions_send", hidden: true },
@@ -624,6 +699,61 @@ async function persistRewrittenAnswer(replacements: { from: string; to: string }
   return transcriptMessages(target);
 }
 
+it.each([false, true])(
+  "keeps every native record of a private exec answer hidden with its own identity (mixed=%s)",
+  async (mixed) => {
+    const { runParams, target, persist, updates } = await transcriptFixture("private-parts");
+    const wakeParams = { ...runParams, privateExecWake: "unmarked" as const };
+    const collector = collectCliNativeReplies(wakeParams, "fixture-model");
+    const parser = createClaudeParser(collector.callbacks);
+    const part = (uuid: string, text: string) => ({
+      type: "assistant",
+      session_id: "native",
+      uuid,
+      message: {
+        id: "response",
+        content: [
+          ...(mixed && uuid === "prefix"
+            ? [{ type: "thinking", thinking: "Internal.", signature: "fixture" }]
+            : []),
+          { type: "text", text },
+        ],
+        stop_reason: null,
+      },
+    });
+    parser.push(
+      joinJsonlFrames(part("prefix", "Result:"), part("answer", "Ready."), {
+        type: "result",
+        subtype: "success",
+        result: "Result:Ready.",
+      }),
+    );
+    parser.finish();
+    const output = parser.getOutput()!;
+    expect(output.coveredNativeReplies?.map(([id]) => id)).toEqual(
+      mixed ? ["answer"] : ["prefix", "answer"],
+    );
+    await persist({
+      runParams: wakeParams,
+      turn: collector.turn,
+      ...resolveCliAssistantRows({
+        output,
+        finalMessageText: output.text,
+        cliSessionId: "native",
+        nativeReplies: collector.replies.values(),
+        preserveNativeWrites: true,
+        sourceReplyWasDelivered: false,
+      }),
+    });
+    const expected = ["prefix", "answer"].map((externalId) => ({
+      __openclaw: { externalId },
+      display: false,
+    }));
+    expect(await transcriptMessages(target)).toMatchObject(expected);
+    expect(updates.map((update) => update.message)).toMatchObject(expected);
+  },
+);
+
 it("keeps a transformed tracking code intact at the terminal checkpoint", async () => {
   const messages = await persistRewrittenAnswer([
     { from: "Original:", to: "Tracking code ABC" },
@@ -697,9 +827,13 @@ it.each([
   },
 );
 
-it("retains a held response across a warning, trailing thinking and later silent work", async () => {
+async function heldResponseFixture(
+  privateExecWake?: "unmarked" | "withheld",
+  boundary?: "empty-first" | "later-error" | "different-id",
+) {
   const { runParams, target, persist } = await transcriptFixture("derived-held");
-  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const wakeParams = { ...runParams, privateExecWake };
+  const collector = collectCliNativeReplies(wakeParams, "fixture-model");
   const parser = createClaudeParser(collector.callbacks);
   const sessionId = "native-derived";
   const snapshot = (uuid: string, id: string, content: unknown[]) => ({
@@ -728,17 +862,28 @@ it("retains a held response across a warning, trailing thinking and later silent
     parser.push(records.map((record) => JSON.stringify(record)).join("\n") + "\n");
   push(
     { type: "system", subtype: "init", session_id: sessionId },
-    snapshot("held-a", "response-held", [{ type: "text", text: "Alpha." }]),
+    snapshot("held-a", boundary === "different-id" ? "response-first" : "response-held", [
+      { type: "text", text: "Alpha." },
+    ]),
     snapshot("held-b", "response-held", [{ type: "text", text: "Beta." }]),
     snapshot("held-thinking", "response-held", [
       { type: "thinking", thinking: "Internal.", signature: "fixture" },
     ]),
     stop("end_turn"),
     { type: "system", subtype: "notification", key: "stop-hook-error" },
+    ...(boundary === "empty-first" ? [finish("", true)] : []),
     finish("Alpha.Beta.", true),
   );
   expect(parser.getOutput()?.resumeCheckpointId).toBe("held-thinking");
   push(finish("", true), finish("Alpha.Beta.", true));
+  if (boundary === "later-error") {
+    push({
+      ...finish("failed", true),
+      is_error: true,
+      subtype: "error_during_execution",
+      errors: ["failed"],
+    });
+  }
   push(
     snapshot("later-text", "response-work", [{ type: "text", text: "Beta." }]),
     snapshot("later-tool", "response-work", [
@@ -759,15 +904,142 @@ it("retains a held response across a warning, trailing thinking and later silent
   if (!output) {
     throw new Error("Expected native output");
   }
-  await persist(
-    resolveCliAssistantRows({
+  await persist({
+    runParams: wakeParams,
+    turn: collector.turn,
+    ...resolveCliAssistantRows({
       output,
       cliSessionId: sessionId,
       nativeReplies: collector.replies.values(),
+      preserveNativeWrites: privateExecWake !== undefined,
       sourceReplyWasDelivered: false,
     }),
+  });
+  return transcriptMessages(target);
+}
+
+it.each([
+  ["unmarked", undefined],
+  ["withheld", undefined],
+  ["unmarked", "empty-first"],
+  ["unmarked", "later-error"],
+  ["unmarked", "different-id"],
+] as const)(
+  "keeps both held answer records private after NO_REPLY on a %s wake (%s)",
+  async (privateExecWake, boundary) => {
+    const messages = await heldResponseFixture(privateExecWake, boundary);
+    expect(messages.slice(0, 2)).toMatchObject([
+      { display: false, __openclaw: { externalId: "held-a" } },
+      { display: false, __openclaw: { externalId: "held-b" } },
+    ]);
+    const visible = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
+    expect(JSON.stringify(visible)).not.toContain("held-a");
+    expect(JSON.stringify(visible)).not.toContain("held-b");
+  },
+);
+
+it("keeps private native answer records hidden when CLI execution fails", async () => {
+  const { target, runParams } = await transcriptFixture("failed-private");
+  const collector = collectCliNativeReplies(
+    { ...runParams, privateExecWake: "unmarked" },
+    "fixture-model",
   );
-  const messages = await transcriptMessages(target);
+  for (const externalId of ["first", "second"]) {
+    collector.callbacks.onNativeReply({
+      cliSessionId: "native",
+      externalId,
+      text: externalId,
+      timestamp: 1,
+    });
+  }
+  await collector.persistFailed(new Error("synthetic error"));
+  expect(await transcriptMessages(target)).toMatchObject([
+    { display: false, __openclaw: { externalId: "first" } },
+    { display: false, __openclaw: { externalId: "second" } },
+  ]);
+});
+
+it.each(["unmarked", "withheld"] as const)(
+  "keeps failed %s answer fragments on record but out of the next CLI prompt",
+  async (privateExecWake) => {
+    const { target, runParams } = await transcriptFixture("failed-reseed");
+    const provenance = { kind: "internal_system", sourceTool: "exec" } as const;
+    const now = Date.now();
+    await appendTranscriptMessage(target, {
+      eventId: "exec-result",
+      now,
+      message: { ...makeUserMessage("Command result: EXIT_OK", now), provenance },
+    });
+    const collector = collectCliNativeReplies(
+      { ...runParams, privateExecWake, inputProvenance: provenance },
+      "fixture-model",
+    );
+    const native = { cliSessionId: "native", timestamp: now + 1 };
+    collector.callbacks.onNativeReply({
+      ...native,
+      externalId: "progress",
+      phase: "commentary",
+      text: "Checking output.",
+    });
+    const fragments = ["Choose 1 for retry", "or 2 for cancel?"];
+    for (const [index, text] of fragments.entries()) {
+      collector.callbacks.onNativeReply({ ...native, externalId: `part-${index}`, text });
+    }
+    await collector.persistFailed(new Error("synthetic error"));
+    const rows = await transcriptMessages(target);
+    expect(rows.slice(-2)).toMatchObject(
+      fragments.map((text) => ({ display: false, stopReason: "error", content: [{ text }] })),
+    );
+    const context = await loadCliSessionPromptContext({
+      sessionTarget: target,
+      sessionKey: target.sessionKey,
+      provider: "claude-cli",
+      allowRawTranscriptReseed: true,
+      rawTranscriptReseedReason: "missing-transcript",
+    });
+    const input = await prepareCliSessionHistoryInput({
+      messages: context.reseedMessages,
+      prompt: "1",
+      maxHistoryChars: 64000,
+      workspaceDir: runParams.workspaceDir,
+      config: {},
+    });
+    const history = input?.openClawHistoryPrompt;
+    expect(history).toContain("EXIT_OK");
+    expect(history).toContain("Checking output.");
+    for (const text of fragments) {
+      expect(history).not.toContain(text);
+    }
+  },
+);
+
+it("preserves explicit commentary when a private CLI wake has no final", async () => {
+  const { target, runParams, persist } = await transcriptFixture("private-commentary");
+  await persist({
+    runParams: { ...runParams, privateExecWake: "unmarked" },
+    ...resolveCliAssistantRows({
+      output: { text: "" },
+      cliSessionId: "native",
+      preserveNativeWrites: true,
+      sourceReplyWasDelivered: false,
+      nativeReplies: [
+        {
+          text: "progress",
+          phase: "commentary",
+          timestamp: 1,
+          cliSessionId: "native",
+          externalId: "progress",
+        },
+      ],
+    }),
+  });
+  const rows = await transcriptMessages(target);
+  expect(rows).toHaveLength(1);
+  expect(Reflect.get(rows[0]!, "display")).not.toBe(false);
+});
+
+it("retains a held response across a warning, trailing thinking and later silent work", async () => {
+  const messages = await heldResponseFixture();
   const projected = projectChatDisplayMessagesWithState(messages, {
     includeCommentaryFallbacks: true,
     activity: false,

@@ -153,6 +153,7 @@ export type RunCliAgentParams = Pick<
   onCommandStart?: () => Promise<void>;
   getFallbackQueueDeadlineAtMs?: () => number | undefined;
   execCompletion?: true;
+  privateExecWake?: "withheld" | "unmarked";
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;

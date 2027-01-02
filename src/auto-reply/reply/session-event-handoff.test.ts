@@ -900,6 +900,14 @@ describe("session event target custody", () => {
       ...(await capturePrivateParent(env)),
       deliveryContext: implicit,
     };
+    const unmarked = captureExecExitDelivery(target, implicit, false, false);
+    expect(
+      resolveExecExitDelivery(
+        { ...eventScope, source: "exec", execResultStored: true, execDelivery: unmarked },
+        target,
+        implicit,
+      ).privateExecWake,
+    ).toBe("unmarked");
     const execDelivery = captureExecExitDelivery(target, implicit, true, false);
     const options = {
       ...eventScope,
@@ -908,8 +916,10 @@ describe("session event target custody", () => {
       execDelivery,
     };
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(true);
+    expect(resolveExecExitDelivery(options, target, implicit).privateExecWake).toBeUndefined();
     account = "second";
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+    expect(resolveExecExitDelivery(options, target, implicit).privateExecWake).toBe("withheld");
     loaded.mockReturnValue(undefined);
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
   });
@@ -939,6 +949,50 @@ describe("session event target custody", () => {
     setRuntimeConfigSnapshot({ ...config, channels: { telegram: { enabled: true } } });
     expect(await allowed()).toBe(false);
     expect(loaded).toHaveBeenCalledWith("telegram");
+  });
+
+  it("keeps private guidance for a second unmarked command started by an exec wake", async ({
+    receiptState: { env },
+    signal,
+    onTestFinished,
+  }) => {
+    const wake = async (target: Awaited<ReturnType<typeof captureTarget>>) => {
+      const index = dispatch.mock.calls.length;
+      dispatch.mockResolvedValueOnce({
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      });
+      const receipt = enqueueCompletion(target, {
+        execResultStored: true,
+        execDelivery: captureExecExitDelivery(target, route, false, false),
+      });
+      await withinTest(receipt.settled, signal);
+      const event = dispatch.mock.calls[index]?.[0].replyOptions?.internalEventExecution;
+      expect(event).toMatchObject({
+        deliver: false,
+        privateParentCompletion: true,
+        privateExecWake: "unmarked",
+      });
+      return event!;
+    };
+    const parent = await wake(await capturePrivateParent(env));
+    const runId = "second-private-command";
+    registerAgentRunContext(runId, {
+      ...eventScope,
+      privateParentCompletion: parent.privateParentCompletion,
+      sessionEventDelivery: parent.deliver,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const second = await withGatewayToolCallerIdentity(
+      {
+        ...eventScope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () => captureTarget("main", sessionKey, { env }),
+    );
+    await wake(second);
+    expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({
@@ -1010,6 +1064,55 @@ describe("session event target custody", () => {
     expect(captureExecExitDelivery(await capture(), route, true, false)).toEqual({
       visibility: "private",
     });
+  });
+
+  it("keeps a new dashboard chat's exec final private without granting a report route", async ({
+    state: { env },
+    onTestFinished,
+  }) => {
+    const key = "agent:main:dashboard:new-chat";
+    const scope = { agentId: "main", sessionKey: key };
+    await replaceSessionEntry(
+      { ...scope, env },
+      {
+        sessionId: "new-chat",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
+      },
+    );
+    const runId = "dashboard-private-parent";
+    registerAgentRunContext(runId, {
+      ...scope,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const target = await withGatewayToolCallerIdentity(
+      {
+        ...scope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () => captureTarget("main", key, { env }),
+    );
+    expect(target.deliver).toBe(false);
+    expect(target.privateParentCompletion).toBeUndefined();
+    for (const mark of [false, true]) {
+      const execDelivery = captureExecExitDelivery(target, target.deliveryContext, mark, false);
+      expect(execDelivery).toEqual({ visibility: "private" });
+      expect(
+        resolveExecExitDelivery(
+          { ...scope, source: "exec", execResultStored: true, execDelivery },
+          target,
+          target.deliveryContext,
+        ),
+      ).toMatchObject({
+        restricted: true,
+        parent: false,
+        report: false,
+        privateExecWake: "unmarked",
+      });
+    }
   });
 
   it.for(["subagent", "acp", "dashboard"])(

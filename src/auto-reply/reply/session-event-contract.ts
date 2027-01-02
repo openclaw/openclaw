@@ -250,6 +250,7 @@ export type SessionEventExecution = {
   isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
+  privateExecWake?: "withheld" | "unmarked";
   suppressErrorNotice?: boolean;
   privateParentCompletion?: true;
   replyOnExit?: true;

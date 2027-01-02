@@ -1066,6 +1066,7 @@ export function enqueueSessionEventForHost(
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
           replyOnExit: exec.report ? true : undefined,
+          privateExecWake: exec.privateExecWake,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin

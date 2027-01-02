@@ -72,6 +72,7 @@ export function resolveCliAssistantRows(params: {
 }): {
   text: string;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
+  phase?: CliNativeReply["phase"];
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
 } {
@@ -155,6 +156,9 @@ export function resolveCliAssistantRows(params: {
         (replies.length || savedEarlier ? (output.pendingNativeText ?? "") : output.text)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
+      : {}),
+    ...(terminal && "phase" in terminal && terminal.phase === "commentary"
+      ? { phase: terminal.phase }
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
     nativeReplies:

@@ -1126,7 +1126,7 @@ export function createAgentEventHandler({
       }
     }
     const emitAssistantChatProjection = () => {
-      if (!chatDelivery || isAborted) {
+      if (!chatDelivery || isAborted || (!isControlUiVisible && !projectSessionMessages)) {
         return;
       }
       const assistantLiveChatInput = evt.assistantProjection

@@ -194,6 +194,77 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it.each(["unmarked", "withheld"] as const)(
+    "keeps the %s private exec wake out of both live chat projections",
+    async (privateExecWake) => {
+      state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:dashboard:test",
+        messageProvider: "webchat",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: { ...createEventExecution(), deliver: false, privateExecWake },
+      });
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockResolvedValue({ payloads: [{ text: "private" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({
+          isControlUiVisible: false,
+          projectSessionMessages: false,
+          sessionEventDelivery: false,
+        }),
+      );
+    },
+  );
+
+  it("preserves live Control UI visibility for embedded exec wakes", async () => {
+    state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+    const followupRun = createFollowupRun({
+      sessionKey: "agent:main:dashboard:test",
+      messageProvider: "webchat",
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      internalEventExecution: {
+        ...createEventExecution(),
+        deliver: false,
+        privateExecWake: "unmarked",
+      },
+    });
+    state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    const registry = await import("../../infra/agent-run-registry.js");
+    const contexts = vi
+      .mocked(registry.registerAgentRunContext)
+      .mock.calls.filter(([id]) => id === result.runId)
+      .map(([, context]) => context);
+    expect(contexts.at(-1)?.isControlUiVisible).toBe(true);
+    expect(contexts.at(-1)?.projectSessionMessages).not.toBe(false);
+  });
+
+  it("requests private guidance for an unmarked CLI exec wake without changing delivery", async () => {
+    const followupRun = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      sourceReplyDeliveryMode: "automatic",
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      internalEventExecution: {
+        ...createEventExecution(),
+        deliver: false,
+        privateParentCompletion: true,
+        privateExecWake: "unmarked",
+      },
+    });
+    useCliFallback(followupRun);
+    state.runCliAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(state.runCliAgentMock.mock.calls[0]?.[0]).toMatchObject({
+      privateExecWake: "unmarked",
+      sourceReplyDeliveryMode: "automatic",
+    });
+  });
+
   it.for(["embedded", "cli"] as const)(
     "requests a final update without lifting privacy for the next command on a marked %s exec wake",
     async (runtime) => {
@@ -220,6 +291,7 @@ describe("ordinary session event execution", () => {
         expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
       );
       const turn = runner.mock.calls[0]?.[0];
+      expect(Reflect.get(turn!, "privateExecWake")).toBeUndefined();
       expect(turn?.prompt).toContain("The user is waiting for this command");
       expect(turn?.prompt).not.toContain("message(action=send");
       expect(turn?.prompt).not.toContain("reply NO_REPLY only");

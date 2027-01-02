@@ -466,7 +466,10 @@ export async function persistCliAssistantTranscript(params: {
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
-  const hidden = usageOnly || runParams.privateCompletion === true;
+  const privateExecFinal =
+    runParams.privateExecWake !== undefined && !narration && params.phase !== "commentary";
+  const privateCompletion = runParams.privateCompletion === true || privateExecFinal;
+  const hidden = usageOnly || privateCompletion;
   const { agentId, sessionKey } = cliTurnScope(runParams);
   const prepare = (candidate: CliAssistantRow) => {
     const prepared = applyBeforeMessageWriteToAssistant({
@@ -479,7 +482,7 @@ export async function persistCliAssistantTranscript(params: {
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
             hidden,
-            privateCompletion: runParams.privateCompletion,
+            privateCompletion,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
@@ -502,13 +505,17 @@ export async function persistCliAssistantTranscript(params: {
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
               hidden,
-              privateCompletion: runParams.privateCompletion,
+              privateCompletion,
               inputProvenance: runParams.inputProvenance,
               message,
             })
           : null;
       },
     });
+    // The shared projector only excludes successful finals. Failed private fragments are unseen too.
+    if (prepared && privateExecFinal && !usageOnly) {
+      return { ...prepared, idempotencyKey, excludeFromContext: true as const };
+    }
     return prepared && Object.assign(prepared, { idempotencyKey });
   };
   try {

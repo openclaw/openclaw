@@ -43,6 +43,20 @@ export function buildMessageToolFinalityGuidance(
     : undefined;
 }
 
+export function buildPrivateExecReplyGuidance(
+  params: Parameters<typeof buildHarnessVisibleReplyGuidance>[0],
+): string {
+  if (!hasMessageToolSourceConversation(params.currentConversation)) {
+    return params.messageToolAvailable
+      ? `Final text stays private. For a permitted user update, use the message tool. ${buildRoutelessMessageToolTargetGuidance(params)}`
+      : "Final text stays private. No message tool is available for a visible update.";
+  }
+  return buildHarnessVisibleReplyGuidance({
+    ...params,
+    sourceReplyDeliveryMode: "message_tool_only",
+  });
+}
+
 export function buildHarnessVisibleReplyGuidance(params: {
   sourceReplyDeliveryMode?: string;
   messageToolAvailable: boolean;

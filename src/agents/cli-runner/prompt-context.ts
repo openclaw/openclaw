@@ -2,7 +2,10 @@ import {
   ensureSystemPromptCacheBoundary,
   splitSystemPromptRelocatableBoundary,
 } from "@openclaw/ai/internal/shared";
-import { buildHarnessVisibleReplyGuidance } from "../../auto-reply/source-reply-delivery-mode.js";
+import {
+  buildHarnessVisibleReplyGuidance,
+  buildPrivateExecReplyGuidance,
+} from "../../auto-reply/source-reply-delivery-mode.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import {
   buildActiveNodeContextText,
@@ -108,13 +111,26 @@ export function buildCliVisibleReplyGuidance(
     | "messageProvider"
     | "currentChannelId"
     | "sourceReplyDeliveryMode"
+    | "privateExecWake"
+    | "execCompletion"
+    | "finalAnswerOnly"
   >,
   options: Pick<
     Parameters<typeof buildHarnessVisibleReplyGuidance>[0],
     "messageToolAvailable" | "requireExplicitMessageTarget"
   >,
 ): string {
-  return buildHarnessVisibleReplyGuidance({
+  if (params.privateExecWake === "withheld") {
+    return "The original report route could not be verified. Do not send this result. Final text stays private.";
+  }
+  if (params.execCompletion && params.finalAnswerOnly) {
+    return "Give the result in your final answer. OpenClaw sends it only if the original conversation and account are still eligible. Otherwise OpenClaw skips the channel send, but your final answer can remain visible in the session. Do not send it separately.";
+  }
+  const guidance =
+    params.privateExecWake === "unmarked"
+      ? buildPrivateExecReplyGuidance
+      : buildHarnessVisibleReplyGuidance;
+  return guidance({
     ...options,
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     currentConversation: {
