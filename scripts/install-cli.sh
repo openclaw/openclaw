@@ -235,8 +235,6 @@ quote_json_string() {
           printf -v escaped '\\u%04x' "$code"
           JSON_STRING+="$escaped"
         elif ((code >= 0xC2 && code <= 0xF4)); then
-          # Keep well-formed UTF-8 sequences verbatim; escape stray bytes so
-          # non-UTF-8 paths cannot break strict NDJSON consumers.
           needed=1
           case "$code" in
             22[4-9] | 23[0-9]) needed=2 ;;
