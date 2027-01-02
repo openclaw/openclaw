@@ -7,6 +7,7 @@ import {
 } from "../../lib/sessions/catalog-key.ts";
 import { readCatalogRoute } from "../../lib/sessions/catalog-read-method.ts";
 import type { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { sendDraftSessionHandoff } from "./chat-pane-handoff.runtime.ts";
 import { clearPaneSessionHandoff, preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
@@ -53,7 +54,7 @@ export async function continueCapturedCatalogSession({
   preparePaneSessionHandoff(context, paneId, result.sessionKey, {
     attachments,
     draft,
-    send: true,
+    send: sendDraftSessionHandoff(draft),
   });
   if (onSessionChange(result.sessionKey) === false) {
     clearPaneSessionHandoff(context, paneId, result.sessionKey);

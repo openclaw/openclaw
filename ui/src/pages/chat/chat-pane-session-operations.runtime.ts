@@ -25,6 +25,7 @@ import {
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { PaneSessionHandoff } from "./chat-pane-handoff-lifecycle.ts";
+import { sendDraftSessionHandoff } from "./chat-pane-handoff.runtime.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -450,7 +451,9 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
-  let send: PaneSessionHandoff["send"] = Boolean(newCommandText);
+  let send: PaneSessionHandoff["send"] = newCommandText
+    ? sendDraftSessionHandoff(newCommandText)
+    : undefined;
   if (newCommandText && capturedSend) {
     const text = newCommandText;
     const submittedAttachments = cloneChatAttachmentsForIndependentOwner([

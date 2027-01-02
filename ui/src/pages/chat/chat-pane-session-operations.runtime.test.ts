@@ -311,7 +311,11 @@ describe("createCapturedChatSession on a chat without a board", () => {
       return write(...args);
     });
     test.onTestFinished(chatOutboxOwner(destination).subscribe(destination));
-    const delivery = handoff.send(destination);
+    const delivery = handoff.send(
+      destination,
+      async () => false,
+      () => () => false,
+    );
     const originalScope = destination.client!.recoveryScope;
     const scope = vi.spyOn(destination.client!, "recoveryScope", "get");
     let pendingId = "";

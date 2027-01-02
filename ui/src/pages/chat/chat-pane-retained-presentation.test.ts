@@ -30,6 +30,7 @@ import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
 } from "./chat-pane-attachment-handoff.ts";
+import { sendDraftSessionHandoff } from "./chat-pane-handoff.runtime.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
@@ -802,7 +803,7 @@ describe("chat pane retained presentation lifecycle", () => {
     preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
       attachments: [],
       draft: "continue from the catalog",
-      send: true,
+      send: sendDraftSessionHandoff("continue from the catalog"),
     });
 
     pane.presented = false;
@@ -836,8 +837,9 @@ describe("chat pane retained presentation lifecycle", () => {
       });
       const request = vi.spyOn(client, "request");
       const sends = () => request.mock.calls.filter(([method]) => method === "chat.send");
-      const sessions = createSessionCapabilityFixture({ create: async () => target });
-      const { pane, state } = createTestChatPane({ client, sessions });
+      const { pane, state } = createTestChatPane({ client });
+      const sessions = pane.context.sessions;
+      vi.spyOn(sessions, "create").mockResolvedValue(target);
       pane.paneId = "new-chat";
       pane.sessionKey = state.sessionKey;
       state.chatMessage = "Keep my later draft";
@@ -933,7 +935,7 @@ describe("chat pane retained presentation lifecycle", () => {
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
         attachments: [],
         draft: "continue from the catalog",
-        send: true,
+        send: sendDraftSessionHandoff("continue from the catalog"),
       });
       pane.presented = false;
       pane.presented = true;

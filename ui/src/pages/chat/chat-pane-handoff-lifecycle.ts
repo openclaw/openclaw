@@ -19,7 +19,11 @@ export type PaneSessionHandoff = {
   mentions?: readonly HumanMention[];
   focus?: boolean;
   keepComposer?: boolean;
-  send?: boolean | ((state: ChatHost) => Promise<void>);
+  send?: (
+    state: ChatHost,
+    sendDraft: () => Promise<boolean | void>,
+    capturePresentation: () => () => boolean,
+  ) => Promise<void>;
   dictate?: boolean;
 };
 
