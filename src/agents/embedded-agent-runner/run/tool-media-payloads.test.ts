@@ -1606,3 +1606,39 @@ it("keeps a committed media-only reply's transcript mirror on its carried replac
   expect(output[0]?.mediaUrls).toEqual([report]);
   expect(getReplyPayloadMetadata(output[0]!)?.sourceReplyTranscriptMirror).toEqual(mirror);
 });
+
+describe("completed reply audio in the media merge", () => {
+  it("keeps a carried plain recording out of a completed reply's voice note", () => {
+    const note = "/tmp/note.opus";
+    const recording = "/tmp/recording.mp3";
+    const carry = pending({ toolMediaUrls: [recording], toolTrustedLocalMedia: true });
+    const reply = media(note, { text: "Here is the note.", audioAsVoice: true });
+    const output = carry.merge({ payloads: [reply] }) ?? [];
+    const voiceNote = output.find((payload) => payload.mediaUrls?.includes(note));
+    const carried = output.find((payload) => payload.mediaUrls?.includes(recording));
+    expect(voiceNote?.audioAsVoice).toBe(true);
+    expect(carried?.mediaUrls).toEqual([recording]);
+    expect(carried?.audioAsVoice).toBeFalsy();
+  });
+
+  it.each(["current", "carried"] as const)(
+    "keeps a speech-only answer when tool media joins an earlier reply (%s)",
+    (source) => {
+      const chart = "/tmp/chart.png";
+      const earlier: Payload = { text: "The first check is queued." };
+      const speech = setReplyPayloadMetadata({} as Payload, {
+        tts: { tagged: true as const, text: "The check passed." },
+      });
+      const params = { payloads: [earlier, speech] };
+      const output =
+        (source === "current"
+          ? mergeAttemptToolMediaPayloads({ ...params, toolMediaUrls: [chart] })
+          : pending({ toolMediaUrls: [chart] }).merge(params)) ?? [];
+      expect(output.find((payload) => payload.mediaUrls?.includes(chart))?.text).toBe(
+        "The first check is queued.",
+      );
+      expect(output).toContain(speech);
+      expect(getReplyPayloadMetadata(speech)?.tts?.text).toBe("The check passed.");
+    },
+  );
+});

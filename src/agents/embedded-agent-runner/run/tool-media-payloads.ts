@@ -4,13 +4,13 @@ import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-opti
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isRenderablePayload,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
   type ReplyPayload,
   type ReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { collectReplyMediaEntries } from "../../../infra/outbound/reply-media-entries.js";
-import { hasReplyPayloadContent } from "../../../interactive/payload.js";
 import { normalizeMediaReferenceForComparison } from "../../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
 import {
@@ -478,8 +478,11 @@ function mergeToolMediaBatches(
     target.mediaUrls = urls.length ? urls : undefined;
     target.mediaUrl =
       source?.mediaUrl && urls.includes(source.mediaUrl) ? source.mediaUrl : urls[0];
+    const authoredUrls = urls.filter((url) => references(index, url));
     target.audioAsVoice =
-      kind === "host" ? undefined : sourceVoiceFor(index, urls) || voice || undefined;
+      kind === "host"
+        ? undefined
+        : (authoredUrls.length > 0 && sourceVoiceFor(index, authoredUrls)) || voice || undefined;
     target.trustedLocalMedia =
       kind === "auto"
         ? true
@@ -514,8 +517,7 @@ function mergeToolMediaBatches(
     }
   }
   const retained = (payload: ReplyPayload, index: number) =>
-    !eligible.includes(index) ||
-    hasReplyPayloadContent(payload, { extraContent: payload.audioAsVoice });
+    !eligible.includes(index) || isRenderablePayload(payload);
   const mirrored = new Set<number>();
   for (const { index, payload } of appended) {
     const owner = base[index];
