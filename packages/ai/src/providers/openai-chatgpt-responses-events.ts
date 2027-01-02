@@ -4,6 +4,7 @@ import {
   withResponsesRequestAcceptance,
 } from "../transports/openai-responses-request-lifecycle.js";
 import { createResponseModelTracker } from "../transports/openai-transport-shared.js";
+import { parseRetryAfterSeconds } from "../transports/transport-utils.js";
 import type { StreamOptions } from "../types.js";
 
 export class CodexApiError extends Error {
@@ -27,6 +28,11 @@ export class CodexApiError extends Error {
     this.payload = options?.payload;
     this.cause = options?.cause;
   }
+}
+
+export function formatRetryAfterSuffix(headers: Headers | undefined): string {
+  const seconds = headers && parseRetryAfterSeconds(headers);
+  return Number.isFinite(seconds) ? `; Retry-After: ${Math.ceil(seconds ?? 0)} seconds` : "";
 }
 
 function extractCodexEventError(event: Record<string, unknown>): {
@@ -63,7 +69,9 @@ export async function* mapCodexEvents(
 
     if (type === "error") {
       const { code, message } = extractCodexEventError(event);
-      throw new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
+      const detail = message || code || JSON.stringify(event);
+      const retryAfter = formatRetryAfterSuffix(initialResponseHeaders);
+      throw new CodexApiError(`Codex error: ${detail}${retryAfter}`, {
         code,
         payload: event,
       });

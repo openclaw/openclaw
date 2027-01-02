@@ -51,7 +51,16 @@ export function isTurnHandoffAbort(signal: AbortSignal | undefined): boolean {
 export async function appendInterruptedTurnMessage(
   messages: AgentMessage[],
   emit: (event: AgentEvent) => Promise<void> | void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  const last = messages.at(-1);
+  if (
+    (signal?.reason as { modelSilent?: unknown } | undefined)?.modelSilent === true &&
+    last?.role === "assistant" &&
+    last.content.every((part) => part.type === "text" && !part.text.trim())
+  ) {
+    return;
+  }
   const interruption: AgentMessage = {
     role: "custom",
     customType: "openclaw:turn-aborted",
