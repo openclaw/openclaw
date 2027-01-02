@@ -536,6 +536,137 @@ describe("chat transcript rendering", () => {
     );
   });
 
+  describe("attachment announcements", () => {
+    const text = (value: string) => ({ type: "text", text: value });
+    const file = (url: string) => ({
+      type: "attachment",
+      attachment: { url, kind: "document", label: url.split("/").at(-1) },
+    });
+    const failure = (label: string) => ({
+      type: "attachment_error",
+      attachment: { code: "file-not-found", kind: "document", label },
+    });
+    const ledgers = Array.from({ length: 12 }, (_, index) =>
+      file(`/media/${index}/quarterly-ledger-${String(index).padStart(2, "0")}-final.pdf`),
+    );
+    const history = [
+      { id: "earlier", role: "assistant", content: "Earlier answer." },
+      { id: "ask", role: "user", content: "Send the files" },
+    ];
+    const open = async (messages: unknown[] = history) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const render = (next: unknown[]) =>
+        renderChatInto(container, { transcript, messages: [...messages, ...next] });
+      render([]);
+      await waitForElement(container, ".chat-virtual-row");
+      const region = expectDefined(
+        container.querySelector(".chat-transcript-announcement"),
+        "transcript live region",
+      );
+      return (next: unknown[]) => {
+        const previous = region.firstChild;
+        render(next);
+        return region.firstChild === previous ? null : region.textContent;
+      };
+    };
+    const reply = (content: unknown, id = "reply") => ({
+      role: "assistant",
+      content,
+      __openclaw: { id },
+    });
+    const report = file("/media/a/report.pdf");
+    const summary = file("/media/s/summary.pdf");
+    const notSent = "Not sent. File not found. Check the path and try again.";
+
+    it.each<[string, unknown[], (string | null)[]]>([
+      [
+        "a directive replaced by its delivered image",
+        [
+          "MEDIA:/tmp/report.png",
+          [{ type: "image", url: "/media/report/full", alt: "report.png" }],
+        ],
+        ["Attached file: report.png", null],
+      ],
+      [
+        "a directive whose delivery fails",
+        ["Your report.\nMEDIA:/tmp/report.pdf", [text("Your report."), failure("report.pdf")]],
+        ["Attached file: report.pdf Your report.", `report.pdf: ${notSent}`],
+      ],
+      [
+        "a file added to a spoken reply",
+        [[text("Your report.")], [text("Your report."), summary]],
+        ["Your report.", "Attached file: summary.pdf"],
+      ],
+      [
+        "a second file with the same name",
+        [
+          [report, report],
+          [report, file("/media/b/report.pdf")],
+        ],
+        ["Attached file: report.pdf", "Attached file: report.pdf"],
+      ],
+      [
+        "a file delivered again under another URL",
+        [
+          [text("Your report."), report],
+          [text("Your report."), file("/media/a2/report.pdf")],
+        ],
+        ["Attached file: report.pdf Your report.", null],
+      ],
+      [
+        "a caption that follows its file and is then edited",
+        [[report], [text("Your report."), report], [text("Your final report."), report]],
+        ["Attached file: report.pdf", "Your report.", null],
+      ],
+      [
+        "a directive in its own block between fences",
+        [[text("Your report.\n```"), text("MEDIA:/tmp/report.pdf"), text("```")]],
+        ["Attached file: report.pdf Your report.\n```\n```"],
+      ],
+      [
+        "an unnamed cross-origin SVG",
+        [[{ type: "image", url: "https://cdn.example/vector.svg" }]],
+        ["Attached file: vector.svg"],
+      ],
+    ])("announces %s", async (_case, contents, expected) => {
+      const publish = await open();
+      expect(contents.map((content) => publish([reply(content)]))).toEqual(expected);
+    });
+
+    it("keeps failures first and the caption audible within the cap", async () => {
+      const publish = await open();
+      const longName = file(`/media/long/${"a".repeat(501)}.pdf`);
+      const content = [text("🦞 Here they are."), longName, ...ledgers, summary];
+      const first = publish([reply([...content, failure("missing.pdf")])]);
+      expect(first).toMatch(/^missing\.pdf: Not sent\. .* Attached file: a{100} /u);
+      expect(first).toMatch(/ 🦞 Here they are\.$/u);
+      expect(first?.length).toBeLessThanOrEqual(500);
+      expect(first).not.toContain("quarterly-ledger-11-final.pdf");
+      expect(publish([reply([...content, failure("missing.pdf")])])).toBeNull();
+      expect(publish([reply([text("🦞 Here they are."), ledgers[11]])])).toBe(
+        "Attached file: quarterly-ledger-11-final.pdf",
+      );
+    });
+
+    it("does not reread an earlier reply when a newer one is removed", async () => {
+      const publish = await open();
+      const first = reply([text("Done."), report]);
+      expect(publish([first])).toBe("Attached file: report.pdf Done.");
+      expect(publish([first, reply([text("Done."), report], "next")])).toBe(
+        "Attached file: report.pdf Done.",
+      );
+      expect(publish([first])).toBeNull();
+    });
+
+    it("keeps attachments in restored history quiet", async () => {
+      const saved = reply("Your report.\nMEDIA:/tmp/report.pdf");
+      const publish = await open([...history, saved]);
+      expect(publish([])).toBeNull();
+      expect(publish([reply([summary], "next")])).toBe("Attached file: summary.pdf");
+    });
+  });
+
   it("does not announce a switch backfilled before an already visible answer", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();
@@ -914,7 +1045,7 @@ describe("chat transcript rendering", () => {
         ]);
         renderChatInto(container, { transcript, messages: [mixed] });
         expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
-          announcement,
+          "settings.toml: Not sent. OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
         );
       }
       expect(mixedAnnouncement).toBe(

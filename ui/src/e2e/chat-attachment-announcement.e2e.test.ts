@@ -82,4 +82,77 @@ suite.define(() => {
         },
       ),
   );
+
+  it.each([
+    {
+      outcome: "delivers it",
+      delivered: { type: "image", url: "data:image/png;base64,cG5n", alt: "report.png" },
+      spoken: ["Attached file: report.png", "Attached file: summary.pdf"],
+    },
+    {
+      outcome: "cannot deliver it",
+      delivered: {
+        type: "attachment_error",
+        attachment: { code: "file-not-found", kind: "image", label: "report.png" },
+      },
+      spoken: [
+        "Attached file: report.png",
+        "report.png: Not sent. File not found. Check the path and try again.",
+        "Attached file: summary.pdf",
+      ],
+    },
+  ])("names a promised file and a later one when the Gateway $outcome", ({ delivered, spoken }) =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const existing = {
+          role: "assistant",
+          timestamp: 1,
+          __openclaw: { id: "existing-reply", seq: 1 },
+          content: [{ type: "text", text: "Earlier answer." }],
+        };
+        const gateway = await installMockGateway(page, { historyMessages: [existing] });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await page.getByText("Earlier answer.").waitFor();
+        const updates = await page
+          .locator(".chat-transcript-announcement")
+          .evaluateHandle((region) => {
+            const texts: string[] = [];
+            new MutationObserver(() => {
+              if (region.textContent) {
+                texts.push(region.textContent);
+              }
+            }).observe(region, { childList: true, characterData: true, subtree: true });
+            return texts;
+          });
+        const publish = async (...content: unknown[]) => {
+          const message = {
+            role: "assistant",
+            timestamp: 2,
+            __openclaw: { id: "files-reply", seq: 2 },
+            content,
+          };
+          await gateway.setHistoryMessages([existing, message]);
+          await gateway.emitGatewayEvent("session.message", {
+            message,
+            sessionKey: "agent:main:main",
+            messageId: "files-reply",
+            messageSeq: 2,
+            activeRunIds: [],
+            hasActiveRun: false,
+          });
+        };
+        await publish({ type: "text", text: "MEDIA:/tmp/report.png" });
+        await expect.poll(() => updates.jsonValue()).toEqual(spoken.slice(0, 1));
+        await publish(delivered);
+        await expect.poll(() => updates.jsonValue()).toEqual(spoken.slice(0, -1));
+        await publish(delivered, {
+          type: "attachment",
+          attachment: { url: "/media/summary.pdf", kind: "document", label: "summary.pdf" },
+        });
+        await page.locator(".chat-assistant-attachment-card", { hasText: "summary.pdf" }).waitFor();
+        await expect.poll(() => updates.jsonValue()).toEqual(spoken);
+      },
+    ),
+  );
 });
