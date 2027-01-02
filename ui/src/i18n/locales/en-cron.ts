@@ -131,6 +131,8 @@ const enCron = {
       resumeJob: "Resume: {name}",
       clone: "Clone",
       makeStandalone: "Make standalone",
+      standaloneUnsaved:
+        "To make this automation standalone, open Edit and save or discard your changes first.",
       standaloneTitle: "Make “{name}” standalone?",
       standaloneMessage:
         "Archiving the chat will no longer pause this automation. It will run under your account in the agent’s workspace, without the chat’s memory or permissions.",

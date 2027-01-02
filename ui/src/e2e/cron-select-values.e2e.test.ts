@@ -61,11 +61,29 @@ suite.define(() => {
         methodResponses: { ...cronResponses([job], "linked"), "cron.update": saved },
       });
       await page.goto(suite.server.baseUrl + "automations");
+      const draft = "Check the greenhouse before watering.";
+      await editAutomation(page, job.id);
+      const prompt = page.locator("#cron-payload-text");
+      await prompt.fill(draft);
+      await openAutomationActivity(page);
       await openAutomation(page, job.id);
       const more = page
         .locator(".cron-page")
         .getByRole("button", { name: "More actions for Garden keyboard task" });
       const action = page.getByRole("menuitem", { name: "Make standalone" });
+      await more.click();
+      await action.click();
+      const notice = page.getByText(
+        "To make this automation standalone, open Edit and save or discard your changes first.",
+        { exact: true },
+      );
+      await notice.waitFor({ timeout: 3_000 });
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      expect(await gateway.getRequests("cron.update")).toHaveLength(0);
+      await page.locator('[data-test-id="cron-edit"]').click();
+      expect(await prompt.inputValue()).toBe(draft);
+      await page.locator('[data-test-id="cron-cancel"]').click();
+      await notice.waitFor({ state: "hidden" });
       await more.click();
       await action.click();
       const modal = await waitForConfirmModal(page);

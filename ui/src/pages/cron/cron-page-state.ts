@@ -874,6 +874,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (!scope || !job.canMakeStandalone || !job.configRevision) {
         return;
       }
+      if (cron.cronFormEdited) {
+        cron.cronNotice = t("cron.actions.standaloneUnsaved");
+        publish();
+        return;
+      }
       const confirmed = await showConfirmDialog({
         title: t("cron.actions.standaloneTitle", { name: job.displayName ?? job.name }),
         message: t("cron.actions.standaloneMessage"),
