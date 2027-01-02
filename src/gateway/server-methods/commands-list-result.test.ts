@@ -4,9 +4,13 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 
-vi.mock("../../skills/discovery/chat-commands.js", () => ({
-  prepareSkillCommandsForAgents: vi.fn(async () => []),
-}));
+vi.mock("../../skills/discovery/chat-commands.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../skills/discovery/chat-commands.js")>();
+  return {
+    ...actual,
+    prepareSkillCommandsForAgents: vi.fn(async () => []),
+  };
+});
 
 import { buildCommandsListResult } from "./commands-list-result.js";
 
