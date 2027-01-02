@@ -2799,12 +2799,27 @@ it("retains the serving PostgreSQL layout when generating the cutover successor"
       }
     }
   }
+  const tsEnv = {
+    TSX: path.resolve("scripts/tsx.mjs"),
+    TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
+  };
+  f.file(
+    "tree/check-chain.mts",
+    `import { stateEngineSchema as state } from "./src/state/openclaw-state-db-engine.ts";
+const layout = (schema) => schema.postgres === state.postgres ? "current" :
+  schema.postgres === state.postgresWithdrawal?.fromSchema.postgres ? "withdrawn" : "unknown";
+console.log(JSON.stringify(state.postgresMigrations.filter(step => step.version > 42)
+  .map(step => [step.version, layout(step.fromSchema), layout(step.schema)])));`,
+  );
+  const chain = f.run('node --import "$TSX" tree/check-chain.mts', tsEnv);
+  expect(chain.status, chain.stderr).toBe(0);
+  expect(JSON.parse(chain.stdout)).toEqual([
+    [43, "current", "withdrawn"],
+    [44, "withdrawn", "current"],
+  ]);
   const result = f.run(
     'node --import "$TSX" tree/scripts/generate-postgres-schema.mts --out generated',
-    {
-      TSX: path.resolve("scripts/tsx.mjs"),
-      TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
-    },
+    tsEnv,
   );
   expect(result.status, result.stderr).toBe(0);
   const previous = JSON.parse(readFileSync("package.json", "utf8")).openclaw.schemaVersions;

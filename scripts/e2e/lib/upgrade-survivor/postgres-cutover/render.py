@@ -60,12 +60,21 @@ patch("scripts/generate-postgres-schema.mts",
   `name === "state" && stateSchemaVersion === ${previous.schema}`,
   `name === "state" && (stateSchemaVersion === ${previous.schema} || stateSchemaVersion === ${schema})`);
 const insertion = "  ];\n}\n\nexport const stateEngineSchema:";
-patch("src/state/openclaw-state-db-engine.ts", insertion,
-  `    {
-      version: ${schema},
+const crossesWithdrawal = withdrawnSchema === previous.schema + 1;
+const fromSchema = crossesWithdrawal ? "stateEngineSchema.postgresWithdrawal!.fromSchema" : "statePostgresSchema";
+const bridge = crossesWithdrawal ? `    {
+      version: ${withdrawnSchema},
       fromSchema: statePostgresSchema,
+      schema: ${fromSchema},
+      sql: "DROP INDEX idx_meeting_transcript_sessions_id; DROP INDEX idx_state_leases_expiry;" + statePostgresVersionSql(${withdrawnSchema}),
+    },
+` : "";
+patch("src/state/openclaw-state-db-engine.ts", insertion,
+  `${bridge}    {
+      version: ${schema},
+      fromSchema: ${fromSchema},
       schema: statePostgresSchema,
-      sql: statePostgresVersionSql(${schema}) +
+      sql: ${crossesWithdrawal ? "withdrawnStatePostgresIndexes + " : ""}statePostgresVersionSql(${schema}) +
         "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('proof.cutover.migrated', 'true', 1);",
     },
 ${insertion}`);
