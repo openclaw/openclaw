@@ -72,7 +72,7 @@ function startPool(): PostgresPoolEndpoints {
   const endpoints: PostgresPoolEndpoints = {
     services: services.map(({ channel, signal }) => ({ port: channel.port1, signal })),
     readerObservation: new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT),
-    replayPosition: new SharedArrayBuffer(2 * BigUint64Array.BYTES_PER_ELEMENT),
+    replayPosition: new SharedArrayBuffer(3 * BigUint64Array.BYTES_PER_ELEMENT),
     allocation,
     nextStep: state.nextStep,
   };

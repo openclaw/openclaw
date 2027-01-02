@@ -138,7 +138,13 @@ export function findSiblingColdFiles(
         throw new Error("PostgreSQL connection required to check this store");
       }
       const pg = input.reader
-        ? PostgresSyncConnection.openReader(input.reader, engine.namespace, anchor, engine.storeId)
+        ? PostgresSyncConnection.openReader(
+            input.reader,
+            engine.namespace,
+            anchor,
+            engine.storeId,
+            input.connection,
+          )
         : new PostgresSyncConnection(input.connection, engine.namespace, anchor, engine.storeId, {
             readOnly: true,
           });

@@ -170,9 +170,13 @@ it("rejects a read-only replacement discovered during idle reconnect before subm
   expect(clients.flatMap((client) => client.queries)).not.toContain(sql);
 });
 
-it.each(["reports", "other"])(
-  "checks a promoted backend before resuming writes to %s",
-  async (database) => {
+it.each([
+  ["reports", 2, true],
+  ["reports", 1, false],
+  ["other", 2, false],
+] as const)(
+  "checks replacement database %s and original timeline %i before resuming writes",
+  async (database, timeline, allowed) => {
     const writer = bridge({ requireWritable: true });
     await writer.connect();
     clients[0]!.emit("error", new Error("lost while idle"));
@@ -186,13 +190,13 @@ it.each(["reports", "other"])(
       writer: {
         database,
         cluster: "cluster",
-        timeline: 1,
+        timeline,
         position: "79",
         storeId: "events",
         aurora: false,
       },
     });
-    if (database === "reports") {
+    if (allowed) {
       expect(result).toMatchObject({ replacement: { timeline: 2, position: "80" } });
       expect(clients[1]!.queries.at(-1)).toBe(sql);
     } else {

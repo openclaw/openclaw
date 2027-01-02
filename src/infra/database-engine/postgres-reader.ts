@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { postgresPoolState } from "../postgres-sync/pool-state.js";
 
 export type PostgresReaderStatus = {
@@ -93,6 +94,28 @@ export function writerReceipt(row: Row | undefined, aurora: boolean): WriterRece
     position: row.position,
   };
 }
+export function hasAdmittedSource() {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  return buffer !== undefined && Atomics.load(new BigUint64Array(buffer), 2) !== 0n;
+}
+
+export function checkReplicationSource(row: Row, writer = false) {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  if (!buffer) {
+    throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
+  }
+  const shared = new BigUint64Array(buffer);
+  const key =
+    createHash("sha256")
+      .update(JSON.stringify([row.database, row.cluster, row.timeline]))
+      .digest()
+      .readBigUInt64BE() || 1n;
+  const observed = writer ? Atomics.compareExchange(shared, 2, 0n, key) : Atomics.load(shared, 2);
+  if (observed !== key && (!writer || observed !== 0n)) {
+    throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
+  }
+}
+
 export function assertReaderSource(progress: Row, target: Omit<WriterReceipt, "position">) {
   if (
     progress.database !== target.database ||

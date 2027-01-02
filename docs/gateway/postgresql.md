@@ -112,7 +112,7 @@ Maintenance snapshots also need a writer connection to verify the replication so
 
 Reads never fall back. If the reader is unavailable, mismatched or cannot replay an acknowledged write within `readTimeoutMs`, reads fail. Restore replication, then retry. Check the last route in `openclaw status` and probe with `openclaw doctor`. Replay age can be high or unknown on idle primaries. Aurora reports instance lag. Neither changes routing.
 
-Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.
+OpenClaw refuses an unverified timeline or Aurora writer identity change. Verify replication continuity before restarting after promotion. Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.
 
 ## Requirements
 

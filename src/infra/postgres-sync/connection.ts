@@ -11,6 +11,7 @@ import {
 import { observePostgresReader } from "../database-engine/postgres-reader-status.js";
 import {
   describeReplicaLag,
+  hasAdmittedSource,
   postgresReaderBlocked,
   readerPlatformSql,
   ReaderAdmissionError,
@@ -55,6 +56,7 @@ import {
 } from "./protocol.js";
 import {
   admitReaderSnapshot,
+  admitWriterSource,
   acceptReplacementWriter,
   captureReaderTarget,
   recordReaderWrite,
@@ -135,6 +137,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     schema: string,
     anchor: DatabaseSync,
     storeId: string,
+    writerUrl: string,
     reuse?: boolean,
   ) {
     let reader: PostgresSyncConnection | undefined;
@@ -144,6 +147,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         readerTimeoutMs: input.timeoutMs,
         reuse,
       });
+      if (!hasAdmittedSource()) {
+        const primary = new PostgresSyncConnection(writerUrl, schema, anchor, storeId, {
+          requireWritable: true,
+          readerTimeoutMs: input.timeoutMs,
+        });
+        primary.close();
+      }
       const aurora = reader.prepare(readerPlatformSql).get()?.aurora === 1;
       const position = requiredReplayPosition();
       const role = waitForReader(reader, aurora, position, reader.readerDeadline!);
@@ -182,6 +192,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     try {
       this.request({ operation: "connect", schema: this.schema });
+      if (
+        !this.reader &&
+        this.bridgeParameters.requireWritable &&
+        (this.bridgeParameters.readerTimeoutMs !== undefined || hasAdmittedSource())
+      ) {
+        admitWriterSource(this);
+      }
       this.retireWriter = false;
     } catch (error) {
       this.isOpen = this.retireWriter;
@@ -465,6 +482,15 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       }
     }
     const { sql, mutation: hintedMutation, route } = prepared;
+    if (
+      this.admissionReadOnly &&
+      route === "writer" &&
+      !/^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?|(?:RELEASE )?SAVEPOINT openclaw_tx_nested|SET TRANSACTION SNAPSHOT '[0-9A-Fa-f-]+'|SET LOCAL statement_timeout = '\d+ms')\s*;?\s*$/iu.test(
+        sql,
+      )
+    ) {
+      throw new Error("PostgreSQL read snapshot cannot execute a writer operation");
+    }
     if (
       this.snapshot ||
       (this.reader && !this.isTransaction && (route === "read" || route === "snapshot"))

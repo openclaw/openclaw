@@ -7,6 +7,7 @@ import {
   writerReceiptSql,
   writerReceipt,
   assertReaderSource,
+  checkReplicationSource,
   type WriterReceipt,
   readerCaughtUp,
   readerLagSql,
@@ -31,31 +32,32 @@ export type ReaderTarget = {
   position: BigUint64Array;
 };
 
+export function admitWriterSource(writer: PostgresSqlConnection) {
+  const aurora = writer.prepare(readerPlatformSql).get()?.aurora === 1;
+  const receipt = writerReceipt(writer.prepare(writerReceiptSql(aurora, true)).get(), aurora);
+  const buffer = getPostgresPool().replayPosition;
+  if (!buffer) {
+    throw new Error("PostgreSQL writer is missing its replay position");
+  }
+  checkReplicationSource(receipt, true);
+  const position = new BigUint64Array(buffer);
+  publishPosition(position, BigInt(receipt.position));
+  return {
+    database: receipt.database,
+    cluster: receipt.cluster,
+    timeline: receipt.timeline,
+    aurora,
+    position,
+  };
+}
+
 export function captureReaderTarget(
   input: PostgresReaderInput,
   store: string,
   version: number,
   writer: PostgresSqlConnection,
 ): ReaderTarget {
-  const aurora = writer.prepare(readerPlatformSql).get()?.aurora === 1;
-  const row = writerReceipt(writer.prepare(writerReceiptSql(aurora, true)).get(), aurora);
-  const buffer = getPostgresPool().replayPosition;
-  if (!buffer) {
-    throw new Error("PostgreSQL writer is missing its replay position");
-  }
-  const target = {
-    input,
-    store,
-    version,
-    database: row.database,
-    cluster: row.cluster,
-    timeline: row.timeline,
-    aurora,
-    writer,
-    position: new BigUint64Array(buffer),
-  };
-  publishPosition(target.position, BigInt(row.position));
-  return target;
+  return { ...admitWriterSource(writer), input, store, version, writer };
 }
 
 function publishPosition(position: BigUint64Array, next: bigint) {
@@ -97,6 +99,8 @@ export function waitForReader(
     }
     if (target) {
       assertReaderSource(progress, target);
+    } else {
+      checkReplicationSource(progress);
     }
     if (readerCaughtUp(progress, position, deadline)) {
       return progress;

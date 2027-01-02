@@ -49,6 +49,7 @@ export const databaseEngineAdapters: {
           store.namespace,
           store.anchor,
           store.storeId,
+          store.input.connection,
           store.reusePostgresConnection,
         );
       }

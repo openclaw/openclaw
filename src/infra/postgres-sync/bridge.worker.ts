@@ -572,9 +572,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       if (
         row.store_id === expected.storeId &&
         receipt.database === expected.database &&
-        (expected.aurora ||
-          (receipt.cluster === expected.cluster &&
-            (receipt.timeline ?? 0) >= (expected.timeline ?? 0))) &&
+        receipt.cluster === expected.cluster &&
+        receipt.timeline === expected.timeline &&
         BigInt(receipt.position) >= BigInt(expected.position)
       ) {
         return receipt;

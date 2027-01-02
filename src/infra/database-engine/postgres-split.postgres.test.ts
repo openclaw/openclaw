@@ -127,6 +127,9 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         database.db.exec("BEGIN READ ONLY");
         try {
           expect(database.db.isTransaction).toBe(true);
+          expect
+            .soft(() => database.db.prepare("SELECT pg_try_advisory_xact_lock(49286)").get())
+            .toThrow(/writer|snapshot/);
           expect(prepared.get()).toEqual({ replica: 1 });
         } finally {
           database.db.exec("ROLLBACK");
@@ -200,6 +203,9 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
             db.exec("ROLLBACK");
             db.prepare("START TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").run();
             expect(db.isTransaction).toBe(true);
+            expect
+              .soft(() => db.prepare("SELECT pg_advisory_lock(49287)").get())
+              .toThrow(/writer|snapshot/);
             const result = db.prepare("SELECT pg_is_in_recovery()::int AS replica").get();
             db.exec("ROLLBACK");
             return result;
@@ -213,6 +219,12 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       const buffer = getPostgresPool().replayPosition;
       assert(buffer);
       const position = new BigUint64Array(buffer);
+      const original = Atomics.xor(position, 2, 1n);
+      try {
+        expect(() => fetch(absent, pg.reader.connection)).toThrow(/wrong-store/);
+      } finally {
+        Atomics.store(position, 2, original);
+      }
       const before = Atomics.exchange(position, 1, 1n);
       try {
         expect.soft(() => fetch(absent, pg.reader.connection)).toThrow(/replay-pending/);
@@ -280,15 +292,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       await expect.poll(scans, { timeout: 8_000 }).toBeGreaterThanOrEqual(0);
       const before = await scans();
       expect(await read()).toEqual(expected);
-      await expect
-        .poll(
-          async () => {
-            await read();
-            return scans();
-          },
-          { timeout: 8_000 },
-        )
-        .toBeGreaterThan(before);
+      return async () => expect.poll(scans, { timeout: 8_000 }).toBeGreaterThan(before);
     }
 
     it("writes a Workboard sessions board and reads it on the standby", async () => {
@@ -302,10 +306,11 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         WorkboardStore: { openSqlite(url: URL): Store };
       }>({ pluginId: "workboard", artifactBasename: "runtime-api.js" });
       const store = WorkboardStore.openSqlite(backendUrl("workboard", "workboardSqlite"));
+      let verifyScan;
       try {
         await store.ready();
         await store.upsertBoard({ id: "split-proof", name: "Streaming board", kind: "sessions" });
-        await expectStandbyRead(
+        verifyScan = await expectStandbyRead(
           "workboard_boards",
           async () => (await store.getSessionsBoard("split-proof")).name,
           "Streaming board",
@@ -313,6 +318,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       } finally {
         await store.close();
       }
+      await verifyScan();
     });
 
     it("writes a Logbook standup and reads it on the standby", async () => {
@@ -332,6 +338,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         },
         pg,
       );
+      let verifyScan;
       try {
         await runEngineStoreOperation(
           store,
@@ -341,7 +348,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
           undefined,
           databasePath,
         );
-        await expectStandbyRead(
+        verifyScan = await expectStandbyRead(
           "standups",
           async () =>
             (
@@ -359,6 +366,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       } finally {
         await store.close();
       }
+      await verifyScan();
     });
 
     it("writes a Team Reports run and lists it on the standby", async () => {
@@ -382,9 +390,10 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         stateDir: root,
         workerModuleUrl: backendUrl("team-reports", "teamReportsStore"),
       });
+      let verifyScan;
       try {
         await store.startRun({ id: "streaming-run", kind: "manual", startedAtMs: 1, periods: [] });
-        await expectStandbyRead(
+        verifyScan = await expectStandbyRead(
           "team_reports_runs",
           async () => (await store.listRuns()).map((run) => run.id),
           ["streaming-run"],
@@ -392,6 +401,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       } finally {
         await store.close();
       }
+      await verifyScan();
     });
   },
 );
