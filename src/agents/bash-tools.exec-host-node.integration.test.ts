@@ -2522,26 +2522,34 @@ it.each([
   },
 );
 
-it("runs a legacy relative directory without a prompt under full access with ask on miss", async () => {
-  savePolicy({ security: "full", ask: "on-miss" });
-  afterPrepare = async (payload) => {
-    delete payload.cwdResolution;
-    delete payload.plan.mutableFileOperand;
-  };
-  const workdir = "src/agents";
-  const result = await execute({
-    command: "/bin/pwd -P",
-    workdir,
-    ask: "on-miss",
-    nonInteractiveApproval: true,
-  });
-  expect(result.details).toMatchObject({
-    status: "completed",
-    aggregated: (await fs.realpath(workdir)) + "\n",
-  });
-  expect(calledRpc("exec.approval.request")).toBe(false);
-  expect(invokeCount).toBe(1);
-});
+const parentWorkdir = `../${path.basename(process.cwd())}/src/agents`;
+it.each([
+  ["src/agents", false],
+  [parentWorkdir, false],
+  [parentWorkdir, true],
+] as const)(
+  "runs the legacy relative directory %s without a prompt under full access with ask on miss (strict inline %s)",
+  async (workdir, strictInlineEval) => {
+    savePolicy({ security: "full", ask: "on-miss" });
+    afterPrepare = async (payload) => {
+      delete payload.cwdResolution;
+      delete payload.plan.mutableFileOperand;
+    };
+    const result = await execute({
+      command: "/bin/pwd -P",
+      workdir,
+      strictInlineEval,
+      ask: "on-miss",
+      nonInteractiveApproval: true,
+    });
+    expect(result.details).toMatchObject({
+      status: "completed",
+      aggregated: (await fs.realpath("src/agents")) + "\n",
+    });
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(1);
+  },
+);
 
 it.each(["off", "on-miss"] as const)(
   "uses a manual rule for a normalized legacy absolute directory with ask %s until revoked",

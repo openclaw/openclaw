@@ -185,9 +185,12 @@ async function reviewNodeHostCommand(
       effectiveAsk === "on-miss" &&
       !params.nonInteractiveApproval);
   if (
-    prepared.legacyCwd === "unconfirmed" &&
-    !requiresAsk &&
-    (effectiveSecurity !== "full" || nodeSecurity === undefined || prepared.plan.mutableFileOperand)
+    (prepared.legacyCwd === "full-only" && (requiresAsk || effectiveSecurity !== "full")) ||
+    (prepared.legacyCwd === "unconfirmed" &&
+      !requiresAsk &&
+      (effectiveSecurity !== "full" ||
+        nodeSecurity === undefined ||
+        prepared.plan.mutableFileOperand))
   ) {
     throw execHostShared.execDeniedError(
       "exec denied: the node did not confirm how it resolved the relative path or directory alias. Update the node or use the equivalent absolute directory if the node can enforce all required permissions.",
