@@ -103,9 +103,11 @@ the newest version can differ.
 
 ### Version checks and integrity drift
 
-A plugin that is already current is not reinstalled. If a published npm version no longer matches the
-checksum from your install, `plugins update` shows both hashes and asks before it continues. Automated
-updates refuse it.
+If an npm plugin is already up to date, `plugins update` can still repair missing required dependencies
+without changing the plugin version.
+
+If a published npm version no longer matches the checksum from your install, `plugins update` shows
+both hashes and asks before it continues. Automated updates refuse it.
 
 ### --acknowledge-install-policy-warning on update
 

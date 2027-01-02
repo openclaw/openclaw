@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
+import { subagentStoppedWithGateway } from "./subagent-lifecycle-events.js";
 import type {
   PendingFinalDeliveryPayload,
   SubagentCompletionDeliveryState,
@@ -69,7 +70,9 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
       status: entry.execution.status,
       startedAt: entry.execution.startedAt,
       endedAt: entry.execution.endedAt,
-      outcome: entry.execution.outcome && { status: entry.execution.outcome.status },
+      outcome: subagentStoppedWithGateway(entry.execution.outcome)
+        ? entry.execution.outcome
+        : entry.execution.outcome && { status: entry.execution.outcome.status },
     },
     sessionStartedAt: entry.sessionStartedAt,
     accumulatedRuntimeMs: entry.accumulatedRuntimeMs,

@@ -249,14 +249,17 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     async (kind) => {
       using now = vi.spyOn(Date, "now").mockReturnValue(0);
       const first = open();
-      const killedPid = pid(first);
+      const { result: killedPid, batch: before } = traced(() => pid(first));
       if (kind === "pooled") {
         close(first);
       }
       await admin.query("SELECT pg_terminate_backend($1)", [killedPid]);
       now.mockReturnValue(2 * 60 * 60_000);
       const recovered = kind === "pooled" ? open() : first;
-      expect(pid(recovered)).not.toBe(killedPid);
+      const { result: newPid, batch: after } = traced(() => pid(recovered));
+      expect(newPid).not.toBe(killedPid);
+      expect(before.statements).toMatchObject([{ backendPid: killedPid }]);
+      expect(after.statements).toMatchObject([{ backendPid: newPid }]);
       expect(get(recovered, "SELECT current_schema() AS schema")).toEqual({ schema });
     },
   );
@@ -594,6 +597,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     });
     expect(batch.dropped).toBe(1);
     expect(batch.statements).toHaveLength(1024);
+    expect(batch.roundTrips).toBe(2);
+    const retainedMs = batch.statements.reduce((sum, statement) => sum + statement.durationMs, 0);
+    expect(batch.statementMs).toBeGreaterThan(retainedMs);
+    expect(batch.bridgeMs).toBeGreaterThanOrEqual(batch.statementMs!);
     expect(batch.statements.at(-1)).toMatchObject({
       operation: "SELECT",
       collection: "session_nodes",

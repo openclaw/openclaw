@@ -667,6 +667,8 @@ describe("refreshChat", () => {
 
   it("keeps a timed-out startup settled through an outbox wake until explicit history retry", async () => {
     vi.useFakeTimers();
+    const notices = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => notices.remove());
     const sessionKey = "agent:main:dashboard";
     const startup = createDeferred<ChatHistoryResult>();
     const recovered = {
@@ -691,6 +693,7 @@ describe("refreshChat", () => {
       const send = handleSendChat(host);
       await vi.advanceTimersByTimeAsync(0);
       expectItems(host.chatQueue, { text: "Send after recovery", sendState: "waiting-idle" });
+      expect(notices.toasts).toHaveLength(0);
       host.chatMessage = "Keep my next draft";
       await vi.advanceTimersByTimeAsync(60_001);
       await initialLoad;
@@ -928,6 +931,31 @@ describe("refreshChat", () => {
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     expectItems(host.chatQueue, restoredQueue[0]);
     expect(host.sessionsResult?.sessions[0]).toMatchObject(expectedSession);
+  });
+
+  it("hands a restored follow-up to the Gateway after a refresh while the agent works", async () => {
+    const sessionKey = "agent:main:dashboard";
+    const working = row(sessionKey, { hasActiveRun: true, status: "running", updatedAt: 10 });
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.history": { messages: [], sessionInfo: working },
+        "chat.send": (params: unknown) => sendAck(params, "send payload", "started", 1),
+      },
+      sessionKey,
+      chatQueue: [queuedMessage("queued-1", "after active run", { queueMode: "followup" })],
+      sessionsResult: createSessionsResult([working]),
+    });
+    onTestFinished(() => host.sessions.dispose());
+    admitHostQueueItems(host);
+    chatOutboxOwner(host).syncHost(host);
+
+    await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
+
+    await vi.waitFor(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+      message: "after active run",
+      queueMode: "followup",
+    });
   });
 });
 

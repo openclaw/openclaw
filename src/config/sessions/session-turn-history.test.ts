@@ -305,3 +305,35 @@ it("skips saved rows and fills gaps when only unsaved rows are wanted", async ()
     { content: [{ text: "missing" }], __openclaw: { runId: "run-2" } },
   ]);
 });
+
+it("saves independent messages around a dropped one and announces chosen live text again", async () => {
+  const published: unknown[] = [];
+  const messages = [answer("first", "a1"), answer("dropped", "a2"), answer("last", "a3")];
+  const itemIds = (message: unknown) =>
+    Reflect.get(Object(message), "idempotencyKey") === "a1" ? ["live-1"] : undefined;
+  const prepare = vi.fn((message: ReturnType<typeof answer>) =>
+    message.idempotencyKey === "a2" ? undefined : message,
+  );
+  const history = createSessionTurnHistory({ ...scope, source: () => {} });
+  stopListening = onInternalSessionTranscriptUpdate((update) => {
+    published.push([update.assistantItemIds, update.messageId]);
+  });
+  const saved = await history.append(messages, { itemIds, prepare, independent: true });
+  const again = await history.append(messages, { itemIds, prepare, independent: true });
+
+  expect(await savedKeys()).toEqual(["a1", "a3"]);
+  expect(prepare.mock.calls.map(([{ idempotencyKey }]) => idempotencyKey)).toEqual([
+    "a1",
+    "a2",
+    "a3",
+    "a2",
+  ]);
+  expect(again.map(({ appended, messageId }) => [appended, messageId])).toEqual(
+    saved.map(({ messageId }) => [false, messageId]),
+  );
+  expect(published).toEqual([
+    [["live-1"], saved[0]!.messageId],
+    [undefined, saved[1]!.messageId],
+    [["live-1"], saved[0]!.messageId],
+  ]);
+});

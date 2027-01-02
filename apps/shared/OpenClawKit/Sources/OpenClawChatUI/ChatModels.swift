@@ -1573,7 +1573,11 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
 
     public let sessionKey: String
     public let sessionId: String?
-    public internal(set) var messages: [AnyCodable]?
+    public internal(set) var messages: [AnyCodable]? {
+        didSet { self.decodedMessages = nil }
+    }
+
+    private(set) var decodedMessages: [OpenClawChatMessage]?
     private(set) var stateRevision: StateRevision?
     public let thinkingLevel: String?
     public let sessionInfo: OpenClawChatSessionInfo?
@@ -1632,6 +1636,11 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         }
         self.sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         self.messages = try values.decodeIfPresent([AnyCodable].self, forKey: .messages)
+        if self.kind != "delta", self.kind != "reset", let messages = self.messages,
+           !messages.isEmpty, !messages.contains(where: { $0.intValue != nil })
+        {
+            self.decodedMessages = try? values.decode([OpenClawChatMessage].self, forKey: .messages)
+        }
         self.stateRevision = try values.decodeIfPresent(StateRevision.self, forKey: .stateRevision)
         self.thinkingLevel = try values.decodeIfPresent(String.self, forKey: .thinkingLevel)
         self.sessionRow = try? values.decodeIfPresent(OpenClawChatSessionEntry.self, forKey: .sessionInfo)

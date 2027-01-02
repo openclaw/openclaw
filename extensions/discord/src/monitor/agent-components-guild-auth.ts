@@ -2,7 +2,7 @@ import { resolveCommandAuthorizedFromAuthorizers } from "openclaw/plugin-sdk/com
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
-import { isDiscordChannelIdKey } from "../channel-policy-state.js";
+import { listDiscordChannelNameRules } from "../channel-policy-state.js";
 import {
   replyUnavailableComponentInteraction,
   resolveDiscordChannelContext,
@@ -161,7 +161,7 @@ export async function resolveAuthorizedComponentInteraction(params: {
     isThread &&
     !parentName &&
     channelConfig?.matchSource === "wildcard" &&
-    Object.keys(guildInfo?.channels ?? {}).some((key) => key !== "*" && !isDiscordChannelIdKey(key))
+    listDiscordChannelNameRules(guildInfo?.channels).length > 0
   ) {
     const { client } = params.interaction;
     const parent =

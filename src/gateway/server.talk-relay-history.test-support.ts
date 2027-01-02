@@ -49,12 +49,17 @@ export async function runTalkRelayCloseHistory(input: {
   const finalCommitted = createDeferred();
   const spokenAnswer = "SPOKEN_DETACH_171310: The requested note is saved.";
   const followUpAnswer = "FOLLOWUP_DETACH_171310: The next requested note is saved.";
+  const workText = "WORK_DETACH_171310: Let me look at the note.";
   let modelCalls = 0;
   runEmbeddedAgent.mockImplementation(async (params) => {
     const modelAnswer = modelCalls++ === 0 ? answer : followUpAnswer;
     await params.userTurnTranscriptRecorder?.persistApproved();
     await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
     params.onExecutionPhase?.({ phase: "model_call_started" });
+    const work = makeAgentAssistantMessage({ content: [{ type: "text", text: workText }] });
+    expect(
+      params.prepareAssistantTranscriptMessage?.({ ...work, endTurn: false }, workText),
+    ).toMatchObject({ display: false });
     modelStarted.resolve();
     await releaseModel.promise;
     params.abortSignal?.throwIfAborted();
@@ -183,6 +188,7 @@ export async function runTalkRelayCloseHistory(input: {
         .map(extractText)
         .filter((text) => text === answer || text === spokenAnswer || text === followUpAnswer),
     ).toEqual(expectedAnswers);
+    expect((await input.historyMessages()).map(extractText)).not.toContain(workText);
     const transcriptAfterClose = loadTranscriptEventsSync(scope());
     expect(transcriptAfterClose.slice(0, transcriptBeforeClose.length)).toEqual(
       transcriptBeforeClose,
