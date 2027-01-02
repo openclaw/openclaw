@@ -1173,6 +1173,7 @@ it.each([
 });
 
 it("stops work in a group even when its history save fails", async () => {
+  const finished = createDeferred<undefined>();
   const create = messageCache.createTelegramMessageCache;
   const record = vi.fn(async () => {
     throw new Error("database or disk is full");
@@ -1187,14 +1188,12 @@ it("stops work in a group even when its history save fails", async () => {
       groups: { "*": { requireMention: false } },
     });
     const started = createDeferred<AbortSignal | undefined>();
-    harness.replySpy.mockImplementationOnce(
-      (_ctx, options) =>
-        new Promise((resolve) => {
-          const signal = options?.abortSignal;
-          signal?.addEventListener("abort", () => resolve(undefined), { once: true });
-          started.resolve(signal);
-        }),
-    );
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      const signal = options?.abortSignal;
+      signal?.addEventListener("abort", () => finished.resolve(undefined), { once: true });
+      started.resolve(signal);
+      return await finished.promise;
+    });
     record.mockResolvedValueOnce(undefined as never);
     const working = bot.handleUpdate({
       update_id: nextTelegramTestMessageId(),
@@ -1212,6 +1211,7 @@ it("stops work in a group even when its history save fails", async () => {
       expect.objectContaining({ msg: expect.objectContaining({ text: "/stop" }) }),
     );
   } finally {
+    finished.resolve(undefined);
     cache.mockRestore();
   }
 });
