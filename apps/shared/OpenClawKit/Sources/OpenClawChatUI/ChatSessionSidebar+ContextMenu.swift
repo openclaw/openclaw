@@ -25,13 +25,15 @@ extension ChatSessionSidebar {
         var session = session
         session.agentId = OpenClawChatSessionKey.agentID(from: session.key) ??
             self.viewModel.sessionMutationTarget(key: session.key, agentID: session.agentId).agentID
+        let clock = self.sidebarClock
         return ChatSessionSidebarRowMenu(
             viewModel: self.viewModel,
             session: session,
             isChild: isChild,
             groups: self.groups,
             actions: self.menuActions,
-            now: now ?? self.sidebarClock.gatewayDate(),
+            now: now,
+            clock: clock,
             inspect: { self.inspectedSession = session },
             rename: {
                 self.renameText = session.label ?? session.displayName ?? ""
@@ -51,7 +53,8 @@ private struct ChatSessionSidebarRowMenu: View {
     let isChild: Bool
     let groups: [OpenClawChatSessionGroup]
     let actions: ChatSessionSidebarActions
-    let now: Date
+    let now: Date?
+    let clock: OpenClawChatSessionSnooze.RosterClock
     let inspect: () -> Void
     let rename: () -> Void
     let delete: () -> Void
@@ -69,7 +72,8 @@ private struct ChatSessionSidebarRowMenu: View {
                         unitsStyle: .abbreviated))))
             }
             if ChatSessionSidebarEligibility.canPin(self.session, isChild: self.isChild) {
-                let saved = self.actions.isPinnedForAction(self.session, at: self.now)
+                let now = self.now ?? self.clock.gatewayDate()
+                let saved = self.actions.isPinnedForAction(self.session, at: now)
                 self.button(
                     saved ? String(localized: "Unpin") : String(localized: "Pin"),
                     "pin",
@@ -80,7 +84,7 @@ private struct ChatSessionSidebarRowMenu: View {
                         pinned: !saved,
                         agentID: self.session.agentId)
                 }
-                .disabled(!self.actions.canTogglePin(self.session, at: self.now))
+                .disabled(!self.actions.canTogglePin(self.session, at: now))
                 if self.actions.connection?.supportsPersonalPins == false,
                    let reason = OpenClawPersonalPinError.unsupportedGateway.errorDescription
                 {
@@ -175,20 +179,23 @@ private struct ChatSessionSidebarRowMenu: View {
     }
 
     private var snoozeMenu: some View {
-        Group {
-            if self.session.isSnoozed(at: self.now), let until = self.session.snoozedUntil {
+        let now = self.now ?? self.clock.gatewayDate()
+        return Group {
+            if self.session.isSnoozed(at: now), let until = self.session.snoozedUntil {
                 let description = OpenClawChatSessionSnooze.wakeDescription(
-                    Date(timeIntervalSince1970: until / 1000), now: self.now)
+                    Date(timeIntervalSince1970: until / 1000), now: now)
                 self.button(String(format: String(localized: "Wake session · %@"), description), "clock") {
                     self.setSnooze(.wake)
                 }
             } else {
                 Menu("Snooze") {
-                    ForEach(OpenClawChatSessionSnooze.presets(now: self.now), id: \.id) { preset in
+                    ForEach(OpenClawChatSessionSnooze.presets(now: now), id: \.id) { preset in
                         let time = preset.id == "next-week" ?
-                            OpenClawChatSessionSnooze.wakeDescription(preset.wakeAt, now: self.now) :
+                            OpenClawChatSessionSnooze.wakeDescription(preset.wakeAt, now: now) :
                             preset.wakeAt.formatted(date: .omitted, time: .shortened)
-                        Button { self.setSnooze(.until(preset.wakeAt)) } label: {
+                        Button {
+                            self.setSnooze(.until(preset.wakeAt))
+                        } label: {
                             Text(verbatim: "\(preset.title) · \(time)")
                         }
                     }

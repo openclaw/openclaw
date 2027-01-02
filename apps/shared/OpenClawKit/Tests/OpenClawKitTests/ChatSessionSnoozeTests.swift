@@ -178,6 +178,24 @@ struct ChatSessionSnoozeTests {
         #expect(clock.localWake(in: [row], at: first) == local.addingTimeInterval(3))
     }
 
+    @Test(arguments: [300.0, -300.0])
+    func `presentation wake covers status expiry and midnight rollover despite clock skew`(skew: Double) throws {
+        let received = Date(timeIntervalSince1970: 1000).addingTimeInterval(skew)
+        let clock = OpenClawChatSessionSnooze.RosterClock(timestamp: 1_000_000, receivedAt: received)
+        var statusRow = OpenClawChatSessionEntry(key: "agent:main:status")
+        statusRow.agentStatus = .init(note: "Compiling", expiresAt: 1_004_000, attention: nil)
+        let tomorrowRow = Self.entry(snoozedUntil: (1000 + 100_000) * 1000)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        #expect(clock.localPresentationWake(in: [], at: received, calendar: utc) == nil)
+        let statusDeadline = try #require(
+            clock.localPresentationWake(in: [statusRow, tomorrowRow], at: received, calendar: utc))
+        #expect(statusDeadline == received.addingTimeInterval(4))
+        let midnight = try #require(
+            clock.localPresentationWake(in: [statusRow, tomorrowRow], at: statusDeadline, calendar: utc))
+        #expect(midnight == received.addingTimeInterval(86400 - 1000))
+    }
+
     @Test func `session list decoding preserves snooze facts and omitted fields`() throws {
         let response = try OpenClawChatGatewayPayloadCodec.decodeSessionsList(Data(#"""
         {"sessions":[
