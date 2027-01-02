@@ -245,6 +245,7 @@ it("keeps permission timing visible after the menu closes and clears it when the
       mode="guarded"
       canSelectFull
       appliesNextTurn={appliesNextTurn()}
+      changedThisTurn={appliesNextTurn()}
       onSelect={() => {}}
     />
   ));

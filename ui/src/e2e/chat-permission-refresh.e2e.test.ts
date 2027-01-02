@@ -55,6 +55,8 @@ suite.define(() => {
           await editor.click();
           await expect.poll(() => composer.getAttribute("data-composer-resting")).toBeNull();
           await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("guarded");
+          const timing = trigger.locator("[data-chat-permission-next-turn]");
+          expect(await timing.count()).toBe(0);
           await trigger.click();
           await pane.locator('[data-chat-permission-option="full"]').click();
           await gateway.waitForRequest("sessions.patch", {
@@ -62,7 +64,6 @@ suite.define(() => {
           });
           await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("full");
           await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
-          const timing = trigger.locator("[data-chat-permission-next-turn]");
           const checkTiming = async (state: string) => {
             await expect.poll(() => timing.isVisible()).toBe(true);
             expect(await timing.textContent()).toBe("Changes may apply next turn.");
