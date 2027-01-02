@@ -264,8 +264,8 @@ you still do the work and call `ack()` or `nack(error)`.
 delivery, for example to load a file, check it right before each platform request. Once a request
 has started, let it settle and report the real result.
 
-- It is missing in group threads, where several agents answer one turn, and when no run owns the
-  reply. Deliver normally then.
+- It is missing in group threads, where several agents answer one turn, when no run owns the reply,
+  and when you pass your own reply dispatcher. Deliver normally then.
 - While the run is active, anything that aborts the run also aborts the signal.
 - Once the run has finished and its final is being delivered, only an explicit stop, such as
   `/stop` or `chat.abort`, or lost access aborts it. A reset, a newer message, and a Gateway restart

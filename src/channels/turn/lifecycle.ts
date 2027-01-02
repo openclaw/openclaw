@@ -392,10 +392,15 @@ async function dispatchChannelTurnWithDeliveryOwner(
   let turnSignal: AbortSignal | undefined;
   const replyOptions: InternalGetReplyOptions = {
     ...baseReplyOptions,
-    onReplyOperationOwned: (operation) => {
-      turnSignal = AbortSignal.any([operation.abortSignal, getReplyDeliveryStop(operation).signal]);
-      return baseReplyOptions?.onReplyOperationOwned?.(operation);
-    },
+    ...(ownership === "routed-delivery" && {
+      onReplyOperationOwned: (operation) => {
+        turnSignal = AbortSignal.any([
+          operation.abortSignal,
+          getReplyDeliveryStop(operation).signal,
+        ]);
+        return baseReplyOptions?.onReplyOperationOwned?.(operation);
+      },
+    }),
     assertChannelAuthority: params.assertAuthority,
     pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
