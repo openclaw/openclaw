@@ -16,7 +16,7 @@ import {
   callbacksAdmitted,
   findRecentOutboundCallback,
 } from "./callbacks.js";
-import { matchesRecoveryAccount, type CallManagerContext } from "./context.js";
+import { heldTelnyxProviders, matchesRecoveryAccount, type CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
 import { updateCall } from "./mutations.js";
@@ -235,7 +235,11 @@ async function processEventInQueue(
           !TerminalStates.has(retained.state) &&
           held &&
           (!held.providerCallId || held.providerCallId === providerCallId) &&
-          matchesRecoveryAccount(ctx.provider, retained) &&
+          (matchesRecoveryAccount(ctx.provider, retained) ||
+            (retained.provider === "telnyx" &&
+              ctx.provider?.name === "telnyx" &&
+              heldTelnyxProviders.get(held) === ctx.provider &&
+              event.direction !== "inbound")) &&
           providerCallId &&
           (providerCallId === retained.providerCallId ||
             (!retained.providerCallId &&
@@ -247,7 +251,7 @@ async function processEventInQueue(
             if (!retained.providerCallId) {
               const bound = { ...retained, providerCallId };
               await persistCallRecord(ctx.storePath, bound, ctx.stateRuntime);
-              ctx.pendingCallAdmissions.set(retained.callId, bound);
+              held.providerCallId = providerCallId;
               ctx.reconcileInterrupted?.(bound);
             }
             return { kind: "processed" };

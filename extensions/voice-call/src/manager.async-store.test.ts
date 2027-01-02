@@ -16,6 +16,7 @@ import { CallManager } from "./manager.js";
 import { createTestStorePath, FakeProvider, makePersistedCall } from "./manager.test-harness.js";
 import { findCallInStore } from "./manager/store.js";
 import * as callStore from "./manager/store.js";
+import { TelnyxProvider } from "./providers/telnyx.js";
 import { setVoiceCallStateRuntime } from "./runtime-state.js";
 import type { VoiceCallRuntime } from "./runtime.js";
 import { CallRecordSchema, type CallRecord, type InitiateCallInput } from "./types.js";
@@ -394,6 +395,85 @@ it("releases only the matching leg and never grants callback admission retroacti
   expect(store.manager.getCallByProviderCallId("prov-return")).toBeUndefined();
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
+
+it.each(["lost", "late-id", "write-fault", "restored"])(
+  "only settles an uncertain Telnyx dial in the placing manager: %s",
+  async (scenario) => {
+    const store = await createDelayedStore({
+      initialize: false,
+      provider: new FakeProvider("telnyx"),
+    });
+    const provider = new TelnyxProvider({ apiKey: "fixture", connectionId: "test" });
+    const webhook = "https://fixture.invalid/voice/webhook";
+    const dial = vi.spyOn(provider, "initiateCall").mockRejectedValue(new Error("lost response"));
+    const lookup = vi
+      .spyOn(provider, "getCallStatus")
+      .mockRejectedValue(new Error("unexpected lookup"));
+    await store.manager.initialize(provider, webhook);
+    if (scenario === "write-fault") {
+      dial.mockResolvedValueOnce({ providerCallId: "leg", status: "initiated" });
+      vi.mocked(callStore.persistCallRecord)
+        .mockImplementationOnce(persistCallRecord)
+        .mockRejectedValueOnce(new Error("ID write failed"))
+        .mockRejectedValueOnce(new Error("retry failed"));
+    }
+    const result = await store.manager.initiateCall("+15550000001", undefined, {
+      mode: "conversation",
+      requesterConsult: {
+        sessionId: "original",
+        sessionKey: "agent:main:project",
+        lifecycleRevision: null,
+        bindCall: vi.fn(),
+        run: vi.fn(),
+      },
+    });
+    const { callId } = result;
+    expect(result.pendingRecovery).toBe(true);
+    const event = {
+      callId,
+      providerCallId: "leg",
+      timestamp: Date.now(),
+      direction: "outbound",
+    } as const;
+    const ended = { ...event, type: "call.ended", reason: "completed", id: "end" } as const;
+    if (scenario === "restored") {
+      await store.manager.stop();
+      const restored = new CallManager(store.config, store.storePath);
+      onTestFinished(() => restored.stop());
+      await restored.initialize(provider, webhook);
+      await restored.processEvent(ended);
+      expect(restored.getPendingRecoveries()).toMatchObject([{ callId }]);
+      expect((await store.read(callId))?.endedAt).toBeUndefined();
+      expect(lookup).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === "late-id") {
+      await store.manager.processEvent({ ...event, type: "call.answered", id: "bind" });
+    }
+    if (scenario === "write-fault") {
+      expect((await store.read(callId))?.providerCallId).toBeUndefined();
+    }
+    if (scenario !== "lost") {
+      expect(store.manager.getPendingRecoveries()).toMatchObject([
+        { callId, providerCallId: "leg" },
+      ]);
+      expect(await store.manager.getCallFromMemoryOrStore("leg")).toMatchObject({
+        callId,
+        providerCallId: "leg",
+      });
+      await store.manager.processEvent({ ...ended, id: "other", providerCallId: "other" });
+    }
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+    expect(dial).toHaveBeenCalledOnce();
+    await store.manager.processEvent(ended);
+    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect(await store.read(callId)).toMatchObject({
+      providerCallId: "leg",
+      endReason: "completed",
+    });
+    expect(lookup).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps committed requester snapshots usable when pruning fails before and after ID binding", async () => {
   const store = await createDelayedStore({ initialize: false });

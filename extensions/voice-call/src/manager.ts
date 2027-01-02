@@ -808,6 +808,15 @@ export class CallManager {
     if (active) {
       return active;
     }
+    const held = this.pendingCallAdmissions.get(callId);
+    if (held) {
+      return held;
+    }
+    for (const leg of this.pendingCallAdmissions.values()) {
+      if (leg?.providerCallId === callId) {
+        return leg;
+      }
+    }
     return this.runOperation(() => findCallInStore(this.storePath, callId, this.stateRuntime));
   }
 

@@ -13,6 +13,8 @@ type TranscriptWaiter = {
   turnToken?: string;
 };
 
+export const heldTelnyxProviders = new WeakMap<CallRecord, VoiceCallProvider>();
+
 export function matchesRecoveryAccount(
   provider: VoiceCallProvider | null,
   call: CallRecord,

@@ -22,7 +22,7 @@ import {
   type OutboundCallOptions,
 } from "../types.js";
 import { mapVoiceToPolly } from "../voice-mapping.js";
-import type { CallEndResult, CallManagerContext } from "./context.js";
+import { heldTelnyxProviders, type CallEndResult, type CallManagerContext } from "./context.js";
 import { detachCall, finalizeCall } from "./lifecycle.js";
 import { getCallByProviderCallId } from "./lookup.js";
 import { updateCall } from "./mutations.js";
@@ -301,6 +301,9 @@ export async function initiateCall(
       }
       if (opts.requesterConsult && submitted && (acceptedId || !isRejectedCarrierRequest(err))) {
         detachCall(ctx, callRecord, "Carrier submission uncertain");
+        if (ctx.provider?.name === "telnyx") {
+          heldTelnyxProviders.set(callRecord, ctx.provider);
+        }
         ctx.pendingCallAdmissions.set(callId, callRecord);
         if (acceptedId && !callRecord.providerCallId) {
           callRecord.providerCallId = acceptedId;
