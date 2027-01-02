@@ -212,6 +212,7 @@ struct RootSearchScreen: View {
     private var settingsPages: [RootSearchPage] {
         let routes: [(SettingsRoute, String, String)] = [
             (.gateway, String(localized: "Connection"), "antenna.radiowaves.left.and.right"),
+            (.appearance, String(localized: "Appearance"), "sun.max"),
             (.voiceAndTalk, String(localized: "Voice & Talk"), "mic"),
             (.permissions, String(localized: "Permissions"), "checkmark.shield"),
             (.accessories, String(localized: "Accessories"), "applewatch"),

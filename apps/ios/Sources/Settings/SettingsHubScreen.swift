@@ -45,7 +45,7 @@ struct SettingsHubScreen: View {
             }
 
             Section {
-                self.appearance
+                self.appearanceRow
                 NotificationSettingsHubRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
@@ -257,18 +257,14 @@ struct SettingsHubScreen: View {
         return nil
     }
 
-    private var appearance: some View {
-        Picker(selection: Binding(
-            get: { self.appearanceModel.preference },
-            set: { self.appearanceModel.select($0) }))
-        {
-            Text("System").font(OpenClawType.body).tag(AppAppearancePreference.system)
-            Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)
-            Text("Dark").font(OpenClawType.body).tag(AppAppearancePreference.dark)
-        } label: {
-            self.label("Appearance", icon: "sun.max")
+    private var appearanceRow: some View {
+        NavigationLink(value: SettingsRoute.appearance) {
+            HStack {
+                self.label("Appearance", icon: "sun.max")
+                Spacer(minLength: 8)
+                SettingsValueText(.verbatim(ControlUIAppearance.shared.selection.displayName))
+            }
         }
-        .settingsMenuPicker()
         .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
@@ -287,6 +283,8 @@ struct SettingsHubScreen: View {
     @ViewBuilder
     private func destination(_ route: SettingsRoute) -> some View {
         switch route {
+        case .appearance:
+            NativeAppearanceSettingsScreen()
         case .voiceAndTalk:
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
