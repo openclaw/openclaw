@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -145,30 +146,64 @@ describe.runIf(process.platform === "linux")("sandbox template Git refresh", () 
     expect(JSON.parse(result.stdout.trim().split("\n").at(-1)!)).toEqual(sample);
     expect(existsSync(join(root, "home/unmounted"))).toBe(true);
   }, 20000);
-  it("drains a stalled command and its descendant before unmounting", async () => {
-    const { root, bun, args, env, tool, report } = fixture();
-    const marker = join(root, "home/pids");
-    tool("btrfs", '/bin/sleep 12 &\necho "$$ $!" > "$HOME/pids"\nwait');
-    const probe = spawn(bun, args, { env, timeout: 10000, killSignal: "SIGKILL" });
+  async function interrupt(
+    { bun, args, env, report, root }: ReturnType<typeof fixture>,
+    ready: () => boolean,
+    ...extra: string[]
+  ) {
+    const probe = spawn(bun, [...args, ...extra], { env, timeout: 10000, killSignal: "SIGKILL" });
     const done = once(probe, "close");
     let stderr = "";
     probe.stderr.setEncoding("utf8").on("data", (data) => {
       stderr += data;
     });
     try {
-      await expect
-        .poll(() => existsSync(marker) && readFileSync(marker, "utf8").trim(), { timeout: 5000 })
-        .toMatch(/^\d+ \d+$/u);
+      await expect.poll(ready, { interval: 5, timeout: 5000 }).toBe(true);
     } finally {
       probe.kill("SIGTERM");
       await done;
     }
     expect(probe.exitCode, stderr).toBe(143);
     expect(stderr.match(/FAILED \(exit 143\)/gu)).toHaveLength(1);
+    expect(existsSync(join(root, "home/unmounted"))).toBe(true);
+    expect(report()).toMatchObject({ complete: false, measurements: [] });
+  }
+
+  it("rolls back an interrupted storage load before seed creation", async () => {
+    const probe = fixture();
+    const file = join(probe.root, "btrfs/synthetic-sessions.sqlite");
+    // Wait for dirty pages to spill so the signal lands inside the real transaction.
+    await interrupt(
+      probe,
+      () => (statSync(file, { throwIfNoEntry: false })?.size ?? 0) > 4 * 1024 * 1024,
+      "--database-gib",
+      "1",
+    );
+    const count = execFileSync(
+      probe.bun,
+      [
+        "--no-install",
+        "-e",
+        'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1], {readonly: true}); console.log(db.query("SELECT count(*) AS n FROM sessions").get().n);',
+        file,
+      ],
+      { env: probe.env, encoding: "utf8", timeout: 5000 },
+    );
+    expect(count.trim()).toBe("0");
+    expect(probe.report()).not.toHaveProperty("database");
+    expect(existsSync(join(probe.root, "btrfs/seed"))).toBe(false);
+  }, 20000);
+
+  it("drains a stalled command and its descendant before unmounting", async () => {
+    const probe = fixture();
+    const marker = join(probe.root, "home/pids");
+    probe.tool("btrfs", '/bin/sleep 12 &\necho "$$ $!" > "$HOME/pids"\nwait');
+    await interrupt(
+      probe,
+      () => existsSync(marker) && /^\d+ \d+$/u.test(readFileSync(marker, "utf8").trim()),
+    );
     for (const pid of readFileSync(marker, "utf8").trim().split(" ")) {
       expect(existsSync("/proc/" + pid)).toBe(false);
     }
-    expect(existsSync(join(root, "home/unmounted"))).toBe(true);
-    expect(report()).toMatchObject({ complete: false, measurements: [] });
   }, 15000);
 });

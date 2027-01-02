@@ -19,6 +19,7 @@ import {
 import { cpus, devNull } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { isMainThread, Worker, workerData } from "node:worker_threads";
 import { acquireLinuxChildSubreaper } from "../../src/process/supervisor/linux-child-subreaper.ts";
 import { resolveFixturePath } from "./fixture-path.mts";
 import { createMeasurementOutput, measurementFailed } from "./sandbox-podman-measure.mjs";
@@ -38,8 +39,6 @@ const encode = (row, space) =>
     (_, value) => (typeof value === "bigint" ? JSON.rawJSON(String(value)) : value),
     space,
   );
-const { stop, writeSample } = createMeasurementOutput();
-const emit = (row) => writeSample(encode(row) + "\n");
 const tracked = "src/group-100/file-10000.txt";
 const dependency = "synthetic retained dependency\n";
 
@@ -100,21 +99,50 @@ function writeReport(output, report) {
   writeFileSync(join(output, "results.json"), json + "\n", { flag: "wx" });
 }
 
-function createDatabase(file, gib) {
+const databaseRows = 5000;
+
+function populateDatabase({ file, gib, cancelled }) {
   const db = new Database(file);
   try {
     db.exec("CREATE TABLE sessions (id INTEGER PRIMARY KEY, payload BLOB)");
-    const insert = db.prepare("INSERT INTO sessions VALUES (?, zeroblob(?))");
+    const insert = db.query("INSERT INTO sessions VALUES (?, zeroblob(?))");
+    const size = Math.floor((gib * 2 ** 30) / databaseRows);
     db.transaction(() => {
-      for (let i = 0; i < 5000; i++) {
-        insert.run(i, Math.floor((gib * 2 ** 30) / 5000));
+      for (let i = 0; i < databaseRows; i++) {
+        insert.run(i, size);
+        if (Atomics.load(cancelled, 0)) throw new Error("Database load cancelled");
       }
     })();
   } finally {
-    db.close();
+    db.close(true);
+  }
+}
+
+async function createDatabase(file, gib, signal) {
+  signal.throwIfAborted();
+  // Bun commits a transaction when its callback returns, even for a pending
+  // Promise. Keep all inserts synchronous while the main thread handles signals.
+  const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const worker = new Worker(new URL(import.meta.url), { workerData: { file, gib, cancelled } });
+  const cancel = () => Atomics.store(cancelled, 0, 1);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    // Wait for rollback and close before the caller can unmount the filesystem.
+    let failure;
+    worker.once("error", (error) => {
+      failure = error;
+    });
+    const code = await new Promise((resolve) => {
+      worker.once("exit", resolve);
+    });
+    signal.throwIfAborted();
+    if (failure) throw failure;
+    assert.equal(code, 0, "Database worker failed");
+  } finally {
+    signal.removeEventListener("abort", cancel);
   }
   const stats = statSync(file);
-  return { rows: 5000, bytes: stats.size, allocatedBytes: stats.blocks * 512 };
+  return { rows: databaseRows, bytes: stats.size, allocatedBytes: stats.blocks * 512 };
 }
 
 function variants(lockChange) {
@@ -160,7 +188,7 @@ function traceRefresh(output, arm) {
   return scans;
 }
 
-function nativeTools(home, metrics) {
+function nativeTools(home, metrics, emit, defaultSignal) {
   const env = {
     PATH: process.env.PATH,
     HOME: home,
@@ -177,7 +205,7 @@ function nativeTools(home, metrics) {
     peak = 0;
   async function command(
     argv,
-    { stdin = "ignore", stdout = "pipe", trace, check = true, signal = stop.signal } = {},
+    { stdin = "ignore", stdout = "pipe", trace, check = true, signal = defaultSignal } = {},
   ) {
     signal?.throwIfAborted();
     const owner = acquireLinuxChildSubreaper();
@@ -314,7 +342,8 @@ function nativeTools(home, metrics) {
   return { command, git, read, info, measure, transfer, checkout };
 }
 
-async function run({ fixture, root, output, lockChange, gib }) {
+async function run({ fixture, root, output, lockChange, gib }, { stop, writeSample }) {
+  const emit = (row) => writeSample(encode(row) + "\n");
   const mount = join(root, "btrfs"),
     image = join(root, "disk.img"),
     home = join(root, "home");
@@ -330,6 +359,8 @@ async function run({ fixture, root, output, lockChange, gib }) {
   const { command, git, read, info, measure, transfer, checkout } = nativeTools(
     home,
     report.metrics,
+    emit,
+    stop.signal,
   );
   const trace = (arm, phase) => join(output, arm + "-" + phase + ".trace2.jsonl");
   const head = (ref) => read(source, "rev-parse", ref);
@@ -385,7 +416,11 @@ async function run({ fixture, root, output, lockChange, gib }) {
     report.filesystem = await info("findmnt", "-n", "-o", "FSTYPE,OPTIONS", mount);
     assert.match(report.filesystem, /^btrfs\s/u);
     if (gib) {
-      report.database = createDatabase(join(mount, "synthetic-sessions.sqlite"), gib);
+      report.database = await createDatabase(
+        join(mount, "synthetic-sessions.sqlite"),
+        gib,
+        stop.signal,
+      );
     }
     await command(["btrfs", "subvolume", "create", seed]);
     await transfer("seed", source, seed, join(root, "seed.pack"), base);
@@ -524,21 +559,26 @@ async function run({ fixture, root, output, lockChange, gib }) {
   }
 }
 
-try {
-  const args = parseOptions();
-  if (args) {
-    for (const [signal, status] of [
-      ["SIGINT", 130],
-      ["SIGTERM", 143],
-      ["SIGHUP", 129],
-    ]) {
-      process.once(signal, () => {
-        process.exitCode = status;
-      });
+if (!isMainThread) {
+  populateDatabase(workerData);
+} else {
+  try {
+    const args = parseOptions();
+    if (args) {
+      const output = createMeasurementOutput();
+      for (const [signal, status] of [
+        ["SIGINT", 130],
+        ["SIGTERM", 143],
+        ["SIGHUP", 129],
+      ]) {
+        process.once(signal, () => {
+          process.exitCode = status;
+        });
+      }
+      await run(args, output);
+      output.stop.signal.throwIfAborted();
     }
-    await run(args);
-    stop.signal.throwIfAborted();
+  } catch (error) {
+    measurementFailed(program, error, process.exitCode || 1);
   }
-} catch (error) {
-  measurementFailed(program, error, process.exitCode || 1);
 }
