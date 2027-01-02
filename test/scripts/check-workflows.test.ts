@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import {
   probeCachedPrek,
+  probeCachedZizmor,
   resolveCachedHook,
   runCachedHook,
   goActionlint,
@@ -1022,7 +1023,11 @@ describe("check-workflows", () => {
           ? 'if [ "$1" = run ] && [ "$4" = ' +
             excluded +
             ' ]; then /bin/cp "$3" checked; exit $?; fi'
-          : 'if [ "$1" = list ]; then test -z "$SKIP$PREK_SKIP$PREK_BINARY" && /bin/cp "$3" checked && echo "[{}]"; exit $?; fi',
+          : 'if [ "$1" = list ]; then test -z "$PREK_SKIP$PREK_BINARY" || exit 8; if [ "$4" = ' +
+            excluded +
+            ' ]; then test "$SKIP" = ignored && /bin/cp "$3" checked || exit 10; else test "$SKIP" = ' +
+            excluded +
+            ' || exit 11; fi; echo "[{\\"id\\":\\"$4\\"}]"; exit $?; fi',
         'test -z "$PREK_SKIP$PREK_BINARY" && test "$SKIP" = "' + skip + '" || exit 8',
         'test "$1" = run && test "$2" = --config && test "$4" = ' + tool + " || exit 9",
         "echo run >> count",
@@ -1069,6 +1074,46 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "preserves unrelated prek skips when the scanner alias is skipped (companion %s)",
+    (companion) => {
+      const { temp, config, configPath } = workflowFixture();
+      writeFileSync(
+        configPath,
+        config.replace("- id: actionlint", "- id: actionlint\n        alias: workflow-security") +
+          (companion
+            ? "\n  - repo: local\n    hooks: [{id: companion, alias: actionlint, name: companion, entry: check, language: system}]\n"
+            : ""),
+      );
+      const rows = [
+        { id: "actionlint", alias: "workflow-security" },
+        ...(companion ? [{ id: "companion", alias: "actionlint" }] : []),
+      ];
+      writeCommand(temp, "node", ["echo post >> post"]);
+      writeCommand(temp, "prek", [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'if [ "$1" = list ]; then',
+        '  test "$SKIP" = zizmor,other-hook || exit 22',
+        "  echo '" + JSON.stringify(rows) + "'",
+        "  echo list >> calls; exit 0",
+        "fi",
+        'test "$SKIP" = zizmor,workflow-security,other-hook || exit 21',
+        "echo run >> calls",
+        "/bin/cat >/dev/null",
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: "zizmor,workflow-security,other-hook" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(path.join(temp, "calls"), "utf8")).toBe(
+        companion ? "list\nrun\n" : "list\n",
+      );
+      expect(readFileSync(path.join(temp, "post"), "utf8")).toBe("post\npost\npost\n");
+    },
+  );
+
   it.skipIf(process.platform === "win32").each([
     ["pre-commit", "actionlint", "run"],
     ["pre-commit", "lint:ci", "run"],
@@ -1091,7 +1136,7 @@ describe("check-workflows", () => {
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
       'test "$1" = ' + command + " || exit 9",
       'test "$PREK_QUIET" = ' + (command === "list" ? "0" : "1") + " || exit 11",
-      'if [ "$1" = list ]; then test -z "$SKIP" && test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10; fi',
+      'if [ "$1" = list ]; then test "$SKIP" = zizmor && test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10; fi',
       '/bin/cp "$3" checked',
       "exit 7",
     ]);
@@ -1123,8 +1168,8 @@ describe("check-workflows", () => {
       writeCommand(temp, "prek", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
         'if [ "$PREK_QUIET" != 0 ]; then exit 0; fi',
-        'if [ "$1 $4" = "list zizmor" ]; then echo "[{}]"; exit 0; fi',
-        'test "$1 $4" = "list actionlint" && test -z "$SKIP" || exit 9',
+        'if [ "$1 $4" = "list zizmor" ]; then test "$SKIP" = actionlint || exit 9; echo "[{\\"id\\":\\"zizmor\\"}]"; exit 0; fi',
+        'test "$1 $4" = "list actionlint" && test "$SKIP" = zizmor || exit 9',
         'test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10',
         '/bin/cp "$3" checked',
         "echo '" + rows + "'",
@@ -1210,7 +1255,7 @@ describe("check-workflows", () => {
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
       runner === "pre-commit"
         ? 'if [ "$1 $4" = "run ' + other + '" ]; then exit 0; fi'
-        : 'if [ "$1" = list ] && [ -z "$SKIP" ]; then echo "[{}]"; exit 0; fi',
+        : 'if [ "$1" = list ] && [ "$SKIP" = check-name ]; then echo "[{\\"id\\":\\"$4\\"}]"; exit 0; fi',
       'test "$1 $2 $4" = "run --config ' + tool + '" && test "$SKIP" = "' + skip + '" || exit 8',
       ...(runner === "prek" ? ["/bin/cat > files"] : []),
       "echo run >> count",
@@ -2815,6 +2860,14 @@ describe("check-workflows", () => {
         expect(cached()).toBeUndefined();
         writeFileSync(state, '{"additional_dependencies": []}');
         expect(cached()).toEqual(expected);
+        if (process.platform !== "win32") {
+          const child = path.join(home, "current");
+          const link = path.join(parent, "active");
+          mkdirSync(child);
+          symlinkSync(child, link);
+          vi.stubEnv("PRE_COMMIT_HOME", link + "/..");
+          expect(resolveCachedHook({ repo, revision, tool }, () => true)).toEqual(expected);
+        }
         expect(
           resolveCachedHook({ repo, revision, tool }, () => true, contents + " "),
         ).toBeUndefined();
@@ -3021,6 +3074,17 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || !zizmorWheel())(
+    "rejects altered cached zizmor bytes before asking the executable for a version",
+    () => {
+      const dir = tempDirs.make("check-workflows-zizmor-");
+      writeCommand(dir, "zizmor", ['echo ran > "$0.probed"', 'echo "zizmor 1.31.1"']);
+      const file = path.join(dir, "zizmor");
+      expect(probeCachedZizmor(file)).toBe(false);
+      expect(existsSync(file + ".probed")).toBe(false);
+    },
+  );
+
   it("distinguishes refused scanner launches from processes that ran", () => {
     const result = spawnSync(
       testNodeExecPath,
@@ -3031,7 +3095,8 @@ describe("check-workflows", () => {
       import assert from "node:assert/strict";
       import childProcess from "node:child_process";
       import {syncBuiltinESMExports} from "node:module";
-      import {probeCachedZizmor,probeVersion} from "./scripts/lib/workflow-lint-tools.mts";
+      import {probeVersion} from "./scripts/lib/workflow-lint-tools.mts";
+      const checkZizmorVersion = file=>probeVersion(file,"zizmor 1.31.1");
       let response;
       childProcess.spawnSync=(file,args)=>{
         assert.equal(file,"cached-zizmor.exe");
@@ -3041,17 +3106,17 @@ describe("check-workflows", () => {
       syncBuiltinESMExports();
       for (const code of ["EPERM","EACCES","ENOENT"]){
         response={status:null,signal:null,error:Object.assign(new Error("invalid launch"),{code})};
-        for(const check of [probeCachedZizmor,file=>probeVersion(file,()=>assert.fail("no output"))]){
+        for(const check of [checkZizmorVersion,file=>probeVersion(file,()=>assert.fail("no output"))]){
           assert.equal(check("cached-zizmor.exe"),code==="ENOENT"?false:"denied");
         }
       }
       for(const value of [{signal:"SIGTERM"},{status:1},{status:0,stdout:"zizmor 0.1"}]){
         response={status:null,signal:null,error:{code:"EPERM"},...value};
-        assert.equal(probeCachedZizmor("cached-zizmor.exe"),false);
+        assert.equal(checkZizmorVersion("cached-zizmor.exe"),false);
         assert.equal(probeVersion("cached-zizmor.exe",()=>true),false);
       }
       response={status:0,signal:null,stdout:"zizmor 1.31.1"};
-      assert.equal(probeCachedZizmor("cached-zizmor.exe"),true);
+      assert.equal(checkZizmorVersion("cached-zizmor.exe"),true);
     `,
       ],
       { encoding: "utf8" },

@@ -269,7 +269,7 @@ function workflowPlan(
     Object.keys(settings).length ||
     !isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }])
   ) {
-    return { kind: "configured" as const, tool, bytes };
+    return { kind: "configured" as const, tool, bytes, matches };
   }
   return {
     kind: "stock" as const,
@@ -295,7 +295,7 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
   }
   if (plan.kind === "configured") {
     const before = files.map(workflowDigest);
-    runConfiguredHook(tool, files, plan.bytes);
+    runConfiguredHook(plan, files);
     if (files.some((file, i) => workflowDigest(file) !== before[i])) {
       throw new WorkflowFailure({
         message: `[check-workflows] ${tool} changed workflow files. Inspect the changes and rerun.`,
@@ -491,7 +491,10 @@ function bootstrapPreCommit(
   return staged;
 }
 
-function runConfiguredHook(tool: HookCache["tool"], files: string[], bytes: Buffer) {
+function runConfiguredHook(
+  { tool, bytes, matches }: Extract<WorkflowPlan, { kind: "configured" }>,
+  files: string[],
+) {
   const env = workflowHookEnv(process.env, "configured");
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   const runner = installedPreCommit(env);
@@ -509,14 +512,39 @@ function runConfiguredHook(tool: HookCache["tool"], files: string[], bytes: Buff
       }
       return;
     }
-    if (prekSkips.has(tool)) {
-      return runPrek(
+    // prek prunes an entirely skipped remote before checking its stage. Inspect
+    // only the scanner's skips so unrelated offline repositories stay excluded.
+    const selectors = new Set<string>([tool]);
+    for (const { hooks } of matches) {
+      for (const hook of hooks) {
+        if (hook.id === tool && hook.alias) {
+          selectors.add(hook.alias);
+        }
+      }
+    }
+    const skipped = new Set<string>();
+    const remaining = [...prekSkips].filter((selector) => {
+      const id = selector.startsWith(":") ? selector.slice(1) : selector;
+      if (id === "." || (!selector.startsWith(":") && /[:/]/u.test(id)) || !selectors.has(id)) {
+        return true;
+      }
+      skipped.add(id);
+      return false;
+    });
+    if (skipped.size) {
+      const hooks = runPrek(
         local,
         ["list", "--config", file, tool, "--hook-stage", "pre-commit", "--output-format", "json"],
-        { ...env, SKIP: "", PREK_QUIET: "0" },
+        { ...env, SKIP: remaining.join(","), PREK_QUIET: "0" },
         [],
         tool,
       );
+      if (
+        skipped.has(tool) ||
+        hooks?.every((hook) => skipped.has(hook.id) || (hook.alias && skipped.has(hook.alias)))
+      ) {
+        return;
+      }
     }
     return runPrek(
       local,
@@ -677,10 +705,13 @@ function runPrek(
       });
     }
     if (listing) {
-      const hooks: unknown = JSON.parse(result.stdout.toString("utf8"));
-      if (!Array.isArray(hooks) || hooks.length === 0) {
+      const hooks = z
+        .array(z.object({ id: z.string(), alias: z.string().optional() }))
+        .parse(JSON.parse(result.stdout.toString("utf8")));
+      if (!hooks.length) {
         throw new Error(`No matching ${tool} hooks run at the pre-commit stage.`);
       }
+      return hooks;
     }
   });
 }

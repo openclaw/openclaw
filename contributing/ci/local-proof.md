@@ -337,7 +337,8 @@ scanner can run without its original runner, Python or Go. The checker inspects
 the indexed checkout even when Git supplies a different working tree or index.
 It prefers the environments from the v2026.12.26 workflow (`python3.14` for
 zizmor and `system` for actionlint), then tries other completed versions in
-descending natural order.
+descending natural order. On platforms with a pinned zizmor wheel, the
+checker verifies the cached executable's digest before probing its version.
 
 To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
@@ -388,11 +389,12 @@ only the scanner executable can still require a download. If you run
 `pre-commit gc`, warm the store again before going offline. The runner can
 discard entries associated only with a temporary copy of the configuration.
 
-When you skip a scanner by ID under prek, the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
-which hooks match at the pre-commit stage. It clears `SKIP` and sets
+When you skip a scanner by ID or alias under prek, the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
+which hooks match at the pre-commit stage. It keeps unrelated skips in `SKIP` and sets
 `PREK_QUIET=0` for that query so it can read the result even in quiet mode.
 The query reads manifests and resolves aliases and stages without running
-the hooks. An empty selection fails the check.
+the hooks. An empty selection fails the check. If you skip only the scanner's
+alias, other hooks that match the scanner's ID still run.
 Aliases go through the runner's own selectors. In particular, prek treats
 `lint:ci` as a hook in a project and pre-commit reads it as a literal name.
 If you use Python-specific expressions such as `(?a)`, install pre-commit.

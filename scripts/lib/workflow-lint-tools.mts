@@ -441,6 +441,12 @@ export function matchesVersion(...args: Parameters<typeof probeVersion>): boolea
 }
 
 export function probeCachedZizmor(file: string) {
+  // The checkout pins a PyPI dependency. Its install marker alone cannot attest
+  // the executable, even when the checkout and environment are private.
+  const platform = zizmorWheel();
+  if (platform && sha256(readFileSync(file)) !== wheels[platform].binary) {
+    return false;
+  }
   return probeVersion(file, `zizmor ${ZIZMOR_VERSION}`);
 }
 
@@ -857,7 +863,7 @@ export function runCargoTool(
 
 function executableZizmor(file: string, bytes: Buffer) {
   if (process.platform === "win32") {
-    const result = probeCachedZizmor(file);
+    const result = probeVersion(file, `zizmor ${ZIZMOR_VERSION}`);
     if (result === "denied") {
       return privateZizmor(file, bytes);
     }
@@ -1728,9 +1734,9 @@ function withHookIndex<T>(
   mode: CacheUse,
   read: (db: DatabaseSync, root: string) => T,
 ): T | undefined {
-  const home = hook.home ?? (process.env.PRE_COMMIT_HOME || join(cacheHome(), "pre-commit"));
+  const home = hook.home ?? (process.env.PRE_COMMIT_HOME || cacheHome() + sep + "pre-commit");
   try {
-    const root = realpathSync(home);
+    const root = realpathSync.native(home);
     const index = join(root, "db.db");
     if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
       return undefined;
