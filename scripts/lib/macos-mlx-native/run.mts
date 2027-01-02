@@ -124,7 +124,7 @@ export class NativeRun {
       assert(code === 0, this.phase + ": command failed (exit " + code + ")");
       return child.stdout.toString("utf8").trim();
     } finally {
-      await child.retire(this.budget.cleanupEnd);
+      await this.retire(child, "command");
     }
   }
 
@@ -156,17 +156,22 @@ export class NativeRun {
     } finally {
       const spawned = this.children[before];
       if (spawned) {
-        await this.retireCapture(spawned);
+        await this.retire(spawned, "capture");
       }
     }
     return { code, failure, child, started, ended: Date.now() / 1000 };
   }
 
-  private async retireCapture(child: NativeChild) {
+  private async retire(child: NativeChild, kind: "capture" | "command") {
     try {
       await child.retire(this.budget.cleanupEnd);
       assert(child.joined());
     } catch (cause) {
+      // A later successful close cannot prove custody at the original phase boundary.
+      (this.result.cleanupErrors ??= []).push(detail(cause));
+      if (kind === "command") {
+        throw cause;
+      }
       this.result.captureCustodyFailed = true;
       throw new CaptureCustodyError(
         "quiet diagnostic child retirement unverified. Retaining scratch.",
@@ -177,20 +182,22 @@ export class NativeRun {
 
   async close() {
     const result = this.result;
+    result.processesAndPipesRetired = true;
     for (const child of this.children) {
       try {
         await child.retire(this.budget.cleanupEnd);
         assert(child.joined(), "child still active");
       } catch (error) {
+        result.processesAndPipesRetired = false;
         (result.cleanupErrors ??= []).push(detail(error));
+        child.abandon();
       }
     }
-    result.processesAndPipesRetired = !result.cleanupErrors?.length;
     result.platformDestinationsRetired = this.destinations.size === 0;
     const removable =
       result.processesAndPipesRetired &&
       result.platformDestinationsRetired &&
-      !result.captureCustodyFailed &&
+      !result.cleanupErrors?.length &&
       !result.platformCleanupFailed;
     result.scratchRemoved = false;
     if (removable) {

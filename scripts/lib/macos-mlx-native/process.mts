@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:os";
 import { performance } from "node:perf_hooks";
@@ -60,10 +60,13 @@ type Options = {
   signal?: AbortSignal;
   tick?: () => void;
 };
-const groupPolicy = { errorPolicy: "indeterminate" } as const;
+// The group monitor uses wall time for its bounded Darwin census. Our phase clock is monotonic.
+function deadlineAt(end: number) {
+  return Date.now() + Math.max(0, end - performance.now());
+}
 
 export class NativeChild {
-  readonly process: ChildProcessWithoutNullStreams;
+  readonly process: ChildProcess;
   private readonly options: Options;
   private readonly frames = new Frames();
   private readonly stderrHash = createHash("sha256");
@@ -72,6 +75,7 @@ export class NativeChild {
   private closed = false;
   private discarded = false;
   private retired = false;
+  private abandoned = false;
   stdout: Buffer = Buffer.alloc(0);
   stderr: Buffer = Buffer.alloc(0);
   stderrBytes = 0;
@@ -107,10 +111,11 @@ export class NativeChild {
       this.closed = true;
       this.wake?.();
     });
-    child.stdin.on("error", fail);
+    // Descriptor exhaustion can leave all pipes unset before the asynchronous spawn error.
+    child.stdin?.on("error", fail);
     for (const pipe of ["stdout", "stderr"] as const) {
-      child[pipe].on("error", fail);
-      child[pipe].on("data", (bytes: Buffer) => {
+      child[pipe]?.on("error", fail);
+      child[pipe]?.on("data", (bytes: Buffer) => {
         if (this.discarded || this.failure) {
           return;
         }
@@ -121,6 +126,9 @@ export class NativeChild {
         }
         this.wake?.();
       });
+    }
+    if (child.pid && !(child.stdin && child.stdout && child.stderr)) {
+      fail(new Error("child started without the requested pipes"));
     }
   }
 
@@ -153,8 +161,8 @@ export class NativeChild {
         bytes.subarray(Math.max(0, bytes.length - captureLimit)),
       ]);
       if (this.options.mode !== "framed" && !process[pipe].write(bytes)) {
-        this.process[pipe].pause();
-        process[pipe].once("drain", () => this.process[pipe].resume());
+        this.process[pipe]?.pause();
+        process[pipe].once("drain", () => this.process[pipe]?.resume());
       }
     }
   }
@@ -195,7 +203,12 @@ export class NativeChild {
   async send(value: Facts, deadline: number) {
     this.check(deadline);
     let sent = false;
-    this.process.stdin.write(frame(value), (error) => {
+    const input = this.process.stdin;
+    if (!input) {
+      await this.waitFor(() => this.closed, deadline);
+      throw new Error("missing helper input");
+    }
+    input.write(frame(value), (error) => {
       if (error) {
         this.failure ??= error;
       }
@@ -216,15 +229,32 @@ export class NativeChild {
   }
 
   joined() {
-    if (!this.retired && this.closed) {
+    return this.retired;
+  }
+
+  private inspect(end: number) {
+    if (!this.retired && this.closed && !this.abandoned) {
       this.retired =
-        !this.process.pid || inspectManagedProcessGroup(this.process, groupPolicy) === "dead";
+        !this.process.pid ||
+        inspectManagedProcessGroup(this.process, {
+          errorPolicy: "indeterminate",
+          deadlineAt: deadlineAt(end),
+        }) === "dead";
     }
     return this.retired;
   }
 
+  // Local pipe destruction can emit close without proving that the writers exited.
+  abandon() {
+    this.abandoned = true;
+    this.process.stdin?.destroy();
+    this.process.stdout?.destroy();
+    this.process.stderr?.destroy();
+    this.process.unref();
+  }
+
   async join(deadline: number) {
-    await this.waitFor(() => this.joined(), deadline);
+    await this.waitFor(() => this.inspect(deadline), deadline);
     assert(!this.frames.pending, "unconsumed helper output at process retirement");
     const { exitCode, signalCode } = this.process;
     if (signalCode) {
@@ -239,26 +269,32 @@ export class NativeChild {
       return;
     }
     this.discarded = true;
-    this.process.stdin.destroy();
-    this.process.stdout.resume();
-    this.process.stderr.resume();
+    this.process.stdin?.destroy();
+    this.process.stdout?.resume();
+    this.process.stderr?.resume();
     for (const [signal, window] of [
       [undefined, 15000],
       ["SIGTERM", 10000],
       ["SIGKILL", 5000],
     ] as const) {
-      if (this.joined()) {
+      const reserve = signal === "SIGKILL" ? 0 : signal ? 5000 : 15000;
+      const end = Math.min(cleanupEnd - reserve, performance.now() + window);
+      if (this.inspect(end)) {
         return;
       }
       if (signal && this.process.pid) {
-        terminateManagedChild(this.process, signal, { processGroupFallback: "never" });
+        terminateManagedChild(this.process, signal, {
+          processGroupFallback: "never",
+          deadlineAt: deadlineAt(end),
+        });
       }
-      const reserve = signal === "SIGKILL" ? 0 : signal ? 5000 : 15000;
-      const end = Math.min(cleanupEnd - reserve, performance.now() + window);
-      while (performance.now() < end && !this.joined()) {
+      while (performance.now() < end && !this.inspect(end)) {
         await this.wait(end);
       }
     }
-    assert(this.joined(), "owned process group or pipes could not be retired. Retaining scratch.");
+    assert(
+      this.inspect(cleanupEnd),
+      "owned process group or pipes could not be retired. Retaining scratch.",
+    );
   }
 }

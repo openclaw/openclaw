@@ -72,7 +72,9 @@ describe("native MLX proof scope", () => {
     );
     const child = spawnSync(resolveTestNodeExecPath(), [driver, ...args], { encoding: "utf8" });
     expect(child.status).toBe(1);
-    expect(child.stderr).toContain("requires extended");
+    expect(child.stderr.trim().split("\n").slice(-2, -1)).toEqual([
+      "Foundation admission-only requires extended admission",
+    ]);
     expect(child.stderr.trim().split("\n").at(-1)).toBe("[mlx-native] FAILED (exit 1)");
     const admit = vi.spyOn(scenario.foundation, "admit").mockResolvedValue(undefined);
     await expect(scenario.execute(false, true)).rejects.toThrow("requires extended");

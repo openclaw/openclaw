@@ -140,6 +140,20 @@ describe.skipIf(process.platform === "win32")("owned native helper processes", (
     expect(child.stderrBytes).toBe(140000);
     expect(child.joined()).toBe(true);
   });
+  it("keeps failed command retirement on record after successful final cleanup", async () => {
+    const run = nativeRun();
+    vi.spyOn(NativeChild.prototype, "retire").mockRejectedValueOnce(
+      new Error("uncertain retirement"),
+    );
+    await expect(run.command(nodeCommand("void 0"), 5)).rejects.toThrow("uncertain retirement");
+    await expect(run.close()).rejects.toThrow("cleanup is incomplete");
+    expect(run.result).toMatchObject({
+      processesAndPipesRetired: true,
+      cleanupErrors: ["uncertain retirement"],
+      scratchRemoved: false,
+      complete: false,
+    });
+  });
   it("retires an unresponsive command under the original cleanup deadline", async () => {
     const run = nativeRun();
     const capture = await run.capture(nodeCommand("setInterval(()=>{},30000)"), 0.03);

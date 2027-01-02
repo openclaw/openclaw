@@ -163,8 +163,8 @@ export class Foundation {
     try {
       const spawned = run.children.slice(previous);
       const child = spawned.at(-1);
-      if (child) {
-        assert(spawned.every((owned) => owned.joined()));
+      assert(spawned.every((owned) => owned.joined()));
+      if (child?.process.pid) {
         record.destinationCleanup = this.retireDestination(file, child, false);
       } else {
         assert(!fs.lstatSync(file, { throwIfNoEntry: false }));
