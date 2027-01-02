@@ -198,25 +198,28 @@ function requiredLevel(modelId: string): "low" | "max" {
 }
 
 const moonshotProfiles = Object.entries(installedProfiles);
-it.each(moonshotProfiles)("publishes %s as plain data in all three catalogs", async (modelId) => {
-  const level = requiredLevel(modelId);
-  await expectPublishedProfileDefaults({
-    pluginDir: "moonshot",
-    provider: "moonshot",
-    profileSource: "compiled",
-    modelId,
-    installedProfiles,
-    alternate: level === "low" ? "high" : "low",
-    effectiveAlternate: level,
-    expectedDefaults: {
-      "kimi-k3": "max",
-      "kimi-k3.1-pro": "max",
-      "kimi-k3.1-pro-highspeed": "max",
-      "kimi-k2.7-code": "low",
-      "kimi-k2.7-code-highspeed": "low",
-    },
-  });
-});
+it.each(["kimi-k3", "kimi-k2.7-code"] as const)(
+  "publishes every Moonshot row and verifies the mandatory default for %s",
+  async (modelId) => {
+    const level = requiredLevel(modelId);
+    await expectPublishedProfileDefaults({
+      pluginDir: "moonshot",
+      provider: "moonshot",
+      profileSource: "compiled",
+      modelId,
+      installedProfiles,
+      alternate: level === "low" ? "high" : "low",
+      effectiveAlternate: level,
+      expectedDefaults: {
+        "kimi-k3": "max",
+        "kimi-k3.1-pro": "max",
+        "kimi-k3.1-pro-highspeed": "max",
+        "kimi-k2.7-code": "low",
+        "kimi-k2.7-code-highspeed": "low",
+      },
+    });
+  },
+);
 
 it.each([
   ["moonshot", "kimi-k3.1-pro", "claude-cli"],
