@@ -398,11 +398,10 @@ function registerPendingRestartTurn(
         return pendingTurn.waitingRunId;
       },
       stop: async (request) => {
-        if (!stop.signal.aborted || !request.runId) {
-          pendingTurn.namedStopRunId = request.runId;
-        }
         if (request.clearQueued) {
           pendingTurn.queueClear ??= request;
+        } else if (!stop.signal.aborted || !request.runId) {
+          pendingTurn.namedStopRunId = request.runId;
         }
         stop.abort(new Error("The interrupted turn was stopped."));
         await (pendingTurn.retryStop?.() ?? finished.promise);
@@ -1373,8 +1372,10 @@ async function resumeRestartStore(
       result: Awaited<ReturnType<typeof resumeEntry>>,
     ) => {
       let cleared = false;
-      if (turn?.revokeNamedStop && !turn.namedStopRunId) {
-        await turn.revokeNamedStop();
+      if (turn?.revokeNamedStop && (!turn.namedStopRunId || turn.queueClear)) {
+        await turn.revokeNamedStop(
+          turn.namedStopRunId ? turn.queueClear?.assertCurrent : undefined,
+        );
       }
       if (turn && result && "queueSessionId" in result) {
         const sessionId = result.queueSessionId;
@@ -1395,7 +1396,7 @@ async function resumeRestartStore(
           };
           const clear = async (request: RestartQueueClear) => {
             if (turn.namedStopRunId) {
-              await turn.revokeNamedStop?.();
+              await turn.revokeNamedStop?.(request.assertCurrent);
             }
             return clearSavedInputs(sessionKey, sessionId, request);
           };

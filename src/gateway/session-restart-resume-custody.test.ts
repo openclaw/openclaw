@@ -24,6 +24,7 @@ import * as runGeneration from "../agents/subagents/registry/subagent-run-genera
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
+import * as entryStore from "../config/sessions/session-accessor.sqlite-entry.js";
 import {
   applySessionEntryOperation,
   replaceSessionEntrySync,
@@ -169,6 +170,8 @@ it.each([
   { requester: "joined clear after preserve", ended: false, correction: false },
   { requester: "revoked clear", ended: false, correction: false },
   { requester: "revoked joined clear after preserve", ended: false, correction: false },
+  { requester: "expired clear joining named Stop", ended: false, correction: false },
+  { requester: "expired clear at marker commit", ended: false, correction: false },
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
@@ -251,11 +254,16 @@ it.each([
           requester === "replaced before selection" ||
           requester === "replaced before commit" ||
           replacedTerminal;
+        const joining = requester === "expired clear joining named Stop";
+        const revokeMarker = joining || requester === "expired clear at marker commit";
         const lateClear =
+          revokeMarker ||
           requester === "joined clear after preserve" ||
           requester === "revoked joined clear after preserve";
         const revokeClear =
-          requester === "revoked clear" || requester === "revoked joined clear after preserve";
+          revokeMarker ||
+          requester === "revoked clear" ||
+          requester === "revoked joined clear after preserve";
         const clearError = new Error(
           revokeClear ? "Stop request expired" : "Queue storage unavailable",
         );
@@ -729,7 +737,7 @@ it.each([
                     },
                     context.resolveGatewayContext,
                   );
-                if (lateClear) {
+                if (lateClear && !joining) {
                   expect(peer.stop({ runId: "peer-interrupted" })).toBe(true);
                   await peer.settle();
                   expect(await readSessionEntryReadOnlyInWorker(failedPeer)).toMatchObject({
@@ -739,7 +747,31 @@ it.each([
                 const prepare = pendingStore.preparePendingInputStore;
                 using write = vi.spyOn(pendingStore, "preparePendingInputStore");
                 const caller = new AbortController();
-                if (revokeClear) {
+                const patch = entryStore.patchSessionEntryCore;
+                using revocation = revokeMarker
+                  ? vi.spyOn(entryStore, "patchSessionEntryCore")
+                  : undefined;
+                if (revocation) {
+                  revocation.mockImplementation((scope, update, options) =>
+                    patch(
+                      scope,
+                      (...args) => {
+                        const result = update(...args);
+                        if (
+                          scope.sessionKey === failedPeer.sessionKey &&
+                          args[0].namedRestartStopRunId === "peer-interrupted"
+                        ) {
+                          caller.abort(clearError);
+                        }
+                        return result;
+                      },
+                      options,
+                    ),
+                  );
+                  if (joining) {
+                    expect(peer.stop({ runId: "peer-interrupted" })).toBe(true);
+                  }
+                } else if (revokeClear) {
                   write.mockImplementationOnce(async (...args) => {
                     const pending = await prepare(...args);
                     const mutate = pending.mutate;
@@ -768,6 +800,9 @@ it.each([
                     }),
                   ).toBe(true);
                 }
+                if (joining) {
+                  await expect(peer.settle()).rejects.toThrow(clearError.message);
+                }
                 for (const attempt of attempts) {
                   await expect(attempt.settle()).rejects.toThrow(clearError.message);
                 }
@@ -776,15 +811,19 @@ it.each([
                   expect(captureQueue().turns).toHaveLength(0);
                   expect(
                     (await readSessionEntryReadOnlyInWorker(failedPeer))?.namedRestartStopRunId,
-                  ).toBeUndefined();
+                  ).toBe(revokeMarker ? "peer-interrupted" : undefined);
                 }
-                expect(write).toHaveBeenCalledExactlyOnceWith(
-                  expect.objectContaining({
-                    sessionKey: failedPeer.sessionKey,
-                    sessionId: failedPeer.sessionId,
-                  }),
-                  expect.any(Function),
-                );
+                if (revokeMarker) {
+                  expect(write).not.toHaveBeenCalled();
+                } else {
+                  expect(write).toHaveBeenCalledExactlyOnceWith(
+                    expect.objectContaining({
+                      sessionKey: failedPeer.sessionKey,
+                      sessionId: failedPeer.sessionId,
+                    }),
+                    expect.any(Function),
+                  );
+                }
               }
               if (!accessRetry) {
                 expect(resume).not.toHaveBeenCalled();

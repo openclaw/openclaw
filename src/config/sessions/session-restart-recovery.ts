@@ -76,7 +76,7 @@ export function isSameRestartTurn(
 export type RestartStopSelection = {
   waitingRunId?: string;
   namedStopRunId?: string;
-  revokeNamedStop?: () => Promise<void>;
+  revokeNamedStop?: (assertClearCurrent?: () => void) => Promise<void>;
 };
 
 export type RestartStopCommit = { turn: RestartStopSelection; assertCurrent: () => void };
@@ -90,7 +90,7 @@ function registerNamedStopRevocation(
 ) {
   if (selection && named && named === marker.sourceRunId) {
     const { turn, assertCurrent } = selection;
-    turn.revokeNamedStop = async () => {
+    turn.revokeNamedStop = async (assertClearCurrent) => {
       await patchSessionEntryCore(
         target,
         (latest) =>
@@ -100,7 +100,10 @@ function registerNamedStopRevocation(
         {
           requireWriteSuccess: true,
           skipMaintenance: true,
-          assertCommitAllowed: assertCurrent,
+          assertCommitAllowed: () => {
+            assertCurrent();
+            assertClearCurrent?.();
+          },
         },
       );
     };
