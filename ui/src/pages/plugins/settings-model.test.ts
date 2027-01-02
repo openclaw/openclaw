@@ -28,13 +28,20 @@ const schema = {
 };
 
 describe("plugin settings model", () => {
-  it("resolves named and wildcard plugin configuration schemas", () => {
+  it("resolves named plugin configuration schemas only", () => {
     expect(pluginConfigSchema(schema, "workboard")?.properties).toHaveProperty("token");
-    expect(pluginConfigSchema(schema, "other")?.type).toBe("object");
+    expect(pluginConfigSchema(schema, "other")).toEqual({
+      type: "object",
+      additionalProperties: false,
+    });
+    expect(pluginConfigSchema(null, "other")).toBeNull();
   });
 
   it("never reads inherited plugin ids from schema or config", () => {
-    expect(pluginConfigSchema(schema, "__proto__")).toEqual({ type: "object" });
+    expect(pluginConfigSchema(schema, "__proto__")).toEqual({
+      type: "object",
+      additionalProperties: false,
+    });
     expect(
       pluginEntryValue(
         { plugins: { entries: Object.create({ workboard: { config: { token: "inherited" } } }) } },

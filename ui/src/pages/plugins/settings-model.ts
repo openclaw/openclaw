@@ -68,7 +68,12 @@ export function pluginConfigSchema(
   rootSchema: JsonSchema | null,
   pluginId: string,
 ): JsonSchema | null {
-  return schemaProperty(pluginEntrySchema(rootSchema, pluginId), "config");
+  const entries = schemaProperty(schemaProperty(rootSchema, "plugins"), "entries");
+  const entry = schemaProperty(entries, pluginId);
+  if (entry) {
+    return schemaProperty(entry, "config");
+  }
+  return entries ? { type: "object", additionalProperties: false } : null;
 }
 
 function selectSchemaProperties(schema: JsonSchema, keys: readonly string[]) {
