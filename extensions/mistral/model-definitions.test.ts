@@ -19,6 +19,10 @@ describe("mistral model definitions", () => {
   });
 
   it.each([
+    ["mistral-5-flash", ["text", "image"], 0.21, 0.6, 0.025],
+    ["mistral-5-0-flash", ["text", "image"], 0.21, 0.6, 0.025],
+    ["mistral-5-nano", ["text", "image"], 0.105, 0.3, 0.0125],
+    ["mistral-5-0-nano", ["text", "image"], 0.105, 0.3, 0.0125],
     ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.14],
     ["zai-glm-5-3", ["text"], 1.4, 4.4, 0.14],
     ["zai-glm-5", ["text"], 1.4, 4.4, 0.14],
@@ -55,9 +59,9 @@ describe("mistral model definitions", () => {
     }
   });
 
-  it("prices cached input for Mistral and Ministral families at ten percent", () => {
+  it("prices cached input at ten percent for legacy Mistral, Ministral, Codestral and Devstral", () => {
     for (const model of buildMistralProvider().models) {
-      if (/^(ministral|mistral|codestral|devstral)-/.test(model.id)) {
+      if (/^(ministral|mistral-(large|medium|small)|codestral|devstral)-/.test(model.id)) {
         expect(model.cost.cacheRead).toBeCloseTo(model.cost.input * 0.1, 10);
         expect(model.cost.cacheWrite).toBe(0);
       }
