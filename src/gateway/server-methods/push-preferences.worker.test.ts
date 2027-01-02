@@ -124,7 +124,7 @@ it("reads preferences without initializing or waiting for the process identity",
           expect.objectContaining({ gatewayId: undefined, user: { detailLevel: "detailed" } }),
           undefined,
         ],
-        [false, undefined, expect.objectContaining({ code: "INVALID_REQUEST" })],
+        [false, undefined, expect.objectContaining({ code: "FORBIDDEN" })],
       ]),
     );
     expect(worker.mock.calls.some(([, operation]) => operation.kind === "identity.create")).toBe(
