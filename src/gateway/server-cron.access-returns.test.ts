@@ -1003,65 +1003,72 @@ it.each([
   "a one-time $kind waits during $cause and runs once afterwards",
   { timeout: 180_000 },
   async ({ kind, cause }) => {
-    await withAutomations(async ({ ownerId, marker, allow, add, read, now, pass, until }) => {
-      allow(cause);
-      const worktreeChat = "agent:main:worktree-chat";
-      if (kind === "agent task in a worktree chat") {
-        replaceSessionEntrySync(
-          { agentId: "main", sessionKey: worktreeChat },
-          {
-            sessionId: "worktree-chat",
-            createdActor: { type: "human", id: ownerId, source: "profile" },
-            updatedAt: 1,
-            spawnedCwd: path.dirname(marker),
-            worktree: { id: "workspace-1", branch: "garden", repoRoot: path.dirname(marker) },
-          },
-        );
-      }
-      const id = await add({
-        schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
-        payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
-        ...(kind === "agent task in a worktree chat"
-          ? { sourceConversation: { sessionKey: worktreeChat, sessionId: "worktree-chat" } }
-          : {}),
-      });
-      await vi.waitFor(
-        async () => {
-          await pass(1);
-          expect(waitingCause(await read(id))).toBe(cause);
-        },
-        { timeout: 120_000 },
-      );
-      const accessAlerts = () =>
-        observed.alerts.filter(
-          (text) => !text.includes("The run was interrupted before it finished."),
-        );
-      await pass(20);
-      const waiting = await read(id);
-      expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
-      expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
-      expect(waitingCause(waiting)).toBe(cause);
-      expect(accessAlerts()).toEqual([expect.stringMatching(/access|role/u)]);
-      expect(existsSync(marker)).toBe(false);
-
-      const runTurn = vi
-        .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
-        .mockResolvedValue({ status: "ok" });
-      try {
-        allow("allowed");
-        await until(async () =>
-          expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
-        );
-        await pass(30);
-        expect((await read(id)).state.nextRunAtMs).toBeUndefined();
-        expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
-        if (kind === "command") {
-          expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    await withAutomations(
+      async ({ ownerId, marker, allow, add, pause, read, now, pass, until }) => {
+        allow(cause);
+        const worktreeChat = "agent:main:worktree-chat";
+        if (kind === "agent task in a worktree chat") {
+          replaceSessionEntrySync(
+            { agentId: "main", sessionKey: worktreeChat },
+            {
+              sessionId: "worktree-chat",
+              createdActor: { type: "human", id: ownerId, source: "profile" },
+              updatedAt: 1,
+              spawnedCwd: path.dirname(marker),
+              worktree: { id: "workspace-1", branch: "garden", repoRoot: path.dirname(marker) },
+            },
+          );
         }
-        expect(accessAlerts()).toEqual([expect.stringMatching(/access|role/u)]);
-      } finally {
-        runTurn.mockRestore();
-      }
-    });
+        const addDue = () =>
+          add({
+            schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
+            payload:
+              kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
+            ...(kind === "agent task in a worktree chat"
+              ? { sourceConversation: { sessionKey: worktreeChat, sessionId: "worktree-chat" } }
+              : {}),
+          });
+        const waits = (job: string) =>
+          vi.waitFor(
+            async () => {
+              await pass(1);
+              expect(waitingCause(await read(job))).toBe(cause);
+            },
+            { timeout: 120_000 },
+          );
+        const warmUp = await addDue();
+        await waits(warmUp);
+        await pause(warmUp);
+        observed.alerts.length = 0;
+        const id = await addDue();
+        await waits(id);
+        await pass(20);
+        const waiting = await read(id);
+        expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
+        expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
+        expect(waitingCause(waiting)).toBe(cause);
+        expect(observed.alerts).toEqual([expect.stringMatching(/access|role/u)]);
+        expect(existsSync(marker)).toBe(false);
+
+        const runTurn = vi
+          .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+          .mockResolvedValue({ status: "ok" });
+        try {
+          allow("allowed");
+          await until(async () =>
+            expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
+          );
+          await pass(30);
+          expect((await read(id)).state.nextRunAtMs).toBeUndefined();
+          expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
+          if (kind === "command") {
+            expect(readFileSync(marker, "utf8")).toBe("ran\n");
+          }
+          expect(observed.alerts).toEqual([expect.stringMatching(/access|role/u)]);
+        } finally {
+          runTurn.mockRestore();
+        }
+      },
+    );
   },
 );
