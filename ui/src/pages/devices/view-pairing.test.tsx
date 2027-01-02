@@ -100,6 +100,32 @@ describe("device pairing dialog", () => {
     }
   });
 
+  it("lets an SSH edit be canceled while its save is still being checked", async () => {
+    const gateway = createApplicationGateway(
+      gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),
+    );
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    vi.spyOn(config, "patchFromSnapshot").mockReturnValue(new Promise(() => {}));
+    const close = vi.fn();
+    const view = mountSolid(() => (
+      <SshMachineForm
+        config={config}
+        machine={{ name: "Lab", host: "lab", user: "dev", port: 22, credentials: [] }}
+        close={close}
+      />
+    ));
+    view.container.querySelector("form")!.requestSubmit();
+    flush();
+    const [cancel, save] = view.container.querySelectorAll<HTMLButtonElement>(
+      "openclaw-modal-actions button",
+    );
+    expect(save?.disabled).toBe(true);
+    expect(cancel?.disabled).toBe(false);
+    cancel?.click();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("saves, keeps and removes SSH credentials", async () => {
     const gateway = createApplicationGateway(
       gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),

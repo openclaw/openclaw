@@ -651,6 +651,50 @@ describe("config patch recovery", () => {
     expect(state.configSaveReceipts).toBe(saved ? 1 : 0);
     expectCalls(request, "config.patch", 1);
   });
+  it.each(["offline", "stopped"] as const)(
+    "stops waiting for a lost change when the connection ends as %s",
+    async (phase) => {
+      const server = createPatchServer();
+      const dropped = deferred<unknown>();
+      const request = vi.fn(async (method: string, params?: unknown) =>
+        method === "config.patch" ? dropped.promise : server.request(method, params),
+      );
+      const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+      const settled = vi.fn();
+      void runtimeConfig.patch(disableFeature).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      publish(false, client, undefined, undefined, phase);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledWith(false);
+    },
+  );
+  it("confirms a lost change when only the first read after the reconnect fails", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    let reads = 0;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.get" && ++reads === 2) {
+        throw new Error("read failed");
+      }
+      const response = await server.request(method, params);
+      return method === "config.patch" ? dropped.promise : response;
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    void runtimeConfig.patch(disableFeature).then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settled).toHaveBeenCalledWith(true);
+    expectCalls(request, "config.patch", 1);
+  });
   it("does not confirm a lost change from an older snapshot when the read fails", async () => {
     const server = createPatchServer();
     const dropped = deferred<unknown>();
@@ -671,6 +715,7 @@ describe("config patch recovery", () => {
     dropped.reject(new Error("socket closed"));
     await vi.advanceTimersByTimeAsync(0);
     publish(true);
+    await vi.advanceTimersByTimeAsync(10_000);
     await expect(result).resolves.toBe(false);
   });
   it("does not confirm a lost change on a replacement client", async () => {
