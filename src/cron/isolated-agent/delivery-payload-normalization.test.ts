@@ -282,3 +282,39 @@ it("preserves code-quoted tts tags in scheduled announcements when speech is off
   expect(synthesizeMock).not.toHaveBeenCalled();
   expect(result).toEqual([{ text: literal }]);
 });
+
+it("applies the scheduled speech-off fallback at most once per result", async () => {
+  const mixedTextResult = await maybeApplyTtsToCronPayloads({
+    cfg: createTtsConfig(`openclaw-cron-batch-text-off-${randomUUID()}`, { auto: "off" }),
+    payloads: [{ text: "[[tts:text]]Three orders are due today.[[/tts:text]]" }, { text: "Done." }],
+    delivery: { channel: "telegram" },
+    agentId: "main",
+    ttsAuto: "off",
+  });
+  const mixedMediaResult = await maybeApplyTtsToCronPayloads({
+    cfg: createTtsConfig(`openclaw-cron-batch-media-off-${randomUUID()}`, { auto: "off" }),
+    payloads: [
+      { text: "[[tts:text]]Three orders are due today.[[/tts:text]]" },
+      { mediaUrl: "https://example.test/chart.png" },
+    ],
+    delivery: { channel: "telegram" },
+    agentId: "main",
+    ttsAuto: "off",
+  });
+  const multipleSpeechOnlyResult = await maybeApplyTtsToCronPayloads({
+    cfg: createTtsConfig(`openclaw-cron-batch-multi-speech-off-${randomUUID()}`, { auto: "off" }),
+    payloads: [
+      { text: "[[tts:text]]First spoken block.[[/tts:text]]" },
+      { text: "[[tts:text]]Second spoken block.[[/tts:text]]" },
+    ],
+    delivery: { channel: "telegram" },
+    agentId: "main",
+    ttsAuto: "off",
+  });
+
+  expect(synthesizeMock).not.toHaveBeenCalled();
+  expect(mixedTextResult).toEqual([{ text: "Done." }]);
+  expect(mixedMediaResult).toEqual([{ mediaUrl: "https://example.test/chart.png" }]);
+  expect(multipleSpeechOnlyResult).toHaveLength(1);
+  expect(multipleSpeechOnlyResult[0]?.text).toBe(SPEECH_OFF_ONLY_FALLBACK_TEXT);
+});

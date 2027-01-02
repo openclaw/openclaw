@@ -117,6 +117,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     deliveredAnswerFinalToUser: false,
     deliveredFinalTtsMedia: false,
     deliveredNonTextAnswer: false,
+    pendingNonTextAnswer: false,
     deliveredVisibleText: false,
     failedVisibleTextDelivery: false,
     untrackedVisibleText: "none",
@@ -388,22 +389,35 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         ttsAuto: params.sessionTtsAuto,
         skipTts,
       });
-      const finalVisibleTextSource =
+      const finalTextParts =
         sendKind === "final" && params.suppressBlockUserDelivery && state.cleanBlockTtsDirectiveText
-          ? skipTts || outgoingPayload.isError || isReplyPayloadTtsSupplement(outgoingPayload)
-            ? outgoingPayload.text
-            : mergeDeferredFinalText(state.accumulatedBlockTtsText, outgoingPayload.text)
-          : undefined;
-      const cleanedFinalVisibleText =
-        finalVisibleTextSource !== undefined
-          ? cleanDeferredFinalText(finalVisibleTextSource)
+          ? (() => {
+              const rawFinal = outgoingPayload.text;
+              const split =
+                typeof rawFinal === "string"
+                  ? splitReplyPayloadResponsePrefix(outgoingPayload, rawFinal)
+                  : undefined;
+              const prefix =
+                split?.prefix ?? getReplyPayloadMetadata(outgoingPayload)?.responsePrefix;
+              const body =
+                skipTts || outgoingPayload.isError || isReplyPayloadTtsSupplement(outgoingPayload)
+                  ? split
+                    ? split.body
+                    : rawFinal
+                  : mergeDeferredFinalText(
+                      state.accumulatedBlockTtsText,
+                      split ? split.body : rawFinal,
+                    );
+              const cleanedBody = trimTextPreservingCode(cleanDeferredFinalText(body), "both");
+              return cleanedBody ? (prefix ? `${prefix}${cleanedBody}` : cleanedBody) : "";
+            })()
           : undefined;
       const ttsPayload =
-        finalVisibleTextSource !== undefined
+        finalTextParts !== undefined
           ? copyReplyPayloadMetadata(appliedTtsPayload, {
               ...appliedTtsPayload,
               text:
-                cleanedFinalVisibleText ||
+                finalTextParts ||
                 (appliedTtsPayload.text?.trim() ? appliedTtsPayload.text : undefined),
             })
           : appliedTtsPayload;
@@ -441,6 +455,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           !ttsPayload.isCommentary &&
           !ttsPayload.isReasoning;
         state.pendingAnswerDelivery ||= pendingAnswer;
+        if (hasNonTextAnswerContent) {
+          state.pendingNonTextAnswer = true;
+        }
         coverFinalBlockText(ttsPayload, finalBlocks);
         state.pendingFinalTtsMedia ||= hasFinalTtsMedia;
       };
@@ -735,6 +752,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     hasPendingFinalTtsMedia: () => state.pendingFinalTtsMedia,
     hasDeliveredFinalTtsMedia: () => state.deliveredFinalTtsMedia,
     hasDeliveredNonTextAnswer: () => state.deliveredNonTextAnswer,
+    hasPendingNonTextAnswer: () => state.pendingNonTextAnswer,
     hasDeliveredVisibleText: () => state.deliveredVisibleText,
     hasFailedVisibleTextDelivery: () => state.failedVisibleTextDelivery,
     getDeliverySuppressionReason: () => state.suppressionReason,

@@ -88,15 +88,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
       const hasBlockMedia = resolveSendableOutboundReplyParts(payload).hasMedia;
-      const hasBlockNonTextContent = Boolean(
-        hasBlockMedia || payload.presentation || payload.interactive || payload.channelData,
-      );
-      if (contributesToFinalReply && hasBlockNonTextContent) {
-        state.progressState.hasStreamedBlockNonTextContent = true;
-        if (hasBlockMedia) {
-          state.progressState.hasStreamedBlockMedia = true;
-        }
-      }
       const { prefix: blockPrefix, body: rawBlockBody } =
         typeof payload.text === "string"
           ? splitReplyPayloadResponsePrefix(payload, payload.text)
@@ -180,6 +171,13 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
         const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
+        const hasVisibleMedia = resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
+        const hasVisibleNonTextContent = Boolean(
+          hasVisibleMedia ||
+          normalizedPayload.presentation ||
+          normalizedPayload.interactive ||
+          normalizedPayload.channelData,
+        );
         let deliveryOperation: ReplyDispatchOperation = { kind: "raw", payload: normalizedPayload };
         if (operation.kind === "prepared") {
           const plan = createStructuredOutboundPayloadPlan([normalizedPayload])[0];
@@ -202,6 +200,17 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             context?.deliveryIntentId,
           );
           const outcome = state.recordRoutedBlockReplyDelivery(normalizedPayload, result);
+          if (contributesToFinalReply && hasVisibleNonTextContent) {
+            const pending = result?.queueCustody === "held" || result?.ambiguous === true;
+            const deliveredOrPending =
+              pending ||
+              outcome === "delivered" ||
+              outcome === "recovery-owned" ||
+              outcome === "failed-deliver";
+            state.progressState.streamedBlockNonTextOutcomes.push(
+              Promise.resolve({ deliveredOrPending, hasMedia: hasVisibleMedia }),
+            );
+          }
           if (outcome === "delivered" && !state.suppressAutomaticSourceDelivery) {
             await params.replyOptions?.onBlockReplyQueued?.(visiblePayload, queuedContext);
           }
@@ -209,6 +218,24 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           markInboundDedupeReplayUnsafe();
           const delivery = state.sendTrackedBlockReply(deliveryOperation);
           state.observeDeliveryProgress(delivery.outcome, "reply:block_delivered");
+          if (contributesToFinalReply && hasVisibleNonTextContent) {
+            const outcomePromise = !delivery.queued
+              ? Promise.resolve({ deliveredOrPending: false, hasMedia: hasVisibleMedia })
+              : delivery.outcome
+                ? delivery.outcome.then(
+                    (outcome) => ({
+                      deliveredOrPending:
+                        Boolean(delivery.hasPendingDelivery?.()) ||
+                        outcome === "delivered" ||
+                        outcome === "recovery-owned" ||
+                        outcome === "failed-deliver",
+                      hasMedia: hasVisibleMedia,
+                    }),
+                    () => ({ deliveredOrPending: false, hasMedia: hasVisibleMedia }),
+                  )
+                : Promise.resolve({ deliveredOrPending: true, hasMedia: hasVisibleMedia });
+            state.progressState.streamedBlockNonTextOutcomes.push(outcomePromise);
+          }
           if (delivery.queued) {
             const pending = (delivery.outcome ?? dispatcher.waitForIdle()).then(() => undefined);
             void pending.catch(() => undefined);

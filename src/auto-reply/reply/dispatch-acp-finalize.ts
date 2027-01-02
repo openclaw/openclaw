@@ -78,13 +78,13 @@ export async function finalizeAcpTurnOutput(params: {
     return false;
   }
   const hasDeliveredNonTextAnswer = params.delivery.hasDeliveredNonTextAnswer();
+  const hasNonTextAnswer = hasDeliveredNonTextAnswer || params.delivery.hasPendingNonTextAnswer();
   let queuedFinal =
     params.delivery.hasPendingAnswerDelivery() ||
     params.delivery.hasPendingFinalTtsMedia() ||
-    hasDeliveredNonTextAnswer ||
+    hasNonTextAnswer ||
     (params.delivery.hasDeliveredVisibleText() && !params.delivery.hasFailedVisibleTextDelivery());
-  const canAttemptFinalTts =
-    prelimCanAttemptFinalTts && !(ttsMode === "all" && hasDeliveredNonTextAnswer);
+  const canAttemptFinalTts = prelimCanAttemptFinalTts && !(ttsMode === "all" && hasNonTextAnswer);
 
   if (
     canAttemptFinalTts &&

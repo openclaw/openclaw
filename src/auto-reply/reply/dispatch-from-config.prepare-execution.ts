@@ -83,8 +83,9 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     accumulatedBlockTtsText: "",
     acceptedReplyPayload: false,
     channelTransformSuppressed: false,
-    hasStreamedBlockMedia: false,
-    hasStreamedBlockNonTextContent: false,
+    streamedBlockNonTextOutcomes: [] as Array<
+      Promise<{ deliveredOrPending: boolean; hasMedia: boolean }>
+    >,
     pendingDirectBlockReplyDelivery: Promise.resolve(),
     progressCallbackStartTail: Promise.resolve(),
   };

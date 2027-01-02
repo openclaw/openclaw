@@ -23,7 +23,10 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
-import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
+import {
+  isDispatchReplyOperationAbortedError,
+  runWithDispatchAbortSignal,
+} from "./dispatch-from-config.abort.js";
 import type { executeDispatch } from "./dispatch-from-config.execute.js";
 import {
   COLLABORATIVE_STEERING_DISABLED_TEXT,
@@ -193,11 +196,23 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             Boolean(candidate.presentation || candidate.interactive || candidate.channelData) ||
             Boolean(cleanDeferredFinalText(candidate.text).trim())),
       );
+      const streamedBlockNonTextState =
+        state.progressState.streamedBlockNonTextOutcomes.length === 0
+          ? { hasDeliveredOrPendingNonText: false, hasDeliveredOrPendingMedia: false }
+          : await runWithDispatchAbortSignal(getDispatchAbortSignal(), async () => {
+              const settled = await Promise.all(state.progressState.streamedBlockNonTextOutcomes);
+              return {
+                hasDeliveredOrPendingNonText: settled.some((entry) => entry.deliveredOrPending),
+                hasDeliveredOrPendingMedia: settled.some(
+                  (entry) => entry.deliveredOrPending && entry.hasMedia,
+                ),
+              };
+            });
       const suppressSpeechFallback =
         queuedFinal ||
         routedFinalCount > 0 ||
-        state.progressState.hasStreamedBlockNonTextContent ||
-        state.progressState.hasStreamedBlockMedia ||
+        streamedBlockNonTextState.hasDeliveredOrPendingNonText ||
+        streamedBlockNonTextState.hasDeliveredOrPendingMedia ||
         turnLedger.resolveTerminalDelivery() === "delivered" ||
         hasOtherReplyContent;
       const finalReply = await state.sendFinalPayload(reply, {
@@ -332,13 +347,25 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     });
     const deferredBlockFacts = extractTtsDirectiveFacts(deferredTtsTextPending).facts;
     const taggedBlockSpeech = autoMode === "tagged" && Boolean(deferredBlockFacts);
+    const streamedBlockNonTextState =
+      state.progressState.streamedBlockNonTextOutcomes.length === 0
+        ? { hasDeliveredOrPendingNonText: false, hasDeliveredOrPendingMedia: false }
+        : await runWithDispatchAbortSignal(getDispatchAbortSignal(), async () => {
+            const settled = await Promise.all(state.progressState.streamedBlockNonTextOutcomes);
+            return {
+              hasDeliveredOrPendingNonText: settled.some((entry) => entry.deliveredOrPending),
+              hasDeliveredOrPendingMedia: settled.some(
+                (entry) => entry.deliveredOrPending && entry.hasMedia,
+              ),
+            };
+          });
     const speechOnlyDeferredFallback =
       Boolean(deferredBlockFacts?.text?.trim()) &&
       !cleanDeferredFinalText(deferredTtsTextPending).trim() &&
       !queuedFinal &&
       routedFinalCount === 0 &&
-      !state.progressState.hasStreamedBlockNonTextContent &&
-      !state.progressState.hasStreamedBlockMedia &&
+      !streamedBlockNonTextState.hasDeliveredOrPendingNonText &&
+      !streamedBlockNonTextState.hasDeliveredOrPendingMedia &&
       turnLedger.resolveTerminalDelivery() !== "delivered" &&
       replies.every((reply) => getReplyPayloadMetadata(reply)?.blockReplyTimeout);
     if (
@@ -384,8 +411,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             getReplyPayloadMetadata(ttsSyntheticReply)?.ttsTextFallback === true &&
             (queuedFinal ||
               routedFinalCount > 0 ||
-              state.progressState.hasStreamedBlockNonTextContent ||
-              state.progressState.hasStreamedBlockMedia ||
+              streamedBlockNonTextState.hasDeliveredOrPendingNonText ||
+              streamedBlockNonTextState.hasDeliveredOrPendingMedia ||
               turnLedger.resolveTerminalDelivery() === "delivered")
           ) &&
           (ttsSyntheticReply.mediaUrl ||

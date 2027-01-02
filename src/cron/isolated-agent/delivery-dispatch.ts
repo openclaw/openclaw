@@ -8,7 +8,7 @@ import {
 import { formatErrorMessage } from "../../infra/errors.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
+import { stripTtsDirectivesForTextDeliveryPayloads } from "../../tts/payload-directives.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import { createCronExecutionId } from "../run-id.js";
@@ -199,9 +199,10 @@ export async function dispatchCronDelivery(
         synthesizedText,
       });
       if (normalized.kind === "deliver") {
-        const cleanedPayloads = normalized.payload.map((payload) =>
-          stripTtsDirectivesForTextDelivery({ payload, kind: "final" }),
-        );
+        const cleanedPayloads = stripTtsDirectivesForTextDeliveryPayloads({
+          payloads: normalized.payload,
+          kind: "final",
+        });
         const error = await commitExecutionResult(
           labelCronDeliveryPayloads(cleanedPayloads, params.job, params.cfgWithAgentDefaults),
         );
@@ -491,9 +492,10 @@ export async function dispatchCronDelivery(
         runStartedAt: params.runStartedAt,
         conversation,
         payloads: labelCronDeliveryPayloads(
-          deliveryPayloads.map((payload) =>
-            stripTtsDirectivesForTextDelivery({ payload, kind: "final" }),
-          ),
+          stripTtsDirectivesForTextDeliveryPayloads({
+            payloads: deliveryPayloads,
+            kind: "final",
+          }),
           params.job,
           params.cfgWithAgentDefaults,
         ),

@@ -9,12 +9,14 @@ import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { createPluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
+import { trimTextPreservingCode } from "../../shared/text/trim-code-text.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import {
   buildCaptionedFinalTextFallback,
   cleanDeferredFinalText,
   mergeDeferredFinalText,
 } from "../../tts/captioned-final.js";
+import { splitReplyPayloadResponsePrefix } from "../../tts/payload-directives.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -369,8 +371,25 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       finalReplyDeliveryStarted = true;
     }
     const shouldAttachDeferredText = deferFinalTtsText && isReplyPayloadTerminalContent(payload);
+    const splitFinalPayloadText =
+      shouldAttachDeferredText && typeof payload.text === "string"
+        ? splitReplyPayloadResponsePrefix(payload, payload.text)
+        : undefined;
+    const deferredResponsePrefix =
+      splitFinalPayloadText?.prefix ??
+      (shouldAttachDeferredText ? getReplyPayloadMetadata(payload)?.responsePrefix : undefined);
+    const mergedDeferredBody = shouldAttachDeferredText
+      ? mergeDeferredFinalText(
+          options.deferredTtsText ?? "",
+          splitFinalPayloadText ? splitFinalPayloadText.body : payload.text,
+        )
+      : undefined;
     const deferredRawText = shouldAttachDeferredText
-      ? mergeDeferredFinalText(options.deferredTtsText ?? "", payload.text)
+      ? mergedDeferredBody
+        ? deferredResponsePrefix
+          ? `${deferredResponsePrefix}${mergedDeferredBody}`
+          : mergedDeferredBody
+        : ""
       : undefined;
     const ttsInputPayload = shouldAttachDeferredText
       ? copyReplyPayloadMetadata(payload, {
@@ -378,8 +397,15 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           text: deferredRawText,
         })
       : payload;
+    const deferredVisibleBody = shouldAttachDeferredText
+      ? trimTextPreservingCode(cleanDeferredFinalText(mergedDeferredBody), "both")
+      : undefined;
     const deferredVisibleText = shouldAttachDeferredText
-      ? cleanDeferredFinalText(deferredRawText)
+      ? deferredVisibleBody
+        ? deferredResponsePrefix
+          ? `${deferredResponsePrefix}${deferredVisibleBody}`
+          : deferredVisibleBody
+        : ""
       : undefined;
     let appliedTtsPayload = payload;
     let ttsSettled = false;

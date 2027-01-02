@@ -9,10 +9,7 @@ import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import { trimTextPreservingCode } from "../shared/text/trim-code-text.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
-import {
-  createTtsDirectiveTextStreamCleaner,
-  extractTtsDirectiveFacts,
-} from "./directive-facts.js";
+import { createTtsDirectiveTextStreamCleaner, stripTtsDirectiveText } from "./directive-facts.js";
 
 export const SPEECH_OFF_ONLY_FALLBACK_TEXT =
   "Audio reply omitted because speech is not enabled for this reply.";
@@ -79,35 +76,23 @@ export function applySpeechOffVisibleFallback(params: {
   return setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
 }
 
-export function stripTtsDirectivesForTextDelivery(params: {
+function stripTtsDirectivesWithoutFallback(payload: ReplyPayload): {
   payload: ReplyPayload;
-  channel?: string;
-  kind?: "tool" | "block" | "final";
-  textOnly?: boolean;
-}): ReplyPayload {
-  const { payload } = params;
-  if (
-    params.kind === "tool" ||
-    isReplyPayloadStatusNotice(payload) ||
-    payload.isReasoning ||
-    payload.isCommentary
-  ) {
-    return payload;
-  }
+  hadSpeechOnlyText: boolean;
+  stripped: boolean;
+} {
   const metadata = getReplyPayloadMetadata(payload);
-  if (metadata?.commandReply) {
-    return payload;
-  }
-
   let nextPayload = payload;
   let hadSpeechOnlyText = Boolean(metadata?.tts?.text?.trim());
+  let stripped = false;
   if (!metadata?.tts && !metadata?.ttsDirectivesParsed && typeof payload.text === "string") {
     const { prefix, body } = splitReplyPayloadResponsePrefix(payload, payload.text);
-    const extracted = extractTtsDirectiveFacts(body);
-    if (!extracted.facts) {
-      return payload;
+    const extracted = stripTtsDirectiveText(body);
+    if (!extracted.hasDirective) {
+      return { payload, hadSpeechOnlyText: false, stripped: false };
     }
-    hadSpeechOnlyText = Boolean(extracted.facts.text?.trim());
+    hadSpeechOnlyText = extracted.hasHiddenSpeechText;
+    stripped = true;
     const visibleBody = trimTextPreservingCode(extracted.cleanedText, "both");
     const nextText =
       visibleBody.length > 0 ? (prefix ? `${prefix}${visibleBody}` : visibleBody) : undefined;
@@ -123,12 +108,34 @@ export function stripTtsDirectivesForTextDelivery(params: {
     typeof payload.text === "string" &&
     !splitReplyPayloadResponsePrefix(payload, payload.text).body.trim()
   ) {
+    stripped = true;
     nextPayload = copyReplyPayloadMetadata(payload, {
       ...payload,
       text: undefined,
     });
+  } else if (hadSpeechOnlyText && payload.text === undefined) {
+    stripped = true;
   }
+  return { payload: nextPayload, hadSpeechOnlyText, stripped };
+}
 
+export function stripTtsDirectivesForTextDelivery(params: {
+  payload: ReplyPayload;
+  channel?: string;
+  kind?: "tool" | "block" | "final";
+  textOnly?: boolean;
+}): ReplyPayload {
+  const { payload } = params;
+  if (
+    params.kind === "tool" ||
+    isReplyPayloadStatusNotice(payload) ||
+    payload.isReasoning ||
+    payload.isCommentary ||
+    getReplyPayloadMetadata(payload)?.commandReply
+  ) {
+    return payload;
+  }
+  const { payload: nextPayload, hadSpeechOnlyText } = stripTtsDirectivesWithoutFallback(payload);
   if (params.textOnly) {
     return nextPayload;
   }
@@ -137,5 +144,95 @@ export function stripTtsDirectivesForTextDelivery(params: {
     channel: params.channel,
     kind: params.kind,
     hadSpeechOnlyText,
+  });
+}
+
+export function stripTtsDirectivesForTextDeliveryPayloads(params: {
+  payloads: readonly ReplyPayload[];
+  channel?: string;
+  kind?: "tool" | "block" | "final";
+  textOnly?: boolean;
+}): ReplyPayload[] {
+  let firstSpeechOnlyIndex = -1;
+  let hasAnyVisibleContent = false;
+  const entries = params.payloads.map((payload, index) => {
+    if (
+      params.kind === "tool" ||
+      isReplyPayloadStatusNotice(payload) ||
+      payload.isReasoning ||
+      payload.isCommentary ||
+      getReplyPayloadMetadata(payload)?.commandReply
+    ) {
+      if (
+        !isReplyPayloadStatusNotice(payload) &&
+        !payload.isReasoning &&
+        !payload.isCommentary &&
+        hasVisibleReplyContent(payload, params.channel)
+      ) {
+        hasAnyVisibleContent = true;
+      }
+      return { payload, stripped: false };
+    }
+    const result = stripTtsDirectivesWithoutFallback(payload);
+    if (hasVisibleReplyContent(result.payload, params.channel)) {
+      hasAnyVisibleContent = true;
+    } else if (result.hadSpeechOnlyText && firstSpeechOnlyIndex === -1) {
+      firstSpeechOnlyIndex = index;
+    }
+    return { payload: result.payload, stripped: result.stripped };
+  });
+
+  if (
+    !params.textOnly &&
+    params.kind !== "block" &&
+    params.kind !== "tool" &&
+    !hasAnyVisibleContent &&
+    firstSpeechOnlyIndex !== -1
+  ) {
+    const target = entries[firstSpeechOnlyIndex];
+    if (target) {
+      entries[firstSpeechOnlyIndex] = {
+        payload: applySpeechOffVisibleFallback({
+          payload: target.payload,
+          channel: params.channel,
+          kind: params.kind,
+          hadSpeechOnlyText: true,
+        }),
+        stripped: false,
+      };
+    }
+  }
+
+  return entries
+    .filter((entry) => !entry.stripped || hasVisibleReplyContent(entry.payload, params.channel))
+    .map((entry) => entry.payload);
+}
+
+export function collapseSpeechOffFallbackPayloads(
+  payloads: readonly ReplyPayload[],
+  channel?: string,
+): ReplyPayload[] {
+  const isFallbackOnly = (payload: ReplyPayload) =>
+    getReplyPayloadMetadata(payload)?.ttsTextFallback === true &&
+    !payload.mediaUrl &&
+    !payload.mediaUrls?.length;
+  const hasVisibleNonFallback = payloads.some(
+    (payload) =>
+      !isFallbackOnly(payload) &&
+      !isReplyPayloadStatusNotice(payload) &&
+      !payload.isReasoning &&
+      !payload.isCommentary &&
+      hasVisibleReplyContent(payload, channel),
+  );
+  let keptFallback = false;
+  return payloads.filter((payload) => {
+    if (!isFallbackOnly(payload)) {
+      return true;
+    }
+    if (hasVisibleNonFallback || keptFallback) {
+      return false;
+    }
+    keptFallback = true;
+    return true;
   });
 }

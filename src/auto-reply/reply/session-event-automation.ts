@@ -18,7 +18,7 @@ import type { ReplyOperationObservation } from "../../sessions/reply-operation-s
 import { runWithSessionControllerCleanup } from "../../sessions/session-controller.cleanup-context.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
+import { stripTtsDirectivesForTextDeliveryPayloads } from "../../tts/payload-directives.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
   getReplyPayloadMetadata,
@@ -272,20 +272,21 @@ export async function settleSessionEventTurn(params: {
     },
   };
 
-  const payloads = selectAutomationReplyPayloads(
-    deliveryEvidence?.payloads ?? [],
-    settled.automationResult.result?.outcome === "no_change" && !params.joinedReplyOwed,
-    deliveryEvidence?.meta?.terminalReply?.disposition === "silent",
-    settled.automationResult.result?.outcome === "no_change" && params.joinedReplyOwed,
-  )
-    .map((payload) => stripTtsDirectivesForTextDelivery({ payload, kind: "final" }))
-    .filter(
-      (payload) =>
-        !shouldSuppressReasoningPayload(payload) &&
-        isRenderablePayload(payload) &&
-        getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror?.sessionKey !==
-          params.sessionKey,
-    );
+  const payloads = stripTtsDirectivesForTextDeliveryPayloads({
+    payloads: selectAutomationReplyPayloads(
+      deliveryEvidence?.payloads ?? [],
+      settled.automationResult.result?.outcome === "no_change" && !params.joinedReplyOwed,
+      deliveryEvidence?.meta?.terminalReply?.disposition === "silent",
+      settled.automationResult.result?.outcome === "no_change" && params.joinedReplyOwed,
+    ),
+    kind: "final",
+  }).filter(
+    (payload) =>
+      !shouldSuppressReasoningPayload(payload) &&
+      isRenderablePayload(payload) &&
+      getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror?.sessionKey !==
+        params.sessionKey,
+  );
   if (
     params.outcome === "completed" &&
     !hasPendingAutomationContinuation(deliveryEvidence?.meta) &&

@@ -144,9 +144,10 @@ export async function maybeApplyTtsToPayloadCore(
   });
   const ttsMetadata = getReplyPayloadMetadata(params.payload);
   const explicitTts = ttsMetadata?.ttsExplicit === true;
-  if (!explicitTts && (ttsMetadata?.commandReply || params.kind === "tool")) {
+  if (!explicitTts && ttsMetadata?.commandReply) {
     return params.payload;
   }
+  const isLiteralToolReply = !explicitTts && params.kind === "tool";
   if (!explicitTts && autoMode === "off") {
     return stripTtsDirectivesForTextDelivery({
       payload: params.payload,
@@ -169,14 +170,26 @@ export async function maybeApplyTtsToPayloadCore(
     text,
   );
   const extracted =
-    ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
+    isLiteralToolReply || ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
       ? undefined
       : extractTtsDirectiveFacts(unprefixedText);
-  const effectiveFacts = extracted ? extracted.facts : ttsMetadata?.tts;
-  const directives = {
-    cleanedText: extracted ? extracted.cleanedText : unprefixedText,
-    ...resolveTtsDirectiveFacts(effectiveFacts, config.modelOverrides, directiveOptions),
-  };
+  const effectiveFacts = isLiteralToolReply
+    ? undefined
+    : extracted
+      ? extracted.facts
+      : ttsMetadata?.tts;
+  const directives = isLiteralToolReply
+    ? {
+        cleanedText: unprefixedText,
+        hasDirective: false,
+        ttsText: undefined,
+        overrides: {},
+        warnings: [] as string[],
+      }
+    : {
+        cleanedText: extracted ? extracted.cleanedText : unprefixedText,
+        ...resolveTtsDirectiveFacts(effectiveFacts, config.modelOverrides, directiveOptions),
+      };
   if (directives.warnings.length > 0) {
     logVerbose(`TTS: ignored ${directives.warnings.length} directive override(s)`);
   }
@@ -195,7 +208,7 @@ export async function maybeApplyTtsToPayloadCore(
   const hadSpeechOnlyText = Boolean(effectiveFacts?.text?.trim());
 
   const nextPayload =
-    visibleText === text.trim()
+    isLiteralToolReply || visibleText === text.trim()
       ? params.payload
       : copyReplyPayloadMetadata(params.payload, {
           ...params.payload,

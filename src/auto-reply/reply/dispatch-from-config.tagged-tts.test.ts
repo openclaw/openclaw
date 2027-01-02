@@ -3,6 +3,7 @@ import { sessionStoreMocks, ttsMocks } from "./dispatch-from-config.shared.test-
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { SPEECH_OFF_ONLY_FALLBACK_TEXT } from "../../tts/payload-directives.js";
 import * as ttsConfig from "../../tts/tts-config.js";
@@ -666,4 +667,148 @@ it("suppresses the speech-off notice on a final speech-only payload after a stre
   expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
   expect(delivered).toEqual([expect.objectContaining({ mediaUrl: imageUrl })]);
   expect(delivered[0]?.text).toBeUndefined();
+});
+
+it("preserves automatic speech for visible text tool replies in all mode", async () => {
+  await useRealTtsConfigGates();
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: {
+      tts: { auto: "always", mode: "all", provider: "openai" },
+      agents: { defaults: { verboseDefault: "full" } },
+    },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onToolResult?.({ text: "The report is ready." });
+      return { text: "Done." };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "The report is ready." }),
+    expect.any(Function),
+  );
+  expect(delivered[0]).toMatchObject({
+    text: "The report is ready.",
+    mediaUrl: audioPath,
+    audioAsVoice: true,
+  });
+});
+
+it("merges deferred captioned final text without repeating a configured response prefix", async () => {
+  await useRealTtsConfigGates();
+  installCaptionedVoiceTestPlugin("telegram");
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: {
+      tts: { auto: "always", mode: "final", provider: "openai" },
+    },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      const reply = setReplyPayloadMetadata(
+        { text: "[Bot] The report is ready." },
+        { responsePrefix: "[Bot] " },
+      );
+      await opts?.onBlockReply?.(reply);
+      return reply;
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "The report is ready." }),
+    expect.any(Function),
+  );
+  expect(delivered).toEqual([
+    expect.objectContaining({
+      text: "[Bot] The report is ready.",
+      mediaUrl: audioPath,
+      audioAsVoice: true,
+    }),
+  ]);
+});
+
+it("keeps bracket-prefixed and unclosed speech blocks consistent between previews and speech-off finals", async () => {
+  await useRealTtsConfigGates();
+  const previews: Array<string | undefined> = [];
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: { tts: { auto: "off" } },
+    dispatcher,
+    replyOptions: {
+      onPartialReply: (payload) => {
+        previews.push(payload.text);
+      },
+    },
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onPartialReply?.({
+        text: "[[[tts:text]]spoken words[[/tts:text]]",
+      });
+      await opts?.onPartialReply?.({
+        text: "Done. [[tts:text]]spoken words",
+      });
+      return {
+        text: "Done. [[tts:text]]spoken words",
+      };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(previews).toEqual(["[", "Done. "]);
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual(["Done."]);
+});
+
+it("emits the speech-off notice when a streamed image fails before dispatch", async () => {
+  await useRealTtsConfigGates();
+  const imageUrl = "https://example.com/report.png";
+  const failedImageDispatcher = createReplyDispatcher({
+    deliver: async (payload, info) => {
+      if (info.kind === "block" && payload.mediaUrl === imageUrl) {
+        throw new PlatformMessageNotDispatchedError("offline", { cause: undefined });
+      }
+      delivered.push(payload);
+    },
+  });
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: { tts: { auto: "off", mode: "final" } },
+    dispatcher: failedImageDispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.({ mediaUrl: imageUrl });
+      return {
+        text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+      };
+    },
+  });
+  failedImageDispatcher.markComplete();
+  await failedImageDispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    SPEECH_OFF_ONLY_FALLBACK_TEXT,
+  ]);
 });

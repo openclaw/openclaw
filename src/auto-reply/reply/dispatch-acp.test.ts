@@ -2088,6 +2088,63 @@ describe("tryDispatchAcpReplyCore", () => {
     },
   );
 
+  it("honors pending ACP attachment custody before synthesizing audio in tagged all mode", async () => {
+    const imageUrl = "https://example.test/acp-pending.png";
+    managerMocks.runTurn.mockImplementationOnce(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        await onEvent({
+          type: "text_delta",
+          text: "image-block",
+          tag: "agent_message_chunk",
+        });
+        await onEvent({
+          type: "tool_call",
+          toolCallId: "flush-block",
+          title: "flush",
+          status: "completed",
+        });
+        await onEvent({
+          type: "text_delta",
+          text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+          tag: "agent_message_chunk",
+        });
+        await onEvent({ type: "done", status: "completed" });
+      },
+    );
+    const attempted: ReplyPayload[] = [];
+    const dispatcher = createReplyDispatcher({
+      transformReplyPayload: (payload) =>
+        payload.text === "image-block" ? { mediaUrl: imageUrl } : payload,
+      deliver: async (payload, info) => {
+        if (info.kind !== "tool") {
+          attempted.push(payload);
+        }
+        if (payload.mediaUrl === imageUrl) {
+          throw Object.assign(
+            new OutboundDeliveryError("queued image", {
+              cause: new PlatformMessageNotDispatchedError("offline", { cause: undefined }),
+            }),
+            { queueCustody: "held" as const },
+          );
+        }
+      },
+    });
+
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "tagged", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(attempted).toEqual([expect.objectContaining({ mediaUrl: imageUrl })]);
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "final" }),
+    );
+  });
+
   it("preserves literal tts tags in ACP tool updates when speech is off", async () => {
     const literalTool = "[[tts:text]]sample[[/tts:text]]";
     managerMocks.runTurn.mockImplementation(
