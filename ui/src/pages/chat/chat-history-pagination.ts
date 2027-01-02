@@ -10,6 +10,11 @@ export const tailEntryRetries = new WeakMap<object, TailRetry>();
 const historyMetadata = (message: unknown) =>
   asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
 
+export function needsFullText(message: unknown): boolean {
+  const meta = historyMetadata(message);
+  return meta?.truncated === true && !meta.truncatedField;
+}
+
 export const pendingTailEntry = (row: unknown): row is object =>
   historyMetadata(row)?.boundedTail === true;
 

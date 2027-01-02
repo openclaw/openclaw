@@ -686,7 +686,15 @@ describe("stored chat snapshot hydration", () => {
             await restoredStore.flush();
             const key = resolveChatSnapshotKey(reopened, { sessionKey });
             const read = () => new SessionSnapshotStore().read(key);
-            expect.soft((await read())?.deltaCursor).toBeUndefined();
+            const partial = await read();
+            expect.soft(partial?.deltaCursor).toBeUndefined();
+            if (manual) {
+              expect(partial?.historyState).toBeUndefined();
+              expect(partial).toMatchObject({
+                messages: [...opening, ...later],
+                pagination: { olderCursor: "older-2", nextOffset: 12, totalMessages: 13 },
+              });
+            }
             expect
               .soft(readChatSessionSnapshot(memory, reopened, { sessionKey })?.deltaCursor)
               .toBeUndefined();

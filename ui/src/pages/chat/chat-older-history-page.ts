@@ -313,7 +313,7 @@ async function applyOlderHistoryPage({
     reconcileNativeToolPreambles(state, state.chatRunId);
   }
   state.chatHistoryPagination = joined?.pagination ?? nextPagination;
-  commitCurrentChatHistorySnapshot(state);
+  commitCurrentChatHistorySnapshot(state, undefined, undefined, undefined, joined?.continuedFrom);
   if (joined?.recover.length) {
     const { read, release } = acquireHistoryRead(chatHistoryRequests(state));
     const scope = state.client?.recoveryScope;

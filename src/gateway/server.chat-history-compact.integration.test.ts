@@ -697,19 +697,29 @@ test("bounds only the opted-in browser subscription and pages back complete rows
     }
     return result;
   });
-  await hydrate(promptPage, promptHost);
-  await vi.waitFor(() => expect(chatHistoryRequests(promptHost).historyRead).toBeUndefined());
-  expect(targetedPreview).toMatchObject([
-    { __openclaw: { id: promptId, truncated: true, reason: "display-cap" } },
-  ]);
-  expect
-    .soft(beforeFullPrompt)
-    .toMatchObject([{ messageId: promptId, sessionId, asHistory: true }, true, undefined]);
-  expect.soft(promptHost.chatMessages).toMatchObject([savedPrompt]);
-  expect(promptSnapshot()).toMatchObject({
-    messages: [savedPrompt],
-    deltaCursor: promptPage.deltaCursor,
-  });
+  const recoverPrompt = async () => {
+    targetedPreview = undefined;
+    beforeFullPrompt = undefined;
+    await hydrate(promptPage, promptHost);
+    await vi.waitFor(() => expect(chatHistoryRequests(promptHost).historyRead).toBeUndefined());
+    expect(targetedPreview).toMatchObject([
+      { __openclaw: { id: promptId, truncated: true, reason: "display-cap" } },
+    ]);
+    expect
+      .soft(beforeFullPrompt)
+      .toMatchObject([{ messageId: promptId, sessionId, asHistory: true }, true, undefined]);
+    expect.soft(promptHost.chatMessages).toMatchObject([savedPrompt]);
+    expect(promptSnapshot()).toMatchObject({
+      messages: [savedPrompt],
+      deltaCursor: promptPage.deltaCursor,
+    });
+  };
+  await recoverPrompt();
+  const { page: heldPreview } = await subscribe({ limit: 1 }, legacy);
+  await hydrate({ ...heldPreview, deltaCursor: undefined }, promptHost);
+  expect(promptHost.chatMessages).toEqual(targetedPreview);
+  promptHost.connectionEpoch += 1;
+  await recoverPrompt();
   const preamble = { role: "assistant", stopReason: "toolUse", content: [text("t".repeat(1024))] };
   await save([
     { role: "assistant", content: [text("a".repeat(7680))] },

@@ -32,6 +32,7 @@ import {
   chatHistoryTrimOrder,
   isMetadataOnlySnapshot,
   nativeHistoryMessagePosition,
+  needsFullText,
   pendingTailEntry,
   sameChatHistoryPagination,
   snapshotHistoryRow,
@@ -554,7 +555,7 @@ export function keepFull(rows: unknown[], held: unknown[]) {
       continue;
     }
     const saved = savedEntryParts(held, entry.key);
-    if (saved.length && saved.every((m) => boundedHistoryRow(m) === m)) {
+    if (saved.length && !saved.some(needsFullText)) {
       result = replaceSavedParts(result, savedEntryParts(result, entry.key), saved);
     }
   }

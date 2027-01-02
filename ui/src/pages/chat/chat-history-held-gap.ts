@@ -31,6 +31,7 @@ import {
   boundedHistoryRow,
   chatHistoryTrimOrder,
   nativeHistoryMessagePosition,
+  needsFullText,
   pendingTailEntry,
   tailEntryRetries,
   type ChatHistoryPagination,
@@ -518,11 +519,6 @@ type HeldTail = {
 };
 
 const tailQueues = new WeakMap<() => boolean, object[]>();
-
-function needsFullText(part: unknown): boolean {
-  const meta = asNullableRecord(asNullableRecord(part)?.["__openclaw"]);
-  return meta?.truncated === true && !meta.truncatedField;
-}
 
 export async function recoverTailEntries(
   state: ChatState,
