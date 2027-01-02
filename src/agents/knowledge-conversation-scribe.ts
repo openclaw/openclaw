@@ -171,11 +171,18 @@ export class ConversationScribeWork {
         }
       }
     }
-    let settings: RegExpExecArray | null = null;
+    const batchLine = /^- Each run: learn up to (\d+) pending conversations\.$/;
+    let settings: RegExpExecArray | string[] | null = null;
+    let batch = 0;
     const headerIndex = lines.findIndex(
       (line, index) => !fenced[index] && /^[ \t]*Settings:[ \t]*$/.test(line),
     );
     if (headerIndex >= 0) {
+      let indented: RegExpExecArray | null = null;
+      let ambiguous = false;
+      let unsupported = false;
+      let refused = false;
+      let endIndex = lines.length;
       for (let i = headerIndex + 1; i < lines.length; i++) {
         if (fenced[i]) {
           continue;
@@ -184,18 +191,49 @@ export class ConversationScribeWork {
         if (/^[ \t]*$/.test(line)) {
           continue;
         }
-        if (/^[ \t]*- /.test(line)) {
-          settings = scopeLine.exec(line);
-          if (settings) {
-            break;
-          }
+        if (/^[ \t]*(Settings|Steps):[ \t]*$/.test(line)) {
+          endIndex = i;
+          break;
+        }
+        const bullet = line.replace(/^[ \t]+/, "");
+        const batchMatch = batchLine.exec(bullet);
+        if (batchMatch) {
+          batch ||= Number(batchMatch[1]);
+        }
+        const match = scopeLine.exec(line);
+        if (!match) {
           if (/^[ \t]*- Conversations:/.test(line)) {
-            return undefined;
+            if (/^[ \t]/.test(line)) {
+              unsupported = true;
+            } else {
+              refused = true;
+              break;
+            }
           }
           continue;
         }
-        if (/^[ \t]*(Settings|Steps):[ \t]*$/.test(line)) {
+        if (!/^[ \t]/.test(line)) {
+          settings = match;
           break;
+        }
+        if (indented && indented[0].trim() !== match[0].trim()) {
+          ambiguous = true;
+        }
+        indented ??= match;
+      }
+      if (!settings && !refused && indented && !ambiguous && !unsupported) {
+        settings = indented;
+      }
+      if (settings && !batch) {
+        for (let i = headerIndex + 1; i < endIndex; i++) {
+          if (fenced[i]) {
+            continue;
+          }
+          const batchMatch = batchLine.exec(lines[i]!.replace(/^[ \t]+/, ""));
+          if (batchMatch) {
+            batch = Number(batchMatch[1]);
+            break;
+          }
         }
       }
     } else {
@@ -225,6 +263,18 @@ export class ConversationScribeWork {
       }
       if (!settings && !columnScope && indented && !ambiguous) {
         settings = indented;
+      }
+      if (settings && !batch) {
+        for (let i = 0; i < lines.length; i++) {
+          if (fenced[i]) {
+            continue;
+          }
+          const batchMatch = batchLine.exec(lines[i]!);
+          if (batchMatch) {
+            batch = Number(batchMatch[1]);
+            break;
+          }
+        }
       }
     }
     if (!settings) {
@@ -269,7 +319,7 @@ export class ConversationScribeWork {
           : undefined;
     return new ConversationScribeWork(
       sessionKey,
-      Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      batch,
       activeOnly,
       (row) => {
         if (activeOnly && row.archived === true) {
