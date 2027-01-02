@@ -1,0 +1,787 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
+import { compileFunction, constants } from "node:vm";
+import { runBarnacleAutoResponse } from "../../scripts/github/barnacle-auto-response.mjs";
+import {
+  readContributorCapacity,
+  syncContributorCapacityLabel,
+} from "../../scripts/github/pr-capacity.mjs";
+
+const READY = "status: 👀 ready for maintainer look";
+const LIMIT = "r: too-many-prs";
+const HOLD = "no-stale";
+const author = { id: 123, login: "contributor", type: "User" };
+const sweeper = { id: 274271284, login: "openclaw-clawsweeper[bot]", type: "Bot" };
+const bot = { id: 257215752, login: "openclaw-barnacle[bot]", type: "Bot" };
+const repo = { owner: "openclaw", repo: "openclaw" };
+const at = (n) => new Date(Date.parse("2026-12-01T00:00:00Z") + n * 1000).toISOString();
+const now = "2027-01-02T00:00:00Z";
+
+function entry(number, ready = false) {
+  const sha = number.toString(16).padStart(40, "a");
+  const reviewed = `2026-12-${String(10 + (number % 10)).padStart(2, "0")}T00:00:00Z`;
+  const row = {
+    pr: {
+      number,
+      node_id: `pr-${number}`,
+      title: "fix: preserve useful work",
+      body: "Fixes #1",
+      state: "open",
+      merged: false,
+      locked: false,
+      draft: false,
+      user: { ...author },
+      author_association: "CONTRIBUTOR",
+      assignees: [],
+      labels: ready ? [{ name: READY }] : [],
+      head: { sha, ref: `feature-${number}`, repo: { id: 55, owner: { login: "contributor" } } },
+      base: { ref: "main", repo: { id: 1, default_branch: "main" } },
+      created_at: at(number),
+      updated_at: at(number),
+      pull_request: {},
+    },
+    comments: [],
+    timeline: [],
+    reviews: [],
+    runs: [],
+    workflows: [],
+    statuses: [],
+    rollup: "SUCCESS",
+    reviewDecision: null,
+    edits: [],
+  };
+  if (ready) {
+    row.timeline.push({
+      id: number * 10,
+      event: "labeled",
+      actor: { ...sweeper },
+      label: { name: READY },
+      created_at: reviewed,
+    });
+    row.comments.push({
+      id: number * 100,
+      node_id: `review-${number}`,
+      user: { ...sweeper },
+      performed_via_github_app: { id: 3306130 },
+      created_at: reviewed,
+      updated_at: reviewed,
+      body: [
+        `<!-- clawsweeper-verdict:pass item=${number} sha=${sha} confidence=high updated_at=${reviewed} reviewed_at=${reviewed} lease_owner=fixture lease_comment_id=77 source_revision=${"b".repeat(64)} -->`,
+        `<!-- clawsweeper-review-state:ready item=${number} sha=${sha} v=1 -->`,
+        `<!-- clawsweeper-review-version item=${number} reviewed_at=${reviewed} sha=${sha} source_revision=${"b".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
+        `<!-- clawsweeper-review item=${number} -->`,
+      ].join("\n"),
+    });
+    row.pr.updated_at = reviewed;
+    row.statuses.push({
+      id: number * 1000,
+      context: "openclaw/ci-gate",
+      state: "success",
+      creator: { id: 41898282 },
+      created_at: reviewed,
+    });
+    row.runs.push({
+      id: number,
+      head_sha: sha,
+      name: "openclaw/ci-gate",
+      status: "completed",
+      conclusion: "success",
+      started_at: reviewed,
+      completed_at: reviewed,
+    });
+  }
+  return row;
+}
+
+function harness(count, ready = 0, candidate = count, action = "opened") {
+  const rows = new Map(
+    Array.from({ length: count }, (_, index) => [index + 1, entry(index + 1, index < ready)]),
+  );
+  const writes = [];
+  const messages = [];
+  let nextId = 100000;
+  const data = (value) => ({ data: structuredClone(value) });
+  const pick = (params) => rows.get(params.issue_number ?? params.pull_number);
+  const paged = (read) => async (params) =>
+    data(read(params).slice(((params.page ?? 1) - 1) * 100, (params.page ?? 1) * 100));
+  const context = {
+    repo,
+    eventName: "pull_request_target",
+    payload: {
+      action,
+      pull_request: structuredClone(rows.get(candidate).pr),
+      sender: { ...author },
+    },
+  };
+  const github = {
+    rest: {
+      users: { getAuthenticated: async () => data(bot) },
+      rateLimit: {
+        get: async () =>
+          data({ resources: { core: { remaining: 5000 }, graphql: { remaining: 5000 } } }),
+      },
+      teams: {
+        getMembershipForUserInOrg: async () => {
+          throw Object.assign(new Error("not a member"), { status: 404 });
+        },
+      },
+      repos: {
+        getCollaboratorPermissionLevel: async ({ username }) =>
+          data({
+            permission: username === "reviewer" ? "write" : "read",
+            role_name: username === "reviewer" ? "write" : "read",
+            user: { id: username === "reviewer" ? 999 : author.id },
+          }),
+        listCommitStatusesForRef: async ({ ref }) =>
+          data([...rows.values()].find((row) => row.pr.head.sha === ref)?.statuses ?? []),
+      },
+      pulls: {
+        get: async (params) => data(pick(params).pr),
+        listReviewComments: async () => data([]),
+        listFiles: async () => data([]),
+        list: async () => data([...rows.values()].map((row) => row.pr)),
+      },
+      issues: {
+        get: async (params) => data(pick(params).pr),
+        listComments: paged((params) => pick(params).comments),
+        listEventsForTimeline: paged((params) => pick(params).timeline),
+        listLabelsOnIssue: async (params) => data(pick(params).pr.labels),
+        getLabel: async ({ name }) => data({ name, color: "000000", description: "fixture" }),
+        createLabel: async (params) => data(params),
+        updateLabel: async (params) => data(params),
+        addLabels: async (params) => {
+          const row = pick(params);
+          writes.push({ kind: "label", number: row.pr.number });
+          for (const name of params.labels) {
+            if (!row.pr.labels.some((label) => label.name === name)) {
+              row.pr.labels.push({ name });
+            }
+          }
+          return data(row.pr.labels);
+        },
+        removeLabel: async (params) => {
+          const row = pick(params);
+          writes.push({ kind: "unlabel", number: row.pr.number, name: params.name });
+          row.pr.labels = row.pr.labels.filter((label) => label.name !== params.name);
+          return data({});
+        },
+        createComment: async (params) => {
+          const row = pick(params);
+          const comment = {
+            id: nextId++,
+            node_id: `comment-${nextId}`,
+            body: params.body,
+            user: { ...bot },
+            performed_via_github_app: { id: 2729701 },
+            created_at: now,
+            updated_at: now,
+          };
+          row.comments.push(comment);
+          row.pr.updated_at = now;
+          writes.push({ kind: "comment", number: row.pr.number });
+          h.onComment?.(row, comment);
+          return data(comment);
+        },
+        getComment: async ({ comment_id }) =>
+          data(
+            [...rows.values()]
+              .flatMap((row) => row.comments)
+              .find((comment) => comment.id === comment_id),
+          ),
+        update: async (params) => {
+          const row = pick(params);
+          writes.push({ kind: "close", number: row.pr.number });
+          row.pr.state = params.state;
+          row.pr.closed_by = { ...bot };
+          return data(row.pr);
+        },
+        lock: async () => {
+          throw new Error("Capacity must never lock a PR");
+        },
+      },
+      checks: {
+        listForRef: async ({ ref }) => {
+          const runs = [...rows.values()].find((row) => row.pr.head.sha === ref)?.runs ?? [];
+          return data({ check_runs: runs, total_count: runs.length });
+        },
+      },
+      actions: {
+        listWorkflowRunsForRepo: async ({ head_sha }) => {
+          const runs =
+            [...rows.values()].find((row) => row.pr.head.sha === head_sha)?.workflows ?? [];
+          return data({ workflow_runs: runs, total_count: runs.length });
+        },
+      },
+      search: {
+        issuesAndPullRequests: async () =>
+          data({ total_count: [...rows.values()].filter((row) => row.pr.state === "open").length }),
+      },
+    },
+  };
+  github.paginate = async (method, params) => (await method(params)).data;
+  github.graphql = async (query, variables) => {
+    const rateLimit = { cost: 1, remaining: 5000, resetAt: "2027-01-03T00:00:00Z" };
+    if (variables.login) {
+      if (h.inventoryError) {
+        throw new Error("inventory unavailable");
+      }
+      const open = [...rows.values()].filter((row) => row.pr.state === "open");
+      const start = Number(variables.after ?? 0);
+      return {
+        rateLimit,
+        user: {
+          databaseId: author.id,
+          pullRequests: {
+            totalCount: open.length + (h.incompleteInventory ? 1 : 0),
+            nodes: open.slice(start, start + 100).map(({ pr }) => ({
+              number: pr.number,
+              headRefOid: pr.head.sha,
+              createdAt: pr.created_at,
+              updatedAt: pr.updated_at,
+              repository: { nameWithOwner: "openclaw/openclaw" },
+            })),
+            pageInfo: { hasNextPage: start + 100 < open.length, endCursor: String(start + 100) },
+          },
+        },
+      };
+    }
+    if (variables.ids || variables.id) {
+      const ids = variables.ids ?? [variables.id];
+      const nodes = ids.map((id) => {
+        const row = [...rows.values()].find(
+          (item) =>
+            item.pr.node_id === id || item.comments.some((comment) => comment.node_id === id),
+        );
+        const comment = row?.comments.find((item) => item.node_id === id);
+        const edits = row?.edits.filter((edit) => edit.commentId === comment?.id) ?? [];
+        return {
+          id,
+          lastEditedAt: edits.at(-1)?.editedAt ?? null,
+          userContentEdits: {
+            totalCount: edits.length,
+            nodes: edits.map((edit, index) => Object.assign({}, edit, { id: `edit-${index}` })),
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        };
+      });
+      return { rateLimit, ...(variables.ids ? { nodes } : { node: nodes[0] }) };
+    }
+    const row = rows.get(variables.number);
+    if (row.readError) {
+      throw new Error("handoff evidence unavailable");
+    }
+    return {
+      rateLimit,
+      repository: {
+        object: { oid: row.pr.head.sha, statusCheckRollup: { state: row.rollup } },
+        pullRequest: {
+          id: row.pr.node_id,
+          lastEditedAt: null,
+          reviewDecision: row.reviewDecision,
+          reviews: { nodes: row.reviews, pageInfo: { hasNextPage: false, endCursor: null } },
+        },
+      },
+    };
+  };
+  const core = {
+    info: (message) => messages.push(message),
+    warning: (message) => messages.push(message),
+  };
+  const h = {
+    rows,
+    writes,
+    messages,
+    github,
+    context,
+    core,
+    onComment: null,
+    runAttempt: 1,
+    read: () =>
+      readContributorCapacity({
+        github,
+        context,
+        candidate: rows.get(context.payload.pull_request.number).pr,
+      }),
+    run: () =>
+      runBarnacleAutoResponse({
+        github,
+        context,
+        core,
+        expectedAppId: 2729701,
+        runAttempt: h.runAttempt,
+      }),
+    label: () => syncContributorCapacityLabel({ github, context, core }),
+    closed: () => writes.filter((write) => write.kind === "close").map((write) => write.number),
+  };
+  return h;
+}
+
+function select(h, number, action = "opened") {
+  h.context.payload = {
+    action,
+    pull_request: structuredClone(h.rows.get(number).pr),
+    sender: { ...author },
+  };
+}
+
+describe("protected contributor capacity", () => {
+  for (const [open, ready, active, available] of [
+    [20, 0, 20, 0],
+    [20, 8, 12, 8],
+    [25, 10, 15, 5],
+    [30, 15, 20, 0],
+  ]) {
+    it(`counts ${open} open with ${ready} verified handoffs`, async () => {
+      const h = harness(open, ready);
+      const result = await h.read();
+      assert.equal(result.status, "admit", result.reason);
+      assert.equal(result.active, active);
+      assert.equal(result.available, available);
+      assert.equal(result.protected, Math.min(ready, 10));
+      if (ready > 10) {
+        assert.deepEqual(result.protectedNumbers, [10, 1, 11, 2, 12, 3, 13, 4, 14, 5]);
+      }
+    });
+  }
+  it("blocks only a new provably excessive submission with useful guidance", async () => {
+    const h = harness(21);
+    await h.run();
+    assert.deepEqual(h.closed(), [21]);
+    assert.match(h.rows.get(21).comments[0].body, /21 active, 0\/10 protected/);
+    assert.doesNotMatch(h.rows.get(21).comments[0].body, /close your own/i);
+  });
+  for (const [label, reason] of [
+    ["r: spam", "spam"],
+    ["r: moltbook", "off-topic"],
+  ]) {
+    it(`preserves the existing ${label} lock on an excess reopening`, async () => {
+      const h = harness(21, 0, 21, "reopened");
+      const row = h.rows.get(21);
+      row.pr.labels = [{ name: label }];
+      row.pr.updated_at = "2026-12-20T00:00:00Z";
+      row.timeline.push({
+        id: 900,
+        event: "reopened",
+        actor: author,
+        created_at: row.pr.updated_at,
+      });
+      select(h, 21, "reopened");
+      h.github.rest.issues.lock = async (params) => {
+        assert.equal(params.lock_reason, reason);
+        h.writes.push({ kind: "lock", number: params.issue_number });
+        row.pr.locked = true;
+        return { data: {} };
+      };
+      await h.run();
+      assert.deepEqual(h.closed(), [21]);
+      assert.equal(row.pr.locked, true);
+      assert.equal(h.writes.filter((write) => write.kind === "lock").length, 1);
+      assert.doesNotMatch(row.comments[0].body, /Contributor capacity:/);
+    });
+  }
+  for (const fault of [
+    "draft",
+    "spoofed",
+    "old-head",
+    "missing-proof",
+    "proof-decision",
+    "wrong-app",
+    "checks",
+    "missing-ci-decision",
+    "failed-ci-decision",
+    "security-hold",
+    "author-review",
+    "author-label",
+    "missing-signal",
+  ]) {
+    it(`never grants protection for ${fault} evidence`, async () => {
+      const h = harness(21, 1);
+      const row = h.rows.get(1);
+      if (fault === "draft") {
+        row.pr.draft = true;
+      }
+      if (fault === "spoofed") {
+        row.comments[0].user = { ...author };
+      }
+      if (fault === "old-head") {
+        row.pr.head.sha = "c".repeat(40);
+      }
+      if (fault === "missing-proof") {
+        row.comments[0].body = row.comments[0].body.split("\n").slice(1).join("\n");
+      }
+      if (fault === "proof-decision") {
+        row.comments[0].body = row.comments[0].body
+          .replace("clawsweeper-verdict:pass", "clawsweeper-verdict:needs-human")
+          .replace(
+            `source_revision=${"b".repeat(64)} -->`,
+            `source_revision=${"b".repeat(64)} handoff=needs_maintainer_proof_decision hold=proof findings=0 -->`,
+          )
+          .replace("review-state:ready", "review-state:blocked");
+      }
+      if (fault === "wrong-app") {
+        row.comments[0].performed_via_github_app.id = 1;
+      }
+      if (fault === "checks") {
+        row.rollup = "PENDING";
+      }
+      if (fault === "missing-ci-decision") {
+        row.statuses = [];
+      }
+      if (fault === "failed-ci-decision") {
+        row.statuses[0].state = "failure";
+      }
+      if (fault === "security-hold") {
+        row.pr.labels.push({ name: "security-review-required" });
+      }
+      if (fault === "author-review") {
+        row.reviewDecision = "CHANGES_REQUESTED";
+      }
+      if (fault === "author-label") {
+        row.pr.labels.push({ name: "status: ⏳ waiting on author" });
+      }
+      if (fault === "missing-signal") {
+        row.reviewDecision = undefined;
+      }
+      const result = await h.read();
+      assert.notEqual(result.status, "admit", fault);
+      assert.equal(result.protected, 0);
+    });
+  }
+  it("admits from a verified upper bound but never from an incomplete inventory", async () => {
+    const h = harness(22, 3);
+    h.rows.get(3).readError = true;
+    const bounded = await h.read();
+    assert.equal(bounded.status, "admit");
+    assert.equal(bounded.active, 20);
+    assert.equal(bounded.complete, false);
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    assert.match(h.rows.get(22).comments[0].body, /at most 20 active/);
+    const incomplete = harness(21, 1);
+    incomplete.incompleteInventory = true;
+    await incomplete.run();
+    assert.deepEqual(incomplete.closed(), []);
+    assert.equal(incomplete.rows.get(21).comments.length, 0);
+  });
+  for (const action of ["opened", "reopened"]) {
+    it(`does not enforce a replayed ${action} after an unavailable first scan`, async () => {
+      const h = harness(21, 0, 21, action);
+      const row = h.rows.get(21);
+      if (action === "reopened") {
+        row.pr.updated_at = "2026-12-20T00:00:00Z";
+        row.timeline.push({
+          id: 900,
+          event: "reopened",
+          actor: author,
+          created_at: row.pr.updated_at,
+        });
+        select(h, 21, action);
+      }
+      h.inventoryError = true;
+      await h.run();
+      h.inventoryError = false;
+      for (const attempt of [0, 2]) {
+        h.runAttempt = attempt;
+        await h.run();
+        assert.deepEqual(h.closed(), []);
+        assert.equal(row.comments.length, 0);
+      }
+      h.rows.set(22, entry(22));
+      h.rows.get(22).pr.created_at = h.rows.get(22).pr.updated_at = "2026-12-22T00:00:00Z";
+      h.runAttempt = 1;
+      select(h, 22);
+      await h.run();
+      assert.deepEqual(h.closed(), [22]);
+      assert.equal(row.pr.state, "open");
+    });
+  }
+  it("preserves an opening after a verified human-labeled handoff loses protection", async () => {
+    const h = harness(21, 1);
+    const handoff = h.rows.get(1);
+    const reviewer = { id: 999, login: "reviewer", type: "User" };
+    handoff.timeline[0].actor = reviewer;
+    handoff.timeline[0].created_at = "2026-12-10T00:00:00Z";
+    h.rows.get(21).pr.created_at = h.rows.get(21).pr.updated_at = "2026-12-20T00:00:00Z";
+    select(h, 21);
+    assert.equal((await h.read()).protected, 1);
+    handoff.pr.labels = [];
+    handoff.timeline.push({
+      id: 12,
+      event: "unlabeled",
+      actor: reviewer,
+      label: { name: READY },
+      created_at: "2026-12-21T00:00:00Z",
+    });
+    assert.equal((await h.read()).status, "reconcile");
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    assert.equal(h.rows.get(21).comments.length, 0);
+    handoff.timeline.at(-1).created_at = h.rows.get(21).pr.created_at;
+    assert.equal((await h.read()).status, "reconcile");
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    handoff.timeline.at(-1).created_at = "2026-12-21T00:00:00Z";
+    h.rows.set(22, entry(22));
+    h.rows.get(22).pr.created_at = h.rows.get(22).pr.updated_at = "2026-12-22T00:00:00Z";
+    select(h, 22);
+    await h.run();
+    assert.deepEqual(h.closed(), [22]);
+  });
+  it("reconciles rather than closing a draft reopening with uncertain ready-label history", async () => {
+    const h = harness(21, 0, 21, "reopened");
+    const row = h.rows.get(21);
+    row.pr.draft = true;
+    row.pr.labels = [{ name: READY }];
+    row.pr.updated_at = "2026-12-20T00:00:00Z";
+    row.timeline.push(
+      {
+        id: 890,
+        event: "labeled",
+        actor: author,
+        label: { name: READY },
+        created_at: "2026-12-10T00:00:00Z",
+      },
+      { id: 900, event: "reopened", actor: author, created_at: row.pr.updated_at },
+    );
+    select(h, 21, "reopened");
+    const result = await h.read();
+    assert.equal(result.protected, 0);
+    assert.equal(result.status, "reconcile");
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    assert.equal(row.comments.length, 0);
+  });
+  it("preserves admitted and originally uncertain work after protection loss", async () => {
+    const h = harness(21, 1);
+    await h.run();
+    assert.match(h.rows.get(21).comments[0].body, / admitted -->/);
+    h.rows.get(1).pr.labels = [];
+    h.rows.get(1).timeline.push({
+      id: 12,
+      event: "unlabeled",
+      actor: sweeper,
+      label: { name: READY },
+      created_at: now,
+    });
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    assert.equal(h.rows.get(21).comments.length, 1);
+    h.rows.get(21).comments = [];
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    h.rows.set(22, entry(22));
+    h.rows.get(22).pr.created_at = h.rows.get(22).pr.updated_at = "2027-01-02T01:00:00Z";
+    select(h, 22);
+    await h.run();
+    assert.deepEqual(h.closed(), [22]);
+  });
+  for (const order of [
+    [20, 21],
+    [21, 20],
+  ]) {
+    it(`respects opening order with delivery ${order.join(",")}`, async () => {
+      const h = harness(21);
+      for (const number of order) {
+        select(h, number);
+        await h.run();
+      }
+      assert.deepEqual(h.closed(), [21]);
+      assert.equal(h.rows.get(20).pr.state, "open");
+    });
+  }
+  it("keeps simultaneous submissions deterministic", async () => {
+    const h = harness(21);
+    await Promise.all(
+      [20, 21].map((number) =>
+        runBarnacleAutoResponse({
+          github: h.github,
+          core: h.core,
+          context: {
+            ...h.context,
+            payload: {
+              action: "opened",
+              pull_request: structuredClone(h.rows.get(number).pr),
+              sender: author,
+            },
+          },
+          expectedAppId: 2729701,
+          runAttempt: 1,
+        }),
+      ),
+    );
+    assert.deepEqual(h.closed(), [21]);
+    assert.equal(h.rows.get(20).pr.state, "open");
+  });
+  it("reconciles unordered same-second reopenings and recovers with a later episode", async () => {
+    const h = harness(21, 0, 21, "reopened");
+    for (const number of [20, 21]) {
+      const row = h.rows.get(number);
+      row.pr.updated_at = "2026-12-25T00:00:00Z";
+      row.timeline.push({
+        id: 900 + number,
+        event: "reopened",
+        actor: author,
+        created_at: row.pr.updated_at,
+      });
+    }
+    select(h, 21, "reopened");
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    assert.equal(h.rows.get(21).comments.length, 0);
+    const row = h.rows.get(21);
+    row.pr.updated_at = "2026-12-25T00:00:01Z";
+    row.timeline.push(
+      { id: 950, event: "closed", actor: author, created_at: "2026-12-25T00:00:00.500Z" },
+      { id: 951, event: "reopened", actor: author, created_at: row.pr.updated_at },
+    );
+    select(h, 21, "reopened");
+    await h.run();
+    assert.deepEqual(h.closed(), [21]);
+  });
+  it("rechecks capacity after its notice before closing", async () => {
+    const h = harness(21);
+    h.onComment = () => {
+      h.rows.get(1).pr.state = "closed";
+    };
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    assert.equal(h.rows.get(21).pr.state, "open");
+  });
+  it("ignores stale label-only and stale-head events", async () => {
+    const h = harness(21);
+    h.rows.get(21).pr.labels = [{ name: LIMIT }];
+    select(h, 21, "labeled");
+    h.context.payload.label = { name: LIMIT };
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+    select(h, 21);
+    h.rows.get(21).pr.head.sha = "c".repeat(40);
+    await h.run();
+    assert.deepEqual(h.closed(), []);
+  });
+  for (const action of ["opened", "reopened", "synchronize"]) {
+    it(`cleans only the stale quota label for a held override on ${action}`, async () => {
+      const h = harness(31, 0, 31, action);
+      const row = h.rows.get(31);
+      row.pr.labels = [{ name: LIMIT }, { name: HOLD }, { name: "r: too-many-prs-override" }];
+      select(h, 31, action);
+      await h.label();
+      await h.run();
+      assert.deepEqual(
+        row.pr.labels.map((label) => label.name).toSorted(),
+        [HOLD, "r: too-many-prs-override"].toSorted(),
+      );
+      assert.deepEqual(h.closed(), []);
+      assert.equal(row.comments.length, 0);
+      const writes = h.writes.length;
+      await h.label();
+      await h.run();
+      assert.equal(h.writes.length, writes);
+    });
+  }
+  for (const kind of ["app", "automation-branch", "maintainer", "hold"]) {
+    it(`preserves the existing ${kind} protection`, async () => {
+      const h = harness(21);
+      const row = h.rows.get(21);
+      if (kind === "app") {
+        row.pr.user.type = "Bot";
+      }
+      if (kind === "automation-branch") {
+        row.pr.head.ref = "clawsweeper/existing";
+      }
+      if (kind === "maintainer") {
+        h.github.rest.teams.getMembershipForUserInOrg = async () => ({ data: { state: "active" } });
+      }
+      if (kind === "hold") {
+        row.pr.labels = [{ name: HOLD }];
+      }
+      select(h, 21);
+      await h.run();
+      assert.deepEqual(h.closed(), []);
+    });
+  }
+  it("binds reopenings to their own episode and preserves a stale retry", async () => {
+    const h = harness(21, 0, 1, "reopened");
+    const row = h.rows.get(1);
+    row.pr.updated_at = "2026-12-25T00:00:00Z";
+    row.timeline.push({ id: 900, event: "reopened", actor: author, created_at: row.pr.updated_at });
+    select(h, 1, "reopened");
+    await h.run();
+    assert.deepEqual(h.closed(), [1]);
+    row.pr.state = "open";
+    row.pr.closed_by = undefined;
+    row.pr.updated_at = "2026-12-26T00:00:00Z";
+    row.timeline.push({ id: 901, event: "reopened", actor: author, created_at: row.pr.updated_at });
+    await h.run();
+    assert.deepEqual(h.closed(), [1]);
+  });
+  for (const workflow of ["labeler", "auto-response"]) {
+    it(`loads the actual capacity reader from ${workflow} sparse checkout`, () => {
+      const yaml = readFileSync(`.github/workflows/${workflow}.yml`, "utf8");
+      const files = yaml
+        .split("          sparse-checkout: |\n")[1]
+        .split("          sparse-checkout-cone-mode:")[0]
+        .trim()
+        .split("\n")
+        .map((line) => line.trim().replace(/^\//, ""));
+      const directory = mkdtempSync(join(tmpdir(), "openclaw-capacity-sparse-"));
+      try {
+        for (const file of files) {
+          const destination = join(directory, file);
+          mkdirSync(dirname(destination), { recursive: true });
+          cpSync(file, destination, { recursive: true });
+        }
+        const module = pathToFileURL(join(directory, "scripts/github/pr-capacity.mjs")).href;
+        const script = `import assert from "node:assert/strict"; import { readContributorCapacity } from ${JSON.stringify(module)};
+          let queried = false; const pr={number:1,state:"open",merged:false,user:{id:123,login:"contributor",type:"User"},head:{sha:"a".repeat(40),ref:"feature"},labels:[],pull_request:{}};
+          const github={rest:{issues:{get:async()=>({data:pr})},pulls:{get:async()=>({data:pr})},teams:{getMembershipForUserInOrg:async()=>{throw Object.assign(new Error("not a member"),{status:404});}},repos:{getCollaboratorPermissionLevel:async()=>({data:{permission:"read",role_name:"read"}})}},graphql:async()=>{queried=true;throw new Error("fixture inventory unavailable");}};
+          const result=await readContributorCapacity({github,context:{repo:{owner:"openclaw",repo:"openclaw"}},candidate:pr});assert.equal(queried,true);assert.equal(result.status,"reconcile");`;
+        const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+          cwd: directory,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH ?? "" },
+        });
+        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
+  it("uses the shared decision from the actual Labeler workflow", async () => {
+    const h = harness(21, 1);
+    const yaml = readFileSync(".github/workflows/labeler.yml", "utf8");
+    const section = yaml
+      .split("      - name: Apply too-many-prs label")[1]
+      .split("\n  backfill-pr-labels:")[0];
+    const script = section
+      .split("          script: |\n")[1]
+      .split("\n")
+      .filter((line) => line.startsWith("            "))
+      .map((line) => line.slice(12))
+      .join("\n");
+    const execute = compileFunction(
+      `return (async()=>{${script}})()`,
+      ["github", "context", "core", "require"],
+      { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER },
+    );
+    const previous = process.env.GITHUB_WORKSPACE;
+    process.env.GITHUB_WORKSPACE = process.cwd();
+    try {
+      await execute(h.github, h.context, h.core, createRequire(import.meta.url));
+    } finally {
+      if (previous === undefined) {
+        delete process.env.GITHUB_WORKSPACE;
+      } else {
+        process.env.GITHUB_WORKSPACE = previous;
+      }
+    }
+    assert.ok(!h.rows.get(21).pr.labels.some((label) => label.name === LIMIT));
+    assert.ok(h.messages.some((message) => message.includes("20 active")));
+  });
+});
