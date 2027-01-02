@@ -413,12 +413,17 @@ export function getCandidateHint(
       .map((candidate) => {
         const location = `near line ${candidate.lineNumber}${sourceKind === "staged" ? " in staged text" : ""}`;
         const foundDisplay = JSON.stringify(candidate.line);
-        if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
+        const matchingPrefix =
+          (candidate.truncated && expected.startsWith(candidate.line)) ||
+          (expectedTruncated && candidate.line.startsWith(expected));
+        if (
+          matchingPrefix ||
+          (candidate.score === 1 && (expectedTruncated || candidate.truncated))
+        ) {
           const indentation = describeIndentationDifference(expected, candidate.line);
-          const comparison =
-            expected === candidate.line
-              ? "matching prefix only"
-              : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
+          const comparison = matchingPrefix
+            ? "matching prefix only"
+            : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
           return [
             `  ${location} (${comparison}):`,
             `    expected: ${expectedDisplay}`,
