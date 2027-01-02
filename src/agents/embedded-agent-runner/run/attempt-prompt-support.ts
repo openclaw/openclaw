@@ -123,6 +123,7 @@ export function applyPromptBuildToolsAllow<
   session: Pick<AgentSession, "getActiveToolNames" | "getToolDefinition" | "setActiveToolsByName">;
   toolsAllow?: string[];
   baseline: PromptBuildToolPolicyBaseline;
+  getDeferredEditors?: () => ReadonlySet<string> | undefined;
   effectiveTools: TEffectiveTool[];
   uncompactedEffectiveTools: TUncompactedTool[];
   tools: TTool[];
@@ -142,6 +143,7 @@ export function applyPromptBuildToolsAllow<
     return definition ? [getToolDefinitionSource(definition) ?? definition] : [];
   });
   const promptPolicy = createAgentHarnessPromptToolPolicy({
+    deferredEditors: params.getDeferredEditors?.(),
     diagnosticIdentity: params.diagnosticIdentity,
     tools: registeredTools,
     catalogRef: params.catalogRef,
