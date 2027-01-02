@@ -680,10 +680,28 @@ it.each([false, true])("retains offline metadata on replacement=%s", async (repl
   await expect(h.patchMetadata({ label: "Unsafe", pinned: true })).resolves.toBeNull();
   if (replace) {
     h.replace();
-    expect(h.row()?.label).toBe("Final");
+    expect(h.row()).toMatchObject({
+      label: "Final",
+      icon: "heart",
+      color: "red",
+      category: "Home",
+    });
     expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   }
-  h.reconnect();
+  const firstPatch = createDeferred();
+  h.holdNextPatch(firstPatch.promise);
+  try {
+    h.reconnect();
+    await h.sessions.refresh({ agentId: "main", force: true });
+    expect(h.row()).toMatchObject({
+      label: "Final",
+      icon: "heart",
+      color: "red",
+      category: "Home",
+    });
+  } finally {
+    firstPatch.resolve();
+  }
   await vi.waitFor(() => expect(h.gateway.snapshot.deferredIntentCount).toBe(0));
   expect(h.patches()).toHaveLength(2);
   await vi.waitFor(() => expect(h.confirmed).toHaveBeenCalledTimes(2));

@@ -653,6 +653,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         if (
           !retainDeferredIntents ||
           (owner !== optimisticArchive &&
+            owner !== optimisticCategories &&
             !Object.values(metadataFields).some((metadata) => metadata === owner))
         ) {
           owner.clear();

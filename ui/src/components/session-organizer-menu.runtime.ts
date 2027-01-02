@@ -123,6 +123,7 @@ async function runMenuFocusHandoff<T>(
       options.followMounted &&
       event?.type === "focusin" &&
       (event.target === trigger ||
+        event.target === destination ||
         (event.target instanceof Element && event.target.closest('[role="menu"]') !== null))
     ) {
       return;
@@ -139,11 +140,13 @@ async function runMenuFocusHandoff<T>(
   let focusedDestination = false;
   let restoredAfterRefusal = false;
   const focusControl = (target: HTMLElement | undefined) => {
+    const activeOk =
+      doc.activeElement === doc.body || (refused && doc.activeElement === destination);
     if (
       !target?.isConnected ||
       lifetime.signal.aborted ||
       trigger.isConnected ||
-      doc.activeElement !== doc.body ||
+      !activeOk ||
       !organizer.deps.sessionData.isSessionMutationScopeCurrent(scope)
     ) {
       return false;
@@ -194,10 +197,13 @@ async function runMenuFocusHandoff<T>(
       refused = true;
       applyFocus();
     });
-    const needsFrame = refused
-      ? !restoredAfterRefusal
-      : options.followMounted && !focusedDestination;
-    if (needsFrame && !lifetime.signal.aborted && doc.defaultView) {
+    const needsFrame = () =>
+      refused ? !restoredAfterRefusal : options.followMounted && !focusedDestination;
+    for (
+      let frame = 0;
+      frame < 2 && needsFrame() && !lifetime.signal.aborted && doc.defaultView;
+      frame++
+    ) {
       await new Promise<void>((resolve) => {
         doc.defaultView?.requestAnimationFrame(() => {
           applyFocus();
