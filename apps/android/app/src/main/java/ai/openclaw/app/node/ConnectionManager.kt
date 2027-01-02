@@ -3,6 +3,7 @@ package ai.openclaw.app.node
 import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.GatewayCredentials
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.CHAT_HISTORY_KNOWN_MESSAGES_CAPABILITY
 import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
@@ -159,6 +160,7 @@ class ConnectionManager internal constructor(
           add("question-form-message")
           add("session-event-field-refs")
           add(PERSONAL_SESSION_PINS_CAPABILITY)
+          add(CHAT_HISTORY_KNOWN_MESSAGES_CAPABILITY)
         },
       commands = emptyList(),
       permissions = emptyMap(),

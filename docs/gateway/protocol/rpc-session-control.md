@@ -410,9 +410,9 @@ thinking steps can exceed `limit`. Send one as `cursor` instead of `offset` or `
 | `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
 
 - With `knownState`, a latest page (no `cursor`, `messageId` or nonzero `offset`) of at most 1,000
-  rows without `deltaCursor`, as in Claude Code chats, adds per-message check values in
-  `stateRevision.messages`. Send them back as `knownState.messages`; a number is the row at that
-  index in your list. Pages without the list arrive in full.
+  rows adds per-message check values in `stateRevision.messages`. Send them back as
+  `knownState.messages`; a number is an index into that list. Without it, pages arrive in full.
+  Pages with a `deltaCursor` need `chat-history-known-messages` on both sides.
 - An oversized message arrives as a `truncated: true` reference with its `__openclaw.id`. Read it
   with `chat.message.get` (`sessionKey`, `agentId?`, `messageId`, the page's `sessionId`).
   `maxChars` allows 8,000,000 characters per text field within the WebSocket payload limit.

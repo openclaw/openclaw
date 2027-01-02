@@ -13,6 +13,7 @@ export const GATEWAY_SERVER_CAPS = {
   AGENT_RESEND_REPLY: "agent-resend-reply-v1",
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
+  CHAT_HISTORY_KNOWN_MESSAGES: "chat-history-known-messages",
   CHAT_IMAGE_UPLOAD: "chat-image-upload-v1",
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_REQUIRE_IDLE,

@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.AndroidClientDatabases
+import ai.openclaw.app.chat.CHAT_HISTORY_KNOWN_MESSAGES_CAPABILITY
 import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatCommandOutbox
@@ -2195,7 +2196,7 @@ class NodeRuntime internal constructor(
               else -> true
             }
           },
-          gatewayAdvertisesCapability = { it != "chat-input-custody-v1" },
+          gatewayAdvertisesCapability = { it != "chat-input-custody-v1" && it != CHAT_HISTORY_KNOWN_MESSAGES_CAPABILITY },
         )
       }
     }.also {

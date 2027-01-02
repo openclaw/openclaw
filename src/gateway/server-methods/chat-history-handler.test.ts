@@ -547,6 +547,52 @@ it("reports only a saved silent reply at the active leaf to opted-in readers", (
     expect((await read()).sessionInfo).not.toHaveProperty("silentReplyRunId");
   }));
 
+it("names known rows on a page with a delta cursor only for clients that opted in", () =>
+  withHistoryState(async () => {
+    const scope = await seedSession("reopened", { status: "done" });
+    await appendText(scope, "Question", 1);
+    const context = await createHistoryReadContext();
+    const client = adminClient("phone");
+    const read = async (knownState: Record<string, unknown>) => {
+      const params = { sessionKey: scope.sessionKey, knownState };
+      const payload = expectSuccess(
+        await requestHistory(
+          "chat.history",
+          params,
+          context,
+          client,
+          undefined,
+          false,
+          undefined,
+          true,
+        ),
+      );
+      const frame = serializeGatewayFrame({ type: "res", payload }).toString();
+      return expectDefined(asOptionalRecord(JSON.parse(frame).payload), "history frame");
+    };
+    const unasked = await read({ messages: [] });
+    expect(unasked.deltaCursor).toEqual(expect.any(String));
+    expect(asOptionalRecord(unasked.stateRevision)?.messages).toBeUndefined();
+
+    client.connect.caps = ["chat-history-known-messages"];
+    const first = await read({ messages: [] });
+    expect(first.messages).toEqual(unasked.messages);
+    const messages = asOptionalRecord(first.stateRevision)?.messages;
+    assert(Array.isArray(messages));
+    expect(messages).toEqual([expect.any(String)]);
+
+    await appendText(scope, "Answer", 2, "assistant");
+    expect(await read({ messages })).toMatchObject({
+      deltaCursor: expect.any(String),
+      messages: [0, { role: "assistant" }],
+    });
+
+    client.connect.caps = [];
+    const plain = await read({ messages });
+    expect(plain.messages).toMatchObject([{ role: "user" }, { role: "assistant" }]);
+    expect(asOptionalRecord(plain.stateRevision)?.messages).toBeUndefined();
+  }));
+
 it.each([false, true])(
   "distinguishes a silent reply from delivery outside a one-row page (delivered: %s)",
   (delivered) =>
