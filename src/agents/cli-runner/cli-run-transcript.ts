@@ -512,6 +512,10 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
     });
+    // The shared projector only excludes successful finals. Failed private fragments are unseen too.
+    if (prepared && privateExecFinal && !usageOnly) {
+      return { ...prepared, idempotencyKey, excludeFromContext: true as const };
+    }
     return prepared && Object.assign(prepared, { idempotencyKey });
   };
   try {

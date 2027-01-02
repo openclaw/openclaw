@@ -959,6 +959,60 @@ it("keeps private native answer records hidden when CLI execution fails", async 
   ]);
 });
 
+it.each(["unmarked", "withheld"] as const)(
+  "keeps failed %s answer fragments on record but out of the next CLI prompt",
+  async (privateExecWake) => {
+    const { target, runParams } = await transcriptFixture("failed-reseed");
+    const provenance = { kind: "internal_system", sourceTool: "exec" } as const;
+    const now = Date.now();
+    await appendTranscriptMessage(target, {
+      eventId: "exec-result",
+      now,
+      message: { ...makeUserMessage("Command result: EXIT_OK", now), provenance },
+    });
+    const collector = collectCliNativeReplies(
+      { ...runParams, privateExecWake, inputProvenance: provenance },
+      "fixture-model",
+    );
+    const native = { cliSessionId: "native", timestamp: now + 1 };
+    collector.callbacks.onNativeReply({
+      ...native,
+      externalId: "progress",
+      phase: "commentary",
+      text: "Checking output.",
+    });
+    const fragments = ["Choose 1 for retry", "or 2 for cancel?"];
+    for (const [index, text] of fragments.entries()) {
+      collector.callbacks.onNativeReply({ ...native, externalId: `part-${index}`, text });
+    }
+    await collector.persistFailed(new Error("synthetic error"));
+    const rows = await transcriptMessages(target);
+    expect(rows.slice(-2)).toMatchObject(
+      fragments.map((text) => ({ display: false, stopReason: "error", content: [{ text }] })),
+    );
+    const context = await loadCliSessionPromptContext({
+      sessionTarget: target,
+      sessionKey: target.sessionKey,
+      provider: "claude-cli",
+      allowRawTranscriptReseed: true,
+      rawTranscriptReseedReason: "missing-transcript",
+    });
+    const input = await prepareCliSessionHistoryInput({
+      messages: context.reseedMessages,
+      prompt: "1",
+      maxHistoryChars: 64000,
+      workspaceDir: runParams.workspaceDir,
+      config: {},
+    });
+    const history = input?.openClawHistoryPrompt;
+    expect(history).toContain("EXIT_OK");
+    expect(history).toContain("Checking output.");
+    for (const text of fragments) {
+      expect(history).not.toContain(text);
+    }
+  },
+);
+
 it("preserves explicit commentary when a private CLI wake has no final", async () => {
   const { target, runParams, persist } = await transcriptFixture("private-commentary");
   await persist({
