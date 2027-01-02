@@ -32,6 +32,7 @@ registerSettingsSidebarEnglish();
 type ConfigWriteReceipt = ConfigSubmission & {
   client: GatewayBrowserClient;
   gatewayUrl: string;
+  recoveryScope: string;
 };
 
 export type ConfigWriteFlight = {
@@ -185,7 +186,8 @@ export function createConfigWriteReconciliation({
         if (!client) {
           return;
         }
-        const receipt = { ...submission, client, gatewayUrl: client.gatewayUrl };
+        const { gatewayUrl, recoveryScope } = client;
+        const receipt = { ...submission, client, gatewayUrl, recoveryScope };
         if (!submission.ack && !submission.rejected) {
           flight.snapshotAtDispatch = state.configSnapshot;
         }
@@ -293,7 +295,10 @@ export function createConfigWriteReconciliation({
             unchanged &&
             interrupted?.operation === "save" &&
             interrupted.form &&
-            matchesGateway(interrupted, state.client) &&
+            (interrupted.client === state.client ||
+              (matchesGateway(interrupted, state.client) &&
+                interrupted.recoveryScope &&
+                interrupted.recoveryScope === state.client?.recoveryScope)) &&
             state.configFormDirty &&
             state.configFormMode === "form" &&
             state.configSnapshot?.hash === state.configDraftBaseHash

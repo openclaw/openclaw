@@ -375,6 +375,24 @@ it("saves an unconfirmed draft again only after returning to the Gateway that ow
   }
 });
 
+it("does not send an unconfirmed draft again as another person on the same Gateway", async () => {
+  const page = await setup();
+  const retry = () =>
+    [...page.view.container.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "Retry",
+    );
+  const otherPerson = createTestGatewayClient(page.request);
+  Object.defineProperty(otherPerson, "recoveryScope", { get: () => "another-person" });
+  try {
+    page.publish(true, otherPerson);
+    await waitForSolid(() => expect(retry()).toBeDefined(), { timeout: 5_000 });
+    expect(page.request.mock.calls.filter(([method]) => method === "config.set")).toHaveLength(1);
+    expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+  } finally {
+    await page.dispose();
+  }
+});
+
 describe("Settings save command lifetime", () => {
   it.each(["route", "connection", "shutdown"] as const)(
     "releases a held Save on %s retirement and consumes its late failure",
