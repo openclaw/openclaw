@@ -7,6 +7,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import "./chat-history-held-gap.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -103,6 +104,18 @@ it.each([false, true])(
     expect(pane.state.chatMessages).toMatchObject([older, newer]);
   },
 );
+
+it("waits ten seconds between checks", async () => {
+  const { gateway } = await mountFailedPane();
+  for (let second = 0; second < 11 && gateway.checks === 0; second += 1) {
+    await vi.advanceTimersToNextTimerAsync();
+  }
+  expect(gateway.checks).toBe(1);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(gateway.checks).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(gateway.checks).toBe(2);
+});
 
 it("keeps checking when the full load still fails", async () => {
   const { gateway, pane } = await mountFailedPane();

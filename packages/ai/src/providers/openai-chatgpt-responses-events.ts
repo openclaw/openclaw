@@ -10,6 +10,7 @@ export class CodexApiError extends Error {
   readonly code?: string;
   readonly status?: number;
   readonly payload?: Record<string, unknown>;
+  readonly headers?: Headers;
 
   constructor(
     message: string,
@@ -17,6 +18,7 @@ export class CodexApiError extends Error {
       code?: string;
       status?: number;
       payload?: Record<string, unknown>;
+      headers?: Headers;
       cause?: unknown;
     },
   ) {
@@ -25,6 +27,7 @@ export class CodexApiError extends Error {
     this.code = options?.code;
     this.status = options?.status;
     this.payload = options?.payload;
+    this.headers = options?.headers;
     this.cause = options?.cause;
   }
 }
@@ -66,6 +69,7 @@ export async function* mapCodexEvents(
       throw new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
         code,
         payload: event,
+        headers: initialResponseHeaders,
       });
     }
 

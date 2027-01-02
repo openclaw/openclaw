@@ -64,6 +64,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   projectNodePermissionNotices?: boolean;
   replyOwnedByPeerSession?: boolean;
+  peerRunJoinable?: boolean;
+  peerRunJoined?: true;
   hiddenHelper?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
@@ -83,6 +85,7 @@ export type AgentRunContext = {
       checks?: AutomationChecks;
     }
   >;
+  cronReport?: { jobId: string; runId?: string; withdrawn?: true };
   registeredAt?: number;
   executionActivity?: {
     tools: Array<{ id: string; name: string }>;

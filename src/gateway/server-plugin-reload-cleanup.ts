@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -33,7 +34,7 @@ import {
 import { formatPluginReloadDrainReason } from "./plugin-reload-drain-reason.js";
 import type { GatewayPluginReloadStatus } from "./server-plugin-reload-status.types.js";
 
-const PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS = 20_000;
+export const pluginRetryTimeouts = new WeakMap<PluginInstanceHandle, number>();
 const PLUGIN_RELOAD_EXTENDED_WAIT_MS = 10 * 60_000;
 const PLUGIN_RELOAD_RECOVERY_TIMEOUT_MS = 60_000;
 
@@ -68,12 +69,22 @@ export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredEr
     instances: readonly PluginInstanceHandle[],
     cause: PluginHostCleanupTimeoutError,
     timeoutMs: number,
+    readonly blockingInstances: readonly PluginInstanceHandle[] = instances,
   ) {
     const ids = [...pluginIds].join(", ");
     super(
       `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active, and new versions or config changes apply once that work finishes. For edited source at the same version, retry after that work or use \`openclaw plugins reload ${[...pluginIds].join(" ")} --wait\` for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
       instances,
       { cause },
+    );
+  }
+}
+
+export class PluginSelfTurnReloadDeferredError extends PluginAdmittedWorkDeferredError {
+  constructor(instance: PluginInstanceHandle) {
+    super(
+      `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,
+      [instance],
     );
   }
 }
@@ -106,9 +117,9 @@ export function createPluginReloadCleanup({
   retainRetirement: (retire: () => Promise<PluginHostCleanupResult>) => void;
 }) {
   let pendingServiceCleanup: ReturnType<typeof getPluginServiceCleanupSettlement>;
-  const admittedWorkTimeoutMs = waitForDrain
+  let admittedWorkTimeoutMs = waitForDrain
     ? PLUGIN_RELOAD_EXTENDED_WAIT_MS
-    : PLUGIN_RELOAD_ADMITTED_WORK_TIMEOUT_MS;
+    : resolveTimeoutMs("gateway.plugin-drain", 20_000);
   let admittedWorkDeadlineAtMs: number | undefined;
   let retainedWorkQueued = false;
   const quiescedInstances: PluginInstanceHandle[] = [];
@@ -386,19 +397,22 @@ export function createPluginReloadCleanup({
     });
     log.info(reason);
     logRetainedReferences(observedInstances, "queued", log);
+    const pendingInstances = new Set(observedInstances);
     try {
       await observeDrain("retained plugin work", signal, deadlineAtMs, (current) =>
         Promise.all([
-          ...instances.map((instance) =>
-            includeConsumers
+          ...instances.map(async (instance) => {
+            await (includeConsumers
               ? instance.waitForIdle(current)
-              : instance.waitForRetainedWork(current, { includeConsumers: false, includeCalls }),
-          ),
-          ...predecessors.map(async ({ registry }) => {
+              : instance.waitForRetainedWork(current, { includeConsumers: false, includeCalls }));
+            pendingInstances.delete(instance);
+          }),
+          ...predecessors.map(async ({ registry, instances: retiring }) => {
             const result = await racePromiseWithAbortSignal(
               waitForPluginRegistryRetirement(registry),
               current,
             );
+            retiring.forEach((instance) => pendingInstances.delete(instance));
             recordCleanup(result);
             if (result.failures.length) {
               throw new AggregateError(
@@ -417,6 +431,7 @@ export function createPluginReloadCleanup({
           observedInstances,
           error,
           admittedWorkTimeoutMs,
+          [...pendingInstances],
         );
       }
       throw error;
@@ -583,13 +598,31 @@ export function createPluginReloadCleanup({
             caller?.canYieldPreparedWork?.(instance) && pluginHandsOverTurns(instance.owner?.record)
           )
         ) {
-          throw new Error(
-            `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,
-          );
+          throw new PluginSelfTurnReloadDeferredError(instance);
         }
       }
-      for (const instance of previousInstances(pluginIds)) {
-        releases.push(instance.reserveReplacement(replacementOperation));
+      const waitForTurns =
+        automatic &&
+        !waitForDrain &&
+        instances.some(
+          (instance) =>
+            drainedPluginInstances?.has(instance) &&
+            pluginHandsOverTurns(instance.owner?.record) &&
+            (pluginRetryTimeouts.get(instance) ?? 0) >= 2,
+        );
+      if (waitForTurns) {
+        admittedWorkTimeoutMs = resolveTimeoutMs("gateway.plugin-retry-drain", 45_000);
+        log.info(
+          `Plugin update still waiting for running work; drain budget is ${admittedWorkTimeoutMs / 1_000}s.`,
+        );
+      }
+      try {
+        for (const instance of previousInstances(pluginIds)) {
+          releases.push(instance.reserveReplacement(replacementOperation));
+        }
+      } catch (error) {
+        releases.forEach((release) => release());
+        throw error;
       }
       return () => releases.forEach((release) => release());
     },

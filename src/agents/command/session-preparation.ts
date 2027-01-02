@@ -6,7 +6,10 @@ import {
   resolveGroupRequireMention,
 } from "../../auto-reply/reply/groups.js";
 import { buildInboundMetaSystemPrompt } from "../../auto-reply/reply/inbound-meta.js";
-import { prepareReplyConversation } from "../../auto-reply/reply/prompt-session-context.js";
+import {
+  prepareReplyConversation,
+  resolveConversationSystemPrompt,
+} from "../../auto-reply/reply/prompt-session-context.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
 import {
   normalizeVerboseLevel,
@@ -101,12 +104,18 @@ export async function prepareEmbeddedSessionState(params: {
 
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
   if (params.sessionKey || params.suppressVisibleSessionEffects) {
+    const source = params.opts.inputProvenance;
     registerAgentRunContext(params.runId, {
       ...(params.sessionKey ? { sessionKey: params.sessionKey, sessionId: params.sessionId } : {}),
       agentId: params.sessionAgentId,
       lifecycleGeneration: params.lifecycleGeneration,
       verboseLevel: resolvedVerboseLevel,
       wakeSource: readHiddenWakeSource(params.opts.inputProvenance),
+      ...(params.opts.senderIsOwner === false &&
+      source?.sourceTool === "sessions_send" &&
+      source.jobId
+        ? { cronReport: { jobId: source.jobId, runId: source.runId } }
+        : {}),
       isControlUiVisible: !params.suppressVisibleSessionEffects && !privateConversationWork,
       ...(privateConversationWork ? { projectSessionMessages: false } : {}),
       projectSessionActive: !params.suppressVisibleSessionEffects && !privateConversationWork,
@@ -275,6 +284,7 @@ export async function prepareEmbeddedSessionState(params: {
       allowBootstrap: true,
     });
   let conversationPrompt: string | undefined;
+  let configuredPrompt: string | undefined;
   if (sessionEntry && conversationTurn) {
     const currentRoute = storedRoute ? undefined : runContext;
     const conversation = prepareReplyConversation({
@@ -302,6 +312,7 @@ export async function prepareEmbeddedSessionState(params: {
         sessionKey,
       }),
     });
+    configuredPrompt = resolveConversationSystemPrompt({ cfg, conversation, recorded: true });
     if (sourceContext) {
       const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
       conversationPrompt = [
@@ -326,8 +337,8 @@ export async function prepareEmbeddedSessionState(params: {
     opts.inputProvenance?.kind === "inter_session" &&
     opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
-  if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
-    const extraSystemPrompt = [
+  if (conversationPrompt || configuredPrompt || deliveryFormat || returnedResultPrompt) {
+    const turnPrompt = [
       conversationPrompt,
       opts.extraSystemPrompt,
       !conversationPrompt && deliveryFormat,
@@ -336,14 +347,14 @@ export async function prepareEmbeddedSessionState(params: {
       .join("\n\n");
     preparedOpts = {
       ...opts,
-      extraSystemPrompt,
+      extraSystemPrompt: [turnPrompt, configuredPrompt].filter(Boolean).join("\n\n"),
       ...(conversationPrompt ? { silentReplyPromptMode: "none" as const } : {}),
       extraSystemPromptTurnContext: {
         start:
           returnedResultPrompt || conversationPrompt || !opts.extraSystemPrompt
             ? 0
             : opts.extraSystemPrompt.length + 2,
-        text: returnedResultPrompt ? extraSystemPrompt : conversationPrompt || deliveryFormat || "",
+        text: returnedResultPrompt ? turnPrompt : conversationPrompt || deliveryFormat || "",
       },
     };
   }

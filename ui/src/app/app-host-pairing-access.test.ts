@@ -444,11 +444,11 @@ describe("application shell pairing access", () => {
       container.querySelector<HTMLElement>(settings ? ".settings-sidebar" : ".device-pair-setup");
     expect(target()?.getAttribute("aria-busy")).toBe("true");
     if (settings) {
-      const skeleton = target()?.querySelector<HTMLElement>(
-        '.settings-sidebar__loading[role="status"][aria-busy="true"]',
+      expect(target()?.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe(
+        "Loading…",
       );
-      expect(skeleton?.getAttribute("aria-label")).toBe("Loading…");
-      expect(skeleton?.querySelector(".settings-sidebar__loading-item")).not.toBeNull();
+      expect(target()?.querySelector(".settings-sidebar__search")).not.toBeNull();
+      expect(target()?.querySelector(".settings-sidebar__nav")).toBeNull();
     } else {
       expect(target()?.textContent).toContain("Loading…");
     }

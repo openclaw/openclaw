@@ -104,6 +104,31 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+function createSessionAccess(release: () => void) {
+  return {
+    agentId: "main",
+    sessionKey: "agent:main:own",
+    canSelect: () => true,
+    assertSourceCurrent: () => {},
+    assertCurrent: () => {},
+    release,
+  };
+}
+
+function requestWithSessionAndWait() {
+  const onResolved = vi.fn();
+  const releaseHumanInputWait = vi.fn();
+  const releaseSessionAccess = vi.fn();
+  const record = manager.request({
+    questions,
+    timeoutMs: 10_000,
+    onResolved,
+    sessionAccess: createSessionAccess(releaseSessionAccess),
+    registerHumanInputWait: () => releaseHumanInputWait,
+  });
+  return { record, onResolved, releaseHumanInputWait, releaseSessionAccess };
+}
+
 describe("QuestionManager", () => {
   it("refuses an already revoked producer before registering or publishing a question", () => {
     const controller = new AbortController();
@@ -152,14 +177,7 @@ describe("QuestionManager", () => {
     async (retirement) => {
       const release = vi.fn();
       const releaseProducer = vi.fn();
-      const sessionAccess = {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => true,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release,
-      };
+      const sessionAccess = createSessionAccess(release);
       let requesterActive = true;
       const onResolved = vi.fn();
       const record = manager.request({
@@ -368,23 +386,8 @@ describe("QuestionManager", () => {
   });
 
   it("retires local questions without cancelling truth or refreshing human-input recovery", async () => {
-    const onResolved = vi.fn();
-    const releaseHumanInputWait = vi.fn();
-    const releaseSessionAccess = vi.fn();
-    const record = manager.request({
-      questions,
-      timeoutMs: 10_000,
-      onResolved,
-      sessionAccess: {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => true,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release: releaseSessionAccess,
-      },
-      registerHumanInputWait: () => releaseHumanInputWait,
-    });
+    const { record, onResolved, releaseHumanInputWait, releaseSessionAccess } =
+      requestWithSessionAndWait();
     const waiting = manager.waitAnswer(record.id, 5_000);
 
     manager.reset();
@@ -401,23 +404,8 @@ describe("QuestionManager", () => {
   });
 
   it("permanently closes admission without reset reopening the retired owner", () => {
-    const releaseHumanInputWait = vi.fn();
-    const releaseSessionAccess = vi.fn();
-    const onResolved = vi.fn();
-    const record = manager.request({
-      questions,
-      timeoutMs: 10_000,
-      onResolved,
-      sessionAccess: {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => true,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release: releaseSessionAccess,
-      },
-      registerHumanInputWait: () => releaseHumanInputWait,
-    });
+    const { record, onResolved, releaseHumanInputWait, releaseSessionAccess } =
+      requestWithSessionAndWait();
     manager.close();
     manager.reset();
     manager.close();
@@ -480,14 +468,7 @@ describe("QuestionManager", () => {
         id: "reentrant-reset",
         questions,
         timeoutMs: 10_000,
-        sessionAccess: {
-          agentId: "main",
-          sessionKey: "agent:main:own",
-          canSelect: () => true,
-          assertSourceCurrent: () => {},
-          assertCurrent: () => {},
-          release: replacementRelease,
-        },
+        sessionAccess: createSessionAccess(replacementRelease),
         registerHumanInputWait: () => replacementWaitRelease,
       });
     });
@@ -762,19 +743,23 @@ describe("answer canonicalization", () => {
   );
 });
 
+function beginPublication(origin: string) {
+  resetGatewayWorkAdmission();
+  const failure = vi.fn();
+  manager = new QuestionManager(scheduler, failure);
+  const parent = tryBeginGatewayRootWorkAdmission(origin);
+  expect(parent).not.toBeNull();
+  const releaseWait = vi.fn(() => parent!.release());
+  return { parent: parent!, failure, releaseWait };
+}
+
 it.each(["fulfilled", "rejected"] as const)(
   "joins %s terminal publication on the original root while admission and the owner close",
   async (outcome) => {
-    resetGatewayWorkAdmission();
-    const failure = vi.fn();
-    manager = new QuestionManager(scheduler, failure);
-    const parent = tryBeginGatewayRootWorkAdmission("question-publication");
-    expect(parent).not.toBeNull();
+    const { parent, failure, releaseWait } = beginPublication("question-publication");
     const gate = createDeferredCore();
     const entered = vi.fn();
-    const releaseWait = vi.fn(() => parent!.release());
-    let id = "";
-    await parent!.run(async () => {
+    const id = await parent.run(async () => {
       const request = {
         questions,
         timeoutMs: 10_000,
@@ -789,7 +774,7 @@ it.each(["fulfilled", "rejected"] as const)(
           return { published: true };
         },
       };
-      id = manager.request(request satisfies PublicQuestionRequest).id;
+      return manager.request(request satisfies PublicQuestionRequest).id;
     });
     const suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);
@@ -814,7 +799,7 @@ it.each(["fulfilled", "rejected"] as const)(
     } finally {
       gate.resolve();
       await closing;
-      parent!.release();
+      parent.release();
       suspension?.release();
       resetGatewayWorkAdmission();
     }
@@ -824,29 +809,16 @@ it.each(["fulfilled", "rejected"] as const)(
 it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
   "holds terminal grace through %s publication",
   async (outcome) => {
-    resetGatewayWorkAdmission();
-    const failure = vi.fn();
-    manager = new QuestionManager(scheduler, failure);
-    const parent = tryBeginGatewayRootWorkAdmission("question-delayed-publication");
-    expect(parent).not.toBeNull();
+    const { parent, failure, releaseWait } = beginPublication("question-delayed-publication");
     const gate = createDeferredCore();
     const delivered = vi.fn();
     const releaseSession = vi.fn();
-    const releaseWait = vi.fn(() => parent!.release());
-    let id = "";
-    await parent!.run(async () => {
+    const id = await parent.run(async () => {
       const request = {
         questions,
         timeoutMs: 60_000,
         registerHumanInputWait: () => releaseWait,
-        sessionAccess: {
-          agentId: "main",
-          sessionKey: "agent:main:own",
-          canSelect: () => true,
-          assertSourceCurrent: () => {},
-          assertCurrent: () => {},
-          release: releaseSession,
-        },
+        sessionAccess: createSessionAccess(releaseSession),
         onResolved: async (event: QuestionResolvedEvent, observation: QuestionObservation) => {
           await gate.promise;
           if (outcome === "rejected") {
@@ -857,7 +829,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
           }
         },
       };
-      id = manager.request(request satisfies PublicQuestionRequest).id;
+      return manager.request(request satisfies PublicQuestionRequest).id;
     });
     const observation = manager.observe(id)!;
     const waiting = manager.waitAnswer(id);
@@ -907,7 +879,7 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
       gate.resolve();
       manager.close();
       await manager.drain();
-      parent!.release();
+      parent.release();
       resetGatewayWorkAdmission();
     }
   },
@@ -916,29 +888,16 @@ it.each(["fulfilled", "rejected", "reset", "close", "reused id"] as const)(
 it.each(["answered", "cancelled", "expired"] as const)(
   "settles local %s waiters when reset retired the original publication root",
   async (status) => {
-    resetGatewayWorkAdmission();
-    const failure = vi.fn();
-    manager = new QuestionManager(scheduler, failure);
-    const parent = tryBeginGatewayRootWorkAdmission("question-reset-publication");
-    expect(parent).not.toBeNull();
-    const releaseWait = vi.fn(() => parent!.release());
+    const { parent, failure, releaseWait } = beginPublication("question-reset-publication");
     const releaseSession = vi.fn();
     const onResolved = vi.fn();
-    let id = "";
-    await parent!.run(async () => {
-      id = manager.request({
+    const id = await parent.run(async () => {
+      return manager.request({
         questions,
         timeoutMs: 1_000,
         registerHumanInputWait: () => releaseWait,
         onResolved,
-        sessionAccess: {
-          agentId: "main",
-          sessionKey: "agent:main:own",
-          canSelect: () => true,
-          assertSourceCurrent: () => {},
-          assertCurrent: () => {},
-          release: releaseSession,
-        },
+        sessionAccess: createSessionAccess(releaseSession),
       }).id;
     });
     const settled = vi.fn();
@@ -972,7 +931,7 @@ it.each(["answered", "cancelled", "expired"] as const)(
       manager.close();
       await manager.drain();
       await waiting;
-      parent!.release();
+      parent.release();
       resetGatewayWorkAdmission();
     }
   },

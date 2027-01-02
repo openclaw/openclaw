@@ -15,16 +15,19 @@ type LiveDraft = {
   members: Set<ProcessSession>;
   runs: Set<string>;
   wakes: number;
-  unanswered: boolean;
+  ending?: keyof typeof ENDING_TEXT;
 };
 
 export type ExecWakeProgress = {
   carry: () => boolean;
-  leave: (outcome?: "answered" | "failed") => void;
+  leave: (outcome?: "answered" | keyof typeof ENDING_TEXT) => void;
 };
 
-const UNCONFIRMED_RESULT_TEXT =
-  "The result may not have reached you. Send a message to ask for it again.";
+const ENDING_TEXT = {
+  failed: "Couldn’t answer with this result. Send a message to try again.",
+  blocked: "Couldn’t answer with this result.",
+  unclear: "The result may not have reached you. Send a message to ask for it again.",
+};
 
 const liveDrafts = new Set<LiveDraft>();
 
@@ -62,7 +65,7 @@ function settle(live: LiveDraft): void {
   if (live.members.size > 0 || live.wakes > 0 || !liveDrafts.delete(live)) {
     return;
   }
-  endProgressDraft(live.draft, live.unanswered ? UNCONFIRMED_RESULT_TEXT : undefined);
+  endProgressDraft(live.draft, live.ending && ENDING_TEXT[live.ending]);
 }
 
 function track(live: LiveDraft, runId: string): boolean {
@@ -79,7 +82,9 @@ function track(live: LiveDraft, runId: string): boolean {
       if (quiet || !adopted) {
         live.draft.push(projectCommand(session, "wait ended"));
       }
-      live.unanswered ||= !quiet && !adopted;
+      if (!quiet && !adopted) {
+        live.ending ??= "blocked";
+      }
       settle(live);
     });
   }
@@ -99,7 +104,6 @@ export function adoptExecProgressDraft(runId: string, draft: ProgressContinuatio
     members: new Set(),
     runs: new Set([runId]),
     wakes: 0,
-    unanswered: false,
   };
   liveDrafts.add(live);
   track(live, runId);
@@ -134,7 +138,7 @@ export function joinExecWakeProgress(
       stopActivity();
       live.wakes--;
       if (outcome) {
-        live.unanswered = outcome === "failed";
+        live.ending = outcome === "answered" ? undefined : outcome;
       }
       settle(live);
     },

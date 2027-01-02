@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { AssistantMessage, Model } from "../../../llm/types.js";
+import type { EmbeddedAgentEvent } from "../../embedded-agent-subscribe.shared-types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
@@ -106,6 +107,7 @@ export type TransportDropScenario = {
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   providerRetryMaxRetries?: number;
+  providerRetryMaxWindowMs?: number;
   providerRequestTimeoutExplicit?: boolean;
   runTimeoutMs?: number;
   replayState?: EmbeddedRunReplayState;
@@ -225,6 +227,7 @@ export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
     throw new Error("Compaction is disabled in this recovery fixture");
   },
+  runOwnsCompactionAfterHook: async () => {},
 };
 
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
@@ -332,6 +335,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
     providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
+  rawAttempt.providerRetryMaxWindowMs = scenario.providerRetryMaxWindowMs;
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
   rawAttempt.lastAssistantMessageStartIndex = 2;
@@ -343,10 +347,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
   const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const onAgentEvent = vi.fn<(event: EmbeddedAgentEvent) => void>();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
         runId: "run:transport-drop",
+        onAgentEvent: (event: EmbeddedAgentEvent): void => onAgentEvent(event),
         config: scenario.config,
         timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
@@ -375,7 +381,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   failoverRetryController.observeAttempt(attempt);
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
-  const onAgentEvent = vi.fn();
   const runtime = {
     attemptedThinking: new Set(["off"]),
     thinkLevel: "off",

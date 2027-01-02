@@ -884,6 +884,54 @@ describe("sessions page lifecycle", () => {
     },
   );
 
+  it("names the automations that stay off when a later one can't be paused", async () => {
+    const target = sessionRow("partly-paused", { hasAutomation: true });
+    const { page, sessions, connection } = await mountMutation();
+    const jobs = ["Nightly backup", "Weekly report", "Morning brief"].map((name) => ({
+      id: name,
+      name,
+      enabled: true,
+      sessionRelation: "source",
+      configRevision: "reviewed",
+    }));
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method === "cron.list") {
+        return { jobs: jobs.map((job) => ({ ...job })), total: jobs.length, hasMore: false };
+      }
+      const job = jobs.find(({ id }) => id === asOptionalRecord(params)?.id);
+      if (!job) {
+        return { profiles: [] };
+      }
+      if (job.name === "Morning brief") {
+        throw new Error("unavailable");
+      }
+      const patch = asOptionalRecord(asOptionalRecord(params)?.patch);
+      if (method === "cron.update" && patch?.enabled === false) {
+        job.enabled = false;
+      }
+      return { ...job };
+    });
+    connection.emit({
+      client,
+      hello: gatewayHelloForMethods(
+        ["sessions.delete", "cron.list", "cron.update"],
+        ["operator.admin"],
+      ),
+    });
+    page.result = sessionsResult([target]);
+    selectRows(page, target);
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("confirm");
+    vi.mocked(showConfirmDialog).mockClear().mockResolvedValue(false);
+    await page.deleteSelected();
+    expect(vi.mocked(showConfirmDialog).mock.calls[0]?.[0]).toMatchObject({
+      message:
+        "Couldn’t confirm that “Morning brief” is paused. No chats were deleted. Already paused, and staying off: “Nightly backup”, “Weekly report”.",
+      confirmLabel: "Try again",
+    });
+    expect(jobs.map(({ enabled }) => enabled)).toEqual([false, false, true]);
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
   async function pausingDelete(
     answer: (method: string, job: { enabled: boolean }) => Promise<unknown>,
     count = 1,

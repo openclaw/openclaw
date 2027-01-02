@@ -56,7 +56,7 @@ export const MATURITY_CHANNEL_COHORT_SURFACE_IDS = new Set([
   "regional-channels",
 ]);
 
-function channelSurfaceId(channelId: string): string | undefined {
+export function channelSurfaceId(channelId: string): string | undefined {
   if (COMMUNITY_CHANNEL_IDS.has(channelId)) {
     return "community-channels";
   }

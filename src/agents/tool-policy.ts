@@ -8,6 +8,7 @@ import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW } from "./sandbox-tool-policy.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
   expandToolGroups,
   isToolExecutionAllowlist,
   normalizeToolList,
@@ -304,6 +305,18 @@ export function analyzeAllowlistByToolType(
   };
 }
 
+export function extendToolAllowlist(allow: string[], names: readonly string[]): string[] {
+  const extend = (limit: string[]) => {
+    if (!limit.length) {
+      return limit;
+    }
+    const extended = uniqueStrings([...limit, ...names]);
+    return isToolExecutionAllowlist(limit) ? attachToolExecutionAllowlist(extended) : extended;
+  };
+  const limits = readToolAllowlistIntersection(allow)?.map(extend);
+  return limits ? attachToolAllowlistIntersection(limits.flat(), limits) : extend(allow);
+}
+
 export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   policy: TPolicy | undefined,
   alsoAllow?: readonly string[],
@@ -317,5 +330,5 @@ export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   ) {
     return policy;
   }
-  return { ...policy, allow: uniqueStrings([...policy.allow, ...alsoAllow]) };
+  return { ...policy, allow: extendToolAllowlist(policy.allow, alsoAllow) };
 }

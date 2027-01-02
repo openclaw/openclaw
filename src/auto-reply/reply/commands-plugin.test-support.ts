@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -13,6 +14,7 @@ import { finalizeInboundContext } from "./inbound-context.js";
 export function createPluginCommandDispatchState(
   params: HandleCommandsParams,
   toolsAllow: string[],
+  requesterOrigin?: RequesterOrigin,
 ): Parameters<typeof runWithCommandNativeSubagents>[0] {
   const entry = expectDefined(params.sessionEntry, "command session");
   return {
@@ -27,7 +29,7 @@ export function createPluginCommandDispatchState(
         operatorAuthority: getCommandOwnerAuthority(params.ctx)?.operatorAuthority,
         toolsAllow,
         userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-          input: { text: params.command.commandBodyNormalized },
+          input: { text: params.command.commandBodyNormalized, requesterOrigin },
           target: {
             agentId: params.agentId,
             sessionKey: params.sessionKey,
@@ -47,8 +49,12 @@ export function createPluginCommandDispatchState(
   };
 }
 
-export function createPluginCommandInvocation(params: HandleCommandsParams, toolsAllow: string[]) {
-  const state = createPluginCommandDispatchState(params, toolsAllow);
+export function createPluginCommandInvocation(
+  params: HandleCommandsParams,
+  toolsAllow: string[],
+  requesterOrigin?: RequesterOrigin,
+) {
+  const state = createPluginCommandDispatchState(params, toolsAllow, requesterOrigin);
   const recorder = expectDefined(state.params.replyOptions?.userTurnTranscriptRecorder, "recorder");
   params.opts = {
     withCommandNativeSubagents: (binding, run) =>

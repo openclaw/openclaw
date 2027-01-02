@@ -76,7 +76,7 @@ that no installed channel uses; install the plugin or correct the key.
 
 ## Queue options
 
-- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work.
+- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work. Use `debounce:0` to skip the wait.
 - `cap`: most queued messages per session that run as their own turns. Values below `1` are ignored.
 - `drop: "summarize"` (default): above the cap, run the oldest queued messages together as one turn, under the header `[Queued messages while agent was busy]`. Each message keeps its full text and sender.
 - `drop: "old"`: discard the oldest queued messages. The agent never reads their text; its next turn gets a notice such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` A Gateway restart before that turn loses the notice.
@@ -148,9 +148,15 @@ A canceled or expired queued message never ends the active turn.
 
 ## Input durability
 
-Messages sent with `chat.send` to an existing session are saved before the Gateway
-acknowledges them. This covers the Control UI, TUI, CLI, native apps, and RPC
-clients. An accepted turn continues if your client disconnects, but it loses any access
+The Gateway saves messages sent with `chat.send` to an existing session before
+acknowledging them. This covers the Control UI, TUI, CLI, native apps, and RPC
+clients. During [compaction](/concepts/compaction), messages are saved in order
+and wait to run until compaction finishes.
+
+If the Control UI is still waiting for confirmation, leave the message in place.
+It retries automatically with the same ID. Sending a new copy can create a second turn.
+
+An accepted turn continues if your client disconnects, but it loses any access
 that is revoked. Channels with durable intake keep their own record of messages until a turn
 takes them.
 

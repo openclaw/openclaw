@@ -139,11 +139,8 @@ enum ChatReplyAttribution {
 struct ChatReplyAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawChatUserAccent) private var userAccent
-    @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
     let line: ChatReplyLine?
-    let showsAssistantAvatar: Bool
-    let isAssistant: Bool
     let open: ((UUID) -> Void)?
 
     var body: some View {
@@ -160,8 +157,6 @@ struct ChatReplyAttributionLine: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: self.accessibilityLabel(line)))
             .accessibilityIdentifier("chat-reply-attribution")
-            // Agent text starts after the avatar column on wide layouts; the line starts with it.
-            .padding(.leading, self.isAssistant && self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
     }
 

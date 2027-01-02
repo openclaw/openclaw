@@ -1,12 +1,16 @@
 import path from "node:path";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
+import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
-import { publishSessionCostUsageUpdated } from "./session-cost-usage-events.js";
+import {
+  publishSessionCostUsageUpdated,
+  recordSessionCostUsagePublishedSessions,
+} from "./session-cost-usage-events.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import type { UsageCostPendingFile } from "./session-cost-usage-worker.types.js";
 
@@ -101,6 +105,25 @@ export async function refreshCostUsageCacheForAgent(params: {
         throw new Error("Invalid usage refresh worker result");
       }
       if (result.changed || params.publish) {
+        let refreshedSessionIds: string[] | undefined;
+        if (batch?.length && !params.rebuildRows?.length && !forkRecount?.length) {
+          const parsedIds: string[] = [];
+          let allSqlite = true;
+          for (const file of batch) {
+            const marker = parseSqliteSessionFileMarker(file);
+            if (!marker) {
+              allSqlite = false;
+              break;
+            }
+            parsedIds.push(marker.sessionId);
+          }
+          if (allSqlite) {
+            refreshedSessionIds = parsedIds;
+          }
+        }
+        if (refreshedSessionIds) {
+          recordSessionCostUsagePublishedSessions(agentId, refreshedSessionIds);
+        }
         publishSessionCostUsageUpdated(agentId);
       }
       if (result.archiveSources) {

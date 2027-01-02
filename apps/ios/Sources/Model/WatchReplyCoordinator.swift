@@ -98,6 +98,7 @@ final class WatchReplyCoordinator {
     private let gateway: GatewayNodeSession
     private let messaging: any WatchMessagingServicing
     private let reportStorageWarning: @MainActor (String?) -> Void
+    private let chatChanged: @MainActor (OpenClawWatchChatDeliveryContext) -> Void
     private var tasks: [CommandKey: Task<Void, Never>] = [:]
     private var pendingResumes: Set<CommandKey> = []
     private var receiptTasks: [ReceiptKey: Task<Void, Never>] = [:]
@@ -109,12 +110,14 @@ final class WatchReplyCoordinator {
         journal: OpenClawWatchMessageJournal,
         gateway: GatewayNodeSession,
         messaging: any WatchMessagingServicing,
-        reportStorageWarning: @escaping @MainActor (String?) -> Void)
+        reportStorageWarning: @escaping @MainActor (String?) -> Void,
+        chatChanged: @escaping @MainActor (OpenClawWatchChatDeliveryContext) -> Void)
     {
         self.journal = journal
         self.gateway = gateway
         self.messaging = messaging
         self.reportStorageWarning = reportStorageWarning
+        self.chatChanged = chatChanged
     }
 
     @discardableResult
@@ -303,7 +306,7 @@ final class WatchReplyCoordinator {
                 return false
             }
             guard response.runId.utf8.elementsEqual(command.commandId.utf8),
-                  ["started", "in_flight", "ok"].contains(response.status)
+                  ["started", "in_flight", "accepted", "completed", "ok"].contains(response.status)
             else {
                 await self.finish(claim, outcome: .uncertain(
                     message: String(
@@ -315,6 +318,7 @@ final class WatchReplyCoordinator {
                       $0.id == entry.id && $0.attemptVersion == claim.attemptVersion
                   })
             else { return false }
+            if command.kind == .chat { self.chatChanged(command.context) }
             await self.observe(accepted, transport: transport)
         } catch {
             self.storageFailed()
@@ -419,6 +423,7 @@ final class WatchReplyCoordinator {
                 return
             }
             try await self.sendPendingReceipts()
+            if let context = entry.command?.context { self.chatChanged(context) }
         } catch {
             self.storageFailed()
         }

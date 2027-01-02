@@ -1085,6 +1085,7 @@ describe("runPreparedReply media-only handling", () => {
       false,
     ],
     ["Use the draft version", "Use the final version", "", "A lighthouse", true],
+    ["Reply with Thursday", "Reply with Friday", "", "A lighthouse", true, true],
     ["Use the draft version", "", "", "A lighthouse", true],
     [
       "See https://example.com/page",
@@ -1094,16 +1095,18 @@ describe("runPreparedReply media-only handling", () => {
       true,
     ],
   ] as const)(
-    "refreshes a queued Telegram media caption from '%s' to '%s'",
-    async (initial, latest, page, description, audio) => {
+    "refreshes a queued media caption from '%s' to '%s'",
+    async (initial, latest, page, description, audio, queuedMessage?: boolean) => {
       resetFollowupTurnTestState();
-      const key = "agent:default:telegram:direct:123";
+      const channel = queuedMessage ? "discord" : "telegram";
+      const key = `agent:default:${channel}:direct:123`;
       const media = [
         { path: "/tmp/input.png", contentType: "image/png" },
         ...(audio
           ? [
               { path: "/tmp/current.ogg", contentType: "audio/ogg" },
               { path: "/tmp/quoted.ogg", contentType: "audio/ogg", source: "quote" as const },
+              ...(queuedMessage ? [{ path: "/tmp/too-short.ogg", contentType: "audio/ogg" }] : []),
             ]
           : []),
       ];
@@ -1114,20 +1117,26 @@ describe("runPreparedReply media-only handling", () => {
         : description
           ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
           : withPage(latest);
+      const audioCount = queuedMessage ? 3 : 2;
       const modelText = audio
         ? withPage(
             [
               latest ? `User text:\n${latest}` : "",
               "[Image]\nDescription:\nA lighthouse",
-              "[Audio 1/2]\nTranscript:\nCurrent speech",
-              "[Audio 2/2]\nTranscript:\nQuoted reference budget is 42",
+              `[Audio 1/${audioCount}]\nTranscript:\nCurrent speech`,
+              `[Audio 2/${audioCount}]\nTranscript:\nQuoted reference budget is 42`,
+              ...(queuedMessage
+                ? [
+                    "[Audio 3/3]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]",
+                  ]
+                : []),
             ]
               .filter(Boolean)
               .join("\n\n"),
           )
         : saved;
       const input = turn(withPage(initial), {
-        ...createProviderSurface("telegram"),
+        ...createProviderSurface(channel),
         ChatType: "direct",
         RawBody: initial,
         CommandBody: initial,
@@ -1149,6 +1158,21 @@ describe("runPreparedReply media-only handling", () => {
                   ? [
                       { attachmentIndex: 1, attempts: [] },
                       { attachmentIndex: 2, attempts: [] },
+                      ...(queuedMessage
+                        ? [
+                            {
+                              attachmentIndex: 3,
+                              attempts: [
+                                {
+                                  type: "provider" as const,
+                                  provider: "test",
+                                  outcome: "skipped" as const,
+                                  reason: "tooSmall: audio below the size limit",
+                                },
+                              ],
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
             },
@@ -1208,7 +1232,9 @@ describe("runPreparedReply media-only handling", () => {
         opts: {
           turnAdoptionLifecycle: {
             admission: "exclusive",
-            readQueuedEdit: async () => caption,
+            ...(queuedMessage
+              ? { queuedMessage: { original: initial, read: async () => caption } }
+              : { readQueuedEdit: async () => caption }),
             onAdopted: () => {},
           },
         },
@@ -1244,11 +1270,11 @@ describe("runPreparedReply media-only handling", () => {
           ),
         }),
       );
-      const persistedMedia = media.map(({ path, contentType }) =>
+      const persistedMedia = media.map(({ path, contentType }, index) =>
         expect.objectContaining({
           path,
           contentType,
-          ...(contentType === "audio/ogg" ? { transcribed: true } : {}),
+          ...(contentType === "audio/ogg" && index < 3 ? { transcribed: true } : {}),
         }),
       );
       expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
@@ -2320,6 +2346,82 @@ describe("runPreparedReply media-only handling", () => {
         }),
       });
       expect(requireRunReplyAgentCall(-1).followupRun.run.terminalReplyExpectation).toBe(expected);
+    },
+  );
+
+  it.each([
+    ["a waiting Control UI message", "control-ui", { replayed: true }, ["inline-widgets"]],
+    ["an interrupted Control UI turn", "control-ui", { interrupted: true }, undefined],
+    ["a waiting message from another client", "internal", { replayed: true }, undefined],
+    ["a turn that is neither", "control-ui", {}, undefined],
+    [
+      "a waiting Control UI message in a chat last used from the terminal",
+      "control-ui",
+      { replayed: true, caps: ["tool-events"] },
+      ["inline-widgets"],
+    ],
+    [
+      "a connected client",
+      "control-ui",
+      { replayed: true, client: ["tool-events"] },
+      ["tool-events"],
+    ],
+  ] as const)(
+    "keeps inline widgets after a restart for %s",
+    async (_name, ingress, turnFacts, caps) => {
+      const facts: {
+        replayed?: boolean;
+        interrupted?: boolean;
+        caps?: readonly string[];
+        client?: readonly string[];
+      } = turnFacts;
+      const scopes = ["operator.read", "operator.write"];
+      await runPrepared({
+        isNewSession: false,
+        sessionEntry: {
+          sessionId: "chart-session",
+          updatedAt: 1,
+          clientCapabilities: [...(facts.caps ?? ["inline-widgets", "ui-commands"])],
+        },
+        opts: {
+          operatorAuthority: runFixtures.createTestOperatorAuthority({
+            profileId: "chart-person",
+            scopes,
+            recoverySnapshot: {
+              profileId: "chart-person",
+              assignedRole: null,
+              githubLogin: null,
+              grant: null,
+              aliasBindingIds: [],
+              scopes,
+              authPolicy: {
+                generation: "",
+                grantGeneration: "chart",
+                role: "operator",
+                authMethod: "token",
+              },
+              controlUiAdmin: false,
+              localOperator: false,
+              sourceIngress: ingress,
+            },
+          }),
+          ...(facts.interrupted
+            ? {
+                internalEventExecution: {
+                  pinnedWidgetAuthoring: true,
+                  onStarted: vi.fn(),
+                  onTerminal: vi.fn(),
+                },
+              }
+            : {}),
+        },
+        ...turn("Draw a chart.", {
+          ...createProviderSurface("webchat"),
+          ReplayedUserInput: facts.replayed,
+          GatewayClientCaps: facts.client && [...facts.client],
+        }),
+      });
+      expect(requireRunReplyAgentCall(-1).followupRun.run.clientCaps).toEqual(caps);
     },
   );
 

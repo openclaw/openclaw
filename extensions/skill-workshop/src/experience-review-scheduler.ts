@@ -42,6 +42,7 @@ type ExperienceReviewSource = {
 type ExperienceReviewAgentContext = {
   readOnly?: boolean;
   runId?: string;
+  jobId?: string;
   sessionKey?: string;
   workspaceDir?: string;
   modelProviderId?: string;
@@ -93,6 +94,9 @@ function isEligibleContext(ctx: ExperienceReviewAgentContext): boolean {
     !ctx.modelProviderId?.trim() ||
     !ctx.modelId?.trim()
   ) {
+    return false;
+  }
+  if (ctx.jobId?.trim()) {
     return false;
   }
   const trigger = ctx.trigger?.trim().toLowerCase();

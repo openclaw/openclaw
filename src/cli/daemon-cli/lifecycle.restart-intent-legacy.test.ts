@@ -264,7 +264,10 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           writeLegacyLock(native);
         }
         const waiting = Promise.withResolvers<void>();
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+        vi.useFakeTimers({
+          shouldAdvanceTime: true,
+          toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+        });
         service.readRuntime
           .mockResolvedValueOnce(running(native.pid))
           .mockImplementation(async () => {

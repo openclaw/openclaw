@@ -12,7 +12,10 @@ import { pathDisplayName } from "../../../lib/path-display.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
-import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
+import {
+  isManagedOutgoingMediaSource,
+  resolveManagedOutgoingMediaSessionKey,
+} from "./chat-message-attachment-availability.ts";
 import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts";
 import { resolveSessionWorkspaceDiff } from "./chat-session-workspace-diff.ts";
 import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
@@ -228,6 +231,7 @@ function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: 
     return true;
   }
   const pathname = new URL(href, window.location.origin).pathname;
+  const sourceSessionKey = resolveManagedOutgoingMediaSessionKey(href);
   const workspace = getSessionWorkspace(state);
   const client = state.client;
   void openWorkspaceItem(
@@ -252,8 +256,8 @@ function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: 
             const managed = parseManagedOutgoingArtifactId(item.id);
             return (
               managed &&
-              buildOutgoingVariantUrl(workspace.sessionKey, managed.attachmentId, "full") ===
-                pathname
+              sourceSessionKey &&
+              buildOutgoingVariantUrl(sourceSessionKey, managed.attachmentId, "full") === pathname
             );
           })
         : undefined;

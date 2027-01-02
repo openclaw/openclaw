@@ -443,6 +443,56 @@ describe("chat composer queue reordering", () => {
     }
   });
 
+  it("keeps a blocked correction visible, cancellable and editable again after recovery", () => {
+    const source = waiting("failed", 1, { sendState: "failed", sendSubmittedAtMs: 1 });
+    const cancel = vi.fn();
+    const submit = vi.fn();
+    const draft = "Send the notes on Friday";
+    const props = {
+      queue: [source],
+      onQueueRemove: vi.fn(),
+      queuedEdit: { source, editingId: source.id, editingText: draft, onCancel: cancel },
+    };
+    const enabled = {
+      ...props,
+      queuedEdit: { ...props.queuedEdit, onEditChange: vi.fn(), onEditSubmit: submit },
+    };
+    const mounted = renderQueue(enabled);
+    const { container } = mounted;
+    const editor = container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!;
+    const send = find(container, "edit-submit")!;
+    const blocked = (providerPaused: boolean) => {
+      const disabledReason = providerPaused
+        ? null
+        : "You need permission to send messages in this session.";
+      mounted.update({
+        ...props,
+        availability: { canSend: false, connected: true, providerPaused, disabledReason },
+      });
+      const reason = disabledReason ?? "Review the provider’s findings to resume";
+      expect(editor.disabled).toBe(true);
+      expect(send.hasAttribute("disabled")).toBe(true);
+      expect(text(container, "error")).toBe(reason);
+      expect(editor.title).toBe(reason);
+      expect(send.title).toBe(reason);
+      expect(editor.value).toBe(draft);
+      expect(find(container, "edit-cancel")?.hasAttribute("disabled")).toBe(false);
+      send.click();
+      expect(submit).not.toHaveBeenCalled();
+    };
+    blocked(true);
+    blocked(false);
+    find(container, "edit-cancel")!.click();
+    expect(cancel).toHaveBeenCalledOnce();
+    mounted.update(enabled);
+    expect(find(container, "edit-input")).toBe(editor);
+    expect(editor.disabled).toBe(false);
+    expect(editor.value).toBe(draft);
+    expect(find(container, "error")).toBeNull();
+    send.click();
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it("leaves queue editor shortcuts to IME confirmation until keyup", () => {
     const { editor, submit, cancel } = editFixture();
     const composingEnter = keydown("Enter", { cancelable: true, isComposing: true });

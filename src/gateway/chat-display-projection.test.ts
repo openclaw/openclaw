@@ -172,6 +172,43 @@ it("projects only the saved task destination and waiting state, not private repo
   expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
 });
 
+it("hides saved helper updates that name no helper and keeps the rest", () => {
+  const sessionKey = "agent:main:subagent:parser";
+  const notice = (details: unknown, content = "Task update saved.") => ({
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    content,
+    details,
+  });
+  const runId = "announce:subagent-status:child-run:1";
+  const hidden = [
+    notice({ runId, waiting: false }),
+    notice({ runId, waiting: false, childSessionKey: sessionKey }),
+    notice({ runId }, "Couldn't deliver the automatic follow-up. Its status is saved."),
+  ];
+  const visible = [
+    notice({ waiting: true }, "A task needs your input."),
+    notice(
+      { runId },
+      'Task "Parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+    ),
+    notice({
+      waiting: false,
+      completions: [{ runId: "child-run", sessionKey, label: "Parser", outcome: "update" }],
+    }),
+  ];
+  const question = { role: "user", content: "How is the parser going?" };
+  const projected = projectStable([question, ...hidden, ...visible]);
+  expect(projected.map((message) => message.content)).toEqual(
+    [question, ...visible].map((message) => message.content),
+  );
+  expect(projected.at(-1)).toMatchObject({ details: visible[2]!.details });
+  expect(projectChatDisplayMessages([visible[1]!], { maxChars: 10 })).toMatchObject([
+    { details: { waiting: true } },
+  ]);
+});
+
 it("preserves model-change labels without exposing other custom-message details", () => {
   const message = {
     role: "custom",
@@ -506,7 +543,10 @@ it.each([
     { path: "media://inbound/" + inboundId, contentType: "image/png" },
   ],
   [path.join("/tmp", "media", "inbound", inboundId), { contentType: "image/png" }],
-  [path.join(getMediaDir(), "inbound", "%"), { contentType: "image/png" }],
+  [
+    path.join(getMediaDir(), "inbound", "%"),
+    { path: "media://inbound/%25", contentType: "image/png" },
+  ],
 ])("projects only a valid managed inbound path: %s", (mediaPath, expected) => {
   expectSanitized(
     userRow("image", { media: [{ path: mediaPath, contentType: "image/png" }] }),
@@ -702,6 +742,20 @@ it.each([
   expect(sanitizeChatHistoryMessages(toolRows(block({ mcpConnect, extra: "drop" })))).toEqual(
     toolRows(block(shown ? { mcpConnect } : undefined)),
   );
+});
+
+it("keeps a node permission refusal so reopened chats can still explain it", () => {
+  const permissionMissing = {
+    capabilities: ["screenRecording"],
+    state: "denied",
+    nodeId: "node-1",
+    command: "screen.snapshot",
+    nodeName: "Workshop",
+  };
+  const block = (details: object) => toolResult("nodes", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(block({ permissionMissing, error: "drop" }))),
+  ).toEqual(toolRows(block({ permissionMissing })));
 });
 
 it("keeps the local exec destination through history projection but not for pending approval", () => {

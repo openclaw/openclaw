@@ -626,7 +626,11 @@ it("hides undelivered-message notices that older versions saved as visible", () 
   expect(
     projectChatDisplayMessages([
       note("restart-undelivered-send", "Undelivered message"),
+      note("owner-undelivered-send", "Your message was not delivered"),
       note("restart-completion-refused", "Refused result"),
     ]),
-  ).toEqual([expect.objectContaining({ content: "Refused result" })]);
+  ).toEqual([
+    expect.objectContaining({ content: "Your message was not delivered" }),
+    expect.objectContaining({ content: "Refused result" }),
+  ]);
 });

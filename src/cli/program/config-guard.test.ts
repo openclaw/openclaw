@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { note } from "../../../packages/terminal-core/src/note.js";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
+import { resolveConfigPath } from "../../config/paths.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
 import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
@@ -21,8 +23,14 @@ import {
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { ExitError } from "../../runtime.js";
 import { withExistingOpenClawStateSchema } from "../../state/openclaw-state-db-schema-policy.js";
-import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
+import {
+  captureEnv,
+  deleteTestEnvValue,
+  setTestEnvValue,
+  withEnvAsync,
+} from "../../test-utils/env.js";
 import { formatCliCommand } from "../command-format.js";
+import { applyCliProfileEnv, parseCliProfileArgs } from "../profile.js";
 import { ensureConfigReady, testApi } from "./config-guard.js";
 import { captureStdout, expectNoCalls } from "./program.test-helpers.js";
 
@@ -647,6 +655,56 @@ describe("ensureConfigReady", () => {
       }
     },
   );
+
+  it.each([true, false])(
+    "keeps an explicit default profile in invalid-config hints (suppressDoctorStdout=%s)",
+    async (suppressDoctorStdout) => {
+      const profile = await import("../profile.js");
+      using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
+      setInvalidSnapshot();
+      const commandRuntime = await withEnvAsync(
+        { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+        () => runGuard("message", suppressDoctorStdout),
+      );
+      const output = errorOutput(commandRuntime);
+      expect(output).toContain("Inspect: openclaw --profile default config validate");
+      if (suppressDoctorStdout) {
+        expect(output).toContain("Fix: openclaw --profile default doctor --fix");
+      } else {
+        expect(output).toContain(
+          'Run "openclaw --profile default doctor --fix" to repair the config, then retry.',
+        );
+      }
+    },
+  );
+
+  it("keeps pasted repair and inspection commands on the state .env config for an inherited default", async () => {
+    const shell = { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "default" };
+    const stateDir = path.join(home, ".openclaw");
+    const configPath = path.join(stateDir, "custom.json");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, ".env"), `OPENCLAW_CONFIG_PATH=${configPath}`);
+    setInvalidSnapshot({ path: configPath });
+    const commandRuntime = await withEnvAsync(
+      { ...shell, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_CONTAINER_HINT: undefined },
+      () => runGuard("message", true),
+    );
+    const commands = [...errorOutput(commandRuntime).matchAll(/^(?:Fix|Inspect): (.+)$/gm)];
+    expect(commands).toHaveLength(2);
+    for (const [, command] of commands) {
+      assert.isDefined(command);
+      const env = { ...shell };
+      const parsed = parseCliProfileArgs(["node", ...command.split(" ")]);
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.profile) {
+        applyCliProfileEnv({ profile: parsed.profile, env });
+      }
+      loadGlobalRuntimeDotEnvFiles({ env });
+      expect(resolveConfigPath(env)).toBe(configPath);
+    }
+  });
 
   it("replaces doctor fix advice for plugin packaging-only invalid config", async () => {
     setInvalidSnapshot(createPluginPackagingConfigIssues());

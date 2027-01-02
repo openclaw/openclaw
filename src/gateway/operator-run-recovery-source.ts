@@ -12,11 +12,10 @@ import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycl
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -46,30 +45,18 @@ export function captureChatRunRecoveryStart(params: {
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
-  inputProvenance?: InputProvenance;
-  originatingChannel: string | undefined;
   sourcePolicy?: unknown;
+  route?: DeliveryContext & { replyToId?: string };
   memoryImport?: unknown;
 }) {
-  if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
-    return undefined;
-  }
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
     ? params.memoryImport
     : undefined;
-  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
-  if (
-    !memoryImport &&
-    ((sessionKind !== "task" && !sessionKind?.startsWith("task-") && sessionKind !== "dashboard") ||
-      restartResumeSkipReason(params.sessionKey, params.entry, false))
-  ) {
+  if (!memoryImport && restartResumeSkipReason(params.sessionKey, params.entry, false)) {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
-  const recoverable =
-    admittedSource?.kind === "gateway" ||
-    (params.inputProvenance?.kind === "inter_session" && admittedSource?.kind !== "unavailable");
-  return admittedSource && recoverable
+  return admittedSource && admittedSource.kind !== "unavailable"
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
@@ -77,10 +64,45 @@ export function captureChatRunRecoveryStart(params: {
             ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
             : admittedSource,
           sourcePolicy: params.sourcePolicy,
+          route: params.route,
           ...(memoryImport && { memoryImport }),
         }),
       }
     : undefined;
+}
+
+export function captureOwnerRelaySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  caller: {
+    agentId: string;
+    sessionKey: string;
+    workerMessageOwner?: string;
+    runtimePolicySessionKey?: string;
+    senderPermissionMode?: QueuedOperatorRecoverySource["permissionCeiling"];
+  },
+): QueuedOperatorRecoverySource {
+  const ownerRelay = {
+    agentId: caller.agentId,
+    sessionKey: caller.sessionKey,
+    ...(caller.runtimePolicySessionKey && {
+      runtimePolicySessionKey: caller.runtimePolicySessionKey,
+    }),
+  };
+  if (
+    authority?.grant.owner &&
+    !authority.participationCeiling &&
+    authority.profileId === caller.workerMessageOwner
+  ) {
+    const source = captureOrdinaryOperatorRecoverySource(authority);
+    if (source?.kind === "gateway" || source?.kind === "local-owner") {
+      return {
+        ...source,
+        ownerRelay,
+        ...(caller.senderPermissionMode && { permissionCeiling: caller.senderPermissionMode }),
+      };
+    }
+  }
+  return { kind: "unavailable", reason: "no-source", ownerRelay };
 }
 
 /** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */

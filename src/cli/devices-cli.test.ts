@@ -454,6 +454,42 @@ describe("mutations", () => {
     expect(runtime.writeJson.mock.calls).toEqual([[{ joinUrl, ...joinCommands }]]);
     expect(runtime.log).not.toHaveBeenCalled();
   });
+  it.each([null, undefined, {}, [], { joinUrl: " " }, { joinUrl: 123, ...joinCommands }])(
+    "rejects a malformed device.pair.setupCode join URL reply %j",
+    async (reply) => {
+      const message =
+        "Gateway device.pair.setupCode reply did not include a device join URL. Try again, or contact the Gateway admin if the problem persists.";
+      for (const argv of [["join-code"], ["join-code", "--json"]]) {
+        callGateway.mockResolvedValueOnce(reply);
+        await expect(run(...argv)).rejects.toMatchObject({
+          message,
+          humanOutput: message,
+          machineOutput: message,
+        });
+      }
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+      expect(runtime.writeStdout).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    { joinUrl },
+    { ...joinCommands, joinUrl, command: " " },
+    { ...joinCommands, joinUrl, serviceCommand: undefined },
+    { ...joinCommands, joinUrl, installedCommand: 123 },
+  ])("rejects a device.pair.setupCode reply without join commands %j", async (reply) => {
+    const message =
+      "Gateway device.pair.setupCode reply did not include device join commands. Update the Gateway and try again.";
+    for (const argv of [["join-code"], ["join-code", "--json"]]) {
+      callGateway.mockResolvedValueOnce(reply);
+      await expect(run(...argv)).rejects.toMatchObject({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+      });
+    }
+    expect(runtime.writeJson).not.toHaveBeenCalled();
+    expect(runtime.writeStdout).not.toHaveBeenCalled();
+  });
 });
 
 describe("local fallback", () => {

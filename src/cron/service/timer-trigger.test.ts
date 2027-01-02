@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -214,6 +215,41 @@ describe("resolveTransientCronRetryDecision", () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(job.state.failureAlertIncident?.scope).toBe("run");
     expect(job.state.lastFailureAlertAtMs).toBe(endedAt);
+  });
+
+  it.each([
+    { error: operatorRefusalText("role-denies", "run this automation"), kept: false },
+    { error: operatorRefusalText("sign-in-ended", "run this automation"), kept: false },
+    { error: "report failed", kept: true },
+  ])("a quiet condition check ends only a wait for access: $error", async ({ error, kept }) => {
+    const job = createJob(
+      { deps: { nowMs: () => startedAt } },
+      {
+        name: "Conditional report",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        trigger: { script: "return { fire: true };" },
+        payload: { kind: "agentTurn", message: "Collect the report" },
+        delivery: { mode: "none" },
+      },
+    );
+    const check = (fire: boolean, at: number) =>
+      executeAndApply(
+        job,
+        {
+          evaluateCronTrigger: async () => ({ kind: "evaluated", fire }),
+          runIsolatedAgentJob: async () => ({ status: "error", error }),
+        },
+        at,
+      );
+    await check(true, startedAt);
+    expect(job.state).toMatchObject({ lastError: error, lastRunStatus: "error" });
+    await check(false, startedAt + 60_000);
+    expect(job.state.lastError).toBe(kept ? error : undefined);
+    expect(job.state.lastRunStatus).toBe(kept ? "error" : undefined);
+    expect(job.enabled).toBe(true);
   });
 
   it.each(["at", "every"] as const)(

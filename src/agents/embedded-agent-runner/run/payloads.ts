@@ -483,7 +483,7 @@ export function buildEmbeddedRunPayloads(params: {
     }
   };
   let textStart = 0;
-  for (const segment of params.answerSegments ?? []) {
+  for (const [segmentIndex, segment] of (params.answerSegments ?? []).entries()) {
     if (segment.replyRetained) {
       textStart = segment.textEnd;
       continue;
@@ -498,11 +498,16 @@ export function buildEmbeddedRunPayloads(params: {
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
     });
     for (const reply of replyItems.slice(replyStart)) {
-      setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
+      setReplyPayloadMetadata(reply, {
+        precedingInputAnswer: true,
+        ...(segmentIndex === 0 ? { beforeFirstInput: true as const } : {}),
+      });
     }
     textStart = segment.textEnd;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
+  hasIntentionalSilentFinal ||=
+    !hasUserFacingReply && params.preparedTerminalReply?.terminalReply.disposition === "silent";
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
   const respectIntentionalSilence =
     hasIntentionalSilentFinal &&

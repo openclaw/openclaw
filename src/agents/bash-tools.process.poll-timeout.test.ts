@@ -17,6 +17,7 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { createLazyProcessTool } from "./lazy-process-tool.js";
 import { isToolResultError } from "./tool-result-error.js";
 
 const { cancel, killTree } = vi.hoisted(() => ({ cancel: vi.fn(), killTree: vi.fn() }));
@@ -372,6 +373,22 @@ test("clear refuses a running session without stopping or unlisting it", async (
   ]);
   check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
   expect(cancel).not.toHaveBeenCalled();
+});
+
+test("rejects status and points to poll before dispatch and at execution", async () => {
+  const tool = createProcessTool();
+  const args = { action: "status", sessionId: "example" };
+  for (const variant of [tool, createLazyProcessTool()]) {
+    expect(() =>
+      validateToolArguments(variant, {
+        type: "toolCall",
+        id: "status",
+        name: "process",
+        arguments: args,
+      }),
+    ).toThrow(/use poll for status/i);
+  }
+  check(await tool.execute("status", args), { status: "failed" }, ["Use poll for status"]);
 });
 
 test("a retired remove call leaves the running command and its record alone", async () => {

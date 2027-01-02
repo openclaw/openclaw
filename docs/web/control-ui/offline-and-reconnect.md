@@ -46,7 +46,12 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
-| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+| Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
+
+A reply in one chat does not extend the wait for another request. When assistant
+text arrives for a send with a finite timeout, Chat keeps waiting for the
+acknowledgment within that original timeout. Without a client timeout, the
+60-second check still applies. The idle-tab setting does not change it.
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping
@@ -170,7 +175,7 @@ download the recording before leaving the tab.
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+| **Not sent**              | Choose **Retry**, **Discard**, or **Edit** when available                                  |
 
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
@@ -178,8 +183,11 @@ download the recording before leaving the tab.
 - An automatic resend does not start a second turn.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
+- If a message failed before delivery started, **Edit** opens its saved text
+  above the composer. Send the correction or cancel to keep the original.
+  Neither action replaces your current draft.
 - Edit, reorder, or remove queued messages above the composer. Messages the
-  Gateway already holds can be removed but not edited.
+  Gateway already holds need a connection for that.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
 - **Notifications → System** lists messages that failed or need recovery.
   **Review** opens the conversation.

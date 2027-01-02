@@ -3,9 +3,13 @@ package ai.openclaw.app.ui
 import android.app.Activity
 import android.os.IBinder
 import android.view.View
-import androidx.compose.foundation.layout.recalculateWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
@@ -20,11 +24,13 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.invalidateMeasurement
 import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -54,6 +60,24 @@ internal class FoldAwareSheetState(
   private var resolvedPane: IntRect? = null
   private var placedPane: IntRect? = null
   private var publishedMapping: OverlayWindowGeometry? = null
+  private var paneEdges by mutableStateOf(IntRect.Zero)
+
+  val paneInsets: WindowInsets =
+    object : WindowInsets {
+      override fun getLeft(
+        density: Density,
+        layoutDirection: LayoutDirection,
+      ) = paneEdges.left
+
+      override fun getTop(density: Density) = paneEdges.top
+
+      override fun getRight(
+        density: Density,
+        layoutDirection: LayoutDirection,
+      ) = paneEdges.right
+
+      override fun getBottom(density: Density) = paneEdges.bottom
+    }
   var invalidate: () -> Unit = {}
 
   fun revoke() {
@@ -164,7 +188,9 @@ internal class FoldAwareSheetState(
     refresh()
     if (revoked || !nativeEstablished) return null
     placedPane = resolvedPane
-    return placedPane?.takeIf { it.width > 0 && it.height > 0 }
+    return placedPane?.takeIf { it.width > 0 && it.height > 0 }?.also {
+      paneEdges = IntRect(it.left, it.top, size.width - it.right, size.height - it.bottom)
+    }
   }
 }
 
@@ -183,7 +209,7 @@ internal fun Modifier.foldAwareSheet(state: FoldAwareSheetState): Modifier {
     this
       .then(SheetHostElement(state, direction))
       .clipToBounds()
-      .recalculateWindowInsets()
+      .consumeWindowInsets(state.paneInsets)
       .layout { measurable, constraints ->
         val surface = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
         layout(constraints.maxWidth, constraints.maxHeight) {
@@ -214,6 +240,8 @@ private class SheetHostNode(
 ) : Modifier.Node(),
   LayoutModifierNode,
   DrawModifierNode {
+  private var measuredPane: IntSize? = null
+
   override fun onAttach() {
     state.invalidate = {
       if (isAttached) {
@@ -233,10 +261,15 @@ private class SheetHostNode(
     constraints: Constraints,
   ): MeasureResult {
     val size = IntSize(constraints.maxWidth, constraints.maxHeight)
+    val sheet = measuredPane?.let { measurable.measure(Constraints.fixed(it.width, it.height)) }
     return layout(size.width, size.height) {
       val pane = state.place(coordinates, size, direction)
       if (pane != null && !state.revoked) {
-        measurable.measure(Constraints.fixed(pane.width, pane.height)).place(pane.left, pane.top)
+        if (pane.size != measuredPane) {
+          measuredPane = pane.size
+          invalidateMeasurement()
+        }
+        sheet?.place(pane.left, pane.top)
       }
     }
   }

@@ -464,6 +464,19 @@ it.each([false, true])(
       expect(row.getBoundingClientRect().top).toBeGreaterThan(top - 64);
       expect(getComputedStyle(column).translate).toBe("none");
       expect(getComputedStyle(column).transform).toBe("none");
+      const [growth] = column.getAnimations();
+      await growth!.ready;
+      growth!.currentTime = 0;
+      const slot = thread.parentElement!;
+      const moving = row.getBoundingClientRect().top;
+      slot.style.height = `${host.viewportHeight + 32}px`;
+      host.transcript.syncViewportGeometry();
+      expect(row.getBoundingClientRect().top).toBeCloseTo(moving, 0);
+      slot.style.height = `${host.viewportHeight + 64}px`;
+      host.transcript.syncViewportGeometry();
+      expect(row.getBoundingClientRect().top).toBeCloseTo(top, 0);
+      slot.style.height = `${host.viewportHeight}px`;
+      host.transcript.syncViewportGeometry();
       await Promise.all(column.getAnimations().map((motion) => motion.finished));
     }
     await settleFrames();

@@ -25,6 +25,8 @@ function unscaledBorderBox(element: HTMLElement, style = getComputedStyle(elemen
   };
 }
 
+export type ComposerFloatLayout = ComposerActivityLayout | "stack" | null;
+
 export class TranscriptLayoutOwner {
   ready = false;
   private restoredRows = false;
@@ -42,8 +44,8 @@ export class TranscriptLayoutOwner {
   private observers: ResizeObserver[] = [];
   private composerFloat: HTMLElement | null = null;
   private getComposerFloat: (() => HTMLElement | null) | undefined;
-  private getComposerActivityLayout: (() => ComposerActivityLayout | null) | undefined;
-  private activityLayout: ComposerActivityLayout | null = null;
+  private getComposerActivityLayout: (() => ComposerFloatLayout) | undefined;
+  private activityLayout: ComposerFloatLayout = null;
   private activityFootprint: { left: number; right: number; top: number; bottom: number } | null =
     null;
 
@@ -72,7 +74,7 @@ export class TranscriptLayoutOwner {
     targets: {
       geometryEventTarget?: HTMLElement;
       getComposerFloat?: () => HTMLElement | null;
-      getComposerActivityLayout?: () => ComposerActivityLayout | null;
+      getComposerActivityLayout?: () => ComposerFloatLayout;
     } = {},
   ): void {
     const sameViewport = viewport === this.viewport;
@@ -199,6 +201,10 @@ export class TranscriptLayoutOwner {
     const activity = this.activityLayout;
     this.activityFootprint = null;
     if (!origin || !activity) {
+      return;
+    }
+    if (activity === "stack") {
+      this.activityFootprint = { left: 0, right: origin.width, top: 0, bottom: origin.height };
       return;
     }
     const strip = activity.strip.getBoundingClientRect();
