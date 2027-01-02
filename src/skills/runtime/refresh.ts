@@ -4,7 +4,7 @@ import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
+import { throwIfSettledRejected, throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -425,7 +425,11 @@ function startScan(): Scan {
   return scan;
 }
 
-async function registerSource(selection: SkillsDiscoverySourceSelection, watch?: boolean) {
+async function registerSource(
+  selection: SkillsDiscoverySourceSelection,
+  watch?: boolean,
+  deferredEvictions?: string[],
+) {
   if (state.closing) {
     await state.closing;
   }
@@ -443,10 +447,14 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
       const oldest = state.sources.get(oldestKey)!;
       closeSource(oldest);
       state.sources.delete(oldestKey);
-      bumpSkillsSnapshotVersion({
-        workspaceDir: oldest.workspaceDir,
-        reason: "watch",
-      });
+      if (deferredEvictions) {
+        deferredEvictions.push(oldest.workspaceDir);
+      } else {
+        bumpSkillsSnapshotVersion({
+          workspaceDir: oldest.workspaceDir,
+          reason: "watch",
+        });
+      }
     }
     source = {
       selection,
@@ -592,7 +600,7 @@ export async function prepareSkillStatusFacts(
   return result.facts;
 }
 
-async function registerSkillsWatcher(params: SkillsWatcherParams) {
+async function registerSkillsWatcher(params: SkillsWatcherParams, deferredEvictions?: string[]) {
   if (state.closing) {
     await state.closing;
   }
@@ -615,6 +623,7 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
         plan: { input: captureSkillsSourcePlanInput(params.workspaceDir, params) },
       },
       params.config?.skills?.load?.watch,
+      deferredEvictions,
     );
   }
   const prepared = params.sourcePlan
@@ -649,6 +658,7 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
         : undefined,
     },
     params.config?.skills?.load?.watch,
+    deferredEvictions,
   );
 }
 
@@ -670,32 +680,49 @@ export async function refreshSkillsDiscovery(
   for (const source of state.sources.values()) {
     source.dirty = true;
   }
-  if (params.config) {
-    const { listAgentIds, resolveAgentWorkspaceDir } =
-      await import("../../agents/agent-scope-config.js");
-    const agentIds = listAgentIds(params.config);
-    for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
-      const registrations = await Promise.all(
-        agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
-          registerSkillsWatcher({
-            workspaceDir: resolveAgentWorkspaceDir(params.config!, agentId),
-            config: params.config,
-            pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-            agentId,
-          }),
-        ),
-      );
+  const sweepEvictions = params.config && !params.workspaceDir ? [] : undefined;
+  try {
+    if (params.config) {
+      const { listAgentIds, resolveAgentWorkspaceDir } =
+        await import("../../agents/agent-scope-config.js");
+      const agentIds = listAgentIds(params.config);
+      for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
+        const registrationResults = await Promise.allSettled(
+          agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
+            registerSkillsWatcher(
+              {
+                workspaceDir: resolveAgentWorkspaceDir(params.config!, agentId),
+                config: params.config,
+                pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+                agentId,
+              },
+              sweepEvictions,
+            ),
+          ),
+        );
+        throwIfSettledRejected(registrationResults, "Skills source registration failed");
+        const registrations = registrationResults.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : [],
+        );
+        await scanDirtySources();
+        registrations.forEach(readRegisteredSource);
+      }
+    } else {
+      if (!state.sources.size && params.workspaceDir) {
+        await registerSkillsWatcher({
+          workspaceDir: params.workspaceDir,
+          pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+        });
+      }
       await scanDirtySources();
-      registrations.forEach(readRegisteredSource);
     }
-  } else {
-    if (!state.sources.size && params.workspaceDir) {
-      await registerSkillsWatcher({
-        workspaceDir: params.workspaceDir,
-        pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-      });
+  } catch (error) {
+    if (sweepEvictions) {
+      for (const workspaceDir of sweepEvictions) {
+        bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
+      }
     }
-    await scanDirtySources();
+    throw error;
   }
   bumpSkillsSnapshotVersion({
     workspaceDir: params.workspaceDir,
