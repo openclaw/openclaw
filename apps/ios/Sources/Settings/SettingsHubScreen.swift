@@ -29,6 +29,7 @@ struct SettingsHubScreen: View {
                 .background(SettingsNavigationBarStyleAnchor(colorScheme: self.colorScheme))
                 .navigationDestination(for: SettingsRoute.self) { route in
                     self.destination(route)
+                        .background(SettingsNavigationBarStyleAnchor(colorScheme: self.colorScheme))
                 }
         }
         .tint(.primary)
