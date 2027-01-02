@@ -80,7 +80,11 @@ import {
 } from "./history-merge.ts";
 import { restoreSavedRecordings } from "./saved-recordings.ts";
 import { applyHistoryDeltaMessages } from "./session-message-apply.ts";
-import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
+import {
+  readChatHistoryCursor,
+  readChatHistoryState,
+  reconcileCachedReply,
+} from "./session-message-cache.ts";
 import {
   isLiveTerminalForRun,
   reconcileAuthoritativeTerminalHistory,
@@ -769,10 +773,10 @@ export async function hydrateChatHistory(
         applyStream,
         observedRunActivity,
       );
-    const commitSnapshot = () =>
+    const commitSnapshot = (retainedReply = false) =>
       commitCurrentChatHistorySnapshot(
         state,
-        response.deltaCursor ?? null,
+        retainedReply ? null : (response.deltaCursor ?? null),
         response.sessionInfo,
         historyState,
       );
@@ -888,7 +892,26 @@ export async function hydrateChatHistory(
       nextPagination,
     });
     const reconciledHistory = held?.tail;
-    const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
+    const pageMessages = reconciledHistory?.messages ?? visibleMessages;
+    const lastEntry = atRead.entries.at(-1);
+    const authoritativeMessages =
+      beforeReset ||
+      lastEntry?.live ||
+      lastEntry?.pending ||
+      lastEntry?.message !== previousTerminalMessages.at(-1)
+        ? pageMessages
+        : reconcileCachedReply(
+            {
+              messages: previousTerminalMessages,
+              sessionId: previousSessionId,
+              displayedLeafEntryId: previousDisplayedLeafEntryId,
+            },
+            {
+              messages: pageMessages,
+              sessionId: nextSessionId,
+              displayedLeafEntryId: nextDisplayedLeafEntryId,
+            },
+          );
     const scope = readChatSessionProjectionScope(state, {
       sessionKey,
       agentId: requestAgentId,
@@ -932,7 +955,7 @@ export async function hydrateChatHistory(
     delete requests.windowReset;
     applySessionIdentity(nextSessionId, historyProjection);
     applyInputs();
-    commitSnapshot();
+    commitSnapshot(authoritativeMessages !== pageMessages);
     if (
       state.reconnectResumeSessionId &&
       state.reconnectResumeSessionId !== state.currentSessionId

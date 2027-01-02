@@ -173,6 +173,7 @@ describe("saved chat refresh", () => {
 
   it.each([
     { source: "anonymous", metadata: {}, clearDuringReread: false },
+    { source: "prompt-only", metadata: {}, clearDuringReread: false },
     { source: "identified", metadata: { id: "saved" }, clearDuringReread: false },
     { source: "sequenced", metadata: { seq: 1 }, clearDuringReread: false },
     { source: "imported", metadata: { importedFrom: "cli" }, clearDuringReread: false },
@@ -181,13 +182,17 @@ describe("saved chat refresh", () => {
     "revalidates $source assistant history from storage",
     async ({ source, metadata, clearDuringReread }) => {
       const key = "agent:main:persisted";
+      const prompt = untimedMessage("user", "Question", { id: "prompt", seq: 1 });
+      const reply = untimedMessage("assistant", "Stored history", metadata);
+      const saved = historyResult(key);
+      const promptOnly = source === "prompt-only";
       cacheChatSessionSnapshot(
         cache,
         snapshotHost,
         { sessionKey: key },
         {
-          ...historySnapshot("Stored history"),
-          messages: [untimedMessage("assistant", "Stored history", metadata)],
+          ...historySnapshot("Stored history", saved.sessionId),
+          messages: [prompt, reply],
           deltaCursor: "stored-cursor",
         },
       );
@@ -203,15 +208,15 @@ describe("saved chat refresh", () => {
       await advancePrefetch();
       expect(
         request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor),
-      ).toEqual(source === "anonymous" ? [undefined] : ["stored-cursor", undefined]);
+      ).toEqual(source === "anonymous" || promptOnly ? [undefined] : ["stored-cursor", undefined]);
       if (clearDuringReread) {
         await clearStoredChatSnapshots();
       }
-      page.resolve(historyResult(key));
+      page.resolve(promptOnly ? { ...saved, messages: [prompt] } : saved);
       await settlePromises();
       const snapshot = readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key });
       expect(snapshot?.messages ?? null).toEqual(
-        clearDuringReread ? null : historyResult(key).messages,
+        clearDuringReread ? null : promptOnly ? [prompt, reply] : saved.messages,
       );
       await store.flush();
       expect(await store.read(cacheKey(key))).toEqual(snapshot);

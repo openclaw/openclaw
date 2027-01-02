@@ -6,6 +6,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
+import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
@@ -385,20 +386,39 @@ export function readChatHistoryState(
   return snapshot?.sessionId === state.currentSessionId ? snapshot.historyState : undefined;
 }
 
+function isAnonymousAnswer(message: unknown) {
+  const identity = readSessionMessageIdentity(message);
+  return (
+    identity?.role === "assistant" &&
+    identity.id === null &&
+    identity.sequence === null &&
+    !identity.isImported
+  );
+}
+
 export function readChatSnapshotCursor(snapshot: ChatSessionSnapshot | null): string | undefined {
-  if (snapshot?.deltaCursor === undefined) {
-    return undefined;
+  return snapshot?.deltaCursor !== undefined && !snapshot.messages.some(isAnonymousAnswer)
+    ? snapshot.deltaCursor
+    : undefined;
+}
+
+type HistoryTail = Pick<ChatSessionSnapshot, "messages" | "sessionId" | "displayedLeafEntryId">;
+
+export function reconcileCachedReply(previous: HistoryTail | null, page: HistoryTail): unknown[] {
+  if (
+    !previous?.sessionId ||
+    previous.sessionId !== page.sessionId ||
+    (previous.displayedLeafEntryId ?? null) !== (page.displayedLeafEntryId ?? null) ||
+    !isAnonymousAnswer(previous.messages.at(-1))
+  ) {
+    return page.messages;
   }
-  const hasAnonymousAnswer = snapshot.messages.some((message) => {
-    const identity = readSessionMessageIdentity(message);
-    return (
-      identity?.role === "assistant" &&
-      identity.id === null &&
-      identity.sequence === null &&
-      !identity.isImported
-    );
-  });
-  return hasAnonymousAnswer ? undefined : snapshot.deltaCursor;
+  const prompt = readSessionMessageIdentity(page.messages.at(-1));
+  return prompt?.role === "user" &&
+    !prompt.isImported &&
+    sameTranscriptIdentity(prompt, readSessionMessageIdentity(previous.messages.at(-2)))
+    ? [...page.messages, previous.messages.at(-1)]
+    : page.messages;
 }
 
 export function setChatHistoryCursor(

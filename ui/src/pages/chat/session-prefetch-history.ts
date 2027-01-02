@@ -17,13 +17,14 @@ import {
   projectChatTranscriptMetadata,
   readChatSessionSnapshot,
   readChatSnapshotCursor,
+  reconcileCachedReply,
   type ChatMessageCache,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 type ChatSessionSnapshotRequestResult =
-  | { kind: "snapshot"; snapshot: ChatSessionSnapshot }
+  | { kind: "snapshot"; snapshot: ChatSessionSnapshot; windowReset?: boolean }
   | (ChatHistoryDeltaResult & { sessionInfo: GatewaySessionRow })
   | ChatHistoryResetResult;
 
@@ -80,6 +81,7 @@ async function requestChatSessionSnapshot(
   const sessionInfo = result.sessionInfo;
   return {
     kind: "snapshot",
+    windowReset: result.windowReset,
     snapshot: {
       ...(result.deltaCursor !== undefined ? { deltaCursor: result.deltaCursor } : {}),
       ...(Object.hasOwn(sessionInfo ?? {}, "activeLeafEntryId")
@@ -155,10 +157,10 @@ export async function refreshSessionHistory({
       if (existing?.deltaCursor !== undefined) {
         const { deltaCursor: _deltaCursor, ...withoutCursor } = existing;
         cacheSnapshot(withoutCursor);
-        existing = withoutCursor;
         ownsCache.dispose();
         ownsCache = store.captureReadScope(snapshotKey);
       }
+      existing = null;
       result = await requestChatSessionSnapshot(
         client,
         sessionKey,
@@ -196,6 +198,9 @@ export async function refreshSessionHistory({
       };
     } else if (result.kind === "snapshot") {
       cached = result.snapshot;
+      if (!result.windowReset) {
+        cached.messages = reconcileCachedReply(existing, cached);
+      }
     } else {
       throw new Error("chat history page request returned a cursor reset");
     }
