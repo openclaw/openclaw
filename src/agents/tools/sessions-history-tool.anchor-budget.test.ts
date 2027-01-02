@@ -572,9 +572,13 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
   });
 }
 
-it.each([0, 4])(
-  "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",
-  async (batch) => {
+it.each([
+  [0, false],
+  [4, false],
+  [4, true],
+] as const)(
+  "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i, skipCovered=%s)",
+  async (batch, skipCovered) => {
     const key = "agent:main:oversized";
     const prompt = [
       "- Conversations: active only, from any time.",
@@ -597,6 +601,9 @@ it.each([0, 4])(
           pending: [key],
           covered: [],
           ...(batch > 0 ? { coveredCount: 0, remaining: 0 } : {}),
+          previousCursors: skipCovered
+            ? [{ sessionKey: key, through: 3000, partialBefore: 2000 }]
+            : [],
         },
       },
       false,
@@ -604,10 +611,12 @@ it.each([0, 4])(
     const messages = [
       { role: "user", timestamp: 1000, content: "older normal message" },
       { role: "assistant", timestamp: 2000, content: "🦊".repeat(30_000) },
+      ...(skipCovered ? [{ role: "user", timestamp: 2500, content: "already learned" }] : []),
       { role: "user", timestamp: 3000, content: "newest normal message" },
     ];
     const { tool } = historyFixture(pagedSource(messages, 10), {
       historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+      historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
       recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
     });
 
@@ -649,13 +658,13 @@ it.each([0, 4])(
     expect(readHistoryDetails(retry)).toMatchObject({
       contentTruncated: true,
       hasMore: true,
-      nextOffset: 2,
+      nextOffset: skipCovered ? 3 : 2,
     });
 
     const tail = await tool.execute("p2", {
       sessionKey: key,
       conversationOnly: true,
-      offset: 2,
+      offset: skipCovered ? 3 : 2,
       limit: 1,
     });
     work.observe("sessions_history", tail, false);
