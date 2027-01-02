@@ -122,8 +122,13 @@ function runConsult(
   runtime: TestRuntime,
   params: Partial<ConsultParams> = {},
   sessionRuntime = false,
+  receipts: Parameters<typeof consultRealtimeVoiceAgentInSessionRuntime>[1] = {},
 ) {
-  return (sessionRuntime ? consultRealtimeVoiceAgentInSessionRuntime : consultRealtimeVoiceAgent)({
+  const consult = sessionRuntime
+    ? (consultParams: ConsultParams) =>
+        consultRealtimeVoiceAgentInSessionRuntime(consultParams, receipts)
+    : consultRealtimeVoiceAgent;
+  return consult({
     agentRuntime: runtime as never,
     cfg: {},
     logger: { warn: vi.fn() },
@@ -560,9 +565,13 @@ describe("realtime voice agent consult runtime", () => {
     const cleanup = vi.fn();
     runEmbeddedAgent.mockResolvedValueOnce({ payloads: [{ text: "Partial answer." }], meta });
 
-    await expect(runConsult(runtime, { onRunStarted: () => ({ cleanup }) })).rejects.toMatchObject({
+    const chatMediaDelivery = vi.fn();
+    await expect(
+      runConsult(runtime, { onRunStarted: () => ({ cleanup }) }, true, { chatMediaDelivery }),
+    ).rejects.toMatchObject({
       name: errorName,
     });
+    expect(chatMediaDelivery).not.toHaveBeenCalled();
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
@@ -579,6 +588,109 @@ describe("realtime voice agent consult runtime", () => {
     });
 
     expect(result).toEqual({ text: "Let me verify that first." });
+    expect(warn).toHaveBeenCalledWith(
+      "[talk] agent consult produced no answer: agent returned no speakable text",
+    );
+  });
+
+  const link = "[Open the report](file:///tmp/report.html)";
+  const directive = "MEDIA:/tmp/chart.png";
+  it.each([
+    ["file link", link, link],
+    ["padded", `  ${link}  `, link],
+    ["directive", directive, directive],
+    ["caption", `Chart\n${directive}`, `Chart\n${directive}`],
+    ["plain", "Done", "Done"],
+    ["omitted", undefined, "Fallback"],
+    ["empty", "", "Fallback"],
+    ["blank", "   ", "Fallback"],
+  ])("preserves the ACP text projection without final media (%s)", async (_, text, expected) => {
+    const { runtime } = createAgentRuntime([text === undefined ? {} : { text }]);
+    await expect(
+      runConsult(runtime, { fallbackText: "Fallback" }, true, {
+        chatMediaDelivery: () => undefined,
+      }),
+    ).resolves.toEqual({ text: expected });
+  });
+
+  it("keeps hidden payloads out of an unfinalized reply with a receipt for another run", async () => {
+    const { runtime } = createAgentRuntime([
+      { text: "error", isError: true },
+      { text: "reasoning", isReasoning: true },
+      { text: "commentary", isCommentary: true },
+      setReplyPayloadMetadata({ text: "Earlier" }, { precedingInputAnswer: true }),
+      { text: link },
+    ]);
+    await expect(
+      runConsult(runtime, {}, true, {
+        chatMediaDelivery: (runId) => (runId === "earlier" ? "complete" : undefined),
+      }),
+    ).resolves.toEqual({ text: link });
+  });
+
+  it("returns the yield before reading a media receipt", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    runEmbeddedAgent.mockResolvedValueOnce({
+      payloads: [{ text: link }],
+      meta: { yielded: true, yieldAcknowledgment: "Working" },
+    });
+    const chatMediaDelivery = vi.fn();
+    await expect(runConsult(runtime, {}, true, { chatMediaDelivery })).resolves.toEqual({
+      text: "Working",
+      yielded: true,
+    });
+    expect(chatMediaDelivery).not.toHaveBeenCalled();
+  });
+
+  it("speaks the caption without the media directive", async () => {
+    const { runtime } = createAgentRuntime([{ text: "Here is the chart.\nMEDIA:/tmp/chart.png" }]);
+    await expect(
+      runConsult(runtime, {}, true, { chatMediaDelivery: () => "none" }),
+    ).resolves.toEqual({ text: "Here is the chart." });
+  });
+
+  it("returns standalone consult replies unchanged", async () => {
+    for (const text of ["[Open the report](file:///tmp/report.html)", "MEDIA:/tmp/chart.png"]) {
+      const warn = vi.fn();
+      const { runtime } = createAgentRuntime([{ text }]);
+      await expect(runConsult(runtime, { logger: { warn } })).resolves.toEqual({ text });
+      expect(warn).not.toHaveBeenCalled();
+    }
+  });
+
+  it("acknowledges a media-only Talk reply only when the chat attachment was delivered", async () => {
+    const warn = vi.fn();
+    const delivered = createAgentRuntime([{ text: "MEDIA:/tmp/chart.png" }]);
+    const deliveredRuns: string[] = [];
+    delivered.runtime.runEmbeddedAgent.mockImplementationOnce(async (runParams) => {
+      deliveredRuns.push(runParams.runId);
+      return { payloads: [{ text: "", mediaUrls: ["/tmp/chart.png"] }], meta: { durationMs: 0 } };
+    });
+    await expect(
+      runConsult(delivered.runtime, { logger: { warn } }, true, {
+        chatMediaDelivery: (runId) => (deliveredRuns.includes(runId) ? "complete" : undefined),
+      }),
+    ).resolves.toEqual({ text: "I've put it in the chat." });
+    expect(warn).not.toHaveBeenCalled();
+
+    const partial = createAgentRuntime([{ text: "MEDIA:/tmp/a.png\nMEDIA:/tmp/b.png" }]);
+    await expect(
+      runConsult(partial.runtime, { logger: { warn } }, true, {
+        chatMediaDelivery: () => "partial",
+      }),
+    ).resolves.toEqual({
+      text: "I've put part of it in the chat, but some of it couldn't be attached.",
+    });
+    expect(warn).not.toHaveBeenCalled();
+
+    const failed = createAgentRuntime([{ text: "MEDIA:/tmp/missing.png" }]);
+    await expect(
+      runConsult(failed.runtime, { logger: { warn } }, true, {
+        chatMediaDelivery: () => "none",
+      }),
+    ).resolves.toEqual({
+      text: "I couldn't find an answer to that.",
+    });
     expect(warn).toHaveBeenCalledWith(
       "[talk] agent consult produced no answer: agent returned no speakable text",
     );

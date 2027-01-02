@@ -153,6 +153,7 @@ export async function insertManagedImageRecord(
 }
 
 export async function attachManagedImageRecordsToMessage(params: {
+  assertCurrent?: () => void;
   attachments: readonly Pick<ManagedImageRecordAttachment, "attachmentId" | "sessionKey">[];
   messageId: string;
   updatedAt: string;
@@ -165,6 +166,7 @@ export async function attachManagedImageRecordsToMessage(params: {
       input: { ...attachment, messageId: params.messageId, updatedAt: params.updatedAt },
     })),
     context,
+    params.assertCurrent,
   );
   context.admission.assertCurrent();
   return result;

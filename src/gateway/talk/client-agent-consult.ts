@@ -42,6 +42,7 @@ import { assertClientVoiceSessionOpen } from "../../talk/client-voice-session-re
 import type { ClientVoiceSessionSource } from "../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../talk/client-voice-session.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import type { AgentRunFinalMediaDelivery } from "../agent-turn/agent-run-final-media.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import type { GatewayRequestContext } from "../server-methods/shared-types.js";
 import type {
@@ -189,9 +190,17 @@ export function createTalkClientAgentConsultRunner(params: {
     let registeredSource: RpcSourceRef | undefined;
     let advanceRelaySession: ((sessionId: string) => void) | undefined;
     const resolveGatewayContext = params.context.resolveGatewayContext;
+    const chatMediaRuns = new Map<string, AgentRunFinalMediaDelivery | "none">();
+    const consultInSession = (
+      consultParams: Parameters<typeof consultRealtimeVoiceAgentInSessionRuntime>[0],
+    ) =>
+      consultRealtimeVoiceAgentInSessionRuntime(consultParams, {
+        chatMediaDelivery: (runId) => chatMediaRuns.get(runId),
+      });
     const runtime = createTalkClientAgentRuntime({
       config,
       getPreparedSessionEntry: () => preparedSessionEntry,
+      onChatMediaFinalized: (runId, delivery) => chatMediaRuns.set(runId, delivery ?? "none"),
       onSessionIdChanged: (sessionId) => {
         advanceRelaySession?.(sessionId);
         currentSessionId = sessionId;
@@ -254,7 +263,7 @@ export function createTalkClientAgentConsultRunner(params: {
     }
     return await admission
       .run(() =>
-        consultRealtimeVoiceAgentInSessionRuntime({
+        consultInSession({
           cfg: config,
           agentRuntime: runtime,
           logger: params.context.logGateway,

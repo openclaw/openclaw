@@ -2277,6 +2277,7 @@ describe("talk.client.create handler", () => {
             "memory_get",
           ],
         }),
+        { chatMediaDelivery: expect.any(Function) },
       );
       expect(createInput).not.toHaveProperty("provider");
       expect(createInput).not.toHaveProperty("providers");

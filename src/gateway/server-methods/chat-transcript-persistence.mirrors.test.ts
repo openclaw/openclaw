@@ -8,6 +8,7 @@ import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js"
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessageSync,
+  loadSessionEntry,
   loadTranscriptEventsSync,
   readSessionTranscriptWatermark,
   replaceSessionEntry,
@@ -33,6 +34,7 @@ import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
   buildAssistantDisplayRewrite,
+  publishAssistantTranscriptRewrite,
   enrichAssistantTranscriptMediaForRun,
   rewriteAssistantTranscriptMessageByIdempotencyKey as rewriteByKey,
   rewriteAssistantTranscriptMessageByTurnIndexAndMedia as rewriteByTurn,
@@ -148,6 +150,51 @@ const text = (value: string, textSignature?: string) => ({
   text: value,
   ...(textSignature ? { textSignature } : {}),
 });
+
+it.each([
+  "current",
+  "revoked",
+  "unguarded",
+  "empty",
+  "storePath",
+  "sessionKey",
+  "sessionId",
+] as const)(
+  "guards direct transcript activity writes (%s)",
+  withFixture(async ({ scope }, kind: string) => {
+    const before = loadSessionEntry(scope)?.updatedAt;
+    assert(before !== undefined);
+    let current = true;
+    const write = publishAssistantTranscriptRewrite({
+      scope: ["storePath", "sessionKey", "sessionId"].includes(kind)
+        ? { ...scope, [kind]: "" }
+        : scope,
+      rewritten: kind === "empty" ? [] : [{ messageId: "selected" }],
+      assertCurrent:
+        kind === "unguarded"
+          ? undefined
+          : () => {
+              if (!current) {
+                throw new Error("access withdrawn");
+              }
+            },
+    });
+    if (kind === "revoked") {
+      current = false;
+      await expect(write).rejects.toThrow("access withdrawn");
+    } else if (kind === "sessionKey" || kind === "sessionId") {
+      await expect(write).rejects.toThrow(/without a session/u);
+    } else {
+      await write;
+    }
+    const after = loadSessionEntry(scope)?.updatedAt;
+    if (kind === "current" || kind === "unguarded") {
+      expect(after).toBeGreaterThan(before);
+    } else {
+      expect(after).toBe(before);
+    }
+  }),
+);
 
 describe("durable transcript mirror corrections", () => {
   const written = text("Written answer.");

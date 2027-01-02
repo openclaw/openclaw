@@ -135,6 +135,7 @@ export async function buildAssistantReplyContentFromInputs(
   assistantContent: AssistantDisplayContentBlock[] | undefined;
   persistedAssistantContent: AssistantDisplayContentBlock[] | undefined;
   mediaBySource?: AssistantDisplayMediaBySource;
+  mediaByInput?: AssistantDisplayContentBlock[][];
 }> {
   const payloads = params.inputs.map((input) =>
     input.kind === "raw" ? input.payload : input.plan.payload,
@@ -176,6 +177,7 @@ export async function buildAssistantReplyContentFromInputs(
   const content: Array<AssistantDisplayContentBlock | [string, ...string[]]> = [];
   const persistedContent: AssistantDisplayContentBlock[] = [];
   const mediaBySource = new Map<string, readonly AssistantDisplayContentBlock[]>();
+  const mediaByInput = params.inputs.map((): AssistantDisplayContentBlock[] => []);
   const persistSensitiveDisplay = !payloads.some(
     (payload) =>
       payload.sensitiveMedia === true &&
@@ -277,6 +279,7 @@ export async function buildAssistantReplyContentFromInputs(
       return block;
     });
     const mediaContent = [...mediaBlocks, ...failureBlocks];
+    mediaByInput[entry.sourceIndex]?.push(...mediaContent);
     content.push(...mediaContent);
     persistedContent.push(...mediaContent);
   }
@@ -297,6 +300,7 @@ export async function buildAssistantReplyContentFromInputs(
   return {
     assistantContent,
     ...(mediaBySource.size > 0 ? { mediaBySource } : {}),
+    ...(mediaByInput.some((blocks) => blocks.length > 0) ? { mediaByInput } : {}),
     persistedAssistantContent:
       persistedContent.length > 0
         ? persistedContent
