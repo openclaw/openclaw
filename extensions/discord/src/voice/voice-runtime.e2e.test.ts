@@ -100,7 +100,7 @@ defineDiscordVoiceTests(
     });
 
     it.each(["stt-tts", "agent-proxy"] as const)(
-      "explains a destination identity failure without starting a %s turn",
+      "explains a speaker identity failure without starting a %s turn",
       async (mode) => {
         sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
           options.assertPlatformSendAuthorized();
@@ -112,12 +112,7 @@ defineDiscordVoiceTests(
           guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
           type: ChannelType.GuildVoice,
         }));
-        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
-          if (guildId === "g2") {
-            throw new Error("Missing Access");
-          }
-          return { user: { id: userId, username: userId }, roles: [] };
-        });
+        client.fetchMember.mockRejectedValue(new Error("Missing Access"));
         const manager = createManager(
           makeVoiceConfig(
             {

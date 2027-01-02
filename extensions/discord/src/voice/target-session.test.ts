@@ -339,8 +339,9 @@ defineDiscordVoiceTests((h) => {
 
   it("answers in the voice channel's chat while access can't be checked", async () => {
     const voice = await join({});
-    voice.client.fetchGuild.mockRejectedValue(new Error("Discord is unavailable"));
+    voice.client.fetchGuild.mockRejectedValueOnce(new Error("Discord is unavailable"));
     expect(await voice.chat(ALICE)).toBe(own);
+    expect(await voice.chat(ALICE)).toBe(shared);
     voice.entry.guildName = "Guild";
     const asked = createDeferred<void>();
     voice.client.fetchGuild.mockImplementation(() => {
