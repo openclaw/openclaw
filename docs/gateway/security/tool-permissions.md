@@ -138,10 +138,10 @@ Extra mounts in `sandbox.docker.binds` cannot point to `/etc`, `/private/etc`, `
 
 Set `agents.defaults.sandbox.workspaceAccess` to `"ro"` or `"none"`, and deny `write`, `edit`, `apply_patch`, `exec`, and `process`.
 
-| Key                                   | Default | Meaning                                                                                   |
-| ------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| `tools.exec.applyPatch.workspaceOnly` | `false` | Set `true` to restrict host patches to the workspace.                                     |
-| `tools.fs.workspaceOnly`              | Unset   | `true` limits `read`, `write`, `edit`, `apply_patch`, and image loading to the workspace. |
+| Key                                   | Default | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools.exec.applyPatch.workspaceOnly` | `false` | Set `true` to restrict host patches to the workspace.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tools.fs.workspaceOnly`              | Unset   | `true` confines `read`, `write`, `edit`, `apply_patch`, and native prompt image auto-loading to the workspace. Images use the effective agent workspace. Host file tools also cover the repo's registered linked worktrees. A hidden native sub-agent's file root is the given `cwd` or its [separate managed checkout](/concepts/managed-worktrees). Restricted [permission modes](/gateway/permission-modes) can retain the inherited root. |
 
 Session permission modes can override both settings. Required workspace roots and sandbox limits still apply. See [apply_patch settings](/tools/apply-patch#settings).
 
