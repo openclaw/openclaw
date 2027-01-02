@@ -57,12 +57,6 @@ function describeFailure(error: unknown, expired: boolean): Failure {
     : ["⚠️ A file may not have arrived. If not, ask for it as text.", `outcome unknown (${name})`];
 }
 
-const stopRequestOn = (signal?: AbortSignal) => () => {
-  if (signal?.aborted) {
-    throw new PlatformMessageNotDispatchedError("stopped", { cause: signal.reason });
-  }
-};
-
 export async function sendSmsReply(
   target: { account: ResolvedSmsAccount; to: string },
   reply: { text?: string; mediaUrls: readonly string[] },
@@ -95,41 +89,48 @@ export async function sendSmsReply(
         signal,
         ({ reason }) => new PlatformMessageNotDispatchedError("stopped waiting", { cause: reason }),
       );
-      await sendPreparedSmsMediaAttempt({
-        ...target,
-        attempt,
-        beforeRequest: stopRequestOn(signal),
-      });
+      await sendPreparedSmsMediaAttempt({ ...target, attempt, setupSignal: signal });
       visibleReplySent = true;
     } catch (error) {
+      failures.push(error);
       const unsent = error instanceof PlatformMessageNotDispatchedError;
       if (unsent) {
         void preparing?.then((late) => late.cleanupHostedMedia()).catch(() => undefined);
       }
-      const stopped = turnSignal?.aborted;
       const [note, reason] = describeFailure(error, deadline.aborted);
-      warn(
-        stopped && unsent
-          ? "SMS reply attachment held back: the turn was stopped"
-          : `SMS reply attachment failed: ${reason}`,
-      );
-      if (stopped) {
-        return { visibleReplySent };
-      }
-      failures.push(error);
       notes.add(note);
+      if (turnSignal?.aborted && unsent) {
+        warn("SMS reply attachment held back: the turn was stopped");
+      } else {
+        warn(`SMS reply attachment failed: ${reason}`);
+      }
+      if (turnSignal?.aborted) {
+        break;
+      }
     }
   }
-  if (failures.length > 0) {
-    const noted = await sendSmsTextChunks({
-      ...target,
-      text: [...notes].join("\n"),
-      beforeRequest: stopRequestOn(turnSignal),
-    }).then(() => true, isChannelPartialDeliveryError);
-    visibleReplySent ||= noted;
-    if (!visibleReplySent && !turnSignal?.aborted) {
-      throw failures[0];
+  if (failures.length > 0 && !turnSignal?.aborted) {
+    try {
+      await sendSmsTextChunks({
+        ...target,
+        text: [...notes].join("\n"),
+        setupSignal: turnSignal,
+      });
+      visibleReplySent = true;
+    } catch (error) {
+      failures.push(error);
+      visibleReplySent ||= isChannelPartialDeliveryError(error);
     }
   }
-  return { visibleReplySent };
+  if (visibleReplySent || failures.length === 0) {
+    return { visibleReplySent };
+  }
+  const unclear = failures.find((error) => !(error instanceof PlatformMessageNotDispatchedError));
+  if (!turnSignal?.aborted) {
+    throw unclear ?? failures[0];
+  }
+  return {
+    visibleReplySent,
+    ...(unclear ? { suppression: { reason: "adapter_returned_no_identity" as const } } : {}),
+  };
 }

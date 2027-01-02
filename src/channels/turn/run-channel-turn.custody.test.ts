@@ -4,6 +4,8 @@ import type { DispatchReplyWithDispatcher } from "../../auto-reply/reply/provide
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { PlatformMessageNotDispatchedError as SendRejected } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { getReplyDeliveryStop } from "../../sessions/session-controller.storage.js";
 import { createDirectPendingFinalCustody } from "./direct-delivery-custody.js";
 import { dispatchRoutedChannelTurn } from "./lifecycle.js";
 import { createCtx } from "./run-channel-turn.delivery.test-helpers.js";
@@ -142,18 +144,36 @@ it.each(["raw", "prepared"] as const)(
   },
 );
 
-it("hands deliver the abort signal of the turn's reply operation", async () => {
-  const turn = new AbortController();
-  dispatchCore.mockImplementationOnce(async (params) => {
-    params.replyOptions.onReplyOperationOwned({ abortSignal: turn.signal });
-    return await dispatchPayload({ text: "reply" })(params);
-  });
-  const deliver = vi.fn(async (_payload: ReplyPayload, _info: { abortSignal?: AbortSignal }) => ({
-    visibleReplySent: true,
-  }));
-  await dispatch({ deliver });
-  expect(deliver.mock.calls[0]?.[1].abortSignal).toBe(turn.signal);
-});
+it.each(["run", "delivery"] as const)(
+  "hands deliver a signal that a %s stop aborts",
+  async (stop) => {
+    const operation = createReplyOperation({
+      sessionKey: completion.sessionKey,
+      sessionId: completion.sessionId,
+      resetTriggered: false,
+    });
+    dispatchCore.mockImplementationOnce(async (params) => {
+      params.replyOptions.onReplyOperationOwned(operation);
+      return await dispatchPayload({ text: "reply" })(params);
+    });
+    const aborted: unknown[] = [];
+    await dispatch({
+      deliver: async (_payload, { abortSignal }) => {
+        aborted.push(abortSignal?.aborted);
+        if (stop === "run") {
+          operation.abortByUser();
+        } else {
+          operation.freezeAbort();
+          getReplyDeliveryStop(operation).abort();
+        }
+        aborted.push(abortSignal?.aborted);
+        return { visibleReplySent: true };
+      },
+    });
+    operation.complete();
+    expect(aborted).toEqual([false, true]);
+  },
+);
 
 it("retains custody across posts but rejects a replaced writer", async () => {
   currentEntry = currentWriter;

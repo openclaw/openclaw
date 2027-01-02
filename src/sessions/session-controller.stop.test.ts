@@ -28,6 +28,7 @@ import {
   stopSession,
   type SessionStopSource,
 } from "./session-controller.stop.js";
+import { getReplyDeliveryStop } from "./session-controller.storage.js";
 
 function stopHook() {
   const hook = vi.fn<(event: InternalHookEvent) => void>();
@@ -594,3 +595,25 @@ it.each(["reject", "continue"] as const)(
     expect(outcome.failures).toEqual([{ target: queued, error: cleanupError }]);
   },
 );
+
+it.each([
+  ["channel-user", true],
+  ["client-session", true],
+  ["interrupt", false],
+  ["restart", false],
+] as const)("a %s stop of a finished run stops its delivery: %s", async (source, stopped) => {
+  const { operation } = fixture();
+  const current = operation();
+  current.freezeAbort();
+  await stopSession({
+    source,
+    capture: captureSessionControllerStop({ operations: [current] }),
+    ...(source === "interrupt" || source === "restart"
+      ? {}
+      : { hookContext: { sessionKey: current.key } }),
+  }).completed;
+
+  expect(getReplyDeliveryStop(current).signal.aborted).toBe(stopped);
+  expect(current.abortSignal.aborted).toBe(false);
+  expect(current.result).toBeNull();
+});

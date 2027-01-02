@@ -36,7 +36,7 @@ import {
   type SessionControllerStopEffect,
   type SessionControllerStopRunEffect,
 } from "./session-controller.stop-capture.js";
-import { rpcSourcesByRunId } from "./session-controller.storage.js";
+import { getReplyDeliveryStop, rpcSourcesByRunId } from "./session-controller.storage.js";
 
 export {
   captureSessionControllerStop,
@@ -88,6 +88,7 @@ const STOP_SOURCE_CAUSE = {
 type SessionStopPolicy = Readonly<{
   cancelQueued: boolean;
   stopChildren: boolean;
+  stopDelivery: boolean;
   recordMessageCutoff: boolean;
   fireCommandHook: boolean;
 }>;
@@ -95,12 +96,14 @@ type SessionStopPolicy = Readonly<{
 const commandStop = {
   cancelQueued: true,
   stopChildren: true,
+  stopDelivery: true,
   recordMessageCutoff: false,
   fireCommandHook: true,
 } as const;
 const ownerStop = {
   cancelQueued: false,
   stopChildren: false,
+  stopDelivery: false,
   recordMessageCutoff: false,
   fireCommandHook: false,
 } as const;
@@ -294,6 +297,11 @@ function applySessionControllerStop(
       return accepted;
     };
   };
+  const stopDelivery = (operation: ReplyOperation | undefined) => {
+    if (operation && SESSION_STOP_POLICY[params.source].stopDelivery) {
+      getReplyDeliveryStop(operation).abort(reason);
+    }
+  };
   const countFinalizing = (aborted: boolean, operation: ReplyOperation | undefined) => {
     if (
       !aborted &&
@@ -319,8 +327,9 @@ function applySessionControllerStop(
         ? createAgentRunDirectAbortError("reset")
         : reason;
     const cancel = once(
-      () =>
-        abortSessionControllerInput(
+      () => {
+        stopDelivery(operation);
+        return abortSessionControllerInput(
           input,
           inputReason ??
             (operation
@@ -329,7 +338,8 @@ function applySessionControllerStop(
           assertCurrent,
           params.source === "access-loss",
           params.beforeInputAbort,
-        ),
+        );
+      },
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||
         (!wasRetiring &&
@@ -421,6 +431,7 @@ function applySessionControllerStop(
       };
       const cancel = once(
         () => {
+          stopDelivery(operation);
           if (!isCurrentSessionControllerOperation(operation)) {
             return false;
           }

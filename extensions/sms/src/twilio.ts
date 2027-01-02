@@ -14,6 +14,7 @@ import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asNullableObjectRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { readRequestBodyWithLimit } from "openclaw/plugin-sdk/webhook-ingress";
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
@@ -265,7 +266,7 @@ async function requestTwilioApi(params: {
   account: ResolvedSmsAccount;
   init?: Omit<RequestInit, "headers"> & { headers?: Record<string, string> };
   timeoutMs?: number;
-  beforeRequest?: () => void;
+  setupSignal?: AbortSignal;
 }): Promise<string> {
   const baseUrl =
     params.api === "accounts"
@@ -283,7 +284,17 @@ async function requestTwilioApi(params: {
     },
   } satisfies RequestInit;
   let requestDispatched = false;
-  const { response, release } = await fetchWithSsrFGuard({
+  const setup = new AbortController();
+  const endSetup = () => {
+    if (!requestDispatched) {
+      setup.abort(params.setupSignal?.reason);
+    }
+  };
+  params.setupSignal?.addEventListener("abort", endSetup, { once: true });
+  if (params.setupSignal?.aborted) {
+    endSetup();
+  }
+  const request = fetchWithSsrFGuard({
     url: url.toString(),
     init,
     beforeRequest: () => {
@@ -292,7 +303,7 @@ async function requestTwilioApi(params: {
         return;
       }
       assertTwilioRequestCredentialsAvailable(params.account);
-      params.beforeRequest?.();
+      setup.signal.throwIfAborted();
       requestDispatched = true;
     },
     auditContext: "sms-twilio-api",
@@ -304,6 +315,11 @@ async function requestTwilioApi(params: {
     requireHttps: true,
     timeoutMs: params.timeoutMs ?? TWILIO_API_TIMEOUT_MS,
   });
+  const { response, release } = await racePromiseWithAbortSignal(
+    request,
+    setup.signal,
+    ({ reason }) => new PlatformMessageNotDispatchedError("stopped waiting", { cause: reason }),
+  );
   let ok: boolean;
   let status: number;
   let text: string;
@@ -421,7 +437,7 @@ export async function sendSmsViaTwilio(params: {
   text?: string;
   mediaUrls?: readonly string[];
   onPlatformSendDispatch?: () => Promise<void>;
-  beforeRequest?: () => void;
+  setupSignal?: AbortSignal;
 }): Promise<SmsSendResult> {
   assertSmsCredentialOwnerAvailable(params.account);
   if (!params.account.fromNumber && !params.account.messagingServiceSid) {
@@ -470,7 +486,7 @@ export async function sendSmsViaTwilio(params: {
     path: "/Messages.json",
     api: "accounts",
     init,
-    beforeRequest: params.beforeRequest,
+    setupSignal: params.setupSignal,
   });
   const payload = parseTwilioSuccessPayload(text);
   const sid = payload.sid?.trim();

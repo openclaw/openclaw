@@ -41,6 +41,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { getReplyDeliveryStop } from "../../sessions/session-controller.storage.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
@@ -392,7 +393,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const replyOptions: InternalGetReplyOptions = {
     ...baseReplyOptions,
     onReplyOperationOwned: (operation) => {
-      turnSignal = operation.abortSignal;
+      turnSignal = AbortSignal.any([operation.abortSignal, getReplyDeliveryStop(operation).signal]);
       return baseReplyOptions?.onReplyOperationOwned?.(operation);
     },
     assertChannelAuthority: params.assertAuthority,

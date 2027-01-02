@@ -477,21 +477,32 @@ describe("Twilio SMS helpers", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("sends nothing when the caller's last check refuses the request", async () => {
+  it("stops waiting for request setup when its signal aborts, and never sends late", async () => {
     const fetchImpl = mockTwilioFetch();
-    const refusal = new PlatformMessageNotDispatchedError("stopped", { cause: undefined });
+    const setup = Promise.withResolvers<void>();
+    effectGate.prepare = () => setup.promise;
+    const stop = new AbortController();
+    const sending = sendSmsViaTwilio({ ...createTwilioSendInput(), setupSignal: stop.signal });
+    await vi.waitFor(() => expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce());
+    stop.abort();
+
+    await expect(sending).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    effectGate.prepare = undefined;
+    setup.resolve();
+    await expect(fetchWithSsrFGuardMock.mock.results[0]?.value).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("settles a request that had started when its signal aborts", async () => {
+    const stop = new AbortController();
+    mockTwilioFetch(async () => {
+      stop.abort();
+      return new Response(JSON.stringify({ sid: "SM1" }), { status: 201 });
+    });
 
     await expect(
-      sendSmsViaTwilio({
-        account: createAccount(),
-        to: "+15551234567",
-        text: "hello",
-        beforeRequest: () => {
-          throw refusal;
-        },
-      }),
-    ).rejects.toBe(refusal);
-    expect(fetchImpl).not.toHaveBeenCalled();
+      sendSmsViaTwilio({ ...createTwilioSendInput(), setupSignal: stop.signal }),
+    ).resolves.toMatchObject({ sid: "SM1" });
   });
 
   it("sends MMS with repeated MediaUrl fields and no required text body", async () => {

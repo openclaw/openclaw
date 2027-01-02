@@ -21,6 +21,7 @@ import {
   shouldComputeCommandAuthorized,
 } from "openclaw/plugin-sdk/command-detection";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -224,7 +225,9 @@ describe("SMS replies with attachments", () => {
       const { to } = params;
       await params.onPlatformSendDispatch?.();
       await onRequestSetup(params);
-      params.beforeRequest?.();
+      if (params.setupSignal?.aborted) {
+        throw new PlatformMessageNotDispatchedError("stopped", { cause: undefined });
+      }
       return { sid: `SM${sendSmsViaTwilio.mock.calls.length}`, to };
     });
     const media = path.join(state.stateDir, "media", "outbound");
@@ -266,6 +269,7 @@ describe("SMS replies with attachments", () => {
     getReplyFromConfig.mockImplementation(async (_ctx, options) => {
       const answers = Array.from(replies, (reply) => ({ ...reply, replyToId: messageSid }));
       if (kind === "final") {
+        Object(options).replyOperation.freezeAbort();
         return answers;
       }
       const onBlockReply = expectDefined(options?.onBlockReply, "block reply callback");
@@ -336,14 +340,14 @@ describe("SMS replies with attachments", () => {
   }
 
   const reply = (
-    mediaUrl: string,
+    mediaUrls: string | string[],
     overrides: SmsChannelConfig = {},
     timeouts?: OpenClawConfig["timeouts"],
     turnSignal?: AbortSignal,
   ) =>
     sendSmsReply(
       { account: accountFor(overrides), to: from },
-      { mediaUrls: [mediaUrl] },
+      { mediaUrls: [mediaUrls].flat() },
       { cfg: { ...cfg, timeouts }, agentId: "main", turnSignal },
       warn,
     );
@@ -439,21 +443,28 @@ describe("SMS replies with attachments", () => {
     ["an aborted run", () => abortAgentHarnessRun("first")],
   ];
 
-  it.each(stops)("sends no picture when %s lands while it loads", async (_name, stop) => {
-    let stopping: unknown;
-    onStore = async () => {
-      await (stopping ??= stop());
-    };
-    await receiveText("block", { text, mediaUrl: files.fits });
+  it.each([
+    ["block", ...stops[0]!],
+    ["block", ...stops[1]!],
+    ["final", ...stops[0]!],
+  ] as const)(
+    "sends no picture of a %s when %s lands while it loads",
+    async (kind, _name, stop) => {
+      let stopping: unknown;
+      onStore = async () => {
+        await (stopping ??= stop());
+      };
+      await receiveText(kind, { text, mediaUrl: files.fits });
 
-    expect(stopping).toBeDefined();
-    await stopping;
-    expect(sent()[0]).toEqual([text, 0]);
-    expect(pictures()).toBe(0);
-    expect(sent()).not.toContainEqual([notSentNote, 0]);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("turn was stopped"));
-    await vi.waitFor(async () => expect(await kept()).toBe(0));
-  });
+      expect(stopping).toBeDefined();
+      await stopping;
+      expect(sent()[0]).toEqual([text, 0]);
+      expect(pictures()).toBe(0);
+      expect(sent()).not.toContainEqual([notSentNote, 0]);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("turn was stopped"));
+      await vi.waitFor(async () => expect(await kept()).toBe(0));
+    },
+  );
 
   it.each(stops)("sends no picture when %s lands during request setup", async (_name, stop) => {
     let stopping: unknown;
@@ -610,6 +621,43 @@ describe("SMS replies with attachments", () => {
       ["⚠️ A file was too big to text. Ask for ", 0],
       ["a smaller one.", 0],
     ]);
+  });
+
+  const loseResponse = () => {
+    onRequestSetup = ({ mediaUrls }) => {
+      throw mediaUrls
+        ? new Error("socket closed")
+        : new PlatformMessageNotDispatchedError("offline", { cause: undefined });
+    };
+  };
+
+  it("keeps an attachment-only reply unclear when one of its sends was", async () => {
+    loseResponse();
+
+    await expect(reply([files.tooBig, files.fits])).rejects.toThrow("socket closed");
+    expect(sendSmsViaTwilio).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a stopped attachment-only reply unclear when one of its sends was", async () => {
+    const turn = new AbortController();
+    onRequestSetup = () => {
+      turn.abort();
+      throw new Error("socket closed");
+    };
+
+    expect(await reply([files.fits, files.fits], {}, undefined, turn.signal)).toEqual({
+      visibleReplySent: false,
+      suppression: { reason: "adapter_returned_no_identity" },
+    });
+    expect(sendSmsViaTwilio).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an attachment-only reply unclear when only its note was", async () => {
+    onRequestSetup = () => {
+      throw new Error("socket closed");
+    };
+
+    await expect(reply(files.tooBig)).rejects.toThrow("socket closed");
   });
 
   it("does not count an attachment-only reply as sent when nothing went out", async () => {
