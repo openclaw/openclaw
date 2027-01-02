@@ -602,6 +602,17 @@ describe("CLI execution cancellation", () => {
     expect(rows.at(-1)).toMatchObject({ stopReason: "aborted" });
     expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
   });
+  it.each([
+    ["a newer native record", recorded, "plugin"],
+    ["a fourth message", [...recorded, ...fourthTail], "plugin"],
+    ["a fourth message on the process path", [...recorded, ...fourthTail], "process"],
+    ["a newer native record and a clean exit", recorded, "settled"],
+  ])("keeps a stopped reply after a tool call and %s", async (_name, later, via) => {
+    const rows = await interrupt([readTool, ...tail, stopHook, ...later], via);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["More", "Working."]);
+    expect(rows.at(-1)).toMatchObject({ stopReason: "aborted" });
+    expect(rows.at(-1)).not.toHaveProperty("__openclaw.externalId");
+  });
   it("retains both records when restart follows a clean plugin result", async () => {
     const rows = await interrupt([note, finalResult], "settled");
     expect(rows[1]).toMatchObject({ stopReason: "stop" });

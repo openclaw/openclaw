@@ -202,8 +202,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
-    if (stoppedResult && output && pendingNativeText !== undefined) {
-      output.pendingNativeText ||= claudeVisibleText(pendingNativeText);
+    if (stoppedResult && output && (pendingNativeText ?? output.resumeCheckpointId) !== undefined) {
+      output.pendingNativeText ||= claudeVisibleText(pendingNativeText ?? output.text);
       pendingNativeText = "";
       pendingRawStart = undefined;
     }
