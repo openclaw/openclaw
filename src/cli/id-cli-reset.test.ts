@@ -180,3 +180,25 @@ it("rejects conflicting modes without a write", async () => {
   await expect(reset("--status", "--cancel")).rejects.toThrow("not both");
   expect(gateway).not.toHaveBeenCalled();
 });
+
+const malformedResetReplies: Array<[string[], unknown]> = [
+  [["--status"], null],
+  [["--status"], {}],
+  [["--status"], { state: 123 }],
+  [["--cancel"], null],
+  [["--cancel"], {}],
+  [["--cancel"], { cancelled: "yes" }],
+  [["--yes"], null],
+  [["--yes"], {}],
+  [["--yes"], { impact: null }],
+  [["--yes"], { impact: "bad" }],
+];
+it.each(malformedResetReplies)(
+  "rejects malformed openclawId.reset reply %j for %j before writing text or JSON",
+  async (args, reply) => {
+    gateway.mockResolvedValue(reply);
+    await expect(reset(...args)).rejects.toThrow("Invalid openclawId.reset response");
+    await expect(reset(...args, "--json")).rejects.toThrow("Invalid openclawId.reset response");
+    expect(output).toBe("");
+  },
+);

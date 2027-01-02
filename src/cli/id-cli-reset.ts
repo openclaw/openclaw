@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
@@ -70,13 +71,28 @@ export async function runReset(opts: ResetOpts) {
     throwExpectedCliError("Use either --status or --cancel, not both.");
   }
   const signal = getAsyncWorkSignal();
-  const request = <A extends keyof ResetReplies>(action: A) =>
-    callGatewayFromCliWithTransport<ResetReplies[A]>(
+  const request = async <A extends keyof ResetReplies>(action: A): Promise<ResetReplies[A]> => {
+    const reply = await callGatewayFromCliWithTransport<ResetReplies[A]>(
       "openclawId.reset",
       opts,
       { action },
       { scopes: ["operator.admin"], progress: false, signal },
     );
+    const field = action === "preview" ? "impact" : action === "cancel" ? "cancelled" : "state";
+    const ok =
+      isRecord(reply) &&
+      (action === "start"
+        ? true
+        : action === "preview"
+          ? isRecord(reply.impact)
+          : action === "cancel"
+            ? typeof reply.cancelled === "boolean"
+            : typeof reply.state === "string" && reply.state.length > 0);
+    if (!ok) {
+      throwExpectedCliError(`Invalid openclawId.reset response: missing ${field}`);
+    }
+    return reply as ResetReplies[A];
+  };
   const write = (data: unknown, text: string) =>
     process.stdout.write(`${opts.json ? JSON.stringify(data) : text}\n`);
   if (opts.cancel) {
