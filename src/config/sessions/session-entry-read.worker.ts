@@ -359,14 +359,19 @@ export function readExactSessionEntriesWithLifecycle(
               if (request.projection === "patch-binding") {
                 const [sessionKey] = request.sessionKeys;
                 const row = readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
-                const next =
-                  row &&
-                  projectSessionEntryPatch({
-                    ...request.patch,
-                    sessionKey,
-                    existing: row.entry,
-                    writeBase: row.entry,
-                  });
+                let next;
+                try {
+                  next =
+                    row &&
+                    projectSessionEntryPatch({
+                      ...request.patch,
+                      sessionKey,
+                      existing: row.entry,
+                      writeBase: row.entry,
+                    });
+                } catch {
+                  next = undefined;
+                }
                 return {
                   kind: "session-exact-entries" as const,
                   entries: [],

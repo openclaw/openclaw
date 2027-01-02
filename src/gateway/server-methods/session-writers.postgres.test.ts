@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -29,6 +30,7 @@ import { setSessionReactionAsync } from "../../config/sessions/session-reaction-
 import { initializeSessionTranscriptInWorker } from "../../config/sessions/session-transcript-initialization.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
 import {
   flushAgentToolUsage,
@@ -733,7 +735,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       `select session_key from ${b.schema}.session_nodes where current_session_id=$1 for update`,
       [b.scope.sessionId],
     );
-    using earlier = await reserve(d);
     const queued = pending(b.scope.storePath);
     const patch = track(
       applySessionEntryPatch({
@@ -745,9 +746,6 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         skipMaintenance: true,
       }),
     );
-    await poll(queued).toBe(1);
-    expect(await blocked()).toBe(1);
-    earlier.release();
     await poll(blocked).toBe(2);
     for (const { key, scope } of [b, c, d]) {
       const hash = createHash("sha256").update(`${key}:${scope.sessionKey}`).digest();
@@ -772,6 +770,116 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       label: "Trip notes",
     });
     expect(await blocked()).toBe(1);
+  });
+  it.each(["rename", "revision"])(
+    "applies a checked plugin title after a held same-chat %s",
+    async (kind) => {
+      const { a: target, to } = sharedConversation("Old label");
+      const { scope, schema } = target;
+      const source = await captureSource(chat());
+      const revision = kind === "revision" ? { lifecycleRevision: randomUUID() } : {};
+      const blocked = await hold();
+      await gate!.query(
+        `select session_key from ${schema}.session_nodes where current_session_id=$1 for update`,
+        [scope.sessionId],
+      );
+      const earlier = track(
+        applySessionEntryPatch({
+          ...scope,
+          patch: { label: "New label", ...revision },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(blocked).toBe(1);
+      const later = track(
+        applySessionEntryPatch({
+          ...scope,
+          expected: { sessionId: scope.sessionId, ...revision },
+          patch: { label: "Old label" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(() => {
+        const queued = state.queues.get(scope.storePath)?.pending[0];
+        return queued && !queued.resolveKeys;
+      }).toBe(true);
+      await gate!.query("ROLLBACK");
+      expect(await earlier).toMatchObject({ label: "New label", ...revision });
+      expect(await later).toMatchObject({ label: "Old label", ...revision });
+      expect(await getSessionEntryAsync(scope)).toMatchObject({ label: "Old label", ...revision });
+      const sql = `select label from ${schema}.conversations where delivery_target=$1`;
+      expect((await client.query(sql, [to])).rows).toEqual([{ label: "Old label" }]);
+    },
+  );
+  it("waits for an unrelated blocked chat when a checked source is contended", async () => {
+    const [a, b] = pair();
+    const d = chat();
+    const source = await captureSource(d);
+    const blocked = await block(a);
+    using earlier = await reserve(d);
+    const patch = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        patch: { label: "Ordered" },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(() => {
+      const queued = state.queues.get(b.scope.storePath)?.pending[0];
+      return queued && !queued.resolveKeys;
+    }).toBe(true);
+    earlier.release();
+    await earlier.done;
+    expect(await blocked()).toBe(1);
+    expect(storeWriteQueued(b)).toBe(true);
+    await gate!.query("ROLLBACK");
+    expect(await patch).toMatchObject({ label: "Ordered" });
+    expect(await getSessionEntryAsync(b.scope)).toMatchObject({ label: "Ordered" });
+  });
+  it("saves a checked plugin title with a saturated store reader and honors abort", async () => {
+    const [target, other] = pair();
+    const { scope } = target;
+    const source = await captureSource(other);
+    const held = Promise.withResolvers<never>();
+    const { pool } = sessionStoreLane;
+    const filling = pool.run(() => held.promise, { inputBytes: DEFAULT_WORKER_PENDING_BYTES });
+    const cleanup = Promise.allSettled([filling]);
+    try {
+      await expect(pool.run(() => held.promise, { inputBytes: 1 })).rejects.toMatchObject({
+        code: "overloaded",
+      });
+      const saved = await applySessionEntryPatch({
+        ...scope,
+        patch: { label: "Still saved" },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      });
+      expect(saved).toMatchObject({ label: "Still saved" });
+      const abort = new AbortController();
+      const reason = new Error("patch canceled");
+      const read = pool.runDatabaseRead.bind(pool);
+      using attempt = vi.spyOn(pool, "runDatabaseRead").mockImplementationOnce(async (...args) => {
+        try {
+          return await read(...args);
+        } finally {
+          abort.abort(reason);
+        }
+      });
+      await expect(
+        applySessionEntryOperation(
+          scope,
+          { kind: "public-fields", patch: { label: "Canceled" } },
+          { workerGuard: { source }, signal: abort.signal, skipMaintenance: true },
+        ),
+      ).rejects.toBe(reason);
+      expect(attempt).toHaveBeenCalledOnce();
+    } finally {
+      held.reject(new Error("release capacity"));
+      await cleanup;
+    }
+    expect(await getSessionEntryAsync(scope)).toMatchObject({ label: "Still saved" });
   });
   it("refuses an entry patch if the source changed after preparation", async () => {
     const [target, source] = pair();

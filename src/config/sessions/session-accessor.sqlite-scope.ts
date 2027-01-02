@@ -162,7 +162,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
   chatKeys?: readonly string[],
   priority?: "stop",
   sqliteScoped?: boolean,
-  resolveChatKeys?: () => Promise<readonly string[]>,
+  resolveChatKeys?: (contended: boolean) => Promise<readonly string[]>,
 ): Promise<T> {
   const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);

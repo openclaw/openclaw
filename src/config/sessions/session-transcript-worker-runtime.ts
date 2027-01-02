@@ -398,7 +398,9 @@ export function retainSessionHistoryWorkerDatabase(
                       },
                     );
                   },
-                  Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
+                  options.waitForCapacity === false
+                    ? 0
+                    : Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
                   requestSignal,
                 );
               },
