@@ -1,5 +1,6 @@
 import { calculateCost, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderResolveDynamicModelContext } from "openclaw/plugin-sdk/plugin-entry";
+import { findConfiguredProviderModel } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import {
   applyModelCompatPatch,
@@ -43,10 +44,11 @@ function isFireworksGlmModelId(modelId: string): boolean {
 
 function resolveNativeStreamingUsage(
   configured: ProviderResolveDynamicModelContext["providerConfig"],
+  providerId: string,
   modelId: string,
   fallback?: { api?: string; baseUrl?: string; compat?: { supportsUsageInStreaming?: boolean } },
 ) {
-  const selected = configured?.models?.find((row) => row.id.trim() === modelId);
+  const selected = findConfiguredProviderModel(configured, providerId, modelId);
   const route = {
     api: selected?.api ?? configured?.api ?? fallback?.api ?? "openai-completions",
     baseUrl:
@@ -87,6 +89,7 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
               };
           const supportsUsageInStreaming = resolveNativeStreamingUsage(
             ctx.providerConfig,
+            ctx.provider,
             modelId,
             {
               api: template?.api,
@@ -151,7 +154,7 @@ export default defineSingleProviderPluginEntry({
         )?.[1];
       const normalized = applyModelCompatPatch(model, {
         supportsUsageInStreaming:
-          resolveNativeStreamingUsage(configured, model.id, model) ??
+          resolveNativeStreamingUsage(configured, providerId, model.id, model) ??
           model.compat?.supportsUsageInStreaming ??
           true,
         supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,

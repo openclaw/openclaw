@@ -78,6 +78,58 @@ it.each([
   expect(wrapModel(model)).toBeUndefined();
 });
 
+it.each([
+  ["legacy qualified row", glmId, [{ id: `fireworks/${glmId}`, off: true }], false],
+  ["legacy custom row", customId, [{ id: `fireworks/${customId}`, off: true }], false],
+  [
+    "exact row before legacy fallback",
+    glmId,
+    [{ id: `fireworks/${glmId}`, off: true }, { id: glmId }],
+    true,
+  ],
+  ["merged row", glmId, [{ id: glmId }, { id: glmId, off: true }], false],
+  ["foreign prefix", glmId, [{ id: `other/${glmId}`, off: true }], true],
+] as const)(
+  "serializes the selected model's usage preference for a %s",
+  async (_name, id, rows, enabled) => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const catalog = buildFireworksProvider();
+    const template = catalog.models.find((row) => row.id === glmId);
+    assert(template);
+    const models = rows.map((row) => ({
+      ...template,
+      id: row.id,
+      ...("off" in row ? { compat: { supportsUsageInStreaming: false } } : {}),
+    }));
+    const config = { models: { providers: { fireworks: { baseUrl: catalog.baseUrl, models } } } };
+    const original = createModel({ id });
+    const model = provider.normalizeResolvedModel?.({
+      config,
+      provider: "fireworks",
+      modelId: original.id,
+      model: original,
+    });
+    assert(model);
+    const stream = await streamSimple(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
+      {
+        apiKey: "synthetic-unused-key",
+        onPayload(payload) {
+          expect(payload).toHaveProperty("stream", true);
+          if (enabled) {
+            expect(payload).toHaveProperty("stream_options.include_usage", true);
+          } else {
+            expect(payload).not.toHaveProperty("stream_options");
+          }
+          throw new Error("captured before request");
+        },
+      },
+    );
+    expect((await stream.result()).errorMessage).toBe("captured before request");
+  },
+);
+
 type SavedOptOut = {
   id: string;
   provider?: string;
