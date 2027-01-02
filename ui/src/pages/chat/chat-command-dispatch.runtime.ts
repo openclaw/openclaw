@@ -19,6 +19,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
+  RESET_HOLD,
   captureChatCommandTarget,
   dispatchChatSlashCommand,
   readChatCommandTargetAccess,
@@ -362,8 +363,7 @@ export async function executeQueuedChatCommand(
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
     if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined) {
-      const reason = "The reset may have completed. Check the conversation before retrying.";
-      return setCommandState("held", reason) ? "blocked" : "stop";
+      return setCommandState("held", RESET_HOLD) ? "blocked" : "stop";
     }
     const resetTarget = captureChatCommandTarget(host);
     if (!resetTarget) {

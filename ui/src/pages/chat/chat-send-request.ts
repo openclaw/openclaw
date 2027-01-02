@@ -112,7 +112,6 @@ export async function requestChatSend(
     throw new Error(t("chat.providerReview.pausedBody"));
   }
   const sessionId = params.sessionId ?? (params.intent ? undefined : routingSessionId);
-  const targetId = params.expectedSessionId ?? (params.confirmedReset ? sessionId : undefined);
   const controlUiReconnectResume = Boolean(
     !params.intent && sessionId && state.reconnectResumeSessionId === sessionId,
   );
@@ -120,7 +119,6 @@ export async function requestChatSend(
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),
   );
-  const waitForAudio = hasAudio && !params.detachedCommand && !params.confirmedReset;
   const owner = chatOutboxOwner(state);
   const request = owner.admissions.beginRequest(
     state,
@@ -209,7 +207,7 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
-        ...(targetId ? { expectedSessionId: targetId } : {}),
+        ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
@@ -227,7 +225,7 @@ export async function requestChatSend(
         attachments,
       },
       {
-        timeoutMs: waitForAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         ...(params.confirmedReset && { confirmedReset: true }),
         signal: request.signal,
         ...(onSent ? { onSent } : {}),

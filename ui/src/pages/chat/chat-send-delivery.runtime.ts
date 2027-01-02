@@ -337,6 +337,8 @@ export async function sendPreparedChatQueueItem(
                 prepared.queueMode !== "interrupt" &&
                 Boolean(prepared.queueMode || options?.allowActiveRunSend),
             );
+      const reset = approvedCommand === "reset" && isChatResetCommand(message);
+      const destinationSessionId = reset ? options?.target?.sessionId : host.currentSessionId;
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
@@ -354,7 +356,7 @@ export async function sendPreparedChatQueueItem(
         sendRequestStartedAtMs: requestStartedAtMs,
         sessionKey,
         sessionId:
-          item.sessionId ?? (isVisible() ? (host.currentSessionId ?? undefined) : undefined),
+          item.sessionId ?? (isVisible() ? (destinationSessionId ?? undefined) : undefined),
         agentId: prepared.agentId,
       }));
       if (!sendingItem) {
@@ -446,7 +448,7 @@ export async function sendPreparedChatQueueItem(
           runId,
           sessionKey: route,
           agentId: prepared.agentId,
-          confirmedReset: approvedCommand === "reset" && isChatResetCommand(message),
+          ...(reset && { confirmedReset: true, expectedSessionId: sendingItem.sessionId }),
           ...(!attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
           sendingItem.localCommandName !== "reset" &&
           (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
