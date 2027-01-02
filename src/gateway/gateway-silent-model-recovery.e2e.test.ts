@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -11,9 +11,11 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { activeRuns } from "../agents/code-mode-state.js";
+import { exportTrajectoryCommand } from "../commands/export-trajectory.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -29,21 +31,34 @@ const PRIMARY = "silent-primary";
 const BACKUP = "steady-backup";
 const REFUSING_PRIMARY = "refusing-primary";
 const REFUSING_BACKUP = "refusing-backup";
+const SHARED_PRIMARY = "shared-primary";
 const ANSWER = "The note was saved once.";
 const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
 const UNREACHABLE_PRIMARY = "unreachable-primary";
+const OVERLOADED_PRIMARY = "overloaded-primary";
+const DROP_SECRET = "synthetic-expired-7f3a91";
+const BRACKETED_RESET = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${DROP_SECRET}`;
+const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
   route: "chat" | "scheduled";
+  silences?: number;
   toolOutlivesRun?: boolean;
+  limitsRetries?: boolean;
+  secondAccountAnswers?: boolean;
+  followup?: string;
+  message?: string;
+  noTool?: boolean;
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
   toolStaysInBackground?: boolean;
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
+  overloadWaitsSeconds?: readonly number[];
+  droppedConnections?: { message: string; count: number; status?: number };
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -103,7 +118,21 @@ function scenarioAgent({
   answersWithTool,
   pausedProgramThenDrop,
   primaryUnreachable,
+  overloadWaitsSeconds,
+  droppedConnections,
+  limitsRetries: scenarioLimitsRetries,
+  secondAccountAnswers,
+  noTool,
 }: Scenario): string {
+  if (secondAccountAnswers) {
+    return noTool ? "two-accounts" : "two-accounts-tool";
+  }
+  if (droppedConnections) {
+    return backup === "none" ? "dropped-solo" : "dropped";
+  }
+  if (overloadWaitsSeconds) {
+    return backup === "none" ? "overloaded-solo" : "overloaded";
+  }
   if (primaryUnreachable) {
     return backup === "refuses" ? "unreachable-refused" : "unreachable";
   }
@@ -114,7 +143,7 @@ function scenarioAgent({
     return "answered";
   }
   if (!refusal) {
-    return backup === "none" ? "solo" : "main";
+    return backup !== "none" ? "main" : scenarioLimitsRetries ? "limited" : "solo";
   }
   return backup === "none" ? "refused-solo" : backup === "refuses" ? "refused-twice" : "refused";
 }
@@ -126,9 +155,11 @@ async function startSuite() {
     env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
+  await writeFile(path.join(state.workspaceDir, "notes.txt"), "kept between cases\n");
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
+  const accounts: string[] = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
@@ -168,6 +199,24 @@ async function startSuite() {
               );
               return;
             }
+            const drops = scenario.droppedConnections;
+            if (drops && requests.length > 1) {
+              response.end(
+                requests.length > drops.count + 1
+                  ? anthropicTextTurn(model, ANSWER, "msg_answer", 3, 2)
+                  : anthropicStream([
+                      {
+                        type: "message_start",
+                        message: { id: "msg_reset", usage: { input_tokens: 3, output_tokens: 8 } },
+                      },
+                      {
+                        type: "error",
+                        error: { type: "api_error", message: drops.message, status: drops.status },
+                      },
+                    ]),
+              );
+              return;
+            }
             const save = (text: string) =>
               `await exec(${JSON.stringify({ command: `echo ${text} >> ${effects}` })});`;
             response.end(
@@ -193,9 +242,26 @@ async function startSuite() {
             return;
           }
           requests.push({ model, body, pausedPrograms: activeRuns.size });
+          accounts.push(String(request.headers.authorization));
           if (model === UNREACHABLE_PRIMARY) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
+            return;
+          }
+          if (model === OVERLOADED_PRIMARY && requests.length > 1) {
+            const waits = scenario.overloadWaitsSeconds ?? [];
+            response.writeHead(503, {
+              "content-type": "application/json",
+              "retry-after": String(waits[requests.length - 2] ?? waits.at(-1)),
+            });
+            response.end(
+              JSON.stringify({
+                error: {
+                  message: "Synthetic servers are overloaded",
+                  code: "server_is_overloaded",
+                },
+              }),
+            );
             return;
           }
           if (model === ANSWERING_PRIMARY) {
@@ -239,7 +305,7 @@ async function startSuite() {
                     },
                   },
             ]);
-          } else if (requests.length === 1) {
+          } else if (requests.length === 1 && !scenario.noTool) {
             writeOpenAiResponsesItem(response, "response-tool", {
               type: "function_call",
               id: "fc_effect",
@@ -247,7 +313,12 @@ async function startSuite() {
               name: "exec",
               arguments: JSON.stringify(effect),
             });
-          } else if (model === BACKUP && scenario.backup === "answers") {
+          } else if (
+            (model === BACKUP && scenario.backup === "answers") ||
+            (scenario.secondAccountAnswers && accounts.at(-1) !== accounts[0]) ||
+            (scenario.followup && body.includes(scenario.followup)) ||
+            requests.length > (scenario.silences ?? Infinity) + 1
+          ) {
             writeOpenAiResponsesText(response, {
               text: ANSWER,
               messageId: "answer",
@@ -280,6 +351,7 @@ async function startSuite() {
   const refusingPrimaryRef = `${REFUSING_PRIMARY}/${REFUSING_PRIMARY}`;
   const refusingBackupRef = `${REFUSING_BACKUP}/${REFUSING_BACKUP}`;
   const unreachablePrimaryRef = `${UNREACHABLE_PRIMARY}/${UNREACHABLE_PRIMARY}`;
+  const overloadedPrimaryRef = `${OVERLOADED_PRIMARY}/${OVERLOADED_PRIMARY}`;
   const answeringPrimaryRef = `openai/${ANSWERING_PRIMARY}`;
   const refusedAgent = (fallbacks: string[]) => ({
     workspace: state.workspaceDir,
@@ -314,6 +386,32 @@ async function startSuite() {
     },
     "answered",
   );
+  for (const agentId of ["two-accounts", "two-accounts-tool"]) {
+    await state.writeAuthProfiles(
+      {
+        version: 1,
+        profiles: {
+          [`${SHARED_PRIMARY}:one`]: {
+            type: "api_key",
+            provider: SHARED_PRIMARY,
+            key: "synthetic-one",
+          },
+          [`${SHARED_PRIMARY}:two`]: {
+            type: "api_key",
+            provider: SHARED_PRIMARY,
+            key: "synthetic-two",
+          },
+        },
+        order: { [SHARED_PRIMARY]: [`${SHARED_PRIMARY}:one`, `${SHARED_PRIMARY}:two`] },
+      },
+      agentId,
+    );
+  }
+  for (const agentId of ["dropped", "dropped-solo", "limited"]) {
+    await state.writeJson(`agents/${agentId}/agent/settings.json`, {
+      retry: { provider: { maxRetries: 1 } },
+    });
+  }
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -322,9 +420,20 @@ async function startSuite() {
       entries: {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        "two-accounts": {
+          workspace: state.workspaceDir,
+          model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
+        },
+        "two-accounts-tool": {
+          workspace: state.workspaceDir,
+          model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
+        },
+        limited: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
+        dropped: refusedAgent([backupRef]),
+        "dropped-solo": refusedAgent([]),
         unreachable: {
           workspace: state.workspaceDir,
           model: { primary: unreachablePrimaryRef, fallbacks: [backupRef] },
@@ -332,6 +441,14 @@ async function startSuite() {
         "unreachable-refused": {
           workspace: state.workspaceDir,
           model: { primary: unreachablePrimaryRef, fallbacks: [refusingBackupRef] },
+        },
+        overloaded: {
+          workspace: state.workspaceDir,
+          model: { primary: overloadedPrimaryRef, fallbacks: [backupRef] },
+        },
+        "overloaded-solo": {
+          workspace: state.workspaceDir,
+          model: { primary: overloadedPrimaryRef, fallbacks: [] },
         },
         paused: { ...refusedAgent([backupRef]), tools: { codeMode: true } },
         answered: {
@@ -347,9 +464,11 @@ async function startSuite() {
         models: {
           [primaryRef]: params,
           [backupRef]: params,
+          [`${SHARED_PRIMARY}/${SHARED_PRIMARY}`]: params,
           [answeringPrimaryRef]: params,
           [refusingPrimaryRef]: {},
           [unreachablePrimaryRef]: params,
+          [overloadedPrimaryRef]: params,
           [refusingBackupRef]: {},
         },
       },
@@ -360,7 +479,9 @@ async function startSuite() {
       providers: {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
+        [SHARED_PRIMARY]: (({ apiKey: _unused, ...rest }) => rest)(provider(SHARED_PRIMARY)),
         [UNREACHABLE_PRIMARY]: provider(UNREACHABLE_PRIMARY),
+        [OVERLOADED_PRIMARY]: provider(OVERLOADED_PRIMARY),
         openai: {
           baseUrl: `http://127.0.0.1:${claim.port}/backend-api/codex`,
           api: "openai-chatgpt-responses",
@@ -436,6 +557,23 @@ async function startSuite() {
       idempotencyKey: randomUUID(),
       ...(scenario.toolOutlivesRun ? { timeoutMs: 10_000 } : {}),
     });
+    if (scenario.followup) {
+      await expect.poll(() => requests.length, { timeout: TURN_TIMEOUT_MS }).toBeGreaterThan(1);
+      const { runId } = await client.request<{ runId: string }>("chat.send", {
+        sessionKey,
+        message: scenario.message,
+        deliver: false,
+        idempotencyKey: randomUUID(),
+      });
+      await expect
+        .poll(
+          async () =>
+            (await client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 1_000 }))
+              .status,
+          { timeout: 60_000 },
+        )
+        .toBe("ok");
+    }
     const completed = await client.request<{ status: string }>(
       "agent.wait",
       { runId: accepted.runId, timeoutMs: TURN_TIMEOUT_MS },
@@ -443,6 +581,7 @@ async function startSuite() {
     );
     const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
     return {
+      sessionKey,
       status: completed.status,
       shown: JSON.stringify([chatEvents, history.messages]),
       history: history.messages,
@@ -475,19 +614,25 @@ async function startSuite() {
         { timeout: TURN_TIMEOUT_MS, interval: 250 },
       )
       .toBeDefined();
-    return { status: entry?.status, shown: JSON.stringify(entry), history: [] };
+    return { sessionKey: "", status: entry?.status, shown: JSON.stringify(entry), history: [] };
   };
 
   return {
     close,
+    stateDir: state.stateDir,
+    workspaceDir: state.workspaceDir,
     async run(next: Scenario) {
       scenario = next;
       requests.length = 0;
       chatEvents.length = 0;
       lifecycleErrors.length = 0;
+      accounts.length = 0;
       await rm(effects, { force: true });
-      const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
+      const { sessionKey, status, shown, history } = await (next.route === "chat"
+        ? runChat()
+        : runScheduled());
       const outcome = {
+        sessionKey,
         status,
         lifecycleErrors: [...lifecycleErrors],
         replies: chatEvents.filter((event) =>
@@ -497,11 +642,13 @@ async function startSuite() {
         history,
         finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
         models: requests.map((request) => request.model),
+        accounts: [...accounts],
         pausedPrograms: requests.map((request) => request.pausedPrograms),
         lastBody: requests.at(-1)?.body ?? "",
-        effects: next.primaryUnreachable
-          ? []
-          : (await readFile(effects, "utf8")).trim().split("\n"),
+        effects:
+          next.primaryUnreachable || next.noTool
+            ? []
+            : (await readFile(effects, "utf8")).trim().split("\n"),
       };
       return outcome;
     },
@@ -538,18 +685,77 @@ it.each(["chat", "scheduled"] as const)(
   },
 );
 
-it.each(["silent", "none"] as const)(
-  "stops with one plain sentence when every model stays silent (backup: %s)",
+it.each([
+  { route: "chat", backup: "none", silences: 1 },
+  { route: "chat", backup: "none", silences: 5 },
+  { route: "chat", backup: "silent", silences: 5 },
+  { route: "scheduled", backup: "none", silences: 3 },
+] as const)(
+  "answers a $route turn once by itself after $silences silent requests (backup: $backup)",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async (backup) => {
-    const outcome = await runSilentTurn({ route: "chat", backup });
+  async (scenario) => {
+    const outcome = await runSilentTurn(scenario);
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual(
-      backup === "none"
-        ? [PRIMARY, PRIMARY, PRIMARY, PRIMARY]
-        : [PRIMARY, PRIMARY, PRIMARY, BACKUP, BACKUP, BACKUP],
+      Array.from({ length: scenario.silences + 2 }, (_, index) =>
+        scenario.backup === "silent" && index > 2 ? BACKUP : PRIMARY,
+      ),
     );
-    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(outcome.shown).toContain(ANSWER);
+    if (scenario.route === "chat") {
+      expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    }
+    expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+  },
+);
+
+it.each([{ noTool: true }, { noTool: false }])(
+  "answers on the next account when the first one stays silent (no tool: $noTool)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ noTool }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      secondAccountAnswers: true,
+      noTool,
+    });
+    expect([...new Set(outcome.accounts)]).toEqual([
+      "Bearer synthetic-one",
+      "Bearer synthetic-two",
+    ]);
+    expect(outcome.effects).toEqual(noTool ? [] : ["ran"]);
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+  },
+);
+
+it.each(["/followup A separate question.", "Please also answer this."])(
+  "answers a later message while the model stays silent: %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (message) => {
+    const followup = message.replace("/followup ", "");
+    const outcome = await runSilentTurn({ route: "chat", backup: "none", followup, message });
+    expect(outcome.effects).toEqual(["ran"]);
+    for (const part of ["Save the note", followup, "function_call_output"]) {
+      expect(outcome.lastBody).toContain(part);
+    }
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toMatch(
+      /did not answer|couldn't be completed|superseded by|"state":"error"/,
+    );
+  },
+);
+
+it(
+  "ends with one plain sentence when the configured retry limit is used up",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({ route: "chat", backup: "none", limitsRetries: true });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
+    expect(outcome.shown).toContain("The AI service did not answer");
     expect(outcome.shown).not.toMatch(
       /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
     );
@@ -655,10 +861,11 @@ it(
       route: "chat",
       backup: "answers",
       toolStaysInBackground: true,
+      silences: 3,
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).not.toContain(BACKUP);
-    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.shown).toContain(ANSWER);
   },
 );
 
@@ -725,5 +932,172 @@ it.each(["refuses", "answers"] as const)(
     );
     expect(shownInHistory).toHaveLength(1);
     expect(outcome.shown).not.toMatch(/category|revise the request/i);
+  },
+);
+
+it.each([
+  { name: "at once when the stated wait is too long", overloadWaitsSeconds: [320], retries: 0 },
+  { name: "after a short wait does not help", overloadWaitsSeconds: [1, 320], retries: 1 },
+])(
+  "finishes on the backup when the model is overloaded after a tool: $name",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ overloadWaitsSeconds, retries }) => {
+    const outcome = await runSilentTurn({ route: "chat", backup: "answers", overloadWaitsSeconds });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([
+      OVERLOADED_PRIMARY,
+      ...Array.from({ length: retries + 1 }, () => OVERLOADED_PRIMARY),
+      BACKUP,
+    ]);
+    expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toMatch(OVERLOAD_NOTICE);
+  },
+);
+
+it.each<[string, Omit<Scenario, "route">]>([
+  ["a command is still running", { backup: "answers", toolStaysInBackground: true }],
+  ["no backup is configured", { backup: "none" }],
+])(
+  "shows the overload after a tool when %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (_name, scenario) => {
+    const outcome = await runSilentTurn({
+      ...scenario,
+      route: "chat",
+      overloadWaitsSeconds: [320],
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([OVERLOADED_PRIMARY, OVERLOADED_PRIMARY]);
+    expect(outcome.shown).toContain('"failoverReason":"overloaded"');
+    expect(outcome.shown).toMatch(OVERLOAD_NOTICE);
+  },
+);
+
+it.each([
+  { name: "a bracketed IPv6 address", message: BRACKETED_RESET },
+  { name: "no brackets", message: "read tcp 192.0.2.1:52044: read: connection reset by peer" },
+])(
+  "continues from the recorded tool result after a dropped connection: $name",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ message }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      droppedConnections: { message, count: 1 },
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.lastBody.split('"tool_result"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(outcome.lifecycleErrors).toEqual([]);
+    expect(outcome.replies).toEqual([expect.objectContaining({ state: "final" })]);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain(DROP_SECRET);
+  },
+);
+
+it.each(["answers", "none"] as const)(
+  "stops retrying a connection that keeps dropping after a tool (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: { message: BRACKETED_RESET, count: 100 },
+    });
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.shown.includes(ANSWER)).toBe(backup === "answers");
+    expect(outcome.shown).not.toContain(DROP_SECRET);
+    if (backup === "none") {
+      const replies = JSON.stringify(outcome.replies);
+      expect(replies).toContain("Lost the connection to the AI service.");
+      expect(replies).not.toContain("Malformed diagnostic JSON");
+    }
+  },
+);
+
+it(
+  "keeps a credential in a dropped connection out of the Gateway log and an export",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    if (!suite) {
+      throw new Error("Gateway has not started");
+    }
+    const logFile = path.join(suite.stateDir, "dropped-connection.log");
+    setLoggerOverride({ level: "debug", file: logFile });
+    try {
+      const outcome = await runSilentTurn({
+        route: "chat",
+        backup: "none",
+        droppedConnections: { message: BRACKETED_RESET, count: 100 },
+      });
+      await expect
+        .poll(async () => await readFile(logFile, "utf8").catch(() => ""))
+        .toContain("Model request failed");
+      const exported: string[] = [];
+      await exportTrajectoryCommand(
+        {
+          sessionKey: outcome.sessionKey,
+          workspace: suite.workspaceDir,
+          output: "drop",
+          json: true,
+        },
+        { log: () => {}, error: () => {}, exit: () => {} },
+      );
+      const exports = path.join(suite.workspaceDir, ".openclaw", "trajectory-exports", "drop");
+      for (const entry of await readdir(exports, { withFileTypes: true })) {
+        if (entry.isFile()) {
+          exported.push(await readFile(path.join(entry.parentPath, entry.name), "utf8"));
+        }
+      }
+      expect(exported.join("\n")).toContain("Save the note, then tell me when it is done.");
+      expect(exported.join("\n")).not.toContain(DROP_SECRET);
+      expect(await readFile(logFile, "utf8")).not.toContain(DROP_SECRET);
+    } finally {
+      setLoggerOverride(null);
+    }
+  },
+);
+
+it.each([
+  { name: "a malformed error with no known cause", message: '{"unexpected": [1, 2' },
+  {
+    name: "a masked rate limit",
+    message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
+  },
+])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message }) => {
+  const outcome = await runSilentTurn({
+    route: "chat",
+    backup: "answers",
+    droppedConnections: { message, count: 100 },
+  });
+  expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
+  expect(outcome.effects).toEqual(["ran"]);
+});
+
+// Keep these last. A rejected sign-in puts the shared primary on cooldown.
+it.each(["none", "answers"] as const)(
+  "does not retry a masked reset with a rejected sign-in (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: { message: BRACKETED_RESET, status: 401, count: 100 },
+    });
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
+    expect(outcome.effects).toEqual(["ran"]);
   },
 );

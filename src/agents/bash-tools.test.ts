@@ -518,7 +518,7 @@ describe("background completion notifications", () => {
     expect(events).toHaveLength(emits ? 1 : 0);
     if (emits) {
       expect(events[0]).toMatch(
-        new RegExp(`^Exec completed \\(${id.slice(0, 8)}, code 0, [^)]+\\) with no output\\.$`),
+        new RegExp(`^Exec completed \\(${id}, code 0, [^)]+\\) with no output\\.$`),
       );
     }
   });

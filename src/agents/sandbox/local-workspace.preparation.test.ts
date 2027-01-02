@@ -16,7 +16,7 @@ import {
 import { captureWorktreeRunEndContext } from "../worktrees/run-end-lifecycle.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { prepareLocalSandboxWorkspace } from "./local-workspace.js";
-import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
+import { acquireSandboxRuntimeUse, withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 
 type Projection = Pick<
@@ -50,6 +50,7 @@ const fixture = vi.hoisted(() => {
     owner,
     release,
     reuse: vi.fn<Projection["reuse"]>(),
+    settled: vi.fn<() => Promise<string | undefined>>(),
     prepare: vi.fn<Projection["prepare"]>(),
   };
 });
@@ -63,6 +64,8 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
     prepare: (beginCapture: () => void) => Promise<string>,
   ) => prepare(() => {}),
   reuseLocalWorkspaceProjection: () => fixture.reuse(),
+  readSettledLocalWorkspaceProjection: () => fixture.settled(),
+  hasUnsavedLocalWorkspaceChanges: async () => false,
   withLocalWorkspaceProjection: async <T>(
     _owner: LocalWorkspaceOwner,
     run: (state: Projection) => Promise<T>,
@@ -73,6 +76,15 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
       initialTemplateInputs: async () => undefined,
     }),
 }));
+const warn = vi.hoisted(() => vi.fn());
+// mock-isolation: Observe the warning without writing a log file.
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => ({ ...actual.createSubsystemLogger(name), warn }),
+  };
+});
 // mock-isolation: This timing fixture supplies a synthetic projection without state storage.
 vi.mock("../../gateway/worker-environments/local-workspace-checkout.js", () => ({
   localWorkspaceProjectionPath: () => "/projection/fixture",
@@ -109,6 +121,49 @@ it("protects managed preparation and retained cleanup from pruning", async () =>
     release();
   }
   await prune();
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("retires through the normal managed workspace and scope leases without self-deadlock", async () => {
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  using workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+  });
+  await workspace!.protectRuntimeScope("synthetic-scope");
+  const remove = vi.fn(async (assertCurrent: () => void) => assertCurrent());
+  await workspace!.retireUnusedRuntime(remove);
+  expect(remove).toHaveBeenCalledOnce();
+  using competing = await acquireSandboxRuntimeUse({ scopeKey: "synthetic-scope" });
+  await workspace!.retireUnusedRuntime(remove);
+  expect(await competing.retireUnused(remove)).toBe(false);
+  expect(remove).toHaveBeenCalledOnce();
+});
+
+it("keeps a canceled workspace's retained execution lease until its owner releases", async () => {
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  const workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+  });
+  await workspace!.protectRuntimeScope("synthetic-scope");
+  const release = workspace!.retain();
+  workspace![Symbol.dispose]();
+  using next = await acquireSandboxRuntimeUse({
+    scopeKey: "synthetic-scope",
+    workspaceDir: "/projection/fixture",
+  });
+  const remove = vi.fn(async () => {});
+  try {
+    expect(await next.retireUnused(remove)).toBe(false);
+  } finally {
+    release();
+  }
+  expect(await next.retireUnused(remove)).toBe(true);
   expect(remove).toHaveBeenCalledOnce();
 });
 
@@ -212,3 +267,51 @@ it.for([false, true])(
     }
   },
 );
+
+it("opens a settled projection before its check ends, and holds sandbox work until then", async () => {
+  const check = createDeferred<string>();
+  fixture.reuse.mockReturnValue(check.promise);
+  fixture.settled.mockResolvedValue("/projection/fixture");
+  const workspace = await prepareLocalSandboxWorkspace({
+    cfg: {},
+    agentId: fixture.owner.agentId,
+    sessionKey: fixture.owner.sessionKey,
+    sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+    checkReuseInBackground: true,
+  });
+  expect(workspace!.workspaceDir).toBe("/projection/fixture");
+  const run = vi.fn(async () => "ran");
+  const work = workspace!.provision(run);
+  await new Promise(setImmediate);
+  expect(run).not.toHaveBeenCalled();
+  check.resolve("/projection/fixture");
+  await expect(work).resolves.toBe("ran");
+  workspace![Symbol.dispose]();
+});
+
+it("logs a failed background check, reports it to sandbox work and checks again next turn", async () => {
+  fixture.reuse.mockRejectedValueOnce(new Error("workspace conflict"));
+  fixture.settled.mockResolvedValue("/projection/fixture");
+  const prepareTurn = () =>
+    prepareLocalSandboxWorkspace({
+      cfg: {},
+      agentId: fixture.owner.agentId,
+      sessionKey: fixture.owner.sessionKey,
+      sandbox: resolveSandboxConfigForAgent({}, fixture.owner.agentId),
+      checkReuseInBackground: true,
+    });
+  const run = vi.fn(async () => "ran");
+  {
+    using toolFree = await prepareTurn();
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("workspace conflict")),
+    );
+    await expect(toolFree!.provision(run)).rejects.toThrow("workspace conflict");
+    await expect(toolFree!.checkpoint()).rejects.toThrow("workspace conflict");
+    expect(run).not.toHaveBeenCalled();
+  }
+  fixture.reuse.mockResolvedValue("/projection/fixture");
+  using next = await prepareTurn();
+  expect(await next!.provision(run)).toBe("ran");
+  expect(fixture.reuse).toHaveBeenCalledTimes(2);
+});

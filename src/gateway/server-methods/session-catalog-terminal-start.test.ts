@@ -48,7 +48,8 @@ function expectError(respond: Respond, code: string | undefined, message: unknow
 }
 vi.mock("./session-catalog-provider-access.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-catalog-provider-access.js")>()),
-  catalogRegistrationSnapshot: () => ({ providers: [activeProvider] }),
+  resolveSessionCatalogProvider: (catalogId: string) =>
+    activeProvider.id === catalogId ? activeProvider : undefined,
 }));
 const method = "sessions.catalog.startTerminal";
 const handler = sessionCatalogHandlers[method]!;

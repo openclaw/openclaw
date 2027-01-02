@@ -390,18 +390,44 @@ describe("runNodeDaemonInstall", () => {
     };
   };
 
-  it("keeps a config path read from an env file in that file", async () => {
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+  it.each([
+    [undefined, path.resolve("node.json")],
+    ["/opt/wrap/openclaw-node", "./node.json"],
+  ])("saves the config path for a new service with wrapper %s", async (wrapper, expected) => {
+    vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(expected);
+  });
+
+  function useRelativeDotEnvConfig() {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    return stateDir;
+  }
+
+  it("keeps the absolute path in the managed env file over a relative path in .env", async () => {
+    const stateDir = useRelativeDotEnvConfig();
+    const config = path.resolve("node.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
-      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
-      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      programArguments: directLaunch,
+      environment: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: config },
       environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
-    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    const plan = installedPlan();
+    expect(plan.environment?.OPENCLAW_CONFIG_PATH).toBe(config);
+    expect(plan.environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
+    expect(plan.env.OPENCLAW_CONFIG_PATH).toBe("./node.json");
+  });
+
+  it("keeps the relative config path supplied by the state directory's .env", async () => {
+    useRelativeDotEnvConfig();
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
   it("restores the PowerShell config path even if the node update fails", async () => {
@@ -536,6 +562,10 @@ describe("runNodeDaemonInstall", () => {
     ],
     ["a relative config path has no working directory", () => ({ command: relativeService() })],
     [
+      "the same relative path has no confirmed service directory",
+      () => ({ shell: "./node.json", command: relativeService() }),
+    ],
+    [
       "a drop-in clears the working directory of a relative config path",
       () => ({ command: relativeService("/srv/base", null) }),
     ],
@@ -599,7 +629,7 @@ describe("runNodeDaemonInstall", () => {
       ...command,
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
   });
 
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
@@ -1060,6 +1090,17 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps the installed CA", expected: "/opt/installed.pem" },
     { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
     {
+      name: "stores a relative shell CA as an absolute path",
+      ca: "./package.json",
+      expected: path.resolve("package.json"),
+    },
+    {
+      name: "keeps a relative CA loaded from .env as written",
+      ca: "./package.json",
+      fromDotEnv: true,
+      expected: "./package.json",
+    },
+    {
       name: "drops the CA when the shell clears it",
       ca: "",
       expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
@@ -1080,7 +1121,7 @@ describe("runNodeDaemonInstall", () => {
       source: "file" as const,
       expected: "/opt/installed.pem",
     },
-  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+  ])("on reinstall $name", async ({ ca, ready, source, fromDotEnv, expected }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
@@ -1090,7 +1131,7 @@ describe("runNodeDaemonInstall", () => {
 
     await withEnvAsync(
       { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
-      () => runNodeDaemonInstall({ force: true }),
+      () => runNodeDaemonInstall({ force: true, shellExtraCaCerts: fromDotEnv ? undefined : ca }),
     );
 
     expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);
@@ -1165,9 +1206,57 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().environment?.OPENCLAW_PROXY_URL).toBe(current);
   });
 
-  it.each([
-    { name: "keeps the installed system CA setting", expected: "1" },
-    { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
+  it.each<{
+    name: string;
+    platform?: NodeJS.Platform;
+    shell?: string;
+    fallback?: string;
+    installed?: string | null;
+    source?: "file";
+    expected: string | undefined;
+    expectedSource?: "file" | "inline";
+  }>([
+    { name: "keeps the installed system CA setting", expected: "1", expectedSource: "inline" },
+    {
+      name: "prefers a system CA setting from the shell",
+      shell: "0",
+      expected: "0",
+      expectedSource: "inline",
+    },
+    {
+      name: "prefers current system CA over the saved Linux setting",
+      platform: "linux" as const,
+      installed: "0",
+      fallback: "1",
+      expected: "1",
+      expectedSource: "inline",
+    },
+    {
+      name: "prefers current system CA disabling over the saved setting",
+      installed: "1",
+      fallback: "0",
+      expected: "0",
+      expectedSource: "inline",
+    },
+    {
+      name: "prefers current empty CA over the saved setting",
+      installed: "1",
+      fallback: "",
+      expected: "",
+    },
+    ...(["darwin", "win32"] as const).map((platform) => ({
+      name: `keeps dotenv before the saved system CA choice on ${platform}`,
+      platform,
+      installed: "0",
+      fallback: "1",
+      expected: "1",
+    })),
+    {
+      name: "ignores process-local system CA placeholders from the shell",
+      shell: "oc-sent-v2.synthetic-fixture.end",
+      expected: "1",
+      expectedSource: "inline",
+    },
     {
       name: "keeps the installed system CA setting in its environment file",
       source: "file" as const,
@@ -1180,19 +1269,68 @@ describe("runNodeDaemonInstall", () => {
       source: "file" as const,
       expected: "",
     },
-  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
-    mocks.service.isLoaded.mockResolvedValue(true);
-    mocks.service.readCommand.mockResolvedValue({
-      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
-      environment: { NODE_USE_SYSTEM_CA: installed },
-      ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
-    });
+    {
+      name: "prefers current system CA over an empty saved file setting",
+      installed: "",
+      source: "file" as const,
+      fallback: "1",
+      expected: "1",
+      expectedSource: "inline",
+    },
+    {
+      name: "lets the shell override an empty saved system CA setting",
+      installed: "",
+      source: "file" as const,
+      shell: "1",
+      fallback: "0",
+      expected: "1",
+      expectedSource: "inline",
+    },
+    ...["0", "1"].map((fallback) => ({
+      name: `leaves system CA fallback ${fallback} subject to dotenv filtering`,
+      installed: null,
+      fallback,
+      expected: fallback,
+    })),
+    {
+      name: "ignores a multiline system CA fallback when no choice is saved",
+      installed: null,
+      fallback: "1\n",
+      expected: undefined,
+    },
+    {
+      name: "keeps the saved system CA setting over a malformed fallback",
+      fallback: "1\n",
+      expected: "1",
+      expectedSource: "inline",
+    },
+  ])(
+    "$name",
+    async ({
+      platform = "linux",
+      shell,
+      fallback,
+      installed = "1",
+      source,
+      expected,
+      expectedSource,
+    }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      mocks.service.isLoaded.mockResolvedValue(true);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+        environment: installed === null ? {} : { NODE_USE_SYSTEM_CA: installed },
+        ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
+      });
 
-    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
+      await withEnvAsync({ NODE_USE_SYSTEM_CA: shell ?? fallback }, () =>
+        runNodeDaemonInstall({ force: true, shellUseSystemCa: shell }),
+      );
 
-    expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
-    expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
-  });
+      expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
+      expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);
+    },
+  );
 
   it.each<{
     name: string;

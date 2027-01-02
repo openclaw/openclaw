@@ -211,6 +211,7 @@ describe("runNodeHost", () => {
     mocks.useFakeRuntime = true;
     await withReadyNodeHost(async () => {
       const options = lastCapturedOptions();
+      expect(options?.nodeInvokeTraceparent).toBe(true);
       options?.onEvent?.({
         type: "event",
         event: "node.invoke.input",

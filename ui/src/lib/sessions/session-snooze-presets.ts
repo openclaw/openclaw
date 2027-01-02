@@ -14,9 +14,7 @@ export function resolveSessionSnoozePresets(now: Date): ReadonlyArray<SnoozePres
   if (evening.getTime() - now.getTime() > hour) {
     presets.push({ id: "evening", snoozedUntil: evening.getTime() });
   }
-  const tomorrow = new Date(now);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(9, 0, 0, 0);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9);
   presets.push({ id: "tomorrow", snoozedUntil: tomorrow.getTime() });
   const nextMonday = new Date(now);
   nextMonday.setDate(nextMonday.getDate() + ((8 - nextMonday.getDay()) % 7 || 7));

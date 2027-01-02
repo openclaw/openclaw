@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   createSqliteLifecycleAggregateError,
@@ -7,6 +8,7 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { holdsOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -20,9 +22,13 @@ import type {
   SessionTranscriptTurnMessageAppend,
   SessionTranscriptTurnWriteContext,
 } from "./session-accessor.types.js";
+import { sessionActorWriteKeys, transcriptWriteKeys } from "./session-actor-command.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
-import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
+import {
+  runSessionEntryWorkerOperation,
+  runWithResolvedSessionWrite,
+} from "./session-entry-patch.js";
 import { getSessionInputActor, throwSessionInputActorFailure } from "./session-input-actor.js";
 import { prepareSessionInputFromReplica } from "./session-input-preparation.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -40,6 +46,7 @@ import {
   acceptSessionTurnFreshAuthority,
   prepareSessionTurnMention,
 } from "./session-turn-fresh-authority.js";
+import { commitSessionTurnInGroup } from "./session-turn-group.js";
 import {
   completeSessionTurnPublication,
   publishCommittedSessionTurn,
@@ -98,6 +105,7 @@ export async function appendSessionTurnInWorker(
     messages,
     config: _config,
     ownerSource: _ownerSource,
+    groupCommit,
     ...serializable
   } = options;
   const plan: SessionTurnPlan = {
@@ -138,7 +146,6 @@ export async function appendSessionTurnInWorker(
   const fixedMessages =
     !actor &&
     !memory &&
-    !custody &&
     !options.sessionLifecyclePatch &&
     !options.initialSessionEntry &&
     messages.every(
@@ -149,9 +156,9 @@ export async function appendSessionTurnInWorker(
         !message.prepareMessageAfterIdempotencyCheck &&
         !message.beforeFreshMessageCommit &&
         !message.shouldAppendInTransaction &&
-        !message.predicate,
+        (!message.predicate || message.predicate.kind === "message-unsaved"),
     );
-  const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
+  const fixedVoiceTranscript = fixedMessages && !custody && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
     !memory &&
     !fixedVoiceTranscript &&
@@ -169,19 +176,29 @@ export async function appendSessionTurnInWorker(
   }
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
+  if (restoreOnCold) {
+    plan.custody = undefined;
+    plan.relocation = undefined;
+  }
+  const groupExecution =
+    groupCommit &&
+    restoreOnCold &&
+    !options.resolveRuntimeTarget &&
+    !options.onCommittedSource &&
+    !holdsOpenClawAgentWriteAdmission(database)
+      ? execution
+      : undefined;
   let outcome = await (async () => {
+    const resolveTarget = () =>
+      resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
+        keyFormat: options.keyFormat,
+      });
     const restore = async () => {
       if (memory) {
         return undefined;
       }
       if (!actor && options.resolveRuntimeTarget) {
-        selectRuntimeTarget(
-          await resolveSessionTranscriptRuntimeTarget(
-            { ...scope, storePath: scope.path },
-            options.config,
-            { keyFormat: options.keyFormat },
-          ),
-        );
+        selectRuntimeTarget(await resolveTarget());
       }
       return restoreSessionTurnColdTranscript(
         scope,
@@ -202,6 +219,14 @@ export async function appendSessionTurnInWorker(
     }
     const operation = {
       database,
+      chatKeys:
+        options.initialSessionEntry ||
+        (!actor &&
+          (custody ||
+            options.resolveRuntimeTarget ||
+            messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)))
+          ? undefined
+          : sessionActorWriteKeys(scope.sessionKey, plan),
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,
@@ -370,6 +395,10 @@ export async function appendSessionTurnInWorker(
             }
           }
         }
+        const saved = accepted.filter((_append, index) => preparation?.messages[index]?.existing);
+        if (options.atomicGroup && saved.length > 0 && saved.length < accepted.length) {
+          throw new Error("SQLite transcript batch was not wholly inserted or replayed");
+        }
         phase.mark("persist.turn.message");
         for (const [index, append] of plan.options.messages.entries()) {
           const hooks = accepted[index]!.workerPreparation;
@@ -501,6 +530,14 @@ export async function appendSessionTurnInWorker(
               undefined,
               undefined,
               operation.onTransactionFacts,
+              undefined,
+              undefined,
+              "write",
+              undefined,
+              undefined,
+              authority.workspaceEvidence,
+              authority.readCustody,
+              operation.chatKeys,
             );
           },
           async () => {
@@ -550,19 +587,67 @@ export async function appendSessionTurnInWorker(
           },
         );
       }
-      return runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
-        ...operation,
-        run: (worker, commit) =>
-          operation.run(
-            () => worker.execute({ type: "session.turn.prepare", input: plan }),
-            () => commit(() => worker.execute({ type: "session.turn.commit", input: plan })),
-          ),
-      });
+      const runAlone = (prepared?: true) =>
+        runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
+          ...operation,
+          run: (worker, commit) => {
+            const commitTurn = () =>
+              commit(() => worker.execute({ type: "session.turn.commit", input: plan }));
+            return prepared
+              ? commitTurn()
+              : operation.run(
+                  () => worker.execute({ type: "session.turn.prepare", input: plan }),
+                  commitTurn,
+                );
+          },
+        });
+      return groupExecution
+        ? operation.run(
+            () => Promise.reject(new Error("Grouped session turn requires no preparation")),
+            () =>
+              commitSessionTurnInGroup<TurnResult>(database, {
+                plan,
+                execution: groupExecution,
+                workspaceEvidence: operation.workspaceEvidence,
+                readCustody: operation.readCustody,
+                assertCurrent,
+                assertOwnerCurrent,
+                acceptOwnerValidation(validation) {
+                  if (ownerSource) {
+                    acceptSessionSourceValidation(ownerSource, validation);
+                  }
+                },
+                publish: (turn) => operation.onAcknowledged(turn),
+                runAlone: () => runAlone(true),
+              }),
+          )
+        : runAlone();
+    };
+    const resolveAndRun = async () => {
+      if (actor || !options.resolveRuntimeTarget || !getDatabaseEngineInput("agent")) {
+        return run();
+      }
+      if (
+        custody ||
+        options.initialSessionEntry ||
+        messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)
+      ) {
+        return run();
+      }
+      return runWithResolvedSessionWrite(
+        operation,
+        transcriptWriteKeys(scope.sessionKey, plan.options.expectedSessionId),
+        async () => {
+          selectRuntimeTarget(await resolveTarget());
+          return sessionActorWriteKeys(scope.sessionKey, plan);
+        },
+        run,
+      );
     };
     for (let restorations = 0; ; restorations++) {
       let result: TurnResult;
       try {
-        result = await run();
+        result = await resolveAndRun();
       } catch (error) {
         if (
           !restoreOnCold ||

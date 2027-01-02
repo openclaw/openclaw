@@ -44,6 +44,7 @@ import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-pre
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type {
   ChatContextHandoff,
+  ChatRunContinuation,
   CompactionStatus,
   RunOutputUsage,
 } from "../tool-stream-contract.ts";
@@ -60,6 +61,7 @@ import {
 } from "./chat-message-confirmation-view.tsx";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
 import {
   handleChatSelectionPointerUp,
@@ -78,10 +80,12 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
+  queuedReply?: { key: string; height: number };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];
   transcriptRenderContext: {
+    artworkFrame?: readonly unknown[];
     actions?: Pick<
       ChatThreadProps,
       | "onOpenSidebar"
@@ -95,7 +99,6 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
       | "onDiscardQueuedMessage"
-      | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
       | "loadFullAssistantMessage"
@@ -132,6 +135,7 @@ export type ChatThreadProps = Omit<
   | "getThreadMediaMessages"
   | "onOpenWorkspaceFile"
 > &
+  ChatViewer &
   Pick<
     ChatWelcomeIdentityProps,
     | "currentAgentId"
@@ -170,6 +174,7 @@ export type ChatThreadProps = Omit<
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
     contextHandoff?: ChatContextHandoff | null;
+    continuation?: ChatRunContinuation | null;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
@@ -188,7 +193,6 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
-    runFinishing?: boolean;
     startupLabel?: string;
     fallbackModel?: string;
     fallbackWaiting?: boolean;
@@ -223,9 +227,6 @@ export type ChatThreadProps = Omit<
     sessions: SessionsListResult | null;
     senderAgentAvatars?: ReadonlyMap<string, string | null>;
     mainKey?: string;
-    userId?: string | null;
-    userName?: string | null;
-    userAvatar?: string | null;
     channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
     basePath?: string;
     sessionPublicOrigin?: string;
@@ -339,6 +340,7 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
   if (state) {
     state.asyncQuestionDrafts = new Map();
     state.observedWorkRun = undefined;
+    state.queuedReply = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
   }

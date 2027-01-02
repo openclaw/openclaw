@@ -30,7 +30,7 @@ import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
-import { DEFAULT_PATH, applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
+import { applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { type ExecWorkdirResolution, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { buildSandboxEnv, coerceEnv } from "./bash-tools.shared.js";
@@ -51,6 +51,7 @@ export type ExecToolArgs = Record<string, unknown> & {
   env?: Record<string, string>;
   yieldMs?: number;
   background?: boolean;
+  replyOnExit?: boolean;
   awaitResults?: boolean;
   timeoutSeconds?: number;
   pty?: boolean;
@@ -72,12 +73,28 @@ type ResolvedExecWorkdirPreparedState = {
 };
 
 const resolvedExecEnvPreparedStates = new WeakMap<ExecToolArgs, ResolvedExecEnvPreparedState>();
-const execHookContexts = new WeakMap<ExecToolArgs, HookContext | undefined>();
+const execCallStates = new WeakMap<ExecToolArgs, { hookContext?: HookContext; note?: string }>();
 const resolvedExecWorkdirPreparedStates = new WeakMap<
   ExecToolArgs,
   ResolvedExecWorkdirPreparedState
 >();
 const XML_ARG_VALUE_EXEC_PARAM_KEYS = ["command", "workdir", "host", "ask", "node"] as const;
+
+function convertExecParameterNames(args: unknown): { args: unknown; note?: string } {
+  if (!isRecord(args) || (args.cwd === undefined && args.timeout === undefined)) {
+    return { args };
+  }
+  const { cwd, timeout, ...converted } = args;
+  if (cwd !== undefined) {
+    const matches = typeof cwd === "string" && (converted.workdir ?? cwd) === cwd;
+    converted[matches ? "workdir" : "cwd"] = cwd;
+  }
+  const ignored = timeout !== undefined && converted.timeoutSeconds === undefined;
+  return {
+    args: converted,
+    note: ignored ? "timeout was ignored; use timeoutSeconds (in seconds)." : undefined,
+  };
+}
 
 export function assertSupportedExecParams(args: unknown): void {
   if (!isRecord(args)) {
@@ -226,6 +243,9 @@ export function createExecRequestPreparation(params: {
     if (host === "sandbox" && params.defaults?.sandbox?.workdirValidation === "backend") {
       return execParams;
     }
+    if (host === "gateway") {
+      await params.defaults?.sandbox?.settleWorkspace?.();
+    }
     const resolution = await resolveExecWorkdir({
       host,
       workdir: execParams.workdir,
@@ -308,13 +328,14 @@ export function createExecRequestPreparation(params: {
     args: unknown,
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
-    assertSupportedExecParams(args);
-    const execParams = await prepareParamsWithResolvedExecWorkdir(args);
+    const { args: converted, note } = convertExecParameterNames(args);
+    assertSupportedExecParams(converted);
+    const execParams = await prepareParamsWithResolvedExecWorkdir(converted);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;
     }
     const hookContext = context.hookContext as HookContext | undefined;
-    execHookContexts.set(execParams, hookContext);
+    execCallStates.set(execParams, { hookContext, note });
     const workdirState = resolvedExecWorkdirPreparedStates.get(execParams);
     if (
       workdirState?.resolution.kind === "unavailable" ||
@@ -327,9 +348,9 @@ export function createExecRequestPreparation(params: {
 
   const finalizeBeforeToolCallParams = (rawParams: unknown, preparedParams: unknown) => {
     const envState = resolvedExecEnvPreparedStates.get(preparedParams as ExecToolArgs);
-    const hookContext = execHookContexts.get(preparedParams as ExecToolArgs);
+    const callState = execCallStates.get(preparedParams as ExecToolArgs);
     const workdirState = resolvedExecWorkdirPreparedStates.get(preparedParams as ExecToolArgs);
-    if (!envState && !hookContext && !workdirState) {
+    if (!envState && !callState && !workdirState) {
       return rawParams;
     }
     if (!isExecToolArgsObject(rawParams)) {
@@ -338,7 +359,7 @@ export function createExecRequestPreparation(params: {
     const execParams = rawParams;
     const invalidatePreparedParams = () => {
       const invalidated = { ...execParams };
-      execHookContexts.set(invalidated, hookContext);
+      execCallStates.set(invalidated, callState ?? {});
       return invalidated;
     };
     let host: ExecHost | undefined;
@@ -363,8 +384,8 @@ export function createExecRequestPreparation(params: {
     if (envState) {
       resolvedExecEnvPreparedStates.set(execParams, envState);
     }
-    if (hookContext) {
-      execHookContexts.set(execParams, hookContext);
+    if (callState) {
+      execCallStates.set(execParams, callState);
     }
     if (workdirState) {
       resolvedExecWorkdirPreparedStates.set(execParams, workdirState);
@@ -384,7 +405,7 @@ export function createExecRequestPreparation(params: {
             allowMissingWorkspace: true,
           })
         : undefined,
-    getExecHookContext: (args: ExecToolArgs) => execHookContexts.get(args),
+    getExecCallState: (args: ExecToolArgs) => execCallStates.get(args),
     getResolvedExecWorkdirPreparedState: (args: ExecToolArgs) =>
       resolvedExecWorkdirPreparedStates.get(args),
     getResolvedExecEnvPreparedState: (args: ExecToolArgs) =>
@@ -522,16 +543,20 @@ export function resolvePreparedExecEnvironment(params: {
     throw new Error(`Security Violation: ${suffix}.`);
   }
 
-  const env =
-    params.sandbox && params.host === "sandbox"
-      ? buildSandboxEnv({
-          // A placed node keeps its own PATH; it receives only the configured prefixes.
-          defaultPath: params.sandbox.placementNodeId ? "" : DEFAULT_PATH,
-          paramsEnv: untrustedExecutionEnv,
-          sandboxEnv: params.sandbox.env,
-          containerWorkdir: params.sandbox.containerWorkdir,
-        })
-      : (hostEnvResult?.env ?? inheritedBaseEnv);
+  const sandbox = params.host === "sandbox" ? params.sandbox : undefined;
+  const pathPrepend =
+    params.host === "node" || params.sandbox?.placementNodeId
+      ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+      : params.defaultPathPrepend;
+  const env = sandbox
+    ? buildSandboxEnv({
+        defaultPath: sandbox.placementNodeId ? "" : undefined,
+        paramsEnv: untrustedExecutionEnv,
+        sandboxEnv: sandbox.env,
+        containerWorkdir: sandbox.containerWorkdir,
+        pathPrepend,
+      })
+    : (hostEnvResult?.env ?? inheritedBaseEnv);
 
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
@@ -544,17 +569,11 @@ export function resolvePreparedExecEnvironment(params: {
   }
 
   if (params.host === "node") {
-    if (omitGatewayAgentCliPath(params.defaultPathPrepend).length > 0) {
+    if (pathPrepend.length > 0) {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
-  } else {
-    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
-    applyPathPrepend(
-      env,
-      params.sandbox?.placementNodeId
-        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
-        : params.defaultPathPrepend,
-    );
+  } else if (!sandbox) {
+    applyPathPrepend(env, pathPrepend);
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {

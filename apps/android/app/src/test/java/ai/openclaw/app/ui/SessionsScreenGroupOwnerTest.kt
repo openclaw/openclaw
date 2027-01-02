@@ -75,7 +75,7 @@ class SessionsScreenGroupOwnerTest {
             }
           }
           ClawDesignTheme(dark = true) {
-            SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {})
+            SessionsScreenHost(model)
           }
         }
       }

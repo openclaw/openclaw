@@ -49,7 +49,7 @@ export function resolveTotalTokens(entry?: TokenUsageLike) {
   const input = typeof entry.inputTokens === "number" ? entry.inputTokens : 0;
   const output = typeof entry.outputTokens === "number" ? entry.outputTokens : 0;
   const total = input + output;
-  return total > 0 ? total : undefined;
+  return Number.isFinite(total) && total > 0 ? total : undefined;
 }
 
 export function formatTokenUsageDisplay(entry?: TokenUsageLike) {
@@ -65,7 +65,7 @@ export function formatTokenUsageDisplay(entry?: TokenUsageLike) {
       ? entry.outputTokens
       : 0;
   const total = inputTokens + outputTokens;
-  const hasIo = !(total <= 0);
+  const hasIo = Number.isFinite(total) && total > 0;
   const contextTokens = resolveTotalTokens(entry);
   const parts: string[] = [];
   if (hasIo) {

@@ -21,7 +21,7 @@ import type {
   ContextNoticeProps,
   getContextNoticeViewModel,
 } from "./chat-composer-context-model.ts";
-import { ContextCompactButton } from "./chat-context-compact.tsx";
+import { ContextCompactButton, createContextCompactRequest } from "./chat-context-compact.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
@@ -108,6 +108,7 @@ export function ChatComposerContextPanel(
     open: boolean;
   },
 ) {
+  const compactRequest = createContextCompactRequest(() => props.onCompact);
   const showCosts = () => !props.currentGroup && !props.hasSubscription;
   const usageHref = () => `${normalizeBasePath(props.providerUsage?.basePath ?? "")}/usage`;
   const formatStat = (value: number | null) =>
@@ -158,6 +159,12 @@ export function ChatComposerContextPanel(
       const values = total ?? context;
       const bound = (value: string) => (total?.().partial ? "≥ " : "") + value;
       const tokens = (key: "input" | "output") => bound(formatStat(values()[key]));
+      const inputLabel = () =>
+        t(
+          total
+            ? "chat.composer.contextUsage.inputShort"
+            : "chat.composer.contextUsage.runInputExcludingCache",
+        );
       const cost = () => {
         if (total?.().unpriced) {
           return t("chat.composer.contextUsage.unpriced");
@@ -177,7 +184,7 @@ export function ChatComposerContextPanel(
             title={
               columns().includes("input")
                 ? undefined
-                : `${t("chat.composer.contextUsage.inputShort")} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
+                : `${inputLabel()} ${tokens("input")} · ${t("chat.composer.contextUsage.outputShort")} ${tokens("output")}`
             }
           >
             {t(
@@ -271,7 +278,7 @@ export function ChatComposerContextPanel(
             </button>
           </Show>
           <ContextCompactButton
-            onCompact={props.onCompact}
+            request={compactRequest}
             compactionStatus={props.compactionStatus}
             runActive={props.runActive}
             connected={props.connected !== false}

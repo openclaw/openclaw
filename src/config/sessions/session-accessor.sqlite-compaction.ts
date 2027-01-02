@@ -18,6 +18,7 @@ import type {
   SessionTranscriptRuntimeTarget,
   SessionTranscriptWriteScope,
 } from "./session-accessor.types.js";
+import { transcriptWriteKeys } from "./session-actor-command.js";
 import type { PreparedCompactionAppend } from "./session-compaction-persistence.types.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type {
@@ -158,6 +159,11 @@ export function persistCompactionBoundaryWithSessionEntryInWorker(
       };
     },
     toDatabaseOptions(resolved),
-    { operationLabel: "session.compaction-boundary" },
+    {
+      operationLabel: "session.compaction-boundary",
+      postgresSessionKey: params.prepared.initializeEntry
+        ? undefined
+        : transcriptWriteKeys(resolved.sessionKey, resolved.sessionId),
+    },
   );
 }

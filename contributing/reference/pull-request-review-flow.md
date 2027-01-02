@@ -92,8 +92,12 @@ checkouts without adding fork workflows, labels, or repository configuration.
 
 ### Report the actual review
 
-In the PR's **Evidence** section, name the tool, reviewed base and head or local
-change snapshot, effective priority or coverage, outcome, and remaining findings.
+Keep the PR description focused on the problem, change and impact. Record the
+review tool, reviewed range or snapshot, coverage, outcome and unresolved
+findings in the review record. If readers need those details, link a public
+review or summarize them in the discussion. Describe any remaining risk in
+the PR itself.
+
 A smoke run, filtered result, failed run, or incomplete review is not a clean
 review of the complete change. Describe unavailable tools and remaining gaps
 instead of claiming success. Never switch tools to hide findings or bypass a refusal.
@@ -115,8 +119,6 @@ cases and responds with labels, comments, or closures.
 
 Barnacle may act when:
 
-- a PR body is mostly empty or missing problem context;
-- a PR has no useful evidence;
 - a docs-only, test-only, refactor-only, CI-only, or infra change lacks linked
   maintainer context;
 - a change looks like it belongs in ClawHub or a plugin instead of core;
@@ -189,8 +191,9 @@ Handoff is not merge approval.
 1. In hosted ClawSweeper feedback, check **Next action** and the requirements
    under **Before merge**.
 2. Push fixes for real blockers and explain any disagreement with reviewers.
-   Update the PR description when the problem, solution, impact, or evidence changes.
-3. Provide the required proof, using evidence that matches the change.
+   Update the PR description when the problem, solution, impact or known limitations change.
+3. Provide the required proof in the discussion or link the relevant result.
+   Follow any specific evidence requirements for the change.
 4. Resolve addressed review conversations yourself. Reply and leave a
    conversation open only when you need maintainer or reviewer judgment.
 5. Ask for a re-review only when needed and after the branch, PR description,
@@ -201,7 +204,7 @@ Handoff is not merge approval.
    link, current status, and the specific question or remaining evidence.
 
 Keep the PR body current. Comments help with discussion, but the PR
-description is the durable summary maintainers and automation revisit.
+description should stand on its own for maintainers and contributors.
 
 `status: ⏳ waiting on author` means the next action is with the PR author:
 update the branch, PR description, proof, or reply with the missing context
@@ -335,7 +338,7 @@ Before asking for help, check:
 
 - the PR description is current;
 - the latest commit contains the requested change;
-- CI has finished, or the PR body explains why any remaining failure is
+- CI has finished, or the discussion explains why any remaining failure is
   unrelated to the PR;
 - the latest review request was made as a PR comment:
   `@clawsweeper re-review`;

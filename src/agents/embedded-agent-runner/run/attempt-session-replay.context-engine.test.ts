@@ -139,34 +139,45 @@ it("resends a turn a context engine imported during mid-turn compaction without 
   );
 });
 
+function mockWriteRetry(
+  requests: Context["messages"][],
+  retry: { step: 3 | 4; succeeds: boolean; calls?: string[] },
+  finish: (step: number, context: Context) => string | [],
+) {
+  const write = {
+    ...createStubTool("write"),
+    execute: async (id: string) => {
+      retry.calls?.push(id);
+      if (id === "original-write" || !retry.succeeds) {
+        throw new Error("Write failed.");
+      }
+      return { content: [{ type: "text" as const, text: "Write completed." }], details: {} };
+    },
+  };
+  streamMocks.streamSimple.mockImplementation((model, context) => {
+    const step = requests.push(structuredClone(context.messages));
+    if (step === 1 || step === retry.step) {
+      const id = step === 1 ? "original-write" : "retried-write";
+      const call = { type: "toolCall" as const, id, name: "write", arguments: {} };
+      return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
+    }
+    if (step < retry.step) {
+      return createAssistantResultStream({
+        ...createAssistant(model, [], "error"),
+        errorMessage: "HTTP 401: authentication expired",
+      });
+    }
+    return createAssistantResultStream(createAssistant(model, finish(step, context)));
+  });
+  return write;
+}
+
 it.each([false, true])(
   "reports the outcome of a tool retry after a 401 (retry succeeds: %s)",
   async (succeeds) => {
     const requests: Context["messages"][] = [];
     const calls: string[] = [];
-    const write = {
-      ...createStubTool("write"),
-      execute: async (id: string) => {
-        calls.push(id);
-        if (id === "original-write" || !succeeds) {
-          throw new Error("Write failed.");
-        }
-        return { content: [{ type: "text" as const, text: "Write completed." }], details: {} };
-      },
-    };
-    streamMocks.streamSimple.mockImplementation((model, context) => {
-      const step = requests.push(structuredClone(context.messages));
-      if (step === 1 || step === 3) {
-        const id = step === 1 ? "original-write" : "retried-write";
-        const call = { type: "toolCall" as const, id, name: "write", arguments: {} };
-        return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
-      }
-      if (step === 2) {
-        return createAssistantResultStream({
-          ...createAssistant(model, [], "error"),
-          errorMessage: "HTTP 401: authentication expired",
-        });
-      }
+    const write = mockWriteRetry(requests, { step: 3, succeeds, calls }, (step, context) => {
       expect(step).toBe(4);
       const retry = context.messages.findLast((message) => message.role === "toolResult");
       expect(retry?.toolCallId).toBe("retried-write");
@@ -174,9 +185,7 @@ it.each([false, true])(
       if (succeeds) {
         expect(JSON.stringify(retry?.content)).toContain("Write completed.");
       }
-      return createAssistantResultStream(
-        createAssistant(model, retry?.isError ? "Write failed." : "Write completed."),
-      );
+      return retry?.isError ? "Write failed." : "Write completed.";
     });
     await withInterruptedTurn(
       true,
@@ -232,30 +241,7 @@ it.each([false, true])(
 
 it("reuses recorded tool-failure guidance when a resumed request is rejected again", async () => {
   const requests: Context["messages"][] = [];
-  const write = {
-    ...createStubTool("write"),
-    execute: async (id: string) => {
-      if (id === "original-write") {
-        throw new Error("Write failed.");
-      }
-      return { content: [{ type: "text" as const, text: "Write completed." }], details: {} };
-    },
-  };
-  streamMocks.streamSimple.mockImplementation((model, context) => {
-    const step = requests.push(structuredClone(context.messages));
-    if (step === 1 || step === 4) {
-      const id = step === 1 ? "original-write" : "retried-write";
-      const call = { type: "toolCall" as const, id, name: "write", arguments: {} };
-      return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
-    }
-    if (step === 2 || step === 3) {
-      return createAssistantResultStream({
-        ...createAssistant(model, [], "error"),
-        errorMessage: "HTTP 401: authentication expired",
-      });
-    }
-    return createAssistantResultStream(createAssistant(model, "Write completed."));
-  });
+  const write = mockWriteRetry(requests, { step: 4, succeeds: true }, () => "Write completed.");
   await withInterruptedTurn(
     true,
     async (fixture) => {
@@ -284,30 +270,9 @@ it("reuses recorded tool-failure guidance when a resumed request is rejected aga
 
 it("adds recorded tool-failure guidance once to a settled-tool continuation after a resumed request", async () => {
   const requests: Context["messages"][] = [];
-  const write = {
-    ...createStubTool("write"),
-    execute: async () => {
-      throw new Error("Write failed.");
-    },
-  };
-  streamMocks.streamSimple.mockImplementation((model, context) => {
-    const step = requests.push(structuredClone(context.messages));
-    if (step === 1 || step === 3) {
-      const id = step === 1 ? "original-write" : "retried-write";
-      const call = { type: "toolCall" as const, id, name: "write", arguments: {} };
-      return createAssistantResultStream(createAssistant(model, [call], "toolUse"));
-    }
-    if (step === 2) {
-      return createAssistantResultStream({
-        ...createAssistant(model, [], "error"),
-        errorMessage: "HTTP 401: authentication expired",
-      });
-    }
-    if (step === 4) {
-      return createAssistantResultStream(createAssistant(model, [], "stop"));
-    }
-    return createAssistantResultStream(createAssistant(model, "Write failed."));
-  });
+  const write = mockWriteRetry(requests, { step: 3, succeeds: false }, (step) =>
+    step === 4 ? [] : "Write failed.",
+  );
   await withInterruptedTurn(
     true,
     async (fixture) => {

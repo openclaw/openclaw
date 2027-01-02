@@ -1,15 +1,24 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
+  createControlUiMockSameOriginGatewayScript,
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
-import { requireRecord, requireString } from "./chat-flow.test-support.ts";
+import {
+  captureUiProofEnabled,
+  chatMessage,
+  requireRecord,
+  requireString,
+} from "./chat-flow.test-support.ts";
 import { board } from "./chat-layout-fixtures.test-support.ts";
 import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 import { focusChatSidePanel, restoreChatAsMain } from "./chat-side-panel.test-support.ts";
@@ -174,6 +183,230 @@ async function returnFromCustomizeUi(page: Page) {
 }
 
 suite.define(() => {
+  it("previews a managed chat attachment and preserves its file actions on renderer failure or removal", async () => {
+    await withPluginPage(async ({ page }) => {
+      const artifactId = "artifact_managed_media_11111111-1111-4111-8111-111111111111";
+      const url =
+        "/api/chat/media/outgoing/agent%3Amain%3Amain/11111111-1111-4111-8111-111111111111/full";
+      const label = "fixture.json";
+      const body = '{"kind":"fixture"}';
+      await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+      const gateway = await mockPlugin(page, "one", {
+        historyMessages: [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "attachment",
+                attachment: {
+                  artifactId,
+                  url,
+                  kind: "document",
+                  label,
+                  mimeType: "application/json",
+                  sizeBytes: body.length,
+                },
+              },
+            ],
+          },
+        ],
+        methodResponses: {
+          "artifacts.download": {
+            artifact: {
+              id: artifactId,
+              type: "attachment",
+              title: label,
+              download: { mode: "url" },
+            },
+            url: `${url}?mediaTicket=fixture`,
+            expiresAt: "2099-01-01T00:00:00Z",
+          },
+        },
+      });
+      let reads = 0;
+      await page.route(`**${url}?*`, (route) => {
+        reads++;
+        return route.fulfill({ contentType: "application/json", body });
+      });
+      await routePlugin(
+        page,
+        `export default { id: "ui-fixture", activate(host) {
+          host.onEvent("fixture.enable", () => {
+            const unregister = host.ui.registerFilePreviewRenderer({id:"json", extensions:["json"], mount(container, {name, bytes, reportError}) {
+              const output = document.createElement("output");
+              output.style.cssText = "display:block;height:100%;width:100%";
+              output.textContent = name + " · " + JSON.parse(new TextDecoder().decode(bytes)).kind;
+              container.append(output);
+              const stop = host.onEvent("fixture.fail", () => reportError(new Error("fixture failed")));
+              return stop;
+            }});
+            host.onEvent("fixture.disable", unregister);
+          });
+        }}`,
+      );
+      await page.goto(suite.server.baseUrl + "chat");
+      const activated = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(activated.params, JSON.stringify(activated.params)).toMatchObject({
+        reports: [{ pluginId, status: "activated" }],
+      });
+      const thread = page.locator(".chat-thread");
+      const card = thread
+        .locator(".chat-assistant-attachment-card--compact")
+        .filter({ hasText: label });
+      const downloadControl = card.getByRole("link", { name: /download/i });
+      const openControl = card.locator(".chat-assistant-attachment-card__expand");
+      const controls = [downloadControl, openControl];
+      const preview = thread.getByText(`${label} · fixture`, { exact: true });
+      const capture = async (stage: string) => {
+        for (const control of controls) {
+          await control.waitFor();
+        }
+        if (captureUiProofEnabled) {
+          const targets = stage === "active" ? [...controls, preview] : controls;
+          const frame = await takeControlUiScreenshotFrame(page, thread, targets, {
+            animations: "disabled",
+          });
+          await writeFile(join(suite.artifactDir, `chat-file-plugin-${stage}.png`), frame.png);
+        }
+      };
+      await capture("unregistered");
+      expect(reads).toBe(0);
+      const originalCard = await card.elementHandle();
+      const originalDownload = await downloadControl.elementHandle();
+      const originalOpen = await openControl.elementHandle();
+      const focus = async (control: "download" | "open") => {
+        await (control === "download" ? downloadControl : openControl).focus();
+      };
+      const expectRetainedCard = async (stage: string, control: "download" | "open") => {
+        expect(
+          await originalCard.evaluate(
+            (element, { download, open, focused }) => ({
+              card: element.isConnected,
+              download: element.contains(download),
+              open: element.contains(open),
+              focused:
+                element.ownerDocument.activeElement === (focused === "download" ? download : open),
+            }),
+            { download: originalDownload, open: originalOpen, focused: control },
+          ),
+          stage,
+        ).toEqual({ card: true, download: true, open: true, focused: true });
+      };
+      await focus("download");
+      await expectRetainedCard("before registration", "download");
+      await gateway.emitGatewayEvent("fixture.enable", {});
+      await preview.waitFor();
+      await expectRetainedCard("renderer registered and mounted", "download");
+      const frame = thread.locator(".chat-attachment-plugin-preview__frame");
+      expect((await preview.boundingBox())?.height).toBeGreaterThan(0);
+      expect((await preview.boundingBox())?.height).toBe((await frame.boundingBox())?.height);
+      await capture("active");
+      expect(reads).toBe(1);
+      await focus("open");
+      await gateway.emitGatewayEvent("fixture.disable", {});
+      await preview.waitFor({ state: "detached" });
+      await expectRetainedCard("renderer unregistered", "open");
+      await capture("disabled");
+      await gateway.emitGatewayEvent("fixture.enable", {});
+      await preview.waitFor();
+      await gateway.emitGatewayEvent("fixture.fail", {});
+      await preview.waitFor({ state: "detached" });
+      await expectRetainedCard("renderer reported a fatal error", "open");
+      expect((await frame.boundingBox())?.height).toBe(0);
+      await capture("failed");
+      expect(reads).toBe(2);
+      await expect.poll(() => downloadControl.getAttribute("href")).toBeTruthy();
+      expect(await openControl.isEnabled()).toBe(true);
+    });
+  });
+
+  it("mounts a native file preview for a selected workspace file and retires it on unload", async () => {
+    await withPluginPage(async ({ page }) => {
+      const name = "bracket.GLB";
+      const url = "/api/artifacts/download/file-fixture/bracket.glb";
+      const gateway = await mockPlugin(page, "preview", {
+        historyMessages: [
+          chatMessage("assistant", "Open [bracket.GLB](/workspace/bracket.GLB).", { timestamp: 1 }),
+        ],
+        methodResponses: {
+          "fixture.ready": { ok: true },
+          "fixture.released": { ok: true },
+          "sessions.files.get": {
+            sessionKey: "agent:main:main",
+            root: "/workspace",
+            file: {
+              name,
+              path: name,
+              workspacePath: name,
+              kind: "read",
+              missing: false,
+              previewKind: "unsupported",
+              size: 4,
+            },
+          },
+          "sessions.files.download": {
+            url,
+            filename: name,
+            mimeType: "model/gltf-binary",
+            expiresAt: "2099-01-01T00:00:00Z",
+          },
+        },
+      });
+      await page.route("**" + url, (route) =>
+        route.fulfill({ body: Buffer.from([103, 108, 0, 255]) }),
+      );
+      await routePlugin(
+        page,
+        `export default { id: "ui-fixture", activate(host) {
+        host.onEvent("fixture.enable", () => {
+          const unregister = host.ui.registerFilePreviewRenderer({id:"model", extensions:["glb"], mount(container, {name, bytes, signal}) {
+            const output = document.createElement("output");
+            output.textContent = name + " · " + bytes.constructor.name + " [" + bytes.join(", ") + "]";
+            container.append(output);
+            return () => { void host.request("fixture.released", { aborted: signal.aborted }); };
+          }});
+          host.onEvent("fixture.disable", unregister);
+        });
+        void host.request("fixture.ready");
+      }}`,
+      );
+      await page.goto(suite.server.baseUrl + "chat");
+      await expect.poll(async () => (await gateway.getRequests("fixture.ready")).length).toBe(1);
+      await page.locator('.chat-thread a[data-file-path="/workspace/bracket.GLB"]').click();
+      const panel = page.locator("openclaw-chat-detail-panel");
+      const fallback = panel.locator("openclaw-panel-empty-state");
+      const capture = async (stage: string, target: Locator) => {
+        await target.waitFor();
+        if (captureUiProofEnabled) {
+          const frame = await takeControlUiScreenshotFrame(page, panel, [target], {
+            elements: [panel],
+            animations: "disabled",
+          });
+          await writeFile(join(suite.artifactDir, `preview-${stage}.png`), frame.png);
+        }
+      };
+      await capture("before", fallback);
+      expect(await gateway.getRequests("sessions.files.download")).toHaveLength(0);
+      await gateway.emitGatewayEvent("fixture.enable", {});
+      const preview = panel.getByText("bracket.GLB · Uint8Array [103, 108, 0, 255]", {
+        exact: true,
+      });
+      await capture("after", preview);
+      expect(await gateway.getRequests("sessions.files.download")).toHaveLength(1);
+      expect(await panel.getByRole("button", { name: "Download file", exact: true }).count()).toBe(
+        1,
+      );
+      await gateway.emitGatewayEvent("fixture.disable", {});
+      await fallback.waitFor();
+      expect(await preview.count()).toBe(0);
+      await expect
+        .poll(async () =>
+          (await gateway.getRequests("fixture.released")).map((event) => event.params),
+        )
+        .toEqual([{ aborted: true }]);
+    });
+  });
+
   it("activates plugin navigation on a cold New Session without loading Chat assets", async () => {
     await withPluginPage(async ({ page }) => {
       const gateway = await mockPlugin(page, "one");
@@ -819,7 +1052,12 @@ suite.define(() => {
       await pagesMenu.waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await pagesMenu.waitFor({ state: "hidden" });
-      await expectPluginLoading(page);
+      expect(await heading(page, "three").isVisible()).toBe(true);
+      type Proof = { nativePluginProof: { host?: unknown; beforeReconnect?: unknown } };
+      await page.evaluate(() => {
+        const { nativePluginProof } = window as unknown as Proof;
+        nativePluginProof.beforeReconnect = nativePluginProof.host;
+      });
       await gateway.resolveDeferred("connect");
       const reconnected = await gateway.waitForRequest("plugins.controlUi.report", {
         after: reported,
@@ -827,9 +1065,13 @@ suite.define(() => {
       expect(reconnected.params).toMatchObject({
         reports: [{ pluginId, revision: "three", status: "activated" }],
       });
+      await page.waitForFunction(() => {
+        const { nativePluginProof } = window as unknown as Proof;
+        return nativePluginProof.host !== nativePluginProof.beforeReconnect;
+      });
       await heading(page, "three").waitFor();
-      retiredSelections.connection = await readComposerSelection();
-      expect(retiredSelections).toEqual({ registration: "", removal: "", connection: "" });
+      expect(await readComposerSelection()).toBe(composerView);
+      expect(retiredSelections).toEqual({ registration: "", removal: "" });
     });
   });
 

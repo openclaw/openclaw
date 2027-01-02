@@ -36,6 +36,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "subagentRole"
   | "subagentControlScope"
   | "spawnedBy"
+  | "$creatorSession"
   | "forkSource"
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
@@ -47,7 +48,9 @@ type PersistedSessionCapabilityEntry = Pick<
 >;
 export type SessionCapabilityEntry = {
   [Key in keyof PersistedSessionCapabilityEntry]?: unknown;
-} & { clientCapabilities?: string[] };
+} & { clientCapabilities?: string[] } & Partial<
+    Pick<SessionEntry, "delivery" | "groupChannel" | "space">
+  >;
 
 export type SessionCapabilityLookup = {
   authoritative?: true;
@@ -178,6 +181,7 @@ const capabilityFields = [
   "subagentRole",
   "subagentControlScope",
   "spawnedBy",
+  "$creatorSession",
   "forkSource",
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",

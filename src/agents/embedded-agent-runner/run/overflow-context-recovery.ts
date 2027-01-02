@@ -37,7 +37,11 @@ import {
 } from "../../model-serving-context.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
-import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
+import {
+  ACCOUNT_FAILURES,
+  classifyCompactionReason,
+  isBenignCompactionSkipResult,
+} from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { log } from "../logger.js";
 import {
@@ -58,6 +62,7 @@ import {
   type EmbeddedRunCompactionRecoveryInput,
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
+import type { CompactedTurnRetry } from "./internal-params.js";
 
 function renderRecoverySideEffectCaution(
   attempt: EmbeddedRunCompactionRecoveryInput["attempt"],
@@ -90,7 +95,7 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   };
   attemptCompactionCount: number;
   prepareCurrentTranscriptRetry: () => void;
-  markOwnedTranscriptRetry: () => void;
+  markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => void;
 };
 
 const REJECTED_HISTORY_NOTICE =
@@ -354,7 +359,8 @@ export async function recoverEmbeddedRunOverflow(
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
   input.state.overflowRecoveryAttempted = true;
-  const retry = () => retryFromTranscript(input);
+  const retry = () =>
+    retryFromTranscript(input, { contextTokenBudget, toolMetas: input.attempt.toolMetas });
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,
@@ -397,27 +403,38 @@ export async function recoverEmbeddedRunOverflow(
     return surface("context_overflow", overflowText);
   }
   const reasonClass = classifyCompactionReason(failedReason);
-  return surface(
-    "compaction_failure",
-    reasonClass === "unshrinkable_request"
-      ? failedReason
-      : reasonClass === "timeout"
-        ? "Auto-compaction timed out after the provider rejected the prompt. Send the message again to retry, or use /reset (or /new) to start a fresh session."
-        : "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model.",
-    `Auto-compaction failed after the provider rejected the prompt: ${failedReason}`,
-  );
+  const reportReason =
+    reasonClass === "unshrinkable_request" || ACCOUNT_FAILURES.has(result.failure?.reason ?? "");
+  if (reportReason || input.contextEngine.info.ownsCompaction) {
+    return surface(
+      "compaction_failure",
+      reportReason
+        ? failedReason
+        : reasonClass === "timeout"
+          ? "Auto-compaction timed out after the provider rejected the prompt. Send the message again to retry, or use /reset (or /new) to start a fresh session."
+          : "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model.",
+      `Auto-compaction failed after the provider rejected the prompt: ${failedReason}`,
+    );
+  }
+  log.warn(`retrying once with earlier history shortened for ${provider}/${model}`);
+  input.state.rejectedPrompt = {
+    tokens: Math.max(observedOverflowTokens ?? contextTokenBudget * 2, contextTokenBudget + 1),
+    contextWindow: contextTokenBudget,
+  };
+  return await retry();
 }
 
 async function retryFromTranscript(
   input: EmbeddedRunOverflowRecoveryInput,
+  retry?: CompactedTurnRetry,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
-  input.markOwnedTranscriptRetry();
   if (!isCurrentAttemptReplaySafe(input.attempt)) {
     input.prepareCurrentTranscriptRetry();
   } else {
     await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
     input.assertRecoveryActive();
   }
+  input.markOwnedTranscriptRetry(retry);
   return { action: "retry" };
 }
 

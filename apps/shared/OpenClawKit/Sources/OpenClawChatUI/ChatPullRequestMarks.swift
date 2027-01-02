@@ -1,4 +1,5 @@
 #if os(iOS)
+import OpenClawKit
 import SwiftUI
 import UIKit
 
@@ -84,7 +85,7 @@ struct ChatPullRequestPillFace: View {
                 Image(systemName: "lock").font(.footnote).foregroundStyle(.secondary)
                     .frame(width: 16, height: 16).accessibilityHidden(true)
             }
-            let font = UIFont(name: "Inter-Regular", size: self.labelSize) ?? .systemFont(ofSize: self.labelSize)
+            let font = OpenClawAppearanceStore.shared.typography.chatBody.uiFont(weight: 500, size: self.labelSize)
             ChatPRCapCenteredText(capHeight: font.capHeight) {
                 Text(verbatim: self.pill.label)
                     .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
