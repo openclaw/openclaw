@@ -44,6 +44,12 @@ function buildConfig(workspace: string, modelUrl: string): OpenClawConfig {
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
 it("delivers an idle requester's child completion to that requester while a peer global run is active", async () => {
+  const started = performance.now();
+  function mark(name: string) {
+    process.stderr.write(
+      `[subagent-announce-owner] ${name} +${Math.round(performance.now() - started)}ms\n`,
+    );
+  }
   const opsStarted = createDeferred();
   const releaseOps = createDeferred();
   const childStarted = createDeferred();
@@ -58,6 +64,7 @@ it("delivers an idle requester's child completion to that requester while a peer
     requests.push(body);
     if (body.includes(opsPrompt)) {
       if (++opsRequests === 1) {
+        mark("peerStarted");
         opsStarted.resolve();
         await releaseOps.promise;
       }
@@ -66,6 +73,7 @@ it("delivers an idle requester's child completion to that requester while a peer
     }
     if (body.includes(parentPrompt)) {
       if (body.includes(childResult)) {
+        mark("requesterReceivedResult");
         reply(response, "NO_REPLY", "research_completion");
         return;
       }
@@ -86,12 +94,14 @@ it("delivers an idle requester's child completion to that requester while a peer
       }
       const childReceipt = findSubagentSpawnReceipt(JSON.parse(body) as unknown);
       if (childReceipt) {
+        mark("childAccepted");
         childAccepted.resolve(childReceipt);
       }
       reply(response, "Research child accepted.", "research_parent");
       return;
     }
     if (body.includes(childTask)) {
+      mark("childStarted");
       childStarted.resolve();
       await releaseChild.promise;
       reply(response, childResult, "research_child");
@@ -115,6 +125,7 @@ it("delivers an idle requester's child completion to that requester while a peer
   const parentTerminal = createDeferred();
   const parentRunId = "announce-owner-research-parent";
   let childSessionKey: string | undefined;
+  mark("gatewayStart");
   const gateway = await startGatewayWithClient({
     cfg: buildConfig(state.workspaceDir, `${server.baseUrl}/v1`),
     configPath: state.configPath,
@@ -133,9 +144,11 @@ it("delivers an idle requester's child completion to that requester while a peer
         payload?.reason === "delete" &&
         payload.sessionKey === childSessionKey
       ) {
+        mark("childDeleted");
         childDeleted.resolve();
       }
       if (event.event === "chat" && payload?.state === "final" && payload.runId === parentRunId) {
+        mark("parentFinal");
         parentTerminal.resolve();
       }
     },
@@ -153,8 +166,11 @@ it("delivers an idle requester's child completion to that requester while a peer
       gateway.client.request("agent.wait", { runId, timeoutMs: 30_000 }),
     ).resolves.toMatchObject({ status: "ok" });
   try {
+    mark("gatewayConnected");
     await gateway.server.startupSettled;
+    mark("gatewayReady");
     await gateway.client.request("sessions.subscribe", {});
+    mark("parentSend");
     const parentAccepted = await send("research", parentPrompt, parentRunId);
     expect(parentAccepted.runId).toBe(parentRunId);
     await childStarted.promise;
@@ -166,24 +182,31 @@ it("delivers an idle requester's child completion to that requester while a peer
     await opsStarted.promise;
 
     releaseChild.resolve();
+    mark("childReleased");
     await wait(child.runId);
+    mark("childWaitFinished");
     await childDeleted.promise;
 
     const researchRequests = requests.filter((body) => body.includes(parentPrompt));
     expect(researchRequests.some((body) => body.includes(childResult))).toBe(true);
     releaseOps.resolve();
+    mark("peerReleased");
     await wait(opsAccepted.runId);
+    mark("peerWaitFinished");
     const completedOpsRequests = requests.filter((body) => body.includes(opsPrompt));
     expect(completedOpsRequests.some((body) => body.includes(childResult))).toBe(false);
     type HistoryMessage = { subagentCompletions?: unknown[] };
+    mark("requesterHistoryRequested");
     const { messages } = await gateway.client.request<{ messages: HistoryMessage[] }>(
       "chat.history",
       { sessionKey: "global", agentId: "research" },
     );
+    mark("requesterHistoryReceived");
     expect(messages.flatMap((message) => message.subagentCompletions ?? [])).toContainEqual(
       expect.objectContaining({ runId: child.runId, sessionKey: child.childSessionKey }),
     );
     expect(JSON.stringify(messages)).not.toContain(childResult);
+    mark("requesterHistoryVerified");
   } finally {
     releaseChild.resolve();
     releaseOps.resolve();
@@ -191,5 +214,6 @@ it("delivers an idle requester's child completion to that requester while a peer
     await gateway.server.close({ reason: "subagent announce owner proof complete" });
     await server.close();
     await state.cleanup();
+    mark("cleanupFinished");
   }
 });
