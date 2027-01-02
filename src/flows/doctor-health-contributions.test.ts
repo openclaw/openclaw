@@ -1062,6 +1062,21 @@ describe("doctor health contributions", () => {
     expect(invalidatePluginMetadataSnapshot).toHaveBeenCalledOnce();
   });
 
+  it("carries automations it could not repair into the update result", async () => {
+    const warning = "Name the QQBot account";
+    // mock-isolation: The warning must come from a repair that fails.
+    vi.doMock("../commands/doctor/shared/qqbot-cron-accounts.js", () => ({
+      repairQQBotCronAccounts: async () => ({ changes: [], warnings: [warning] }),
+    }));
+    const ctx = createDoctorContext({
+      shouldRepair: true,
+      configResult: { cfg: {}, previousQQBotDefaultAccountId: "work" },
+      updateWarnings: ["earlier warning"],
+    });
+    await requireDoctorContribution("doctor:legacy-cron").run(ctx);
+    expect(ctx.updateWarnings).toEqual(["earlier warning", warning]);
+  });
+
   it("commits config migrations before reporting a runtime schema diagnostic failure", async () => {
     const cfg = { channels: { discord: { streaming: { mode: "partial" } } } } as OpenClawConfig;
     const ctx = createPendingConfigWrite(cfg);

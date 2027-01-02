@@ -68,6 +68,7 @@ function run(options: {
   summaryTokenBudget?: number;
   fileOps?: CompactionPreparation["fileOps"];
   unseenImageMessages?: string[];
+  lastingFacts?: boolean;
 }) {
   return runCheckpointCompaction({
     preparation: {
@@ -81,6 +82,7 @@ function run(options: {
       unseenImageMessages: options.unseenImageMessages,
     },
     toolNames: new Set(options.tools ?? []),
+    lastingFacts: options.lastingFacts,
     ...(options.warm ? { warm: options.warm } : {}),
     cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
     signal: options.signal ?? new AbortController().signal,
@@ -226,6 +228,17 @@ describe("checkpoint compaction", () => {
     expect(first.summary).toContain("[image omitted, message photo-11]");
     expect(warm.mock.calls[1]![0]).not.toContain("image omitted");
     expect(second.summary).not.toContain("image omitted");
+  });
+
+  it.each([
+    ["with", "\n\n## Lasting facts\n- Allergic to peanuts."],
+    ["without", ""],
+  ])("accepts a checkpoint %s the optional lasting facts", async (_name, facts) => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(`${checkpointText({})}${facts}`));
+    const { summary } = await run({ warm, lastingFacts: true });
+    expect(warm).toHaveBeenCalledOnce();
+    expect(warm.mock.calls[0]![0]).toContain("## Lasting facts");
+    expect(summary.includes("Allergic to peanuts.")).toBe(facts !== "");
   });
 
   it("regenerates once with the concrete structural problem", async () => {
