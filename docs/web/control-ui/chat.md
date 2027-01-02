@@ -430,7 +430,7 @@ The sidebar lists active sessions by agent and group. Drag a session onto **Pinn
 
 Right-click one of your messages for **Rewind to here** or **Fork from here**:
 
-- **Rewind** (`sessions.rewind`, `operator.admin`) returns the session to just before that message and puts its text back in the composer. Only chat context rewinds: files and other side effects are not reverted. If you change your draft while a rewind is running, your draft stays and a notice offers **Add to draft** for the rewound message. The offer ends when you reload the page; the message stays available in **Versions**.
+- **Rewind** (`sessions.rewind`, `operator.admin`) returns the session to just before that message and puts its text back in the composer. Only chat context rewinds: files and other side effects are not reverted. If you change your draft while a rewind is running, your draft stays and a notice offers **Add to draft** for the rewound message. The offer ends when you reload the page or clear the conversation; after a reload, the message stays available in **Versions**.
 - **Fork** (`sessions.fork`, `operator.write`) creates a new session from the history before that message and seeds its composer.
 - Both need an idle agent. Neither works in sessions owned by an external agent harness.
 
