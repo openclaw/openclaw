@@ -71,7 +71,7 @@ export function requireCronAgentId(value: string): string {
 }
 
 export function parseCronThinkingOption(value: unknown): string | undefined {
-  const thinking = normalizeOptionalString(value);
+  const thinking = parseCronStringOption(value, "--thinking");
   if (thinking && !normalizeThinkLevel(thinking)) {
     throw new CronCliError(`Invalid --thinking. Use one of: ${THINKING_LEVELS_HELP}.`);
   }

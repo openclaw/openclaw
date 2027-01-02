@@ -274,7 +274,7 @@ export function registerCronAddCommand(cron: Command) {
               return {
                 kind: "agentTurn" as const,
                 message,
-                model: normalizeOptionalString(opts.model),
+                model: parseCronStringOption(opts.model, "--model"),
                 fallbacks: parseCronStringList(opts.fallbacks),
                 thinking: parseCronThinkingOption(opts.thinking),
                 timeoutSeconds,
