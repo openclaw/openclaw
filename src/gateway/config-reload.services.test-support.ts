@@ -46,6 +46,8 @@ import {
 import {
   PluginAdmittedWorkDeferredError,
   PluginAdmittedWorkTimeoutError,
+  PluginSelfTurnReloadDeferredError,
+  pluginRetryTimeouts,
 } from "./server-plugin-reload-cleanup.js";
 
 const loadedPlugins = await Promise.all(
@@ -413,6 +415,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         const original = { source: "npm" as const, version: "1.0.0" };
         let installed = original;
         let outlastBudget = false;
+        let selfTurnRefusal = false;
         let holds = 0;
         const harness = await createReadyReloader(async () => snapshotOf(config), {
           initialConfig: config,
@@ -428,6 +431,16 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
               );
             }
             const handsOver = turnHandover && plan.drainedPluginInstances?.has(instance);
+            if (selfTurnRefusal && instance.retainedWorkCount > 0) {
+              throw new PluginRuntimeApplicationError(
+                "Plugin operation failed during prepare: Plugin codex cannot replace itself from its own active turn; retry after the turn finishes.",
+                { ...codexRuntime("held"), phase: "prepare", committed: false },
+                {
+                  cause: new PluginSelfTurnReloadDeferredError(instance),
+                  retryAfterDrain: true,
+                },
+              );
+            }
             if (handsOver && !instance.pinnedWorkCount && outlastBudget) {
               holds += 1;
               throw new PluginRuntimeApplicationError(
@@ -468,9 +481,15 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           set config(next) {
             config = next;
           },
+          get instance() {
+            return instance;
+          },
           holds: () => holds,
           set outlastBudget(next: boolean) {
             outlastBudget = next;
+          },
+          set selfTurnRefusal(next: boolean) {
+            selfTurnRefusal = next;
           },
           releaseTurn,
           startTurn: (canHandOver = turnHandover) =>
@@ -482,6 +501,48 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           },
         };
       };
+
+      it.each(["hybrid", "off"] as const)(
+        "handles an own-turn reload refusal in %s mode without bumping timeout retries",
+        async (mode) => {
+          const test = await createDrainBudgetHarness(mode);
+          const { harness } = test;
+          test.selfTurnRefusal = true;
+          try {
+            const refusal = await applyPluginChange(harness, test.config, {
+              pluginIds: ["codex"],
+              reason: "install",
+            }).catch((error: unknown) => error);
+            expect(refusal).toBeInstanceOf(PluginRuntimeApplicationError);
+            assert(refusal instanceof PluginRuntimeApplicationError);
+            expect(refusal.details.committed).toBe(false);
+            expect(refusal.retryAfterDrain).toBe(mode !== "off");
+            expect(pluginRetryTimeouts.get(test.instance)).toBeUndefined();
+            if (mode === "off") {
+              expect(refusal.message).toContain(
+                "cannot replace itself from its own active turn, and gateway.reload.mode is off",
+              );
+              expect(refusal.message).toContain("openclaw plugins reload codex");
+              expect(refusal.message).not.toContain("drain budget");
+            }
+            expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+            test.releaseTurn();
+            await flushReload(harness.reloader, 1_000);
+            if (mode === "off") {
+              expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+              return;
+            }
+            expect(harness.onHotReload).toHaveBeenCalledTimes(3);
+            expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toBeUndefined();
+            await expect(harness.onHotReload.mock.results[2]?.value).resolves.toMatchObject({
+              status: "applied",
+            });
+            expect(pluginRetryTimeouts.get(test.instance)).toBeUndefined();
+          } finally {
+            await test.close();
+          }
+        },
+      );
 
       it.each([
         ["applies", "hybrid", "hybrid"],

@@ -78,6 +78,7 @@ import type {
   PluginInstallRecords,
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
+import { PluginSelfTurnReloadDeferredError } from "./server-plugin-reload-cleanup.js";
 import {
   assertConfigReloadWriteSnapshot,
   assertReloadPublicationCurrent,
@@ -1260,11 +1261,12 @@ export function startGatewayConfigReloader(
         if (error instanceof PluginRuntimeApplicationError && error.retryAfterDrain) {
           if (reloadOff) {
             settleCandidateApplications(candidate, "failed");
-            throw new PluginRuntimeApplicationError(
-              `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${params.pluginIds.join(" ")}\` after that work finishes.`,
-              error.details,
-              { cause: error },
-            );
+            const reloadIds = params.pluginIds.join(" ");
+            const message =
+              error.cause instanceof PluginSelfTurnReloadDeferredError
+                ? `Plugin ${reloadIds} cannot replace itself from its own active turn, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that turn finishes.`
+                : `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that work finishes.`;
+            throw new PluginRuntimeApplicationError(message, error.details, { cause: error });
           }
           pluginDrainRetry = reportConfigReloadFailure({
             error,
