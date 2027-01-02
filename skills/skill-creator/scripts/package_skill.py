@@ -139,7 +139,11 @@ def package_skill(skill_path, output_dir=None):
 
 def main():
     if len(sys.argv) < 2:
-        print("Pass the skill directory to package, followed by an optional output directory.")
+        print(
+            "Usage: python3 skills/skill-creator/scripts/package_skill.py "
+            "<path/to/skill-folder> [output-directory]\n"
+            "Run this command from the OpenClaw repository root."
+        )
         sys.exit(1)
 
     skill_path = sys.argv[1]
