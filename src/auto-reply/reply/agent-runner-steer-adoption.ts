@@ -9,6 +9,7 @@ import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
+import { noteReplyOperationJoinedChannelInput } from "../../sessions/reply-operation-steered-input.js";
 import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
@@ -190,6 +191,8 @@ export async function runActiveReplySteer(
   const isInboundUserMessage = isInboundUserFollowup(followupRun);
   const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   const activeReplyOperation = params.providedReplyOperation;
+  const waitsForAutomation = (runId: string | undefined) =>
+    shouldWaitForAutomation(runId, inputChannel, activeReplyOperation, followupRun);
   const activeReplyKey = activeReplyOperation?.key;
   const activeController = activeReplyOperation
     ? getSessionControllerEntryForOperation(activeReplyOperation)
@@ -252,10 +255,7 @@ export async function runActiveReplySteer(
   ): Promise<"handled"> => {
     releaseSteeredCompletion?.();
     assertReadCurrent();
-    if (
-      followupRun.controllerInput?.steer &&
-      shouldWaitForAutomation(injectionTarget?.runId, inputChannel, activeReplyOperation)
-    ) {
+    if (followupRun.controllerInput?.steer && waitsForAutomation(injectionTarget?.runId)) {
       followupRun.controllerInput.steer.requestedAtSequence = undefined;
     }
     parked.fallback();
@@ -415,7 +415,7 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
     }
-    if (isInboundUserMessage && shouldWaitForAutomation(injectionTarget.runId, inputChannel)) {
+    if (isInboundUserMessage && waitsForAutomation(injectionTarget.runId)) {
       return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
@@ -535,6 +535,9 @@ export async function runActiveReplySteer(
       inboundAudio: followupRun.currentInboundAudio === true,
       onOutcome: (outcome) => {
         replayForbidden = true;
+        if (isInboundUserMessage && outcome !== "indeterminate") {
+          noteReplyOperationJoinedChannelInput(activeReplyOperation);
+        }
         if (replyOperationRunState) {
           replyOperationRunState.admission =
             outcome === "indeterminate"

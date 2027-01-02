@@ -33,10 +33,16 @@ import { withTempDir } from "../test-utils/temp-dir.js";
 import { expectText } from "../test-utils/text-assertions.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
+const selectedCliProfileMock = vi.hoisted(() => vi.fn<() => string | undefined>());
 
 // mock-isolation: exercise pairing diagnostics without opening Gateway connections.
 vi.mock("../gateway/call.js", () => ({
   callGateway: (...args: unknown[]) => callGatewayMock(...args),
+}));
+
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: selectedCliProfileMock,
 }));
 
 const legacyDeviceAuthContents = JSON.stringify({
@@ -132,6 +138,7 @@ describe("collectDevicePairingHealthFindings", () => {
 
   beforeEach(() => {
     callGatewayMock.mockReset();
+    selectedCliProfileMock.mockReset();
   });
 
   it("warns about pending scope upgrades from local pairing state when the gateway is down", async () => {
@@ -203,6 +210,55 @@ describe("collectDevicePairingHealthFindings", () => {
         await expect(fs.stat(state.statePath("state", "openclaw.sqlite"))).rejects.toMatchObject({
           code: "ENOENT",
         });
+      });
+    },
+  );
+
+  it.each([
+    { command: "openclaw doctor --fix" },
+    { profile: "work", selected: "work", command: "openclaw --profile work doctor --fix" },
+    {
+      profile: "default",
+      selected: "default",
+      command: "openclaw --profile default doctor --fix",
+    },
+    { profile: "dev", selected: "dev", command: "openclaw --profile dev doctor --fix" },
+    { profile: "work", command: "openclaw doctor --fix with OPENCLAW_PROFILE=work set" },
+    { profile: "default", command: "openclaw doctor --fix with OPENCLAW_PROFILE=default set" },
+    { profile: "dev", command: "openclaw doctor --fix with OPENCLAW_PROFILE=dev set" },
+    { profile: "not valid", command: "openclaw doctor --fix" },
+    {
+      container: "gateway",
+      command:
+        "openclaw doctor --fix in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
+    },
+    {
+      profile: "work",
+      selected: "work",
+      container: "gateway",
+      command:
+        "openclaw --profile work doctor --fix in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
+    },
+  ])(
+    "repairs legacy pairing and device-auth files with the checked setup (%o)",
+    async ({ profile, selected, container, command }) => {
+      await withState(async (state) => {
+        await state.writeText("devices/paired.json", legacyDeviceAuthContents);
+        await state.writeText("identity/device-auth.json", legacyDeviceAuthContents);
+        selectedCliProfileMock.mockReturnValue(selected);
+        await withEnvAsync(
+          { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+          async () => {
+            const findings = (await collect("local")).filter((finding) =>
+              finding.requirement?.endsWith("-legacy-file"),
+            );
+            expect(findings).toHaveLength(2);
+            for (const finding of findings) {
+              expect.soft(finding.message).toContain(`Stop the Gateway and run ${command}`);
+              expect.soft(finding.fixHint).toContain(`Stop the Gateway and run ${command} to `);
+            }
+          },
+        );
       });
     },
   );
