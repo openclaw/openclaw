@@ -42,7 +42,12 @@ corrupt.
 | Continuous replication                            | [Litestream](#continuous-replication-with-litestream)                  | Database rows only                |
 | Incremental pull over SSH                         | [`sqlite3_rsync`](#pull-replication-with-sqlite3_rsync)                | Database rows only                |
 
-Only full archives include config, credential files, and workspaces.
+Only full archives include config, credential files, and workspaces. Since version
+2026.11.5, a shared SQLite database restored on another machine needs the credential files
+of the installation it came from, or the Gateway does not start. If you use Git backups or
+SQLite snapshots, keep a full archive made with that version or later too. `openclaw backup
+git verify` and `openclaw backup sqlite verify` check only the database, not that a Gateway
+can start from it.
 
 If you store data in PostgreSQL, use `openclaw backup create` or the Git backup. Both work
 while the Gateway runs. Restoring needs the Gateway stopped. See
@@ -86,8 +91,8 @@ This command refuses databases stored in PostgreSQL. Use `openclaw backup create
 
 [Trajectories](/tools/trajectory#capture-storage) and cold transcripts can live in files
 beside the database. Full archives, SQLite snapshots, and Git backups include the ones the
-database refers to, so the backup restores on another machine without extra files. If a
-referenced cold transcript is missing or corrupt, the backup fails.
+database refers to, so you do not copy those files separately. If a referenced cold
+transcript is missing or corrupt, the backup fails.
 
 Only full archives keep cold transcripts that no database refers to. Litestream and
 `sqlite3_rsync` copy neither trajectories nor cold transcripts. With those tools, also copy each agent's
@@ -320,9 +325,34 @@ an update, see [Rollback](/install/updating#rollback).
 
 Extract single files by hand only if a full restore cannot fit. Verify the archive first
 and stop the Gateway. Take the config, shared database, and agent databases from the same archive, and
-never combine them with other `-wal`, `-shm`, or `-journal` files.
+never combine them with other `-wal`, `-shm`, or `-journal` files. To put a newer database
+backup on top of a complete archive, see [Restore a database](#restore-a-database).
 
 ### Restore a database
+
+On another machine, a shared SQLite database from version 2026.11.5 or later also needs a
+full archive from the same installation. Keep the Gateway stopped until both are in place,
+so that it does not run automations from the older archive:
+
+- Follow steps 1 to 5 of [Restore a full archive](#restore-a-full-archive).
+- If the archive is from before version 2026.11.5, run `OPENCLAW_SERVICE_REPAIR_POLICY=external openclaw doctor --fix` now. It creates the credential files that the newer database needs. The variable stops Doctor from starting an installed Gateway service on the older data. In PowerShell, use this instead:
+
+  ```powershell
+  $previousPolicy = $env:OPENCLAW_SERVICE_REPAIR_POLICY
+  try {
+      $env:OPENCLAW_SERVICE_REPAIR_POLICY = "external"
+      openclaw doctor --fix
+  } finally {
+      if ($null -eq $previousPolicy) {
+          Remove-Item Env:OPENCLAW_SERVICE_REPAIR_POLICY
+      } else {
+          $env:OPENCLAW_SERVICE_REPAIR_POLICY = $previousPolicy
+      }
+  }
+  ```
+
+- Put the newer databases in place with steps 1 to 4 below.
+- Finish with steps 6 to 8 of the full archive procedure.
 
 1. Restore to a new path from a snapshot or from Git:
 

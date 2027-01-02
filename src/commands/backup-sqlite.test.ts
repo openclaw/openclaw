@@ -139,8 +139,13 @@ describe("SQLite backup commands", () => {
       });
       expect(verified.manifest).toEqual(created.manifest);
       await expect(fs.readdir(scratchPath)).resolves.toEqual([]);
+      runtime.log.mockClear();
       const defaultVerified = await backupSqliteVerifyCommand(runtime, created.snapshotPath, {});
       expect(defaultVerified.manifest).toEqual(created.manifest);
+      expect(runtime.log.mock.calls.flat()).toEqual([
+        expect.stringContaining("SQLite snapshot verified:"),
+        expect.stringMatching(/2026\.11\.5 or later.*you also need a full archive/u),
+      ]);
 
       const restored = await backupSqliteRestoreCommand(runtime, created.snapshotPath, {
         target: restorePath,

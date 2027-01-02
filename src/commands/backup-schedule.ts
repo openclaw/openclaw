@@ -22,6 +22,7 @@ import { executeGitCommand } from "../infra/git-exec.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
+import { formatFullArchiveNote } from "./backup-full-archive-note.js";
 import { GIT_BACKUP_PUSH_CREDENTIAL_WARNING } from "./backup-git.js";
 import { resolveRequiredBackupPath } from "./backup-shared.js";
 
@@ -175,6 +176,9 @@ export async function backupEnableCommand(
   runtime.log(
     terminalText`Scheduled ${spec.mode === "git" ? "Git" : "offsite"} backups ${updated ? "updated" : "enabled"}: every ${every} to ${spec.mode === "git" ? shortenHomePath(spec.repository) : spec.location}`,
   );
+  if (spec.mode === "git" && spec.scope.kind !== "agent") {
+    runtime.log(formatFullArchiveNote("These backups hold only databases."));
+  }
   return { id, updated };
 }
 
