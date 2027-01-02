@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { types } from "node:util";
-import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { WorkboardCard, WorkboardResultReviewRequest } from "@openclaw/workboard-contract";
 import { stableStringify } from "openclaw/plugin-sdk/json-store";
 import { cardBoardId, cardRunId, cardSessionKey } from "./store-card-helpers.js";
@@ -137,7 +136,11 @@ export function synchronousResultReviewAuthority(
   }
   return () => {
     const result: unknown = assertCurrent();
-    if (isPromiseLike(result)) {
+    if (
+      result !== null &&
+      (typeof result === "object" || typeof result === "function") &&
+      typeof Reflect.get(result, "then") === "function"
+    ) {
       void Promise.resolve(result).catch(() => {});
       throw new Error("Result review authority must be synchronous.");
     }

@@ -13,11 +13,13 @@ import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-mana
 import { updateAuthProfileStoreWithLock } from "../../agents/auth-profiles/store-runtime.js";
 import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
 import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
+import { refreshPreparedModelRuntimeSnapshots } from "../../agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
 import {
   installSessionPlacementAdmissionProvider,
   type SessionPlacementAdmissionProvider,
 } from "../../agents/session-placement-admission.js";
+import { getRuntimeConfig } from "../../config/io.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../../infra/node-commands.js";
@@ -1070,7 +1072,8 @@ describe("worker turn launcher failure recovery", () => {
       process.env.OPENCLAW_CONFIG_PATH = gatewayConfigPath;
       delete process.env.OPENCLAW_AGENT_DIR;
       delete process.env.OPENCLAW_GATEWAY_TOKEN;
-      delete process.env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+      // The probe owns the loopback worker. Gateway restart recovery must not reclaim its placement.
+      process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "1";
       process.env.OPENCLAW_SKIP_CHANNELS = "1";
       process.env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
       process.env.OPENCLAW_SKIP_CRON = "1";
@@ -1106,6 +1109,14 @@ describe("worker turn launcher failure recovery", () => {
         configPath: gatewayConfigPath,
         token,
         scopes: ["operator.admin", "operator.read", "operator.write"],
+      });
+
+      // Minimal startup skips model publication. Both real agent RPCs need a reply runtime.
+      await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
+        gatewayLifecycle: true,
+        defaultWorkspaceDir: workspaceDir,
+        catalogMode: "static",
+        allowGatewaySubagentBinding: true,
       });
 
       let workerFailure: unknown;

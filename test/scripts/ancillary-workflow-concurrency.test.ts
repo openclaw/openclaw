@@ -375,6 +375,26 @@ function expectUseful(...results: Admission[]) {
   }
 }
 
+it("keeps Life's manual Swift and Darwin tooling runs independent on the same commit", () => {
+  const workflow = readWorkflow(workflowPath("apple-node-native"));
+  const policy = workflowConcurrency(workflow);
+  const group = (id: number, darwinOnly: boolean, sha = "a") => {
+    const github = {
+      ...refEvent(workflow, "workflow_dispatch", id, sha),
+      repository: "AshleyHollis/openclaw",
+    };
+    const context = { github, inputs: { darwin_tooling_only: darwinOnly } };
+    expect(evaluate(policy["cancel-in-progress"], context)).toBe(true);
+    return String(evaluate(policy.group, context)).toLowerCase();
+  };
+  const swift = group(201, false);
+  const darwin = group(202, true);
+  expect(darwin).not.toBe(swift);
+  expect(group(203, false)).toBe(swift);
+  expect(group(204, true)).toBe(darwin);
+  expect(group(205, true, "b")).not.toBe(darwin);
+});
+
 it.each([
   ["shared-openclawkit-periphery", "shared_only"],
   ["ios-periphery", "ios_only"],

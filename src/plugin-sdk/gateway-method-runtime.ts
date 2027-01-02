@@ -70,7 +70,12 @@ export const dispatchGatewayMethod = Object.freeze(
         requireScopedClient: true,
         ...(signal ? { signal } : {}),
         ...(hasCurrentClientAuthority
-          ? { hasCurrentClientAuthority: () => hasCurrentClientAuthority.call(scope) }
+          ? {
+              hasCurrentClientAuthority:
+                source === undefined
+                  ? hasCurrentClientAuthority
+                  : () => hasCurrentClientAuthority.call(scope),
+            }
           : {}),
         ...(options?.expectFinal !== undefined ? { expectFinal: options.expectFinal } : {}),
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

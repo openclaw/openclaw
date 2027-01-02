@@ -486,7 +486,7 @@ export function registerWorkboardGatewayMethods(params: {
       }
       const source = request.takeSessionTranscriptSourceAdmission?.();
       const assertCurrent = source
-        ? sessionsBoardCaller(request).assertCurrent
+        ? () => sessionsBoardCaller(request).assertCurrent()
         : request.sessionMutationCommitGuard;
       return redactCardResult(store.create(prepared, undefined, assertCurrent, source));
     });

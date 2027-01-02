@@ -11,7 +11,8 @@ import type { PluginPageProps } from "../plugin/plugin-page-lifecycle.ts";
 import { resolveWorkboardRouteLocation, type WorkboardRouteData } from "./route-location.ts";
 import { page } from "./route.tsx";
 
-vi.mock("../plugin/plugin-page.tsx", () => ({
+vi.mock("../plugin/plugin-page.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugin/plugin-page.tsx")>()),
   PluginPage: (props: PluginPageProps) =>
     JSON.stringify({ pluginId: props.pluginId, tabId: props.tabId, params: props.params }),
 }));

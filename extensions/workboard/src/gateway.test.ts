@@ -1,6 +1,6 @@
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
+import { observeSqliteWorkerAdmissionForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
-import { observeSqliteWorkerAdmissionForTest } from "../../../test/helpers/sqlite-worker-admission-observer.js";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { facts } from "./sessions-board.test-support.js";

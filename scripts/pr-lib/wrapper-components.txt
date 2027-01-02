@@ -3062,6 +3062,7 @@ src/agents/auth-profiles/usage-state.ts
 src/config/sessions/session-accessor.sqlite-reclamation-publication.ts
 src/config/sessions/session-entry-patch.ts
 src/config/sessions/session-lifecycle-worker-publication.ts
+src/config/sessions/session-lifecycle-protection.ts
 src/config/sessions/session-native-binding.ts
 src/plugin-state/plugin-state-publication.ts
 src/config/sessions/transcript-recent-text.ts
@@ -3089,6 +3090,7 @@ src/interactive/payload.ts
 src/interactive/presentation-data-fallback.ts
 src/media/media-reference.ts
 src/media/inbound-media-path.ts
+src/media/inbound-original-custody.ts
 src/media/store-path.ts
 src/media/store.image-derivatives.ts
 src/media/store.shared.ts

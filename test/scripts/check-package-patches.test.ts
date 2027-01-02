@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
@@ -8,6 +8,9 @@ import { createNestedGitEnv, writeJsonFile } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const historyDir = "downstream/patches/2026.7.1-2";
+const firstReplay = `${historyDir}/0001-fix-memory-disable-QMD-GPU-acceleration-by-default.patch`;
+const secondReplay = `${historyDir}/0002-fix-package-include-Discord-runtime-in-distribution.patch`;
 
 function writePatches(root: string, file: string, patches: readonly (readonly [string, string])[]) {
   const header = file === "pnpm-workspace.yaml" ? "packages:\n  - ." : "lockfileVersion: '9.0'";
@@ -29,9 +32,91 @@ function makeRepo() {
   writeJsonFile(path.join(dir, "package.json"), { name: "fixture" });
   writeFileSync(path.join(dir, "pnpm-workspace.yaml"), "packages:\n  - .\n", "utf8");
   writeFileSync(path.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
-  git(dir, ["add", "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml"]);
+  cpSync(path.resolve(import.meta.dirname, "../..", historyDir), path.join(dir, historyDir), {
+    recursive: true,
+  });
+  git(dir, ["add", "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", historyDir]);
   return dir;
 }
+
+it("accepts the exact replay series but rejects swapped bytes, edits and additional copies", () => {
+  const dir = makeRepo();
+  const { read, write } = fixtureFiles(dir);
+  expect(collectPackagePatchViolations(dir)).toEqual([]);
+
+  const extra = `${historyDir}/0012-copy.patch`;
+  write(extra, read(firstReplay));
+  write(firstReplay, read(secondReplay));
+  write(secondReplay, `${read(secondReplay)}\n`);
+  git(dir, ["add", extra]);
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation(firstReplay, "patchFile", "downstream replay patch changed"),
+    violation(secondReplay, "patchFile", "downstream replay patch changed"),
+    violation(extra, "patchFile", "new package patch file"),
+  ]);
+});
+
+it("requires every replay patch in both the worktree and Git index", () => {
+  const dir = makeRepo();
+  rmSync(path.join(dir, firstReplay));
+  git(dir, ["rm", "--cached", secondReplay]);
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation(firstReplay, "patchFile", "missing downstream replay patch"),
+    violation(secondReplay, "patchFile", "missing downstream replay patch"),
+  ]);
+});
+
+it("rejects staged replay edits even after restoring the worktree bytes", () => {
+  const dir = makeRepo();
+  const { read, write } = fixtureFiles(dir);
+  const original = read(firstReplay);
+  write(firstReplay, `${original}\n`);
+  git(dir, ["add", firstReplay]);
+  write(firstReplay, original);
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation(firstReplay, "patchFile", "downstream replay patch changed"),
+  ]);
+});
+
+it("rejects an executable replay patch in the index even with unchanged bytes", () => {
+  const dir = makeRepo();
+  git(dir, ["update-index", "--chmod=+x", firstReplay]);
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation(firstReplay, "patchFile", "downstream replay patch changed"),
+  ]);
+});
+
+it.runIf(process.platform !== "win32")(
+  "rejects executable and symlinked replay files on disk",
+  () => {
+    const dir = makeRepo();
+    const { file, read, write } = fixtureFiles(dir);
+    chmodSync(file(firstReplay), 0o755);
+    const copy = write("copy.txt", read(secondReplay));
+    rmSync(file(secondReplay));
+    symlinkSync(copy, file(secondReplay));
+    expect(collectPackagePatchViolations(dir)).toEqual([
+      violation(firstReplay, "patchFile", "downstream replay patch changed"),
+      violation(secondReplay, "patchFile", "downstream replay patch changed"),
+    ]);
+  },
+);
+
+it("does not approve replay paths as workspace patches for approved pnpm packages", () => {
+  const dir = makeRepo();
+  writePatches(dir, "pnpm-workspace.yaml", [["acorn@8.19.0", firstReplay]]);
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation("pnpm-workspace.yaml", "patchedDependency", `acorn@8.19.0 -> ${firstReplay}`),
+  ]);
+});
+
+it("does not accept a replay path as the lockfile hash of an approved package", () => {
+  const dir = makeRepo();
+  writePatches(dir, "pnpm-lock.yaml", [["acorn@8.19.0", firstReplay]]);
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation("pnpm-lock.yaml", "patchedDependency", `acorn@8.19.0 -> ${firstReplay}`),
+  ]);
+});
 
 it("allows approved pnpm patches together", () => {
   const approvedPatches = [

@@ -242,7 +242,9 @@ export function prepareSessionCreateModelSelection(params: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
         agentRuntimeOverride: agentRuntimeOverride ?? inherited.agentRuntimeOverride,
-        agentRuntimeOverrideSource: agentRuntimeOverride ? "user" : inherited.agentRuntimeOverrideSource,
+        agentRuntimeOverrideSource: agentRuntimeOverride
+          ? "user"
+          : inherited.agentRuntimeOverrideSource,
         authProfileOverride: inherited.authProfileOverride,
       },
     };

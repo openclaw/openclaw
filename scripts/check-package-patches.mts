@@ -2,6 +2,7 @@
 
 // Guards pnpm package patches against unapproved additions.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -30,16 +31,68 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
 
 const ALLOWED_PATCH_FILES = new Set(["patches/.gitkeep", ...ALLOWED_PATCHED_DEPENDENCIES.values()]);
 
+const DOWNSTREAM_REPLAY_PATCHES = new Map([
+  [
+    "downstream/patches/2026.7.1-2/0001-fix-memory-disable-QMD-GPU-acceleration-by-default.patch",
+    "22d17b6d1585d5241d38560e6b4f455468ae5b21fe20a007e05cd7b94c8029f9",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0002-fix-package-include-Discord-runtime-in-distribution.patch",
+    "202beb8cb9d71660d7f570d702bbede5a470953bdc0928d3114fe0387d1fd5d3",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0003-fix-discord-pin-required-voice-runtime-dependencies.patch",
+    "6115babd78206c44ecd30b3d42e1c1714e5643891913bf10d98dee60e1eeb364",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0004-fix-agents-suppress-raw-JSONL-fallback-output.patch",
+    "4ab935c69104a2362edabc2eff17f04613bfd4560c5081ea7af7dc68c9df587b",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0005-fix-agents-expire-invalid-thinking-signature-session.patch",
+    "47a9f96c84e5713df600ac39f23a1a169453278b0fd805bb8e2b7826e71bfe36",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0006-fix-channels-use-CLI-identity-for-status-RPC.patch",
+    "abe6078c4ab0825fa9f2b616954e6bf0ec3e4f5bea3ea980074b0aad93114ca2",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0007-fix-codex-defer-plugin-state-until-runtime-use.patch",
+    "11d5df26868aab81356919cff284cbd177d2d7508fea12711ec8706a1b3ca706",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0008-fix-deps-restore-shrinkwrap-dependency-forks.patch",
+    "edc91e3879f2c7f399b90a09432bba4614a482ae12137e558c9ccb5c1b0b6900",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0009-fix-codex-accept-stable-correction-cohort-runtime.patch",
+    "9ee3e87c681abdc070273beab7f51f9a57b174b9754912ee6bfd17c91ed35a7a",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0010-fix-deps-normalize-scoped-shrinkwrap-overrides.patch",
+    "87b4fba71d4367a085a7e00a983e61053bed41bc1bac767af22a6ad3eb23b2cb",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0011-fix-deps-prefer-authoritative-shrinkwrap-policy.patch",
+    "f1eb035f28319d3fbda96056ba144c8d11ed97a037a8c60af968a55949b8495a",
+  ],
+]);
+
 type PackagePatchViolation = { file: string; kind: string; detail: string };
 
 function listTrackedFiles(cwd: string, patterns: string[]) {
-  return execFileSync("git", ["ls-files", "-z", "--", ...patterns], {
+  return execFileSync("git", ["ls-files", "--stage", "-z", "--", ...patterns], {
     cwd,
     encoding: "utf8",
   })
     .split("\0")
     .filter(Boolean)
-    .toSorted((left, right) => left.localeCompare(right));
+    .map((record) => {
+      const separator = record.indexOf("\t");
+      const [mode, objectId, stage] = record.slice(0, separator).split(" ");
+      return { mode, objectId, stage, relativePath: record.slice(separator + 1) };
+    })
+    .toSorted((left, right) => left.relativePath.localeCompare(right.relativePath));
 }
 
 function readRecordFile(cwd: string, relativePath: string, parse: (source: string) => unknown) {
@@ -54,12 +107,14 @@ function collectPatchedDependencyViolations(
   file: string,
   patchedDependencies: unknown,
   violations: PackagePatchViolation[],
-  options: { allowAnyValueForLegacy?: boolean } = {},
+  options: { lockfileHash?: boolean } = {},
 ) {
   for (const [specifier, patchPathOrHash] of Object.entries(asRecord(patchedDependencies))) {
     if (
-      options.allowAnyValueForLegacy === true
-        ? ALLOWED_PATCHED_DEPENDENCIES.has(specifier)
+      options.lockfileHash === true
+        ? ALLOWED_PATCHED_DEPENDENCIES.has(specifier) &&
+          typeof patchPathOrHash === "string" &&
+          /^[a-f0-9]{64}$/u.test(patchPathOrHash)
         : ALLOWED_PATCHED_DEPENDENCIES.get(specifier) === patchPathOrHash
     ) {
       continue;
@@ -92,13 +147,13 @@ function collectLockfilePatchViolations(cwd: string, violations: PackagePatchVio
     }
     const lockfile = asRecord(YAML.parse(document));
     collectPatchedDependencyViolations("pnpm-lock.yaml", lockfile.patchedDependencies, violations, {
-      allowAnyValueForLegacy: true,
+      lockfileHash: true,
     });
   }
 }
 
 function collectPackageJsonPatchViolations(cwd: string, violations: PackagePatchViolation[]) {
-  for (const relativePath of listTrackedFiles(cwd, ["*package.json"])) {
+  for (const { relativePath } of listTrackedFiles(cwd, ["*package.json"])) {
     const packageJson = readRecordFile(cwd, relativePath, JSON.parse);
     const patchedDependencies = asRecord(asRecord(packageJson.pnpm).patchedDependencies);
     for (const [specifier, patchPath] of Object.entries(patchedDependencies)) {
@@ -111,12 +166,51 @@ function collectPackageJsonPatchViolations(cwd: string, violations: PackagePatch
   }
 }
 
+function matchesReplayPatch(root: string, file: string, pin: string, objectId: string) {
+  const bytes = fs.readFileSync(file);
+  if (createHash("sha256").update(bytes).digest("hex") !== pin) {
+    return false;
+  }
+  // A restored worktree can hide a staged edit. Hash the verified bytes using
+  // this repository's object format without writing anything to Git.
+  const id = execFileSync("git", ["hash-object", "--stdin"], {
+    cwd: root,
+    input: bytes,
+    encoding: "utf8",
+  });
+  return id.trim() === objectId;
+}
+
 function collectPatchFileViolations(cwd: string, violations: PackagePatchViolation[]) {
-  for (const relativePath of listTrackedFiles(cwd, ["*.patch"])) {
-    if (!fs.existsSync(path.join(cwd, relativePath))) {
+  const root = fs.realpathSync(cwd);
+  const missing = new Set(DOWNSTREAM_REPLAY_PATCHES.keys());
+  for (const { mode, objectId, stage, relativePath } of listTrackedFiles(root, ["*.patch"])) {
+    const file = path.join(root, relativePath);
+    const pin = DOWNSTREAM_REPLAY_PATCHES.get(relativePath);
+    if (pin) {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) {
+        continue;
+      }
+      missing.delete(relativePath);
+      if (
+        stage !== "0" ||
+        !objectId ||
+        mode !== "100644" ||
+        !stat.isFile() ||
+        (stat.mode & 0o111) !== 0 ||
+        fs.realpathSync(file) !== file ||
+        !matchesReplayPatch(root, file, pin, objectId)
+      ) {
+        violations.push({
+          file: relativePath,
+          kind: "patchFile",
+          detail: "downstream replay patch changed",
+        });
+      }
       continue;
     }
-    if (ALLOWED_PATCH_FILES.has(relativePath)) {
+    if (!fs.existsSync(file) || ALLOWED_PATCH_FILES.has(relativePath)) {
       continue;
     }
     violations.push({
@@ -124,6 +218,9 @@ function collectPatchFileViolations(cwd: string, violations: PackagePatchViolati
       kind: "patchFile",
       detail: "new package patch file",
     });
+  }
+  for (const file of missing) {
+    violations.push({ file, kind: "patchFile", detail: "missing downstream replay patch" });
   }
 }
 

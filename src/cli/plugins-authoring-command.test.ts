@@ -732,6 +732,15 @@ describe("plugin authoring commands", () => {
     expect(log).toHaveBeenCalledWith(`Created ${projectDir}`);
   });
 
+  it("refuses to include a directory in place of the provider icon under --force", async () => {
+    const projectDir = tempDirs.make("openclaw-provider-icon-");
+    fs.mkdirSync(path.join(projectDir, "assets/icon.png"), { recursive: true });
+    await expect(
+      runPluginsInitCommand("demo", { directory: projectDir, type: "provider", force: true }),
+    ).rejects.toMatchObject({ code: "not-file" });
+    expect(fs.existsSync(path.join(projectDir, "package.json"))).toBe(false);
+  });
+
   it("scaffolds a provider plugin project with ClawHub validation and release metadata", async () => {
     const projectDir = path.join(tempDirs.make("openclaw-provider-init-"), "plugin-init-test");
 
@@ -742,6 +751,9 @@ describe("plugin authoring commands", () => {
     });
 
     const packageManifest = readJson(projectDir, "package.json");
+    const icon = path.join(projectDir, "assets/icon.png");
+    expect(packageManifest.files).toContain("assets/icon.png");
+    expect(fs.readFileSync(icon).subarray(0, 8)).toEqual(Buffer.from("89504e470d0a1a0a", "hex"));
     expect(packageManifest).toMatchObject({
       name: "@acme/openclaw-plugin-plugin-init-test",
       scripts: {
@@ -808,6 +820,14 @@ describe("plugin authoring commands", () => {
     expect(workflow).toContain(
       "openclaw/clawhub/.github/workflows/package-publish.yml@9d49df109d4ad3dc8a6ecf05d26b39f46d294721",
     );
+
+    fs.writeFileSync(icon, "custom artwork");
+    await runPluginsInitCommand("@acme/plugin-init-test", {
+      directory: projectDir,
+      type: "provider",
+      force: true,
+    });
+    expect(fs.readFileSync(icon, "utf8")).toBe("custom artwork");
   });
 
   it.each([

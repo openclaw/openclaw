@@ -1,94 +1,103 @@
+import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readDurableFilesystemIdentity } from "./filesystem-identity.js";
 
-const native = vi.hoisted(() => {
-  const ioctl = vi.fn<(descriptor: number, request: number, argument: Buffer) => number>();
-  const func = vi.fn<(signature: string) => typeof ioctl>(() => ioctl);
-  const load = vi.fn<(library: null) => { func: typeof func }>(() => ({ func }));
-  const errno = vi.fn<() => number>(() => 0);
-  return { ioctl, func, load, errno };
+const kernel = vi.hoisted(() => ({ errno: 0, subvolume: 9123, failChild: false }));
+vi.mock("node:child_process", async (load) => {
+  const actual = await load<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: vi.fn(
+      (file: string, args: string[], options: import("node:child_process").SpawnOptions) => {
+        // Run the production probe on a real inherited descriptor. Only substitute the kernel replies.
+        const mock = `
+import fcntl, os, stat
+if ${Number(kernel.failChild)}:
+    raise SystemExit(1)
+def ioctl(fd, request, buf, mutate):
+    assert fd == 3 and stat.S_ISCHR(os.fstat(fd).st_mode) and mutate
+    if request == 0x8400941f:
+        assert len(buf) == 1024 and not hasattr(ioctl, "seen")
+        if ${kernel.errno} == 25:
+            raise OSError(25, "unsupported")
+        ioctl.seen = True
+        buf[16:32] = bytes.fromhex("00112233445566778899aabbccddeeff")
+    else:
+        assert ioctl.seen and request == 0xd0009412 and len(buf) == 4096
+        assert int.from_bytes(buf[8:16], "little") == 256
+        if ${kernel.errno} == 5:
+            raise OSError(5, "lookup failed")
+        buf[:8] = (${kernel.subvolume}).to_bytes(8, "little")
+fcntl.ioctl = ioctl
+`;
+        return actual.spawn(file, [...args.slice(0, -1), mock + args.at(-1)], options);
+      },
+    ),
+  };
 });
 
-vi.mock("koffi", () => ({ default: { load: native.load, errno: native.errno } }));
+describe.runIf(process.platform === "linux")("durable filesystem identity", () => {
+  let fd: number;
+  beforeEach(() => {
+    fd = openSync("/dev/null", "r");
+    kernel.errno = 0;
+    kernel.failChild = false;
+    kernel.subvolume = 9123;
+    vi.mocked(spawn).mockClear();
+  });
+  afterEach(() => closeSync(fd));
 
-beforeEach(() => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-  native.ioctl.mockReset();
-  native.errno.mockReset().mockReturnValue(0);
-  native.load.mockClear();
-  native.func.mockClear();
-});
-afterEach(() => vi.restoreAllMocks());
-
-describe("durable filesystem identity", () => {
   it("decodes the Btrfs filesystem UUID and containing subvolume from the kernel ABI", async () => {
-    const requests: number[] = [];
-    native.ioctl.mockImplementation((descriptor, request, argument) => {
-      expect(descriptor).toBe(17);
-      requests.push(request);
-      if (request === 0x8400941f) {
-        expect(argument.length).toBe(1024);
-        Buffer.from("00112233445566778899aabbccddeeff", "hex").copy(argument, 16);
-        return 0;
-      }
-      expect(request).toBe(0xd0009412);
-      expect(argument.length).toBe(4096);
-      expect(argument.readBigUInt64LE(8)).toBe(256n);
-      argument.writeBigUInt64LE(9123n, 0);
-      return 0;
-    });
-
-    await expect(readDurableFilesystemIdentity(17)).resolves.toEqual({
+    await expect(readDurableFilesystemIdentity(fd)).resolves.toEqual({
       version: 1,
       filesystem: "btrfs",
       filesystemId: "00112233-4455-6677-8899-aabbccddeeff",
       subvolumeId: "9123",
     });
-    expect(requests).toEqual([0x8400941f, 0xd0009412]);
-    expect(native.load).toHaveBeenCalledExactlyOnceWith(null);
-    expect(native.func).toHaveBeenCalledExactlyOnceWith(
-      "int ioctl(int fd, unsigned long request, void *argument)",
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(
+      "/usr/bin/python3",
+      ["-I", "-S", "-c", expect.any(String)],
+      expect.objectContaining({ stdio: ["ignore", "pipe", "ignore", fd], env: {} }),
     );
   });
-
-  it("rejects an unsupported filesystem at the first Btrfs ioctl", async () => {
-    native.ioctl.mockReturnValue(-1);
-    native.errno.mockReturnValue(25);
-    await expect(readDurableFilesystemIdentity(8)).rejects.toMatchObject({
+  it.each([
+    [25, "BTRFS_IOC_FS_INFO"],
+    [5, "BTRFS_IOC_INO_LOOKUP"],
+  ] as const)("rejects errno %i from %s", async (errno, operation) => {
+    kernel.errno = errno;
+    await expect(readDurableFilesystemIdentity(fd)).rejects.toMatchObject({
       code: "capability-unavailable",
-      cause: { message: "BTRFS_IOC_FS_INFO failed", errno: 25 },
+      cause: { message: operation + " failed", errno },
     });
-    expect(native.ioctl).toHaveBeenCalledTimes(1);
   });
-
-  it("rejects failure of the containing-subvolume lookup", async () => {
-    native.ioctl.mockImplementation((_fd, request, argument) => {
-      if (request === 0x8400941f) {
-        Buffer.from("00112233445566778899aabbccddeeff", "hex").copy(argument, 16);
-        return 0;
-      }
-      return -1;
-    });
-    native.errno.mockReturnValue(5);
-    await expect(readDurableFilesystemIdentity(8)).rejects.toMatchObject({
-      code: "capability-unavailable",
-      cause: { message: "BTRFS_IOC_INO_LOOKUP failed", errno: 5 },
-    });
-    expect(native.ioctl).toHaveBeenCalledTimes(2);
-  });
-
   it("rejects a zero containing-subvolume identity", async () => {
-    native.ioctl.mockReturnValue(0);
-    await expect(readDurableFilesystemIdentity(8)).rejects.toMatchObject({
+    kernel.subvolume = 0;
+    await expect(readDurableFilesystemIdentity(fd)).rejects.toMatchObject({
       code: "capability-unavailable",
       cause: { message: "Btrfs returned an invalid durable filesystem identity" },
     });
   });
-
+  it("refuses a closed positive descriptor", async () => {
+    const closed = openSync("/dev/null", "r");
+    closeSync(closed);
+    await expect(readDurableFilesystemIdentity(closed)).rejects.toMatchObject({
+      code: "capability-unavailable",
+      cause: { code: "EBADF" },
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it("refuses a failed helper process", async () => {
+    kernel.failChild = true;
+    await expect(readDurableFilesystemIdentity(fd)).rejects.toMatchObject({
+      code: "capability-unavailable",
+      cause: { message: "Btrfs descriptor probe failed" },
+    });
+  });
   it("rejects invalid descriptors through the public capability boundary", async () => {
     await expect(readDurableFilesystemIdentity(-1)).rejects.toMatchObject({
       code: "capability-unavailable",
     });
-    expect(native.load).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });

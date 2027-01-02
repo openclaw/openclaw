@@ -40,6 +40,7 @@ export type FsSafeStoreCommand = (
   | FsSafeStoreOperation
   | {
       type: "publish-guarded-media-buffer";
+      inboundMediaRoot?: string;
       dir: string;
       id: string;
       bytes: Uint8Array;

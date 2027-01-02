@@ -89,6 +89,9 @@ export async function auditFullSuiteTestFileOwnership(): Promise<{
         !file.startsWith("scripts/control-ui-retention/") &&
         // The iroh binding's node:test suites run in its own iroh-node workflow.
         !file.startsWith("crates/openclaw-iroh-node/") &&
+        // validate-downstream.yml runs these standalone node:test suites directly.
+        file !== "downstream/scripts/validate-installed-plugin-runtime.test.mjs" &&
+        file !== "downstream/scripts/validate-packaged-candidate.test.mjs" &&
         file !== "src/gateway/gateway.test.ts",
     )
     .toSorted((left, right) => left.localeCompare(right));

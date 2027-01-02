@@ -14,7 +14,7 @@ import { createWorkboardSqliteStores } from "./database-config.js";
 
 const workerModuleUrl = resolveRuntimeWorkerUrl(workboardSqliteBackendEntrypoint);
 
-type WorkboardSqliteTestStores = Omit<
+export type WorkboardSqliteTestStores = Omit<
   ReturnType<typeof createWorkboardSqliteStores>,
   "runWithWriteAuthority"
 > & { runWithWriteAuthority?: WorkboardWriteAuthority };

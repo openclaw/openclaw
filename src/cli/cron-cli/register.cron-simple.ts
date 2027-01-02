@@ -1,6 +1,6 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
 import { Option, type Command } from "commander";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveCronCompletionStatus } from "../../cron/completion-status.js";
@@ -95,9 +95,10 @@ async function waitForCronRunCompletion(params: {
     if (elapsedMs >= params.timeoutMs) {
       break;
     }
-    await delay(Math.min(params.pollIntervalMs, params.timeoutMs - elapsedMs), undefined, {
-      signal: params.signal,
-    });
+    await sleepWithAbort(
+      Math.min(params.pollIntervalMs, params.timeoutMs - elapsedMs),
+      params.signal,
+    );
   }
   const message = `timed out waiting for cron run ${params.runId}`;
   const historyCommand = formatCliCommand("openclaw automations runs");

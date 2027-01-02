@@ -17,9 +17,16 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: *apple_node_native_paths
   workflow_dispatch:
+    inputs:
+      darwin_tooling_only:
+        description: Run just the Life Darwin tooling diagnostic instead of Swift
+        type: boolean
+        default: false
 
 concurrency:
-  group: apple-node-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: >-
+    ${{ format('apple-node-native-{0}-{1}{2}', github.event_name, github.event.pull_request.number || github.sha,
+      github.repository == 'AshleyHollis/openclaw' && github.event_name == 'workflow_dispatch' && inputs.darwin_tooling_only && '-darwin' || '') }}
   cancel-in-progress: true
 
 permissions:
@@ -30,7 +37,12 @@ env:
   RUSTUP_TOOLCHAIN: "1.99.0"
 
 jobs:
+  darwin-tooling:
+    if: github.repository == 'AshleyHollis/openclaw' && github.event_name == 'workflow_dispatch' && inputs.darwin_tooling_only
+    uses: ./.github/workflows/pr-tooling-darwin.yml
+
   swift:
+    if: github.repository != 'AshleyHollis/openclaw' || (github.event_name == 'workflow_dispatch' && !inputs.darwin_tooling_only)
     runs-on: xcode-27
     timeout-minutes: 60
     steps:

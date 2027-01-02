@@ -23,9 +23,7 @@ export type SessionTranscriptMessageEntry = {
   supersedesEntryId?: string;
 };
 
-export function isAgentMessageRecord(
-  value: unknown,
-): value is AgentMessage & Record<string, unknown> {
+function isAgentMessageRecord(value: unknown): value is AgentMessage & Record<string, unknown> {
   return isRecord(value) && readNonEmptyString(value.role) !== undefined;
 }
 

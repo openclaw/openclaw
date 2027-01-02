@@ -404,8 +404,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       ...(!metadataIsEmpty(syncedMetadata) ? { metadata: syncedMetadata } : {}),
     };
     if (options.source) {
-      const registerSource = this.store.registerSource;
-      if (!registerSource) {
+      if (!this.store.registerSource) {
         throw new Error("Workboard source publication is unavailable.");
       }
       const intent = card.metadata?.automation?.idempotencyKey
@@ -434,7 +433,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
             automation: childAutomation,
           })
         : undefined;
-      const result = await registerSource(
+      const result = await this.store.registerSource(
         { value: { version: 1, card }, intent, parentIds: parents },
         options.source,
       );

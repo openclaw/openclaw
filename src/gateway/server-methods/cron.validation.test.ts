@@ -235,7 +235,9 @@ describe("cron method validation", () => {
       const [created, retry] = await Promise.all([add(job), add(job)]);
       const replies = [created, retry];
       expect(
-        replies.map((reply) => reply.mock.calls[0]).toSorted((a, b) => Number(a[0]) - Number(b[0])),
+        replies
+          .map((reply) => expectDefined(reply.mock.calls[0], "cron.add response"))
+          .toSorted((a, b) => Number(a[0]) - Number(b[0])),
       ).toEqual([
         [
           false,

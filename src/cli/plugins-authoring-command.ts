@@ -5,6 +5,7 @@ import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema"
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { root } from "../infra/fs-safe.js";
 import { formatCwdRelativePathOrAbsolute as formatOutputPath } from "../infra/safe-cwd.js";
+import { encodePngRgb } from "../media/png-encode.js";
 import { getToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
 import { loadPluginControlUiDeclaration } from "../plugins/control-ui-build-manifest.js";
 import {
@@ -16,6 +17,7 @@ import { resolvePluginModuleExport, unwrapDefaultModuleExport } from "../plugins
 import { controlUiSource } from "../plugins/package-manifest.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
+import { PORTABLE_PLUGIN_ICON_PATH } from "../plugins/portable-icon-paths.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
 import { defaultRuntime } from "../runtime.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
@@ -302,6 +304,24 @@ const createPluginPackageMetadata = (pluginApi: string) => ({
   build: { openclawVersion: VERSION },
 });
 
+function providerStarterIcon(): Buffer {
+  const size = 512;
+  const pixels = Buffer.alloc(size * size * 3, Buffer.from([19, 39, 61]));
+  const plug = Buffer.from([110, 231, 213]);
+  function bar(x: number, y: number, width: number, height: number) {
+    for (let row = y; row < y + height; row++) {
+      const start = (row * size + x) * 3;
+      pixels.fill(plug, start, start + width * 3);
+    }
+  }
+  bar(160, 80, 48, 112);
+  bar(304, 80, 48, 112);
+  bar(112, 192, 288, 64);
+  bar(144, 256, 224, 80);
+  bar(224, 336, 64, 96);
+  return encodePngRgb(pixels, size, size);
+}
+
 export async function runPluginsInitCommand(
   idInput: string,
   opts: PluginsInitOptions,
@@ -363,7 +383,7 @@ export async function runPluginsInitCommand(
         test: "vitest run --config ./vitest.config.ts",
         validate: "npm run build && clawhub package validate . --out .clawhub-validation",
       },
-      files: ["dist", "openclaw.plugin.json", "README.md"],
+      files: ["dist", "openclaw.plugin.json", "README.md", PORTABLE_PLUGIN_ICON_PATH],
       peerDependencies: {
         openclaw: `>=${VERSION}`,
       },
@@ -558,6 +578,8 @@ npm run validate
 
 \`npm run validate\` builds the plugin and runs \`clawhub package validate . --out .clawhub-validation\`.
 
+Replace the starter icon at \`${PORTABLE_PLUGIN_ICON_PATH}\` with your own artwork before publishing.
+
 ## Provider Setup
 
 The generated provider uses an OpenAI-compatible API shape, \`${envVar}\` for API-key auth, and \`https://api.example.com/v1\` as a placeholder base URL. Update \`src/index.ts\` with your provider's real base URL, model list, docs route, and credential copy before publishing.
@@ -609,6 +631,18 @@ jobs:
       dry_run: \${{ inputs.dry_run }}
 `;
 
+    const project = await root(rootDir, {
+      symlinks: "reject",
+      mutationSymlinks: "reject",
+      hardlinks: "reject",
+    });
+    if (await project.exists(PORTABLE_PLUGIN_ICON_PATH)) {
+      // A directory here would cause npm to pack its entire subtree under --force.
+      const { handle } = await project.open(PORTABLE_PLUGIN_ICON_PATH);
+      await handle.close();
+    } else {
+      await project.create(PORTABLE_PLUGIN_ICON_PATH, providerStarterIcon(), { mkdir: true });
+    }
     writeJsonFile(path.join(rootDir, "package.json"), packageManifest);
     fs.writeFileSync(path.join(rootDir, "src/index.ts"), indexSource);
     fs.writeFileSync(path.join(rootDir, "src/index.test.ts"), testSource);

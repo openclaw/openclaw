@@ -223,6 +223,7 @@ if (parentPort) {
               const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
               await writeReadScopeMediaBuffer({
                 dir: command.dir,
+                inboundMediaRoot: command.inboundMediaRoot,
                 id: command.id,
                 bytes: command.bytes,
                 assertCommitAllowed: assertCurrent,

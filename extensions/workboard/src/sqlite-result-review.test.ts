@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { WorkboardCard, WorkboardResultReviewRequest } from "@openclaw/workboard-contract";
+import type { SynchronousSqliteCallback } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { describe, expect, it } from "vitest";
 import { readResultReviewRecord } from "./result-review-record.js";
 import { createWorkboardSqliteKernel } from "./sqlite-store-kernel.js";
@@ -52,7 +53,7 @@ function fixture() {
       if (!guard) {
         return kernel;
       }
-      const withAuthority = <T>(operation: () => T): T =>
+      const withAuthority = <T>(operation: SynchronousSqliteCallback<T>): T =>
         kernel.withWriteTransaction(
           () => {
             guard("transaction");
@@ -69,8 +70,10 @@ function fixture() {
         ...kernel,
         resultReviews: {
           ...kernel.resultReviews,
-          register: (...args) => withAuthority(() => kernel.resultReviews.register(...args)),
-          resolve: (...args) => withAuthority(() => kernel.resultReviews.resolve(...args)),
+          register: (...args: Parameters<typeof kernel.resultReviews.register>) =>
+            withAuthority(() => kernel.resultReviews.register(...args)),
+          resolve: (...args: Parameters<typeof kernel.resultReviews.resolve>) =>
+            withAuthority(() => kernel.resultReviews.resolve(...args)),
         },
       };
     },

@@ -30,9 +30,11 @@ function icon(href: string, type: string) {
 function setupConfig(...updates: Partial<ControlUiBootstrapConfig>[]) {
   root.style.setProperty("--control-ui-environment-amber", "#f59e0b");
   const fetchMock = vi.fn<typeof fetch>();
-  const responses = updates.map((update) => ({ ...bootstrap, ...update }));
+  const responses = updates.map((update) => Object.assign({}, bootstrap, update));
   fetchMock.mockImplementation(async (input) =>
-    String(input).endsWith("/favicon.svg")
+    (typeof input === "string" ? input : "url" in input ? input.url : input.href).endsWith(
+      "/favicon.svg",
+    )
       ? new Response(
           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M0 0h32v32H0z"/></svg>',
         )
@@ -105,9 +107,9 @@ it("renders and clears environment presentation, including the sidebar badge and
   expect(sidebar.querySelector(".sidebar-agent-card__avatar--environment")).not.toBeNull();
   await vi.waitFor(() => {
     expect(favicon.href).toContain("data:image/svg+xml,");
-    const icon = decodeURIComponent(favicon.href);
-    expect(icon).toContain("#f59e0b");
-    expect(icon).toContain("M0 0h32v32H0z");
+    const decodedIcon = decodeURIComponent(favicon.href);
+    expect(decodedIcon).toContain("#f59e0b");
+    expect(decodedIcon).toContain("M0 0h32v32H0z");
   });
   expect(png.type).toBe("image/png");
   expect(document.title).toBe("OpenClaw Control · edge");

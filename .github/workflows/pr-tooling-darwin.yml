@@ -1,6 +1,7 @@
 name: PR tooling Darwin
 
 on:
+  workflow_call:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
@@ -67,21 +68,24 @@ permissions:
 concurrency:
   # Skipped draft events must not evict useful pending or running PR proof.
   group: >-
-    ${{ github.event.pull_request.draft
+    ${{ github.event_name == 'workflow_dispatch' && format('{0}-manual-{1}', github.workflow, github.run_id)
+      || github.event.pull_request.draft
       && format('{0}-passive-draft-{1}', github.workflow, github.run_id)
       || format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) }}
   cancel-in-progress: true
 
 jobs:
   darwin:
-    if: ${{ github.event.pull_request.draft == false }}
+    if: >-
+      (github.repository != 'AshleyHollis/openclaw' && github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
+      (github.repository == 'AshleyHollis/openclaw' && github.event_name == 'workflow_dispatch')
     runs-on: macos-15
     timeout-minutes: 20
     defaults:
       run:
         shell: "/bin/bash --noprofile --norc -e -o pipefail {0}"
     env:
-      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      EXPECTED_HEAD: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.pull_request.head.sha }}
       EXPECTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
       OPENCLAW_VITEST_RUNTIME: node
       OPENCLAW_VITEST_MAX_WORKERS: "1"
@@ -89,8 +93,8 @@ jobs:
       - name: Checkout PR source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event_name == 'workflow_dispatch' && github.repository || github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.pull_request.head.sha }}
           persist-credentials: false
 
       - name: Verify source and native runner before repository execution

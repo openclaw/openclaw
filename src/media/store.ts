@@ -560,7 +560,7 @@ export async function saveMediaBuffer(
     : undefined;
   if (
     readScope ||
-    inboundMediaRoot ||
+    (inboundMediaRoot && !assertCommitAllowed) ||
     (assertCommitAllowed && buffer.byteLength > DEFAULT_WORKER_PENDING_BYTES)
   ) {
     const { writeReadScopeMediaBuffer } = await import("./store.read-scope.js");
@@ -577,6 +577,7 @@ export async function saveMediaBuffer(
     try {
       const command = {
         type: "publish-guarded-media-buffer" as const,
+        inboundMediaRoot,
         dir,
         id,
         bytes: buffer.byteLength === buffer.buffer.byteLength ? buffer : Uint8Array.from(buffer),

@@ -87,7 +87,7 @@ export function applyControlUiFaviconImage(
     return;
   }
   try {
-    personalPreview = image ? rasterizeFavicon(image, shape, "", "") : null;
+    personalPreview = image ? rasterizeFavicon(image, shape, [], "") : null;
   } catch (error) {
     // A cross-origin or unreadable image must not retire the shipped fallback.
     console.warn("[openclaw] favicon artwork could not be composed", error);
@@ -167,7 +167,7 @@ export function controlUiFaviconBaseSvg(): string | null {
 
 export function syncControlUiFavicon(): void {
   const { baseSvg, environmentColor, color, ring } = (faviconPalette ??= resolveFaviconPalette());
-  syncIconPreviews(baseSvg);
+  syncIconPreviews(baseSvg, environmentColor);
   if (!environmentColor && !color) {
     faviconSources.clear();
   }
@@ -243,15 +243,19 @@ function publishIconPreviews(favicon: string | null, appleTouch: string | null):
   }
 }
 
-function syncIconPreviews(baseSvg: string | null): void {
+function syncIconPreviews(baseSvg: string | null, environmentColor: string): void {
   const favicon = personalPreview ?? baseSvg;
-  const source = faviconImage ?? baseSvg;
+  const source = faviconImage ?? baseSvg ?? (environmentColor || null);
   if (touchSource === source) {
     publishIconPreviews(favicon, iconPreviews.appleTouch);
     return;
   }
   touchSource = source;
   const request = ++touchRequest;
+  if (!faviconImage && !baseSvg && environmentColor) {
+    publishIconPreviews(favicon, rasterizeAppleTouchIcon(null, environmentColor));
+    return;
+  }
   if (typeof source === "string") {
     publishIconPreviews(favicon, null);
     const image = new Image();
@@ -345,7 +349,7 @@ async function composeFavicon(
       type: "image/svg+xml",
     };
   }
-  const png = rasterizeFavicon(source.image, shape, color, ring);
+  const png = rasterizeFavicon(source.image, shape, dots, ring);
   return image
     ? { href: svgFavicon(png), type: "image/svg+xml" }
     : { href: png, type: "image/png" };
@@ -374,14 +378,19 @@ function drawIconArtwork(
   context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
 }
 
-function rasterizeAppleTouchIcon(image: HTMLImageElement): string | null {
+function rasterizeAppleTouchIcon(
+  image: HTMLImageElement | null,
+  background = "#20242c",
+): string | null {
   try {
     const size = 180;
     const { canvas, context } = squareCanvas(size);
     // Keep the PNG square and opaque. iOS supplies its own mask.
-    context.fillStyle = "#20242c";
+    context.fillStyle = background;
     context.fillRect(0, 0, size, size);
-    drawIconArtwork(context, image, size);
+    if (image) {
+      drawIconArtwork(context, image, size);
+    }
     return canvas.toDataURL("image/png");
   } catch (error) {
     console.warn("[openclaw] Apple touch icon could not be composed", error);
@@ -392,7 +401,7 @@ function rasterizeAppleTouchIcon(image: HTMLImageElement): string | null {
 function rasterizeFavicon(
   image: HTMLImageElement,
   shape: AgentTabIconShape,
-  color: string,
+  dots: readonly { x: number; y: number; radius: number; color: string; width: number }[],
   ring: string,
 ): string {
   const size = 32;

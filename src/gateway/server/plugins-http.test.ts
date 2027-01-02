@@ -227,6 +227,7 @@ describe("plugin HTTP route runtime scopes", () => {
 
   it("dispatches Gateway methods only from routes with Gateway auth", async () => {
     const context = createDirectChatContext({
+      getRuntimeConfig: () => ({}),
       getHealthCache: () => null,
       refreshHealthSnapshot: async () => ({ ok: true, ts: 1 }) as HealthSummary,
     });
@@ -328,7 +329,7 @@ describe("plugin HTTP route runtime scopes", () => {
         });
       const startupRegistry = registry();
       let currentRegistry = startupRegistry;
-      const context = createDirectChatContext();
+      const context = createDirectChatContext({ getRuntimeConfig: () => ({}) });
       setActivePluginRegistry(registry());
       const options = {
         registry: startupRegistry,

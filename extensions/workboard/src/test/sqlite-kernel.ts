@@ -7,6 +7,7 @@ import {
   createWorkboardSqliteStores,
   workboardTestDatabaseInput,
 } from "./database-config.js";
+import type { WorkboardSqliteTestStores } from "./sqlite-store.js";
 
 // Native statement counts and error ordering stay with the synchronous worker kernel.
 function asyncKeyedStore<T>(store: {
@@ -23,9 +24,7 @@ function asyncKeyedStore<T>(store: {
   };
 }
 
-export function createKernelStores(
-  dbPath: string,
-): Omit<ReturnType<typeof createWorkboardSqliteStores>, "runWithWriteAuthority"> {
+export function createKernelStores(dbPath: string): WorkboardSqliteTestStores {
   if (workboardTestDatabaseInput()) {
     return createWorkboardSqliteStores({
       dbPath,

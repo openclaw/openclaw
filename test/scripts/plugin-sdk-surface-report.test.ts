@@ -14,6 +14,17 @@ function failures(budget?: string, value: number | Record<string, number> = 0) {
   return evaluatePluginSdkSurfaceReport(surfaceReport, readPluginSdkSurfaceBudgets(env));
 }
 
+function oneOverPublicBudgets() {
+  const { budgets } = readPluginSdkSurfaceBudgets({});
+  const { totals } = surfaceReport.publicStats;
+  totals.exports = budgets.publicExports + 1;
+  totals.callableExports = budgets.publicFunctionExports + 1;
+  return [
+    `public exports ${totals.exports} > ${budgets.publicExports}`,
+    `public callable exports ${totals.callableExports} > ${budgets.publicFunctionExports}`,
+  ];
+}
+
 beforeAll(async () => {
   baseReport = await collectPluginSdkSurfaceReport();
 });
@@ -34,6 +45,40 @@ it("keeps approval store internals out of public approval helpers", () => {
   expect(source).not.toMatch(
     /ensureExecApprovalsSnapshot|persistAllowAlwaysDecisionLocked|recordAllowlistMatchesUseLocked|resolveExecApprovalsLocked|restoreExecApprovalsSnapshotLocked|updateExecApprovals/u,
   );
+});
+
+it("accounts for json-store.stableStringify once and only against default budgets", () => {
+  const overBudget = oneOverPublicBudgets();
+  const { totals } = surfaceReport.publicStats;
+  expect(failures()).toEqual([]);
+  expect(failures("PUBLIC_EXPORTS", totals.exports - 1)).toEqual([overBudget[0]]);
+  totals.exports += 1;
+  totals.callableExports += 1;
+  expect(failures()).toEqual(overBudget);
+});
+
+it("does not transfer the allowance to a replacement callable or another entrypoint", () => {
+  const overBudget = oneOverPublicBudgets();
+  const { byEntrypoint } = surfaceReport.publicStats;
+  const jsonStore = byEntrypoint.get("json-store")!;
+  byEntrypoint.set("other", jsonStore);
+  byEntrypoint.delete("json-store");
+  expect(failures()).toEqual(overBudget);
+  byEntrypoint.set("json-store", {
+    ...jsonStore,
+    exportNames: ["replacement"],
+    callableExportNames: ["replacement"],
+  });
+  expect(failures()).toEqual(overBudget);
+});
+
+it("requires stableStringify itself to be callable, not just another json-store export", () => {
+  const overBudget = oneOverPublicBudgets();
+  const jsonStore = surfaceReport.publicStats.byEntrypoint.get("json-store")!;
+  jsonStore.callableExportNames = jsonStore.callableExportNames.filter(
+    (name) => name !== "stableStringify",
+  );
+  expect(failures()).toEqual(overBudget);
 });
 
 it("rejects callable surface growth from the canonical source graph", () => {

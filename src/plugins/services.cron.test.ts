@@ -165,7 +165,11 @@ it("rejects a declaration key on an exact service create without changing the ex
   const { cron } = await createScheduler();
   const { service } = await startService(() => cron);
   const declared = createJob();
-  const existing = await service.add(declared);
+  await service.add(declared);
+  const existing = expectDefined(
+    (await service.list({ includeDisabled: true }))[0],
+    "declared job",
+  );
   await expect(
     service.add({
       ...declared,

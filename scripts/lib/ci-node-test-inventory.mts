@@ -513,10 +513,20 @@ export const SCHEDULED_COVERAGE_EXCEPTIONS: Array<{
       "Native binding node:test suites require the crate build; their owning workflow is path-triggered, not scheduled.",
   },
   {
+    pattern: "downstream/scripts/validate-installed-plugin-runtime.test.mjs",
+    owner: ".github/workflows/validate-downstream.yml",
+    reason: "The downstream validation workflow runs this standalone node:test suite directly.",
+  },
+  {
+    pattern: "downstream/scripts/validate-packaged-candidate.test.mjs",
+    owner: ".github/workflows/validate-downstream.yml",
+    reason: "The downstream validation workflow runs this standalone node:test suite directly.",
+  },
+  {
     pattern: "test/scripts/pr-darwin-process-identity.test.py",
     owner: ".github/workflows/pr-tooling-darwin.yml",
     reason:
-      "Darwin-only Python process identity proof runs in its path-triggered platform workflow, not the Linux Vitest runner.",
+      "Darwin-only Python process identity proof runs in the Darwin workflow (manual via Apple node native transport on Life, path-triggered upstream), not Linux Vitest.",
   },
   {
     pattern: "packages/ai/**/*.live.test.ts",

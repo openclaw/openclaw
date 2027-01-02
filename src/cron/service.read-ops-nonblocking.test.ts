@@ -385,7 +385,7 @@ describe("CronService read operations", () => {
       try {
         await cron.start();
         const job = await cron.add({
-          ...futureJob("edited-one-shot", clock.clock.now()),
+          ...futureJob(`edited-one-shot-${mode}`, clock.clock.now()),
           deleteAfterRun: true,
           schedule: { kind: "at", at: new Date(startedAt).toISOString() },
           delivery: { mode: "none" },
@@ -466,13 +466,16 @@ describe("CronService read operations", () => {
     await cronB.status();
     const addJob = (service: CronService, id: string) =>
       service.add(systemEventJob(id, { kind: "every", everyMs: 60_000 }));
-    await addJob(cronA, "first");
-    await addJob(cronB, "second");
-    expect((await loadCronStore(storePath)).jobs.map((job) => job.id)).toEqual(["first", "second"]);
-    await cronB.update("first", {
+    await addJob(cronA, "sibling-first");
+    await addJob(cronB, "sibling-second");
+    expect((await loadCronStore(storePath)).jobs.map((job) => job.id)).toEqual([
+      "sibling-first",
+      "sibling-second",
+    ]);
+    await cronB.update("sibling-first", {
       payload: { kind: "systemEvent", text: "updated by sibling" },
     });
-    await expect(cronA.run("first", "force")).resolves.toEqual({ ok: true, ran: true });
+    await expect(cronA.run("sibling-first", "force")).resolves.toEqual({ ok: true, ran: true });
     expect(runSessionEvent).toHaveBeenCalledWith(
       expect.objectContaining({ text: "updated by sibling" }),
     );

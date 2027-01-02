@@ -76,7 +76,6 @@ it("previews imported transcript redaction without changing the source or its ro
   const original = structuredClone(input);
   const projected = redactSessionTranscriptMessage(input, {
     logging: {
-      redactSensitive: "off",
       redactPatterns: ["fictional-root-receipt", "fictional-private-note"],
     },
   });

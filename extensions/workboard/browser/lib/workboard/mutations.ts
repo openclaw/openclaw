@@ -30,6 +30,7 @@ import type {
   WorkboardDeleteResult,
   WorkboardDispatchSummary,
   WorkboardStatus,
+  WorkboardUiState,
 } from "./types.ts";
 
 function normalizeDispatchSummary(value: unknown): WorkboardDispatchSummary {
@@ -274,6 +275,7 @@ export async function runWorkboardCardMutation<T>(
   params: WorkboardCardMutationParams & {
     cardIds?: readonly string[];
     reconcileConflict?: false | typeof replaceCard;
+    isFailureCurrent?: (state: WorkboardUiState) => boolean;
   },
   mutate: (state: ReturnType<typeof getWorkboardState>, client: GatewayBrowserClient) => Promise<T>,
 ): Promise<T | false> {
@@ -296,6 +298,9 @@ export async function runWorkboardCardMutation<T>(
   try {
     return await mutate(state, params.client);
   } catch (error) {
+    if (params.isFailureCurrent?.(state) === false) {
+      return false;
+    }
     if (params.reconcileConflict !== false) {
       reconcileCardConflict(state, error, params.reconcileConflict);
     }

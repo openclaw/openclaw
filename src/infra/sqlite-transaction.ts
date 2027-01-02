@@ -133,10 +133,36 @@ export function retainSqliteWriteAdmissionService(
   };
 }
 
-export function sqliteWriteAdmissionServicesForLocation(
+/** A dedicated, data-free coordinator never commits. Return its rollback operation. */
+export function beginSqliteCoordinatorReservation(
+  database: DatabaseSync,
   location: string,
-): ReadonlySet<() => void> | undefined {
-  return writeAdmissionServices.get(normalizeDatabasePath(location));
+  busyTimeoutMs: number,
+): () => void {
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+    throw new RangeError("Invalid coordinator timeout");
+  }
+  const services = writeAdmissionServices.get(normalizeDatabasePath(location));
+  const deadline = performance.now() + busyTimeoutMs;
+  for (;;) {
+    const attemptTimeout = services
+      ? Math.min(25, Math.max(0, Math.ceil(deadline - performance.now())))
+      : busyTimeoutMs;
+    try {
+      // MEMORY avoids journal artifacts; apply the bounded timeout before any lock attempt.
+      database.exec(
+        `PRAGMA busy_timeout = ${attemptTimeout}; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE;`,
+      );
+      return () => database.exec("ROLLBACK");
+    } catch (error) {
+      if (!services || !isSqliteLockError(error) || performance.now() >= deadline) {
+        throw error;
+      }
+      for (const service of services) {
+        service();
+      }
+    }
+  }
 }
 
 function execNativeBegin(db: DatabaseSync, diagnostics: SqliteBeginAdmissionDiagnostics): void {

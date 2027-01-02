@@ -115,7 +115,7 @@ export function createWorkboardSqliteStores(options: {
       authority.assertCurrent();
     };
     assertCurrent();
-    if (await selectedDatabase) {
+    if (selectedDatabase) {
       throw new Error("Workboard transcript source publication requires a SQLite destination.");
     }
     await (worker ??= openWorker());

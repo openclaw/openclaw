@@ -13,6 +13,7 @@ const targets = [
   "extensions",
   "examples",
   "scripts",
+  "downstream/scripts",
   "tools",
   "packages",
   "ui",

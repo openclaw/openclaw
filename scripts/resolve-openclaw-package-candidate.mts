@@ -1557,7 +1557,8 @@ async function resolveCandidate(options: PackageCandidateOptions) {
         sourceSha: pluginRegistrySource.selectedSha,
       };
     }
-    const artifactSha256 = typeof artifactMetadata.sha256 === "string" ? artifactMetadata.sha256 : "";
+    const artifactSha256 =
+      typeof artifactMetadata.sha256 === "string" ? artifactMetadata.sha256 : "";
     digest = await assertExpectedSha256(target, options.packageSha256 || artifactSha256);
     // Validate a frozen ref with its own package rules while its checkout still exists.
     const validationRoot = options.source === "ref" ? packageWorktreeDir : ROOT_DIR;

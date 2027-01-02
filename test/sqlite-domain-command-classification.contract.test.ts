@@ -67,6 +67,11 @@ const domains = {
   } satisfies DomainCommands<
     ReturnType<typeof import("../extensions/memory-core/test-api.js").bindStandingIntentsBackend>
   >,
+  "extensions/workboard/src/sqlite-store-source.worker.ts": {
+    create: true,
+  } satisfies DomainCommands<
+    ReturnType<typeof import("../extensions/workboard/test-api.js").bindWorkboardSourceBackend>
+  >,
   "src/agents/auth-profiles/inline-usage.worker.ts": {
     "authProfiles.enrollAuthorization": true,
     "authProfiles.inlineFailure": true,
@@ -141,6 +146,13 @@ const domains = {
       typeof import("../src/config/sessions/session-accessor.sqlite-transcript-reports.worker.js").bindSqliteWorkerBackend
     >
   >,
+  "src/config/sessions/session-attachment-admission.worker.ts": {
+    read: true,
+  } satisfies DomainCommands<
+    ReturnType<
+      typeof import("../src/config/sessions/session-attachment-admission.worker.js").bindSqliteWorkerBackend
+    >
+  >,
   "src/config/sessions/session-fork-domain.worker.ts": {
     "session.messageCut.fork": true,
     "session.parentFork.commit": true,
@@ -212,6 +224,13 @@ const domains = {
   } satisfies DomainCommands<
     ReturnType<
       typeof import("../src/config/sessions/session-transcript-projection-publication.worker.js").bindSqliteWorkerBackend
+    >
+  >,
+  "src/config/sessions/session-transcript-source-admission.worker.ts": {
+    validate: true,
+  } satisfies DomainCommands<
+    ReturnType<
+      typeof import("../src/config/sessions/session-transcript-source-admission.worker.js").bindSqliteWorkerBackend
     >
   >,
   "src/gateway/worker-environments/transcript-commit.worker.ts": {

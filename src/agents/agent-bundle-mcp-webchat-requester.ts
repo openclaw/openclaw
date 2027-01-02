@@ -65,7 +65,7 @@ export function captureRunMcpRequester(params: {
   let admittedConversationReader: string | undefined;
   if (
     browser?.transcriptAudience?.sessionId === params.sessionId &&
-    browser.transcriptAudience.public === false &&
+    Object.is(browser.transcriptAudience.public, false) &&
     initiatingProfile &&
     operatorAuthority?.grant.currentConversationRead
   ) {

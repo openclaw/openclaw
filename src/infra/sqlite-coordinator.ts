@@ -1,7 +1,6 @@
-import type { DatabaseSync } from "node:sqlite";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { isSqliteLockError, withSqliteNativeOpen } from "./sqlite-error-diagnostics.js";
-import { sqliteWriteAdmissionServicesForLocation } from "./sqlite-transaction.js";
+import { beginSqliteCoordinatorReservation } from "./sqlite-transaction.js";
 
 export type SqliteCoordinatorLease = {
   readonly closed: boolean;
@@ -22,8 +21,9 @@ export function tryAcquireExclusiveSqliteCoordinator(
     throw new RangeError("SQLite coordinator busy timeout must be a nonnegative safe integer");
   }
   const database = withSqliteNativeOpen(() => openNodeSqliteDatabase(location));
+  let rollback: () => void;
   try {
-    acquire(database, location, busyTimeoutMs);
+    rollback = beginSqliteCoordinatorReservation(database, location, busyTimeoutMs);
   } catch (error) {
     const acquisitionErrors: unknown[] = [error];
     try {
@@ -56,7 +56,7 @@ export function tryAcquireExclusiveSqliteCoordinator(
       const errors: unknown[] = [];
       if (database.isTransaction) {
         try {
-          database.exec("ROLLBACK");
+          rollback();
         } catch (error) {
           errors.push(error);
         }
@@ -77,28 +77,4 @@ export function tryAcquireExclusiveSqliteCoordinator(
       }
     },
   };
-}
-
-function acquire(database: DatabaseSync, location: string, busyTimeoutMs: number): void {
-  const services = sqliteWriteAdmissionServicesForLocation(location);
-  const deadline = performance.now() + busyTimeoutMs;
-  for (;;) {
-    const attemptTimeout = services
-      ? Math.min(25, Math.max(0, Math.ceil(deadline - performance.now())))
-      : busyTimeoutMs;
-    try {
-      // MEMORY avoids journal artifacts; apply the bounded timeout before any lock attempt.
-      database.exec(
-        `PRAGMA busy_timeout = ${attemptTimeout}; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE;`,
-      );
-      return;
-    } catch (error) {
-      if (!services || !isSqliteLockError(error) || performance.now() >= deadline) {
-        throw error;
-      }
-      for (const service of services) {
-        service();
-      }
-    }
-  }
 }

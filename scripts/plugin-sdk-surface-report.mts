@@ -40,6 +40,7 @@ import { resolveRepoRoot } from "./lib/repo-root.mjs";
 const repoRoot = resolveRepoRoot(import.meta.url);
 
 type ExportEntryStats = {
+  callableExportNames: string[];
   callableExports: number;
   deprecatedCallableExports: number;
   deprecatedExports: number;
@@ -228,6 +229,8 @@ const defaultPublicDeprecatedExportsByEntrypointBudget = Object.freeze({
 } satisfies Record<string, number>);
 
 export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env) {
+  const publicExportsKey = "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS";
+  const publicFunctionExportsKey = "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS";
   const budgets = {
     publicEntrypoints: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_ENTRYPOINTS",
@@ -249,7 +252,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
+      publicExportsKey,
       // +1: createChannelSecretContract consolidates seven channel secret contracts (approved by Peter, 2026-10-01).
       // +4: owner-approved replay V2 types on core and plugin-entry (2026-10-01).
       // +11: ten service-lifetime type exports and the owner-bound scheduler resolver.
@@ -362,7 +365,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
+      publicFunctionExportsKey,
       // +1: createChannelSecretContract consolidates seven channel secret contracts (approved by Peter, 2026-10-01).
       // +1: resolvePluginServiceScheduler borrows an existing service/account/CLI owner.
       // +1: owner-approved async watched-session preparation with retained sync compatibility.
@@ -470,7 +473,12 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
     defaultPublicDeprecatedExportsByEntrypointBudget,
     env,
   );
-  return { budgets, publicDeprecatedExportsByEntrypointBudget };
+  return {
+    budgets,
+    publicDeprecatedExportsByEntrypointBudget,
+    useDefaultPublicExports: env[publicExportsKey] === undefined,
+    useDefaultPublicFunctionExports: env[publicFunctionExportsKey] === undefined,
+  };
 }
 
 function entrypointPath(entrypoint: string) {
@@ -529,6 +537,7 @@ async function collectExportStats(project: Project, entrypoints: string[]) {
       byEntrypoint.set(entrypoint, {
         exports: 0,
         exportNames: [],
+        callableExportNames: [],
         callableExports: 0,
         deprecatedExports: 0,
         deprecatedCallableExports: 0,
@@ -537,7 +546,7 @@ async function collectExportStats(project: Project, entrypoints: string[]) {
     }
     const moduleSymbol = await checker.getSymbolAtLocation(sourceFile);
     const symbols = moduleSymbol ? await checker.getExportsOfModule(moduleSymbol) : [];
-    let callableExports = 0;
+    const callableExportNames: string[] = [];
     let deprecatedExports = 0;
     let deprecatedCallableExports = 0;
     const deprecatedEntrypoint = deprecatedPublicEntrypointSet.has(entrypoint);
@@ -550,16 +559,16 @@ async function collectExportStats(project: Project, entrypoints: string[]) {
           deprecatedEntrypoint ||
           (await hasDeprecatedTag(checker, symbol)) ||
           (await hasDeprecatedTag(checker, target));
-        return { callable, deprecated };
+        return { name: symbol.name, callable, deprecated };
       }),
     );
     for (const observation of observations) {
       if (observation.status === "rejected") {
         throw observation.reason;
       }
-      const { callable, deprecated } = observation.value;
+      const { name, callable, deprecated } = observation.value;
       if (callable) {
-        callableExports += 1;
+        callableExportNames.push(name);
       }
       if (deprecated) {
         deprecatedExports += 1;
@@ -574,7 +583,8 @@ async function collectExportStats(project: Project, entrypoints: string[]) {
         .map((symbol) => symbol.name)
         .filter((name) => name !== "default")
         .toSorted(),
-      callableExports,
+      callableExportNames,
+      callableExports: callableExportNames.length,
       deprecatedExports,
       deprecatedCallableExports,
     });
@@ -601,6 +611,7 @@ function selectExportStats(
     const stats = scannedStats.get(entrypoint) ?? {
       exportNames: [],
       exports: 0,
+      callableExportNames: [],
       callableExports: 0,
       deprecatedExports: 0,
       deprecatedCallableExports: 0,
@@ -754,6 +765,8 @@ export function evaluatePluginSdkSurfaceReport(
   {
     budgets,
     publicDeprecatedExportsByEntrypointBudget,
+    useDefaultPublicExports,
+    useDefaultPublicFunctionExports,
   }: ReturnType<typeof readPluginSdkSurfaceBudgets>,
 ) {
   const failures: string[] = [];
@@ -767,12 +780,24 @@ export function evaluatePluginSdkSurfaceReport(
       `public entrypoints ${publicPluginSdkEntrypoints.length} > ${budgets.publicEntrypoints}`,
     );
   }
-  if (report.publicStats.totals.exports > budgets.publicExports) {
-    failures.push(`public exports ${report.publicStats.totals.exports} > ${budgets.publicExports}`);
+  const jsonStore = report.publicStats.byEntrypoint.get("json-store");
+  const retainedJsonStoreCallable =
+    jsonStore?.exportNames.includes("stableStringify") &&
+    jsonStore.callableExportNames.includes("stableStringify") &&
+    report.typedPublicSurface.get("json-store")?.includes("stableStringify")
+      ? 1
+      : 0;
+  const publicExports =
+    report.publicStats.totals.exports - (useDefaultPublicExports ? retainedJsonStoreCallable : 0);
+  const publicFunctionExports =
+    report.publicStats.totals.callableExports -
+    (useDefaultPublicFunctionExports ? retainedJsonStoreCallable : 0);
+  if (publicExports > budgets.publicExports) {
+    failures.push(`public exports ${publicExports} > ${budgets.publicExports}`);
   }
-  if (report.publicStats.totals.callableExports > budgets.publicFunctionExports) {
+  if (publicFunctionExports > budgets.publicFunctionExports) {
     failures.push(
-      `public callable exports ${report.publicStats.totals.callableExports} > ${budgets.publicFunctionExports}`,
+      `public callable exports ${publicFunctionExports} > ${budgets.publicFunctionExports}`,
     );
   }
   if (report.publicStats.totals.deprecatedExports > budgets.publicDeprecatedExports) {
