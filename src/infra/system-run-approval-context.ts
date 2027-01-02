@@ -309,7 +309,18 @@ export function parsePreparedSystemRunPayload(
       (request.ask !== "off" || (execPolicy && execPolicy.ask !== "off"))
     ) {
       const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
-      if (!target.isAbsolute(workdir)) {
+      if (target === path.win32 && /^[\\/](?![\\/])/u.test(workdir)) {
+        const drive = plan.cwd?.match(/^[A-Za-z]:/u)?.[0];
+        if (
+          !plan.cwd ||
+          !drive ||
+          plan.cwd.includes("\0") ||
+          !matchesLegacyWorkdir(drive + workdir, plan.cwd, platform)
+        ) {
+          return null;
+        }
+        unconfirmedCwd = true;
+      } else if (!target.isAbsolute(workdir)) {
         if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, platform)) {
           return null;
         }

@@ -1892,6 +1892,7 @@ it.each(["powershell.exe", "Program Files/PowerShell/7/pwsh.exe"])(
 
 async function checkWrappedPowerShellFile(name: string) {
   const cwd = request.workdir;
+  const workdir = cwd + path.sep;
   const launcher = path.join(cwd, "nice.exe");
   const receiver = path.join(cwd, name);
   await fs.mkdir(path.dirname(receiver), { recursive: true });
@@ -1928,8 +1929,9 @@ async function checkWrappedPowerShellFile(name: string) {
   });
   saveRules([]);
   resolveDecision({ decision: "allow-always" });
-  expect((await executeWithApproval({ command })).details.status).toBe("completed");
+  expect((await executeWithApproval({ command, workdir })).details.status).toBe("completed");
   expect(launches.mock.calls[0]?.[0]).toEqual(argv);
+  expect(launches.mock.calls[0]?.[1]).toBe(cwd);
   expect(
     rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2].unavailableDecisions,
   ).toBeUndefined();
@@ -1940,7 +1942,7 @@ async function checkWrappedPowerShellFile(name: string) {
     expect.stringMatching(/^=node-command:/),
   ]);
   const policy = { security: "allowlist", ask: "off" } as const;
-  const run = () => execute({ ...policy, command });
+  const run = () => execute({ ...policy, command, workdir });
   saveRules(saved, policy);
   rpc.mockClear();
   using commit = vi.spyOn(execApprovals, "commitExecAuthorizationLocked");
@@ -1971,7 +1973,9 @@ async function checkWrappedPowerShellFile(name: string) {
     command.replace("-n 3", "-n 4"),
     command.replace("-NoProfile ", ""),
   ]) {
-    await expect(execute({ ...policy, command: changed })).rejects.toThrow(/allowlist|approval/);
+    await expect(execute({ ...policy, command: changed, workdir })).rejects.toThrow(
+      /allowlist|approval/,
+    );
   }
   installed.mockResolvedValue(false);
   await expect(run()).rejects.toThrow(/allowlist|approval/);
@@ -2953,7 +2957,8 @@ it.each(["allow-once", "deny", "saved", "full", "changed"])(
     resolveDecision({
       decision: mode === "allow-once" || mode === "changed" ? "allow-once" : "deny",
     });
-    const result = mode === "full" ? execute({ command }) : executeWithApproval({ command });
+    const invocation = { command, workdir: request.workdir + path.sep };
+    const result = mode === "full" ? execute(invocation) : executeWithApproval(invocation);
     if (mode === "changed") {
       expect((await result).details).toMatchObject({
         status: "failed",
@@ -2970,6 +2975,7 @@ it.each(["allow-once", "deny", "saved", "full", "changed"])(
     } else {
       expect((await result).details).toMatchObject({ status: "completed", aggregated: "reported" });
       expect(launches.mock.calls.map(([args]) => args)).toEqual([argv]);
+      expect(launches.mock.calls[0]?.[1]).toBe(request.workdir);
       if (mode !== "full") {
         expect(launches.mock.calls[0]?.[7]).toEqual({ windowsExecutable: shell });
       }
