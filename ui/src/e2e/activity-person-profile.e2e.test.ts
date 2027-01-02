@@ -1200,8 +1200,9 @@ suite.define(() => {
         await page.locator(`[data-activity-person="${priya.id}"]`).click();
         await page.locator(".activity-profile__curve-line").waitFor();
         const summary = page.locator(".activity-profile__usage-summary");
+        const status = page.locator(".activity-profile__usage-status");
         await expect.poll(() => summary.textContent()).toContain("484.5k tokens");
-        await expect.poll(() => summary.textContent()).toContain("Updating…");
+        await expect.poll(() => status.textContent()).toContain("Updating…");
         expect(await gateway.getRequests("sessions.usage")).toHaveLength(1);
         for (let step = 1; step <= 4; step += 1) {
           await gateway.setMethodResponse(
@@ -1212,18 +1213,21 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.usage", { after: step });
         }
         await expect.poll(() => summary.textContent()).toContain("514.5k tokens");
-        await expect.poll(() => summary.textContent()).not.toContain("Updating…");
+        await expect.poll(() => status.count()).toBe(0);
         await page.locator(".activity-profile__crumb a").click();
         await gateway.setMethodResponse("sessions.usage", reply(maya.id, 120_000, 3, 1));
         const beforeStalled = (await gateway.getRequests("sessions.usage")).length;
         await page.locator(".activity-feed__people-trigger").click();
         await page.locator(`[data-activity-person="${maya.id}"]`).click();
         await expect.poll(() => summary.textContent()).toContain("120k tokens");
+        await status.waitFor();
+        const whileUpdating = await summary.boundingBox();
         for (let tick = 1; tick <= 2; tick += 1) {
           await page.clock.runFor(5_000);
           await gateway.waitForRequest("sessions.usage", { after: beforeStalled + tick });
         }
-        await expect.poll(() => summary.textContent()).not.toContain("Updating…");
+        await expect.poll(() => status.count()).toBe(0);
+        expect(await summary.boundingBox()).toEqual(whileUpdating);
         const stopped = (await gateway.getRequests("sessions.usage")).length;
         await page.clock.runFor(10_000);
         expect(await gateway.getRequests("sessions.usage")).toHaveLength(stopped);

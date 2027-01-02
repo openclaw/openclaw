@@ -324,12 +324,7 @@ function axisLabels(dates: readonly string[], phone: boolean) {
   return labels;
 }
 
-function UsageSummary(props: {
-  usage: PersonUsage;
-  days: number;
-  collapsed: boolean;
-  updating: boolean;
-}) {
+function UsageSummary(props: { usage: PersonUsage; days: number; collapsed: boolean }) {
   const parts = createMemo(() => {
     getLocale();
     const tokens = t("activity.profile.tokens", {
@@ -362,17 +357,7 @@ function UsageSummary(props: {
     nodes.push(rest);
     return nodes;
   });
-  return (
-    <span class="activity-profile__usage-summary">
-      {parts()}
-      <Show when={props.updating}>
-        <span class="activity-profile__usage-status" role="status" aria-live="polite">
-          <span class="btn__spinner" aria-hidden="true" />
-          {t("activity.profile.usageUpdating")}
-        </span>
-      </Show>
-    </span>
-  );
+  return <span class="activity-profile__usage-summary">{parts()}</span>;
 }
 
 function UsageAxis(props: { usage: PersonUsage; phone: boolean }) {
@@ -754,12 +739,15 @@ export function PersonUsageBlock(props: {
               }
             >
               {(current) => (
-                <UsageSummary
-                  usage={current()}
-                  days={days()}
-                  collapsed={collapsed()}
-                  updating={report()?.incomplete === true}
-                />
+                <>
+                  <Show when={report()?.incomplete}>
+                    <span class="activity-profile__usage-status" role="status" aria-live="polite">
+                      <span class="btn__spinner" aria-hidden="true" />
+                      {t("activity.profile.usageUpdating")}
+                    </span>
+                  </Show>
+                  <UsageSummary usage={current()} days={days()} collapsed={collapsed()} />
+                </>
               )}
             </Show>
           </Loading>
