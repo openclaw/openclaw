@@ -157,8 +157,9 @@ suite.define(() => {
         expect(await gateway.getRequests("update.run")).toHaveLength(0);
         await exactButton(modal, "Update and restart").click();
         await gateway.waitForRequest("update.run");
-        await exactButton(modal, "Updating…").waitFor();
-        await inspectActions(page, modal, "openclaw-modal-actions");
+        const updating = modalFor(page, "Updating OpenClaw");
+        await exactButton(updating, "Updating…").waitFor();
+        await inspectActions(page, updating, "openclaw-modal-actions");
         expect(await gateway.getRequests("update.run")).toHaveLength(1);
       },
     ));

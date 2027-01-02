@@ -1,5 +1,6 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
@@ -190,6 +191,113 @@ async function startChat(agentId: string, instance: PluginInstance) {
     },
   };
 }
+
+it("drains prepared hooks while overlapping turns await their own reload", async () => {
+  const instance = publishHandoverPlugin();
+  const { record, registry } = instance.owner!;
+  record.turnHandover = true;
+  if (!registry) {
+    throw new Error("Missing prepared registry");
+  }
+  registry.typedHooks.push({
+    pluginId: record.id,
+    hookName: "agent_end",
+    source: "test",
+    handler: () => {},
+  });
+  const input = await publishConfigured();
+  await using turns = new AsyncDisposableStack();
+  turns.use(await acquire(input));
+  const controls = [];
+  for (let i = 0; i < 25; i++) {
+    const turn = createAgentPluginRuntimeRefresh();
+    turns.defer(turn.close);
+    controls.push(
+      await turn.run(async () => {
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        turns.use(await acquire(input));
+        return control;
+      }),
+    );
+  }
+  expect(instance.retainedWorkCount).toBe(26);
+  expect(instance.pinnedWorkCount).toBe(0);
+  await instance.waitForCurrentWork(AbortSignal.timeout(5_000), { beforeReservation: true });
+  const finish = createDeferred();
+  const call = instance.run(() => finish.promise);
+  const cancel = instance.reserveReplacement();
+  try {
+    await nextTurn();
+    expect(controls.every((control) => control.isPending())).toBe(true);
+    expect(instance.ordinaryCallCount).toBe(1);
+    expect(instance.retainedWorkCount).toBe(0);
+  } finally {
+    finish.resolve();
+    await call;
+    cancel();
+  }
+  expect(controls.some((control) => control.stopAtStep())).toBe(false);
+  expect(instance.retainedWorkCount).toBe(26);
+  const retry = instance.reserveReplacement();
+  try {
+    await nextTurn();
+    expect(instance.retainedWorkCount).toBe(0);
+    expect(controls.every((control) => !control.stopAtStep(false))).toBe(true);
+    expect(controls[0]!.request("tool")).toBe(true);
+    expect(controls[0]!.stopAtStep(false)).toBe(true);
+    expect(controls.every((control) => control.stopAtStep())).toBe(true);
+  } finally {
+    retry();
+  }
+});
+
+it("keeps an admitted tool callable until its turn reaches the handover step", async () => {
+  const instance = publishHandoverPlugin();
+  instance.owner!.record.turnHandover = true;
+  const input = await publishConfigured();
+  const turn = createAgentPluginRuntimeRefresh();
+  try {
+    await turn.run(async () => {
+      const control = captureAgentPluginRuntimeRefresh();
+      control.bindConsumer(() => true);
+      await using lease = await acquire(input);
+      lease.run(() => instance.run(() => {}));
+      let retryReady = false;
+      const waiting = instance
+        .waitForCurrentWork(AbortSignal.timeout(5000), { beforeReservation: true })
+        .then(() => {
+          retryReady = true;
+        });
+      await nextTurn();
+      expect(retryReady).toBe(false);
+      const releaseRetry = instance.reserveReplacement();
+      await nextTurn();
+      expect(control.stopAtStep(false)).toBe(false);
+      expect(control.stopAtStep(true)).toBe(true);
+      releaseRetry();
+      const cancel = instance.reserveReplacement();
+      try {
+        await nextTurn();
+        instance.quiesce();
+        expect(
+          lease.run(() =>
+            instance.runToolCallback(instance.owner!.registry!, (admitted) => admitted),
+          ),
+        ).toBe(true);
+        expect(control.stopAtStep()).toBe(true);
+      } finally {
+        cancel();
+        instance.resume();
+      }
+      await lease[Symbol.asyncDispose]();
+      await waiting;
+      expect(retryReady).toBe(true);
+    });
+  } finally {
+    turn.close();
+  }
+});
 
 it("lets overlapping chat turns hand over once the turn that delayed the reload ends", async () => {
   const instance = publishHandoverPlugin();

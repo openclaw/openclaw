@@ -3,8 +3,8 @@ import { ensureSqliteLibrarySelected } from "../bun-sqlite-library.js";
 import { openNodeSqliteDatabase, supportsNodeSqliteExtensionLoading } from "../node-sqlite.js";
 import { configureSqliteMaintenanceCache } from "../sqlite-maintenance-cache.js";
 import { loadSqliteVecExtension } from "./sqlite-vec.js";
+import { runSqliteVectorQuery } from "./sqlite-vector-query.js";
 import type { VectorKnnChildInput, VectorKnnResponse } from "./sqlite-vector-types.js";
-import { runSqliteVectorQuery } from "./sqlite-vector.js";
 
 const MAX_STDIN_BYTES = 1024 * 1024;
 const MAX_STDOUT_BYTES = 2 * 1024 * 1024;

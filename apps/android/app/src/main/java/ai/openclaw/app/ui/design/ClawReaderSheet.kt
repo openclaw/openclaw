@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -73,8 +75,8 @@ private val readerResize = tween<Float>(durationMillis = 230, easing = CubicBezi
 internal fun ClawReaderSheet(
   title: String,
   onDismissRequest: () -> Unit,
-  onBack: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
+  onBack: (() -> Unit)? = null,
   actions: @Composable RowScope.() -> Unit = {},
   footer: (@Composable () -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
@@ -153,21 +155,26 @@ internal fun ClawReaderSheet(
             .clickable(role = Role.Button) { resize(!expanded) }
             .semantics { contentDescription = handleLabel },
         )
-        Row(
+        FlowRow(
           modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = if (onBack == null) 16.dp else 8.dp, top = 2.dp, end = 8.dp, bottom = 2.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+          verticalArrangement = Arrangement.Center,
+          itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-          onBack?.let { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), it) }
-          Text(
-            text = title,
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
-            style = ClawTheme.type.title.copy(fontSize = 18.sp, lineHeight = 23.4.sp),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-          )
-          actions()
-          ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onDismissRequest)
+          Row(Modifier.weight(1f).widthIn(max = 160.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            onBack?.let { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), it) }
+            Text(
+              text = title,
+              modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
+              style = ClawTheme.type.title.copy(fontSize = 18.sp, lineHeight = 23.4.sp),
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            actions()
+            ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onDismissRequest)
+          }
         }
       }
       Column(Modifier.fillMaxWidth().weight(1f).nestedScroll(ReadingScroll), content = content)

@@ -11,6 +11,7 @@ internal fun <T : Any> chatTurnResults(
   val anchored = LinkedHashMap<String, List<T>>()
   var results = mutableListOf<T>()
   var reply: String? = null
+  var runId: String? = null
 
   fun closeTurn() {
     reply?.let { if (results.isNotEmpty()) anchored[it] = results }
@@ -18,9 +19,16 @@ internal fun <T : Any> chatTurnResults(
     reply = null
   }
   for (message in messages) {
-    if (message.role == "user" || message.turnBoundary) closeTurn()
+    val forwarded = message.isForwardedBoundary()
+    // A message sent while the agent works belongs to the turn it steers.
+    val steers = runId != null && message.steerTargetRunId == runId
+    if (message.turnBoundary || forwarded || message.transcriptMarker != null || (message.startsUserTurn() && !steers)) {
+      closeTurn()
+      runId = null
+    }
+    if (!forwarded) message.runId?.let { runId = it }
     message.content.mapNotNullTo(results, result)
-    if (message.role == "assistant" && message.content.any { !it.text.isNullOrBlank() }) reply = message.id
+    if (!forwarded && message.role == "assistant" && message.content.any { !it.text.isNullOrBlank() }) reply = message.id
   }
   closeTurn()
   return anchored

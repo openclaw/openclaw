@@ -183,6 +183,11 @@ openclaw connect https://gateway.example/j/<code> --service
 
 If you do neither, `openclaw connect` fails because the request is redirected to the Access login page.
 
+These exemptions do not authenticate the main Gateway WebSocket used by mobile
+setup codes. With a hostname-only Gateway URL, that socket uses `/`, which is
+also the Control UI root. Do not bypass Access for `/` or `/*` to make mobile
+pairing work; that also removes Access protection from the Control UI.
+
 ## Step 5: Connect each client
 
 **Control UI.** Open `https://gateway.example` and sign in through Access.
@@ -192,6 +197,16 @@ If Access expires while a chat is open, new images and files may stop loading. T
 **CLI and TUI.** Configure `gateway.remote.edgeAuth` as described in [Remote access](/gateway/remote#gateway-behind-an-identity-aware-proxy), then run `cloudflared access login https://gateway.example`. Run it again when the token expires.
 
 **Nodes.** Follow the choice made in step 4.
+
+**iOS app.** In Gateway settings, scan the QR code to start connecting
+automatically, or paste the setup code and tap **Connect**. If prompted to sign
+in to your website, tap **Continue**. Sign in through the app's browser, tap
+**Done**, then tap **Continue** again to authorize the native connection.
+Signing in with Safari alone does not authorize the app.
+Normal Gateway pairing and permissions still apply after Access succeeds.
+See [iOS Cloudflare Access sign-in](/platforms/ios#cloudflare-access-sign-in) for
+reconnection, expiry, and sign-out behavior. Existing service headers or WARP
+connections do not need another prompt when the connection check already succeeds.
 
 ## Verify
 

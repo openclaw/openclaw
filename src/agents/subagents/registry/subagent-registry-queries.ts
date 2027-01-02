@@ -83,7 +83,9 @@ export function listRunsForRequesterFromRuns(
   const requesterRunMatchesScope =
     requesterRun && requesterRun.childSessionKey === key ? requesterRun : undefined;
   const lowerBound =
-    requesterRunMatchesScope?.execution.startedAt ?? requesterRunMatchesScope?.createdAt;
+    requesterRunMatchesScope?.taskCreatedAt ??
+    requesterRunMatchesScope?.execution.startedAt ??
+    requesterRunMatchesScope?.createdAt;
   const upperBound = requesterRunMatchesScope?.execution.endedAt;
 
   return [...candidates].filter(

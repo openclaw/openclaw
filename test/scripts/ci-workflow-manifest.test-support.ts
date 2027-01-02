@@ -604,6 +604,7 @@ export function runCiManifestFixture(options: CiManifestFixtureOptions, compiler
     for (const name of [
       "release-context.mjs",
       "release-version.mjs",
+      "schema-reader-floor-files.mjs",
       "ci-ios-smoke-plan.mjs",
       "ci-blacksmith-capacity.mjs",
       "ci-node-test-capacity.mts",

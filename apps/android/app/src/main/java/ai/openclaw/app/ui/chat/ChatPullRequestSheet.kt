@@ -86,6 +86,7 @@ internal fun ChatPullRequest.stateLabel(): String =
     "draft" -> nativeString("Draft")
     "merged" -> nativeString("Merged")
     "closed" -> nativeString("Closed")
+    "" -> nativeString("Pull request")
     else -> nativeString("Open")
   }
 
@@ -411,7 +412,8 @@ private fun ChatPullRequestChecksCard(
       }
 
       is ChecksState.Loaded -> {
-        val (passed, open) = checks.items.partition { it.state == "success" || it.state == "neutral" }
+        val (finished, open) = checks.items.partition { it.state == "success" || it.state == "neutral" }
+        val passed = finished.count { it.state == "success" }
         open.sortedBy { it.state != "failure" }.forEachIndexed { index, check ->
           if (index > 0) ChatTaskCardDivider(44.dp)
           val failed = check.state == "failure"
@@ -423,13 +425,13 @@ private fun ChatPullRequestChecksCard(
             trailing = { ChatCheckValue(if (failed) nativeString("Failed") else nativeString("Running")) },
           )
         }
-        if (passed.isNotEmpty()) {
+        if (finished.isNotEmpty()) {
           if (open.isNotEmpty()) ChatTaskCardDivider(44.dp)
           val expanded = if (showPassed) nativeString("Expanded") else nativeString("Collapsed")
           ChatCheckRow(
-            nativeString("\${count} passed", passed.size),
+            if (passed > 0) nativeString("\${count} passed", passed) else nativeString("Skipped"),
             Modifier.clickable(role = Role.Button) { showPassed = !showPassed }.semantics { stateDescription = expanded },
-            leading = { ChatCheckIcon(R.drawable.ic_symbol_check, ClawTheme.colors.success) },
+            leading = { ChatCheckIcon(R.drawable.ic_symbol_check, if (passed > 0) ClawTheme.colors.success else ClawTheme.colors.textMuted) },
             trailing = {
               Icon(
                 ImageVector.vectorResource(if (showPassed) R.drawable.ic_symbol_expand_less else R.drawable.ic_symbol_expand_more),
@@ -440,7 +442,7 @@ private fun ChatPullRequestChecksCard(
             },
           )
           if (showPassed) {
-            passed.forEach { check ->
+            finished.sortedBy { it.state != "success" }.forEach { check ->
               ChatTaskCardDivider(44.dp)
               ChatCheckRow(
                 check.name,
@@ -499,7 +501,7 @@ private fun ChatPullRequestFilesSheet(
     changes = ChatChanges.Loading
     val result = reader()?.let { source -> quietly { source.files(pullRequest.url) } }
     changes =
-      if (result == null) {
+      if (result == null || (result.files.isEmpty() && result.truncated)) {
         ChatChanges.Failed(nativeString("GitHub didn’t return these files. Your workspace changes are separate."))
       } else {
         ChatChanges.Ready(

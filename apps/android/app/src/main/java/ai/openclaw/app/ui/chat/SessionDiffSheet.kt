@@ -242,8 +242,8 @@ private fun ColumnScope.ChatChangedFiles(
   val context = LocalContext.current
   LaunchedEffect(view) { listState.scrollToItem(0) }
 
+  ChatChangedFilePicker(files, fileIndex) { fileIndex = it }
   LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, contentPadding = PaddingValues(bottom = 12.dp)) {
-    item(key = "files") { ChatChangedFilePicker(files, fileIndex) { fileIndex = it } }
     item(key = "heading") {
       ChatChangesHeading("$source · +${view.file.additions} −${view.file.deletions}", showNumbers) { showNumbers = !showNumbers }
     }

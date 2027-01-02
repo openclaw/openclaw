@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.net.URI
@@ -53,17 +54,55 @@ internal data class ChatPullRequest(
   val reference: String get() = repository + numberLabel
 }
 
+/** A pull request this chat opened. GitHub's own facts are absent when it did not answer. */
+@Serializable
+private data class ChatOpenedPullRequest(
+  val number: Int,
+  val owner: String,
+  val repo: String,
+  val branch: String = "",
+  val title: String = "",
+  val url: String,
+  val pullRequest: ChatPullRequest? = null,
+) {
+  fun linked(): ChatPullRequest = pullRequest ?: ChatPullRequest(number, owner, repo, branch, title, url, state = "")
+}
+
 @Serializable
 private data class ChatPullRequestSnapshot(
   val pullRequests: List<ChatPullRequest> = emptyList(),
+  val taskPullRequests: List<ChatOpenedPullRequest> = emptyList(),
+  val branchRead: Boolean = true,
   val status: String? = null,
   val discardPrevious: Boolean = false,
-)
+) {
+  /** An unread branch, a rate limit or an outage reports nothing new; it does not unlink what was already [known]. */
+  fun linked(known: List<ChatPullRequest>): List<ChatPullRequest> {
+    val kept = if (pullRequests.isEmpty() && !discardPrevious && (!branchRead || status != "ready")) known else emptyList()
+    val linked = LinkedHashMap<String, ChatPullRequest>()
+    for (next in kept + taskPullRequests.map { it.linked() } + pullRequests) {
+      val key = next.reference.lowercase()
+      if (next.state.isNotEmpty() || key !in linked) linked[key] = next
+    }
+    return linked.values.sortedBy { pullRequestStates.indexOf(it.state) }
+  }
+}
+
+/** Open work first. An empty state means GitHub has not confirmed one. */
+private val pullRequestStates = listOf("open", "draft", "", "merged", "closed")
 
 @Serializable
 private data class ChatPullRequestsChanged(
   val sessions: Map<String, ChatPullRequestSnapshot>,
 )
+
+internal data class ChatPullRequestFeed(
+  val owner: ChatComposerOwner? = null,
+  val readerRevision: Long = 0,
+  val items: List<ChatPullRequest> = emptyList(),
+) {
+  fun forChat(chat: ChatComposerOwner): List<ChatPullRequest> = if (owner == chat) items else emptyList()
+}
 
 /** The pull requests linked to the chat on screen. The Gateway sends them again whenever they change. */
 internal class ChatPullRequests(
@@ -78,35 +117,39 @@ internal class ChatPullRequests(
   private val lock = Any()
   private val subscriptions = Mutex()
   private var connection: Connection? = null
-  private var target: Pair<String, String>? = null
 
   // Guarded by subscriptions.
   private var subscribedOn: Connection? = null
   private var subscribedKey: String? = null
-  private val _state = MutableStateFlow<List<ChatPullRequest>>(emptyList())
-  val state: StateFlow<List<ChatPullRequest>> = _state.asStateFlow()
+  private val _state = MutableStateFlow(ChatPullRequestFeed())
+  val state: StateFlow<ChatPullRequestFeed> = _state.asStateFlow()
+
+  private fun resetReader(owner: ChatComposerOwner? = _state.value.owner) {
+    _state.value = ChatPullRequestFeed(owner, _state.value.readerRevision + 1)
+  }
 
   fun connect(
     lease: GatewaySession.RequestLease,
     routing: GatewaySessionRouting?,
   ) {
-    synchronized(lock) { connection = Connection(lease, routing).takeIf { lease.supportsMethod(SUBSCRIBE) } }
+    synchronized(lock) {
+      connection = Connection(lease, routing).takeIf { lease.supportsMethod(SUBSCRIBE) }
+      resetReader(_state.value.owner?.takeIf { it.gatewayStableId == lease.endpointStableId })
+    }
     scope.launch { subscribe() }
   }
 
   fun disconnect() {
-    synchronized(lock) { connection = null }
+    synchronized(lock) {
+      connection = null
+      resetReader()
+    }
   }
 
-  fun show(
-    sessionKey: String?,
-    agentId: String,
-  ) {
-    val next = sessionKey?.let { it to agentId }
+  fun show(owner: ChatComposerOwner?) {
     synchronized(lock) {
-      if (target == next) return
-      target = next
-      _state.value = emptyList()
+      if (_state.value.owner == owner) return
+      resetReader(owner)
     }
     scope.launch { subscribe() }
   }
@@ -115,22 +158,38 @@ internal class ChatPullRequests(
     event: String,
     payloadJson: String,
   ) {
+    if (event == "sessions.changed") {
+      val change = runCatching { json.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull() ?: return
+      if (change["reason"] == JsonPrimitive("profile-identity")) {
+        synchronized(lock) { resetReader() }
+        scope.launch { subscribe(refresh = true) }
+      }
+      return
+    }
     if (event != CHANGED) return
     val sessions = runCatching { json.decodeFromString<ChatPullRequestsChanged>(payloadJson) }.getOrNull()?.sessions ?: return
     synchronized(lock) {
-      val (key, agent) = target ?: return
-      val routing = (connection ?: return).routing
-      val snapshot = sessions.entries.firstOrNull { reactionEventMatchesSession(key, agent, it.key, it.key.agentId() ?: agent, routing) }?.value ?: return
-      // A rate limit or outage reports nothing new; it does not unlink what was already known.
-      if (snapshot.pullRequests.isEmpty() && snapshot.status != "ready" && !snapshot.discardPrevious) return
-      _state.value = snapshot.pullRequests.distinctBy { it.reference.lowercase() }
+      val owner = _state.value.owner ?: return
+      val current = connection ?: return
+      if (owner.gatewayStableId != current.lease.endpointStableId || !current.lease.isCurrent()) return
+      val snapshot =
+        sessions.entries
+          .firstOrNull {
+            reactionEventMatchesSession(owner.sessionKey, owner.agentId, it.key, it.key.agentId() ?: owner.agentId, current.routing)
+          }?.value ?: return
+      _state.value = _state.value.copy(items = snapshot.linked(_state.value.items))
     }
   }
 
-  private suspend fun subscribe() {
+  private suspend fun subscribe(refresh: Boolean = false) {
     subscriptions.withLock {
-      val (current, key) = synchronized(lock) { (connection ?: return) to target?.first }
-      if (subscribedOn === current && subscribedKey == key) return
+      val (current, key) =
+        synchronized(lock) {
+          val current = connection ?: return
+          val owner = _state.value.owner
+          current to owner?.takeIf { it.gatewayStableId == current.lease.endpointStableId }?.sessionKey
+        }
+      if (!refresh && subscribedOn === current && subscribedKey == key) return
       if (subscribedOn !== current && key == null) return
       val params = buildJsonObject { put("sessionKeys", JsonArray(listOfNotNull(key?.let(::JsonPrimitive)))) }
       try {

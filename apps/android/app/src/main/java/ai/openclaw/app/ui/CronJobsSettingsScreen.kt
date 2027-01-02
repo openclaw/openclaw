@@ -167,7 +167,7 @@ private fun CronSummaryStrip(rows: List<SettingsMetric>) {
 }
 
 @Composable
-internal fun CronJobDetailSettingsScreen(
+private fun CronJobDetailSettingsScreen(
   viewModel: MainViewModel,
   jobId: String,
   jobName: String?,

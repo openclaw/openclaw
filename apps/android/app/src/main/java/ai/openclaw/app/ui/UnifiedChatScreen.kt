@@ -4,12 +4,13 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatInfoScreen
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
-import ai.openclaw.app.ui.chat.rememberChatRealtimeTalkLauncher
+import ai.openclaw.app.ui.chat.LocalChatEndPull
 import ai.openclaw.app.ui.design.ClawScaffold
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,18 +31,17 @@ internal fun UnifiedChatShellScreen(
   onOpenChatInfo: () -> Unit,
   onCloseChatInfo: () -> Unit,
   onOpenDashboard: (String) -> Unit,
-  onOpenAutomation: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit,
+  onOpenSessions: () -> Unit = {},
+  onOpenAutomation: ((jobId: String) -> Unit)? = null,
   chatUnobscured: Boolean,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
-  onOpenSessions: () -> Unit = {},
   onOpenAgents: () -> Unit = {},
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
-  val startTalk = rememberChatRealtimeTalkLauncher(viewModel)
   LaunchedEffect(viewModel) { viewModel.refreshTalkSetupReadiness() }
   val selectionGeneration by viewModel.chatSelectionGeneration.collectAsState()
   val focusManager = LocalFocusManager.current
@@ -62,38 +62,32 @@ internal fun UnifiedChatShellScreen(
     contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
     contentWindowInsets = WindowInsets.safeDrawing,
   ) {
-    ChatScreen(
-      viewModel = viewModel,
-      offlineNotice = offlineNotice,
-      talkActive = talkModeEnabled,
-      showSidebarButton = showSidebarButton,
-      onOpenSidebar = onOpenSidebar,
-      onToggleTalk = {
-        if (talkModeEnabled) {
-          viewModel.setTalkModeEnabled(false)
-        } else {
-          startTalk()
-        }
-      },
-      onOpenChatInfo = onOpenChatInfo,
-      onOpenAutomation = onOpenAutomation,
-      onOpenDashboard = onOpenDashboard,
-      onOpenGatewaySettings = onOpenGatewaySettings,
-      onOpenProvidersModels = onOpenProvidersModels,
-      chatUnobscured = chatUnobscured && !chatInfoOpen,
-      tabletopPanes = tabletopPanes,
-      features = features,
-      onOpenSessions = onOpenSessions,
-      sessionActions = sessionActions,
-      onOpenAgents = onOpenAgents,
-    )
+    CompositionLocalProvider(LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions, onOpenChatInfo)) {
+      ChatScreen(
+        viewModel = viewModel,
+        offlineNotice = offlineNotice,
+        talkActive = talkModeEnabled,
+        showSidebarButton = showSidebarButton,
+        onOpenSidebar = onOpenSidebar,
+        onOpenChatInfo = onOpenChatInfo,
+        onOpenDashboard = onOpenDashboard,
+        onOpenGatewaySettings = onOpenGatewaySettings,
+        onOpenProvidersModels = onOpenProvidersModels,
+        onOpenAutomation = onOpenAutomation,
+        chatUnobscured = chatUnobscured && !chatInfoOpen,
+        tabletopPanes = tabletopPanes,
+        features = features,
+        onOpenSessions = onOpenSessions,
+        sessionActions = sessionActions,
+        onOpenAgents = onOpenAgents,
+      )
+    }
   }
   if (chatInfoOpen) {
     ChatInfoScreen(
       viewModel = viewModel,
       sessionActions = sessionActions,
       onBack = onCloseChatInfo,
-      onOpenAutomation = onOpenAutomation,
       onOpenDashboard = onOpenDashboard,
     )
   }

@@ -16,6 +16,8 @@ data class ChatSessionDevice(
   val online: Boolean,
   /** Changes whenever the chat moves, so a confirmation never stops a later run elsewhere. */
   val generation: Long,
+  val environmentId: String? = null,
+  val ownerEpoch: Long? = null,
 )
 
 private val placementsWithoutDevice = setOf("local", "reclaimed")
@@ -35,6 +37,8 @@ internal fun parseChatSessionDevice(placement: JsonObject?): ChatSessionDevice? 
     id = runner.text("deviceId") ?: return null,
     online = runner.text("status") != "offline",
     generation = (placement["generation"] as? JsonPrimitive)?.longOrNull ?: return null,
+    environmentId = placement.text("environmentId"),
+    ownerEpoch = (placement["activeOwnerEpoch"] as? JsonPrimitive)?.longOrNull,
   )
 }
 
@@ -85,16 +89,29 @@ internal suspend fun stopChatOnDevice(
   lease: GatewaySession.RequestLease,
   sessionKey: String,
   agentId: String,
+  device: ChatSessionDevice,
   isUnchanged: () -> Boolean,
 ): ChatDeviceStop {
   if (!isUnchanged()) return ChatDeviceStop.Changed
+  val environmentId = device.environmentId ?: return ChatDeviceStop.Changed
+  val ownerEpoch = device.ownerEpoch ?: return ChatDeviceStop.Changed
+  if (!lease.supportsMethod("sessions.move")) return ChatDeviceStop.Failed
   val params =
     buildJsonObject {
       put("key", JsonPrimitive(sessionKey))
       put("agentId", JsonPrimitive(agentId))
+      put(
+        "expected",
+        buildJsonObject {
+          put("generation", JsonPrimitive(device.generation))
+          put("environmentId", JsonPrimitive(environmentId))
+          put("ownerEpoch", JsonPrimitive(ownerEpoch))
+        },
+      )
+      put("target", buildJsonObject { put("kind", JsonPrimitive("gateway")) })
     }
   return try {
-    lease.request("sessions.reclaim", params.toString(), timeoutMs = 0) { enqueue ->
+    lease.request("sessions.move", params.toString(), timeoutMs = 0) { enqueue ->
       if (!isUnchanged()) throw ChatDeviceChanged()
       enqueue()
     }

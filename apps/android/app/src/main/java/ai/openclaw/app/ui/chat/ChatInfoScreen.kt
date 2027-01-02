@@ -16,7 +16,6 @@ import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSectionLabel
-import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -120,7 +118,6 @@ internal fun ChatInfoScreen(
   sessionActions: SessionActions,
   onBack: () -> Unit,
   onOpenDashboard: (String) -> Unit,
-  onOpenAutomation: (String) -> Unit,
 ) {
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
@@ -175,9 +172,10 @@ internal fun ChatInfoScreen(
   val deviceName = rememberChatDeviceName(viewModel, owner, session?.device, connection.isConnected)
   val pendingRuns by viewModel.pendingRunCount.collectAsState()
   var changesOpen by remember(owner) { mutableStateOf(false) }
-  val pullRequests by viewModel.chatPullRequests.collectAsState()
+  val pullRequestFeed by viewModel.chatPullRequests.collectAsState()
+  val pullRequests = pullRequestFeed.forChat(owner)
   val hiddenPullRequests by viewModel.hiddenChatPullRequests.collectAsState()
-  var openPullRequest by remember(owner) { mutableStateOf<ChatPullRequest?>(null) }
+  var openPullRequest by remember(owner, pullRequestFeed.readerRevision) { mutableStateOf<String?>(null) }
   var contextOpen by remember(owner) { mutableStateOf(false) }
 
   ChatInfoContent(
@@ -210,7 +208,7 @@ internal fun ChatInfoScreen(
         onOpenDevice = { deviceOpen = true },
         onOpenDashboard = { onOpenDashboard(sessionKey) },
         onOpenChanges = { changesOpen = true },
-        onOpenPullRequest = { openPullRequest = it },
+        onOpenPullRequest = { openPullRequest = it.reference },
         onRetryChanges = { changesRefresh++ },
         onMove = { session?.let(sessionActions::move) },
         onExport = { exportOpen = true },
@@ -230,7 +228,6 @@ internal fun ChatInfoScreen(
         connected = connection.isConnected,
       )
     },
-    automations = { ChatInfoAutomations(viewModel, owner, connection.isConnected, onOpenAutomation) },
   )
 
   if (filesOpen) {
@@ -306,7 +303,7 @@ internal fun ChatInfoScreen(
     )
   }
   openPullRequest?.let { opened ->
-    val current = pullRequests.firstOrNull { it.reference == opened.reference } ?: opened
+    val current = pullRequests.firstOrNull { it.reference == opened } ?: return@let
     val id = hiddenPullRequestId(owner, current)
     ChatPullRequestSheet(
       viewModel = viewModel,
@@ -344,7 +341,6 @@ internal fun ChatInfoContent(
   actions: ChatInfoActions,
   modifier: Modifier = Modifier,
   files: @Composable () -> Unit = {},
-  automations: @Composable () -> Unit = {},
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column(modifier.fillMaxSize()) {
@@ -362,7 +358,6 @@ internal fun ChatInfoContent(
           ChatInfoControls(state, actions)
           ChatInfoCode(state, actions)
           files()
-          automations()
           ChatInfoManagement(state, actions)
         }
       }
@@ -538,7 +533,5 @@ private fun ChatInfoContextSheet(
   onDismiss: () -> Unit,
 ) {
   val messages by viewModel.chatMessages.collectAsState()
-  ClawSheet(title = nativeString("Context"), onDismissRequest = onDismiss) {
-    Box(Modifier.heightIn(max = 480.dp)) { ChatContextPopoverContent(usage, messages) }
-  }
+  ChatContextSheet(viewModel, onDismiss = onDismiss)
 }

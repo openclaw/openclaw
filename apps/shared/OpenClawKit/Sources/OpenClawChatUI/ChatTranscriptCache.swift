@@ -648,11 +648,12 @@ extension OpenClawChatSQLiteTranscriptCache {
         do {
             try await self.databases.stateQueue.write { db in
                 // A send interrupted by process death may have reached the gateway;
-                // keep that uncertainty so a post-park retry mints a fresh identity.
+                // keep that uncertainty so the next flush asks for its receipt first.
                 try db.execute(
                     sql: """
                     UPDATE outbox_commands
-                    SET status = 'failed', last_error = ?, had_unacknowledged_send = 1
+                    SET status = 'queued', last_error = ?, had_unacknowledged_send = 1,
+                        attempt_version = attempt_version + 1
                     WHERE gateway_id = ? AND status = 'sending'
                     """,
                     arguments: [Self.outboxUnconfirmedError, gatewayID])
@@ -1275,7 +1276,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gatewayID: gatewayID,
                         scope: scope,
                         epoch: state.epoch,
-                        lastActiveLeafEntryID: defersToGateway ? state.lastActiveLeafEntryID : leaf,
+                        lastActiveLeafEntryID: defersToGateway
+                            ? (previousState.lastActiveLeafEntryID ?? state.lastActiveLeafEntryID) : leaf,
                         expectedRevision: previousState.revision)
                 }
                 return try (Self.readCommands(db, gatewayID: gatewayID), invalidated)

@@ -40,9 +40,13 @@ consecutive compact JSON messages: `["session-reply-parts-v1",id,offset,total,te
 Start with `["session-reply-parts-v1",` exactly. Count UTF-8 bytes from offset zero.
 Fill each nonfinal part to the largest complete UTF-8 boundary within 8 KiB
 (8,189–8,192 bytes). Discard incomplete replies on cancellation, local timeout,
-disconnect or socket replacement. Ignore late parts: they neither refresh the
-silence check nor clear the 60-second first-reply deadline. A matching ordinary
-response still clears that deadline without settling the call again.
+disconnect or socket replacement.
+
+After cancellation or timeout, a late part counts as activity only if it advances
+a tracked reply on the same socket. Repeated or skipped offsets, changed totals,
+and unknown request IDs do not reset the silence check. A late part does not
+settle the call or extend another request's first-reply deadline. A matching
+ordinary response still clears that deadline.
 Clients that don't opt in receive ordinary responses.
 
 | Limit                                     | Value                                                                                                                                        |
