@@ -121,6 +121,7 @@ type SessionPatchProjectionParams = {
   preparedSessionRoot?: string;
   preparedAgentRuntime?: string;
   archivedBy?: SessionEntry["archivedBy"];
+  archivedWithParent?: boolean;
   deferredSelfSnooze?: ChatRef;
   authorizedAgentHarnessId?: string;
   personalModelSelection?: UserModelAccountSelection;
@@ -375,6 +376,7 @@ function* projectSessionPatchSteps(
     storeKey,
     now,
     archivedBy: params.archivedBy,
+    archivedWithParent: params.archivedWithParent,
   });
   if (lifecycleFlagsError) {
     return { ok: false, error: lifecycleFlagsError };

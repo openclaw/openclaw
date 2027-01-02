@@ -253,6 +253,7 @@ export function buildSessionEventContext(params: {
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
+    | "groupPolicyChannel"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -312,6 +313,7 @@ export function buildSessionEventContext(params: {
     GroupSpace: options.groupSpace,
     ThreadParentId: options.groupParentId,
     GroupChannel: options.groupChannel,
+    GroupPolicyChannel: options.groupPolicyChannel,
     Surface: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     OriginatingChannel: deliveryContext?.channel,

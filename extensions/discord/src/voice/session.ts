@@ -54,6 +54,7 @@ export type VoiceRealtimeSpeakerContext = {
 
 export type VoiceAgentSessionContext = {
   groupId?: string;
+  groupParentId?: string;
   groupSpace?: string;
   groupChannel?: string;
 };
