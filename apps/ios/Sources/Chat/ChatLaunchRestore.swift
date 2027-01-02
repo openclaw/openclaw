@@ -32,9 +32,18 @@ final class ChatLaunchRestore: @unchecked Sendable {
 final class EarlyDatabaseHooks: @unchecked Sendable {
     private let lock = NSLock()
     private weak var appModel: NodeAppModel?
+    private var pendingWatchImport = false
 
     func attach(_ appModel: NodeAppModel) {
-        self.lock.withLock { self.appModel = appModel }
+        let shouldImport = self.lock.withLock { () -> Bool in
+            self.appModel = appModel
+            let pending = self.pendingWatchImport
+            self.pendingWatchImport = false
+            return pending
+        }
+        if shouldImport {
+            Self.scheduleWatchImport(on: appModel)
+        }
     }
 
     func isWatchAdmissionPaused(_ id: String) -> Bool {
@@ -44,12 +53,24 @@ final class EarlyDatabaseHooks: @unchecked Sendable {
 
     func requestWatchImportIfNeeded() -> Bool {
         guard WatchMessageLegacyDefaults.hasQueuedMessages else { return false }
-        let model = self.lock.withLock { self.appModel }
-        Task { @MainActor in
-            guard WatchMessageLegacyDefaults.hasQueuedMessages else { return }
-            _ = try? await model?.refreshWatchMessageJournal()
+        let model = self.lock.withLock { () -> NodeAppModel? in
+            if let appModel = self.appModel {
+                return appModel
+            }
+            self.pendingWatchImport = true
+            return nil
+        }
+        if let model {
+            Self.scheduleWatchImport(on: model)
         }
         return true
+    }
+
+    private static func scheduleWatchImport(on appModel: NodeAppModel) {
+        Task { @MainActor [weak appModel] in
+            guard WatchMessageLegacyDefaults.hasQueuedMessages else { return }
+            _ = try? await appModel?.refreshWatchMessageJournal()
+        }
     }
 }
 

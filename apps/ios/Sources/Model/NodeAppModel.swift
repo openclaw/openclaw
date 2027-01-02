@@ -1564,27 +1564,36 @@ final class NodeAppModel {
 
     @MainActor
     static func beginEarlyChatLaunchRestore(
+        gatewayID: String? = nil,
+        registeredGatewayIDs: [String]? = nil,
+        directoryURL: URL? = nil,
         beforeSnapshot: @escaping @Sendable () async -> Void = {}) -> EarlyChatLaunchRestore?
     {
-        guard let gatewayID = GatewaySettingsStore.activeGatewayEntry()?.stableID,
-              !gatewayID.isEmpty,
-              let directoryURL = chatDatabaseDirectoryURL()
+        let registry: GatewaySettingsStore.GatewayRegistry? =
+            (gatewayID == nil || registeredGatewayIDs == nil)
+            ? GatewaySettingsStore.loadGatewayRegistry()
+            : nil
+        let resolvedGatewayID = gatewayID ?? registry?.activeEntry?.stableID
+        guard let resolvedGatewayID, !resolvedGatewayID.isEmpty,
+              let resolvedDirectoryURL = directoryURL ?? chatDatabaseDirectoryURL()
         else { return nil }
-        let selectedAgentID = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
-        let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
-        let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+        let selectedAgentID = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: resolvedGatewayID)
+        let legacyDirectories = directoryURL == nil
+            ? (Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? [])
+            : []
+        let resolvedRegisteredIDs = registeredGatewayIDs ?? registry?.entries.map(\.stableID) ?? []
         let hooks = EarlyDatabaseHooks()
         let preparation = (id: UUID(), task: Task.detached(priority: .userInitiated) {
             Self.makeClientDatabases(
-                directoryURL: directoryURL,
+                directoryURL: resolvedDirectoryURL,
                 legacyDirectories: legacyDirectories,
-                registeredGatewayIDs: registeredGatewayIDs,
+                registeredGatewayIDs: resolvedRegisteredIDs,
                 isWatchAdmissionPaused: { hooks.isWatchAdmissionPaused($0) },
                 requestWatchImportIfNeeded: { hooks.requestWatchImportIfNeeded() })
         })
         let restore = Self.startChatLaunchRestoreSnapshot(
             preparationTask: preparation.task,
-            gatewayID: gatewayID,
+            gatewayID: resolvedGatewayID,
             selectedAgentID: selectedAgentID,
             beforeSnapshot: beforeSnapshot)
         return EarlyChatLaunchRestore(restore: restore, preparation: preparation, hooks: hooks)

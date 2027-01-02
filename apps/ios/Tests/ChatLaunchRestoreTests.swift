@@ -72,24 +72,41 @@ struct ChatLaunchRestoreTests {
     }
 
     @Test @MainActor func `early launch restore adopted by a new model restores chat and reuses database`() async throws {
-        try await self.withSavedChat { app, gatewayID in
-            let saved = GatewaySettingsStore.activeGatewayEntry()
-            let previousRegistry = GatewaySettingsStore.loadGatewayRegistry()
-            let entry = GatewaySettingsStore.GatewayRegistryEntry(
-                stableID: gatewayID, kind: .manual, name: "Launch Bench",
-                host: "127.0.0.1", port: 18789, useTLS: false, contextPath: nil, lastConnectedAtMs: nil)
-            #expect(GatewaySettingsStore.saveGatewayRegistry(.init(activeStableID: gatewayID, entries: [entry])))
-            defer {
-                _ = GatewaySettingsStore.saveGatewayRegistry(previousRegistry)
-                if let saved { _ = GatewaySettingsStore.setActiveGateway(stableID: saved.stableID) }
-            }
-            let early = try #require(NodeAppModel.beginEarlyChatLaunchRestore())
-            let restored = try #require(app.adoptEarlyChatLaunchRestore(early))
-            app.finishChatLaunchRestore(restored, within: .seconds(10))
-            let chat = try #require(app.chatPresentation.viewModel)
-            #expect(chat.messages.map(\.rawText) == ["Reply 0", "Reply 1", "Reply 2"])
-            #expect(app.chatPresentation.presentationAgentName == "Molty")
+        let directory = FileManager.default.temporaryDirectory.appending(path: "early-launch-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gatewayID = "early-launch-" + UUID().uuidString
+        let seed = try OpenClawClientDatabases(directoryURL: directory)
+        let store = seed.store(gatewayID: gatewayID)
+        try await store.storeSessionRoutingIdentity(#require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "main")))
+        await store.storeAgentIdentities([OpenClawChatCachedAgentIdentity(
+            agentID: "main", rosterName: "main", identityName: "Molty",
+            emoji: nil, isDefault: true, avatar: Self.pixel)])
+        await store.storeCanonicalTranscript(
+            sessionKey: "main", agentID: "main",
+            messages: [OpenClawChatMessage(
+                role: "assistant",
+                content: [.init(type: "text", text: "Reply 0")],
+                timestamp: 1000)],
+            canonicalMessageIdempotencyKeys: [])
+        try seed.close()
+
+        let app = NodeAppModel()
+        app.connectedGatewayID = gatewayID
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.voiceWake.stop()
         }
+        let early = try #require(NodeAppModel.beginEarlyChatLaunchRestore(
+            gatewayID: gatewayID, registeredGatewayIDs: [gatewayID], directoryURL: directory))
+        let restored = try #require(app.adoptEarlyChatLaunchRestore(early))
+        app.finishChatLaunchRestore(restored, within: .seconds(10))
+        let chat = try #require(app.chatPresentation.viewModel)
+        #expect(chat.messages.map(\.rawText) == ["Reply 0"])
+        #expect(app.chatPresentation.presentationAgentName == "Molty")
+        let prepared = try #require(await app.prepareClientDatabases())
+        #expect(prepared.directoryURL == directory)
+        try? prepared.close()
     }
 
     @Test @MainActor func `connecting to the launch gateway keeps its chat`() async throws {
