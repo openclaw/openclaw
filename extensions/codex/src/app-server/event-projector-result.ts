@@ -157,6 +157,12 @@ export abstract class CodexTurnProjection {
           ({ text }) =>
             prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
         ));
+    const lastReply = replies.at(-1);
+    const endedSilently =
+      this.completedTurn?.status === "completed" &&
+      lastReply !== undefined &&
+      prepareAgentRunTerminalReply({ rawText: lastReply.text }).terminalReply.disposition ===
+        "silent";
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
       locallyReleasedCallId: this.locallyReleasedCallId,
       synthesize:
@@ -167,7 +173,7 @@ export abstract class CodexTurnProjection {
       retainedCommands,
       terminalDisposition: this.aborted
         ? "tool_error"
-        : hasDeliverableAssistantOnCompletedTurn
+        : hasDeliverableAssistantOnCompletedTurn || endedSilently
           ? "diagnostic_only"
           : "prompt_error",
     });
