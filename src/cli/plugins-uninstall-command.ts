@@ -45,7 +45,13 @@ export async function runPluginUninstallCommand(
     const labels = formatUninstallActionLabels(preview.plan.actions, { channelConfigKeys });
     if (preview.plan.directoryRemoval) {
       labels.push(`directory: ${shortenHomePath(preview.plan.directoryRemoval.target)}`);
+      for (const target of preview.plan.directoryRemoval.additionalTargets ?? []) {
+        labels.push(`directory: ${shortenHomePath(target)}`);
+      }
     }
+    const retainedLabels = (preview.plan.directoryRemoval?.retainedTargets ?? []).map(
+      (target) => `directory: ${shortenHomePath(target)}`,
+    );
     const pluginId = terminalText`${preview.pluginId}`;
     runtime.log(
       `Plugin: ${theme.command(terminalText`${preview.name}`)}${preview.name !== preview.pluginId ? theme.muted(` (${pluginId})`) : ""}`,
@@ -56,6 +62,14 @@ export async function runPluginUninstallCommand(
       );
     }
     runtime.log(terminalText`Will remove: ${labels.length ? labels.join(", ") : "(nothing)"}`);
+    if (retainedLabels.length > 0) {
+      runtime.log(
+        terminalText`Will retain (still referenced or marked to keep its files): ${retainedLabels.join(", ")}`,
+      );
+    }
+    for (const warning of preview.plan.directoryRemoval?.warnings ?? []) {
+      runtime.log(theme.warn(terminalText`${warning}`));
+    }
     if (preview.mcpOAuthEndpoints.length > 0) {
       runtime.log(
         "Any saved sign-ins for MCP servers removed by this uninstall will also be cleared.",

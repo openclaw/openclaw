@@ -10,6 +10,7 @@ import {
   replaceConfigFile,
 } from "../config/config.js";
 import { createConfigIO } from "../config/io.factory.js";
+import { readCurrentConfigForPolicyCheck } from "../config/io.runtime.js";
 import { transformConfigFileWithRetry } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
@@ -89,7 +90,10 @@ export type PreparedPluginUninstall = {
   channelIds: string[] | undefined;
   mcpOAuthEndpoints: PluginMcpOAuthEndpoint[];
   plan: Extract<ReturnType<typeof planPluginUninstall>, { ok: true }>;
-  planForConfig: (config: OpenClawConfig) => ReturnType<typeof planPluginUninstall>;
+  planForConfig: (
+    config: OpenClawConfig,
+    opts?: { includeLeftoverProjectDirs?: boolean },
+  ) => ReturnType<typeof planPluginUninstall>;
 };
 
 type PluginUninstallOutcome = Pick<
@@ -224,7 +228,7 @@ export async function preparePluginUninstall(
     (id) => plugins.find((entry) => entry.id === id)?.source ?? [],
   );
   const extensionsDir = resolveDefaultPluginExtensionsDir(cli ? undefined : env);
-  const planForConfig = (source: OpenClawConfig) =>
+  const planForConfig = (source: OpenClawConfig, opts?: { includeLeftoverProjectDirs?: boolean }) =>
     planPluginUninstall(
       recordPluginPackageUninstallPlan(
         {
@@ -233,6 +237,7 @@ export async function preparePluginUninstall(
           ...(channelIds !== undefined ? { channelIds } : {}),
           deleteFiles: !params.keepFiles,
           extensionsDir,
+          includeLeftoverProjectDirs: opts?.includeLeftoverProjectDirs,
         },
         { runtimePluginIds: policyPluginIds, runtimeLoadPaths },
       ),
@@ -381,24 +386,52 @@ export async function uninstallPluginWithPolicy(
                 env,
                 assertCurrent: beforePersistentApply,
                 isReferenced: (config) => {
-                  const current = prepared.planForConfig(config);
+                  const current = prepared.planForConfig(config, {
+                    includeLeftoverProjectDirs: false,
+                  });
                   if (!current.ok) {
                     throw new Error(current.error);
                   }
                   return current.actions.loadPath;
                 },
               },
-              (assertCurrent) => applyPluginUninstallDirectoryRemoval(removal, assertCurrent),
+              (assertCurrent) =>
+                applyPluginUninstallDirectoryRemoval(removal, assertCurrent, () => {
+                  if (!removal.additionalTargets?.length) {
+                    return;
+                  }
+                  const current = prepared.planForConfig(
+                    readCurrentConfigForPolicyCheck({ configPath: write.path, env }),
+                  );
+                  if (!current.ok) {
+                    throw new Error(current.error);
+                  }
+                  const stillEligible = new Set(current.directoryRemoval?.additionalTargets ?? []);
+                  for (let index = removal.additionalTargets.length - 1; index >= 0; index -= 1) {
+                    const target = removal.additionalTargets[index]!;
+                    if (!stillEligible.has(target)) {
+                      removal.additionalTargets.splice(index, 1);
+                      (removal.retainedTargets ??= []).push(target);
+                    }
+                  }
+                }),
             );
           }
           for (const warning of directoryResult.warnings) {
             params.onWarning?.(warning);
           }
-          if (
-            initialPlan.directoryRemoval &&
+          const failedTargets = [
+            ...(initialPlan.directoryRemoval &&
             pathMayExistSync(initialPlan.directoryRemoval.target)
-          ) {
-            const message = `Failed to remove plugin directory ${cli ? shortenHomePath(initialPlan.directoryRemoval.target) : initialPlan.directoryRemoval.target}; the plugin remains disabled and tracked so uninstall can be retried.`;
+              ? [initialPlan.directoryRemoval.target]
+              : []),
+            ...(directoryResult.failedAdditionalTargets ?? []),
+          ];
+          if (failedTargets.length > 0) {
+            const displayTargets = failedTargets
+              .map((target) => (cli ? shortenHomePath(target) : target))
+              .join(", ");
+            const message = `Failed to remove plugin directory ${displayTargets}; the plugin remains disabled and tracked so uninstall can be retried.`;
             throw cli
               ? new Error(message)
               : new ManagedPluginLifecycleError(message, { kind: "unavailable" });
