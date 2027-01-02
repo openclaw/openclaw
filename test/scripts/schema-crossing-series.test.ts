@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
+import { readSchemaCrossingOutcomes } from "../../scripts/perf/schema-crossing-series.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { commit, initGit, write } from "./mobile-release-git.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
@@ -38,18 +39,8 @@ for (const agent of process.argv.slice(2)) {
 it("matches the original row digests for Unicode, blobs, nulls, reals and 64-bit integers", () => {
   const root = createTempDir("schema-digest-");
   seedRows(root, "synthetic-2", "synthetic-10", "main");
-  const output = execFileSync(
-    node,
-    [
-      "--input-type=module",
-      "-e",
-      'import {readSchemaCrossingOutcomes} from "./scripts/perf/schema-crossing-series.mjs"; console.log(JSON.stringify(readSchemaCrossingOutcomes(process.argv[1])))',
-      root,
-    ],
-    { encoding: "utf8" },
-  );
   const counts = { session_nodes: 2, session_windows: 0, transcript_events: 3 };
-  expect(JSON.parse(output)).toEqual([
+  expect(readSchemaCrossingOutcomes(root)).toEqual([
     {
       agent: "main",
       schema: 42,
