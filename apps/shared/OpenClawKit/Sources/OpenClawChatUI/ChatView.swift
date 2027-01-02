@@ -1495,6 +1495,7 @@ extension OpenClawChatView {
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.placeholder)
             }
+            ChatSendAgainButton(viewModel: self.viewModel, sent: item.sent, sentAt: item.message.timestamp)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
