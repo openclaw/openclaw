@@ -1,7 +1,7 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { DiagnosticTraceContext } from "./diagnostic-trace-context.js";
 
-type ExportedSpan = Pick<DiagnosticTraceContext, "traceId" | "spanId"> & { traceparent?: string };
+type ExportedSpan = { traceparent?: string; proof?: string };
 type LocalSpan = { span: ExportedSpan; parent?: ExportedSpan };
 
 const localSpans = resolveGlobalSingleton(
@@ -19,11 +19,7 @@ export function withSpanOrigin<const T extends DiagnosticTraceContext>(
   source?: object,
 ): T {
   if (local) {
-    const origin = source && localSpans.get(source);
-    localSpans.set(
-      context,
-      origin ?? { span: { traceId: context.traceId, spanId: context.spanId } },
-    );
+    localSpans.set(context, (source && localSpans.get(source)) ?? { span: {} });
   }
   return context;
 }
@@ -49,19 +45,14 @@ export function diagnosticTraceHandoff(
   context: DiagnosticTraceContext & { exportedParent?: ExportedSpan },
 ) {
   const origin = localSpans.get(context);
-  const self = origin?.span;
-  const span =
-    self && self.traceId === context.traceId && self.spanId === context.spanId ? self : undefined;
-  const source = origin?.parent ?? context.exportedParent;
-  const parent =
-    source &&
-    context.parentKind === "local" &&
-    context.parentSpanId &&
-    source.traceId === context.traceId &&
-    source.spanId === context.parentSpanId
-      ? source
-      : undefined;
-  return span || parent ? { span, parent } : undefined;
+  if (origin) {
+    return origin;
+  }
+  if (context.parentKind === "local" && context.parentSpanId && context.exportedParent) {
+    const { traceparent, proof } = context.exportedParent;
+    return { parent: { traceparent, proof } };
+  }
+  return undefined;
 }
 
 export function needsDiagnosticTraceSnapshot(value: object) {
@@ -80,10 +71,7 @@ export function copyDiagnosticTraceOrigin(source: object, snapshot: object): voi
   if (Object.hasOwn(snapshot.trace, "exportedParent")) {
     Reflect.deleteProperty(snapshot.trace, "exportedParent");
   }
-  const trace: unknown = Object.getOwnPropertyDescriptor(source, "trace")?.value;
-  const origin = typeof trace === "object" && trace !== null && localSpans.get(trace);
-  if (origin) {
-    const { traceId, spanId } = origin.span;
-    localSpans.set(snapshot.trace, { span: { traceId, spanId } });
+  if (isLocalDiagnosticSpan(Object.getOwnPropertyDescriptor(source, "trace")?.value)) {
+    localSpans.set(snapshot.trace, { span: {} });
   }
 }
