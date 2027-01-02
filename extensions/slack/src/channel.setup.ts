@@ -26,7 +26,7 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
     reactions: true,
     threads: true,
     media: true,
-    mediaMaxMb: { inbound: 1024 },
+    mediaMaxMb: { inbound: 1024, outbound: "media-kind" },
     nativeCommands: true,
   },
   commands: {

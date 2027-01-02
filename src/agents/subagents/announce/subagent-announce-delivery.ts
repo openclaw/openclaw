@@ -1,5 +1,7 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
+import { findTranscriptEvent } from "../../../config/sessions/session-transcript-match.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
@@ -7,6 +9,8 @@ import {
 } from "../../../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { resolveChannelMediaLimit } from "../../../media/configured-max-bytes.js";
+import { formatExactMediaSize } from "../../../media/store.shared.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
   INTERNAL_PROVENANCE_SOURCE_CHANNEL,
@@ -105,6 +109,7 @@ async function deliverSubagentAnnouncementBound(
   }
   const expectedMedia = collectExpectedMediaFromInternalEvents(params.internalEvents);
   let internalEvents = params.internalEvents;
+  let inputAttachments = params.inputAttachments;
   let filesSent = false;
   const durableGeneratedMediaHandoff =
     expectedMedia.expectedMediaUrls.length > 0 &&
@@ -185,11 +190,57 @@ async function deliverSubagentAnnouncementBound(
             enqueueContext,
           );
       if (queued.status === "failed") {
-        throw new SessionDeliveryDeadLetteredError(
-          "generated media session handoff was already dead-lettered",
-        );
-      }
-      if (queued.status !== "completed") {
+        inputAttachments = undefined;
+        const failure = params.preparedRequester
+          ? await findTranscriptEvent(
+              { ...params.preparedRequester.binding, env: queueContext.environment },
+              {
+                kind: "custom-entry",
+                customType: `openclaw.generated-media-upload-failure:${queued.id}`,
+              },
+            ).catch(() => undefined)
+          : undefined;
+        const failureData = asOptionalRecord(asOptionalRecord(failure?.event)?.data);
+        if (
+          failureData?.reason !== "too-large" ||
+          typeof failureData.maxBytes !== "number" ||
+          !Number.isFinite(failureData.maxBytes) ||
+          failureData.maxBytes <= 0
+        ) {
+          throw new SessionDeliveryDeadLetteredError(
+            "generated media session handoff was already dead-lettered",
+          );
+        }
+        const limit = resolveChannelMediaLimit({
+          cfg,
+          channel: queuedRoute.route.channel,
+          accountId: queuedRoute.route.accountId,
+          direction: "outbound",
+        });
+        const outboundLimitKnown = limit.source !== "default" && limit.source !== "agent";
+        const limitMessage = `${formatExactMediaSize(
+          outboundLimitKnown
+            ? Math.min(limit.maxBytes, failureData.maxBytes)
+            : failureData.maxBytes,
+        )} limit`;
+        const preparationLimit = formatExactMediaSize(failureData.maxBytes);
+        internalEvents = params.internalEvents?.map((event) => ({
+          ...event,
+          mediaUrls: undefined,
+          attachments: undefined,
+          result: [
+            `The generated file was not uploaded because it exceeded a media preparation limit of ${preparationLimit}.`,
+            `${outboundLimitKnown ? "Outbound" : "Preparation"} guidance: ${limitMessage}.`,
+          ].join(" "),
+          replyInstruction: [
+            "Generation succeeded, but media preparation rejected the file before upload.",
+            "Use the outbound limit when known, not the preparation ceiling. Otherwise the outbound limit depends on the media kind and may be lower; do not present the preparation ceiling as the platform upload limit.",
+            "Do not replay the original attachments blindly. Check delivery before retrying. Only offer to resize or reshare an original if you can access it through the current tools; otherwise offer a new generation, clearly described as new.",
+            "Explain in plain words that the file is too large to send to the destination. Give a sending limit only when it is known. Do not mention configuration keys, operators, or preparation internals. Continue recovery where possible. Do not claim that the files were delivered.",
+            "Keep internal task/session details private.",
+          ].join("\n"),
+        }));
+      } else if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
         filesSent = true;
@@ -302,6 +353,7 @@ async function deliverSubagentAnnouncementBound(
     sendSubagentAnnounceDirectly({
       ...params,
       internalEvents,
+      inputAttachments,
       createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
       onDeliveryError: (error) => {
         directError = error;

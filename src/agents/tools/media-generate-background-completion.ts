@@ -1,9 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { retryAsync } from "@openclaw/retry";
+import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureSessionTranscriptStorageEnvironment,
@@ -136,7 +138,10 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
 
 async function retainInOriginalSession(
   handle: MediaGenerationTaskHandle,
-  message: { idempotencyKey: string; text: string; mediaUrls?: string[] },
+  message: Pick<
+    Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
+    "text" | "content" | "mediaUrls" | "beforeMessageWrite"
+  > & { idempotencyKey: string },
 ): Promise<void> {
   const target = handle.requesterTranscript;
   if (!target) {
@@ -166,21 +171,29 @@ async function retainInOriginalSession(
 
 export async function retainBlockedMediaCompletion(params: {
   handle: MediaGenerationTaskHandle | null;
-  terminalResult: RequiredCompletionTerminalResult | undefined;
+  terminalResult?: RequiredCompletionTerminalResult;
   attachments?: AgentGeneratedAttachment[];
   mediaUrls?: string[];
+  silent?: boolean;
 }): Promise<void> {
   const handle = params.handle;
   if (
     !handle ||
-    params.terminalResult?.terminalOutcome !== "blocked" ||
+    (params.terminalResult?.terminalOutcome !== "blocked" && !params.silent) ||
     hasMediaGenerationCustodyObligation(handle)
   ) {
     return;
   }
   await retainInOriginalSession(handle, {
     idempotencyKey: `media-completion-retained:${handle.runId}`,
-    text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
+    beforeMessageWrite: params.silent
+      ? ({ message }) => ({ ...message, display: false })
+      : undefined,
+    ...(params.silent
+      ? { content: [{ type: "text" as const, text: SILENT_REPLY_TOKEN }] }
+      : {
+          text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
+        }),
     mediaUrls: Array.from(
       new Set([
         ...(params.mediaUrls ?? []),
@@ -620,46 +633,67 @@ async function wakeMediaGenerationTaskCompletionOnce(
           onDeliveryError: (error: unknown) => {
             refusal = error;
           },
-          runTurn: async (
-            run: () => Promise<SubagentAnnounceDeliveryResult>,
-            filesSent: boolean,
-          ) => {
-            let failure: unknown;
-            try {
-              const result = await retryAsync(
-                async () => {
-                  refusal = undefined;
-                  const reply = await requester.runWithRequester(run, handle.requesterAgentId);
-                  if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
-                    throw refusal;
-                  }
-                  return reply;
-                },
-                {
-                  attempts: 12,
-                  minDelayMs: 250,
-                  maxDelayMs: 10_000,
-                  shouldRetry: isOperatorAuthorityUnavailable,
-                },
-              );
-              if (!filesSent || result.delivered || result.path === "queued") {
-                return result;
-              }
-              failure = result.error;
-            } catch (error) {
-              if (!filesSent) {
-                throw error;
-              }
-              failure = error;
-            }
-            log.warn("Generated media was sent, but the reply to it did not run", {
-              taskId: handle.taskId,
-              error: failure,
-            });
-            return { delivered: true, path: "none" as const };
-          },
         }
       : {}),
+    runTurn: async (run: () => Promise<SubagentAnnounceDeliveryResult>, filesSent: boolean) => {
+      let failure: unknown;
+      try {
+        const result = requester
+          ? await retryAsync(
+              async () => {
+                refusal = undefined;
+                const reply = await requester.runWithRequester(run, handle.requesterAgentId);
+                if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
+                  throw refusal;
+                }
+                return reply;
+              },
+              {
+                attempts: 12,
+                minDelayMs: 250,
+                maxDelayMs: 10_000,
+                shouldRetry: isOperatorAuthorityUnavailable,
+              },
+            )
+          : await run();
+        const explained =
+          !filesSent && params.status === "ok" && mediaUrls.length > 0
+            ? result.delivered ||
+              Boolean(
+                await findTranscriptEvent(target, {
+                  kind: "visible-final",
+                  runId: announceId,
+                }).catch(() => undefined),
+              )
+            : false;
+        if (explained) {
+          await retainBlockedMediaCompletion({
+            handle,
+            attachments,
+            mediaUrls,
+            silent: true,
+          }).catch(() => {
+            log.warn("Generated media could not be retained after the upload-failure reply", {
+              taskId: handle.taskId,
+            });
+          });
+        }
+        if (!requester || !filesSent || result.delivered || result.path === "queued") {
+          return result;
+        }
+        failure = result.error;
+      } catch (error) {
+        if (!requester || !filesSent) {
+          throw error;
+        }
+        failure = error;
+      }
+      log.warn("Generated media was sent, but the reply to it did not run", {
+        taskId: handle.taskId,
+        error: failure,
+      });
+      return { delivered: true, path: "none" as const };
+    },
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
     requesterSessionKey: handle.requesterSessionKey,

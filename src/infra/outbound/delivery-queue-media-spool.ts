@@ -78,7 +78,7 @@ export async function stageQueuePayloadMedia(
     payloads: readonly ReplyPayload[];
     forceDocument?: boolean;
     mediaAccess?: OutboundMediaAccess;
-    maxBytes: number;
+    maxBytes: number | undefined;
     stateDir?: string;
     artifactFormat?: "session-generation-v1" | "command-owner-v1" | "media-candidate-v1";
   },

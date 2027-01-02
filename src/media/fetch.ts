@@ -389,6 +389,7 @@ function assertMediaContentLength(params: {
     throw new MediaFetchError(
       "max_bytes",
       `Failed to fetch media from ${params.sourceUrl}: content length ${length} exceeds maxBytes ${params.maxBytes}`,
+      { cause: SaveMediaSourceError.tooLarge(params.maxBytes) },
     );
   }
 }
@@ -688,6 +689,7 @@ export async function readRemoteMediaBufferWithHeaders(
             new MediaFetchError(
               "max_bytes",
               `Failed to fetch media from ${redactSensitiveText(resLocal.url || options.url)}: payload exceeds maxBytes ${maxBytes}`,
+              { cause: SaveMediaSourceError.tooLarge(maxBytes) },
             ),
           chunkTimeoutMs: options.readIdleTimeoutMs,
           signal: bodyDeadline,

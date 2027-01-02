@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -18,6 +19,7 @@ import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-auth
 import * as sessionDelivery from "../../infra/session-delivery-queue-storage.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   type OpenClawTestState,
@@ -237,7 +239,16 @@ it.each([
       const messages = events.filter((event) => isRecord(event) && event.type === "message");
       expect(messages).toHaveLength(1);
       expect(JSON.stringify(messages)).toContain(mediaPath);
-      expect(JSON.stringify(messages)).toContain("delivery");
+      expect(messages[0]).toMatchObject({
+        message: {
+          content: [
+            {
+              type: "text",
+              text: expect.stringContaining("The saved media is retained here."),
+            },
+          ],
+        },
+      });
     } else {
       expect(events).toEqual([]);
       if (requesterState === "replaced") {
@@ -248,6 +259,68 @@ it.each([
     }
   });
 });
+it("retains media privately after the saved explanation when text delivery fails", async () => {
+  await withOpenClawTestState({ prefix: "media-failed-reply-" }, async (state) => {
+    const { scope } = await requester(state);
+    const lifecycle = createMediaGenerationTaskLifecycle("video");
+    const handle = await lifecycle.createTaskRun({
+      sessionKey,
+      requesterAgentId: "main",
+      prompt: "a synthetic lighthouse",
+    });
+    assert(handle);
+    const explanation = "The video exceeds the upload limit.";
+    const failed = { delivered: false, path: "direct" as const, error: "channel_archived" };
+    const announce = vi
+      .spyOn(announceDelivery, "deliverSubagentAnnouncement")
+      .mockImplementation(async ({ runTurn, directIdempotencyKey }) => {
+        const run = async () => {
+          await appendTranscriptMessage(
+            { ...scope, sessionId },
+            {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: explanation }],
+                stopReason: "stop",
+                __openclaw: {
+                  runId: directIdempotencyKey,
+                },
+              },
+            },
+          );
+          return failed;
+        };
+        return runTurn ? runTurn(run, false) : run();
+      });
+    const completed = vi.spyOn(lifecycle, "completeTaskRun");
+    const mediaPath = state.statePath("media", "lighthouse.mp4");
+    const complete = scheduleCompletion({
+      lifecycle,
+      handle,
+      run: async () => ({
+        ...generated,
+        attachments: [{ type: "video", path: mediaPath, mimeType: "video/mp4" }],
+      }),
+    });
+    await complete();
+    await complete();
+    expect(announce).toHaveBeenCalledOnce();
+    expect(completed).toHaveBeenCalledWith(
+      expect.objectContaining({ terminalResult: { terminalOutcome: "blocked" } }),
+    );
+    const messages = (await loadTranscriptEvents({ ...scope, sessionId }))
+      .filter((event) => isRecord(event) && event.type === "message")
+      .map((event) => isRecord(event) && event.message);
+    expect(messages).toHaveLength(2);
+    expect(messages[1]).toMatchObject({ openclawDelivery: { mediaUrls: [mediaPath] } });
+    expect(isSilentAssistantTranscriptMessage(messages[1])).toBe(true);
+    expect(messages.filter((message) => !isSilentAssistantTranscriptMessage(message))).toHaveLength(
+      1,
+    );
+    expect(hasPending(sessionKey, "main")).toBe(false);
+  });
+});
+
 it.each([
   { reply: "could not read access", unreadable: true, replaced: false, lines: 1 },
   { reply: "was refused or partly sent", unreadable: false, replaced: false, lines: 0 },

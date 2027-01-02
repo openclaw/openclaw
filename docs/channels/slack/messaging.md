@@ -250,7 +250,7 @@ SSH sandboxes copy files up to the largest of 50 MiB, `agents.defaults.mediaMaxM
 
 - Text chunks use `channels.slack.textChunkLimit` (default `8000`, capped at Slack's message-length limit).
 - Long captions use the first chunk as the upload comment and send the rest as follow-up messages.
-- The outbound media cap is `channels.slack.mediaMaxMb` when set; otherwise defaults depend on the media type.
+- Defaults: images 6MB, audio/video 16MB, documents 100MB. Only account/channel settings raise limits. Oversized files aren’t retried; restart recovery may be silent.
 
 ### Delivery targets
 

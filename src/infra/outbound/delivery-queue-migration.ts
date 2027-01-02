@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
+import type { AnyChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import type { HookRunner } from "../../plugins/hooks.js";
@@ -296,6 +297,7 @@ function claimLegacyPreparation(params: {
 async function finalizePreparedMigration(params: {
   entry: QueuedDelivery;
   cfg: OpenClawConfig;
+  channelPlugins?: readonly AnyChannelPlugin[];
   log: RecoveryLogger;
   stateDir?: string;
 }): Promise<"moved" | "skipped"> {
@@ -321,6 +323,9 @@ async function finalizePreparedMigration(params: {
         cfg: params.cfg,
         channel: params.entry.channel,
         accountId: params.entry.accountId,
+        channelCapabilities: params.channelPlugins?.find(
+          (plugin) => plugin.id === params.entry.channel,
+        )?.capabilities,
       }),
       stateDir: params.stateDir,
     });
@@ -387,6 +392,7 @@ type LegacyOutboundDeliveryMigrationResult = {
 
 export async function migrateLegacyPendingOutboundDeliveries(params: {
   cfg: OpenClawConfig;
+  channelPlugins?: readonly AnyChannelPlugin[];
   log: RecoveryLogger;
   stateDir?: string;
   hookRunner?: HookRunner;

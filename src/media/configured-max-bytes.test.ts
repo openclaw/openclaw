@@ -23,6 +23,8 @@ import {
 const MB = 1024 * 1024;
 
 describe("outbound routed account media limits", () => {
+  afterEach(() => resetPluginRuntimeStateForTest());
+
   it.each([
     { accountId: "roomy", accounts: { Roomy: { mediaMaxMb: 2 } }, expected: 2 },
     {
@@ -45,14 +47,24 @@ describe("outbound routed account media limits", () => {
     },
   );
 
-  it("uses Telegram's transport default after explicit limits", () => {
-    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "telegram" })).toBe(100 * MB);
+  it("uses the declared media-kind outbound policy after overrides", () => {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: {
+        chatTypes: ["direct"],
+        mediaMaxMb: { inbound: 1024, outbound: "media-kind" },
+      },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "roomchat" })).toBeUndefined();
     expect(
       resolveOutboundMediaMaxBytes({
         cfg: { agents: { defaults: { mediaMaxMb: 8 } } },
-        channel: "telegram",
+        channel: "roomchat",
       }),
     ).toBe(8 * MB);
+    expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).maxBytes).toBe(1024 * MB);
+    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "telegram" })).toBe(100 * MB);
     expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "discord" })).toBe(5 * MB);
   });
 });

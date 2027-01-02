@@ -5,21 +5,36 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import type { AgentGeneratedAttachment } from "../agents/generated-attachments.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
+import {
+  setSubagentAnnounceDeliveryDepsForTest,
+  type SubagentAnnounceDeliveryTestDeps,
+} from "../agents/subagents/announce/subagent-announce-overrides.test-support.js";
+import { extractStoredAssistantText } from "../agents/tools/chat-history-text.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as messageRuntime from "../channels/message/runtime.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { inspectDeliveryQueueReceipt } from "../infra/delivery-queue-sqlite.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
+import { OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME } from "../infra/outbound/delivery-queue-namespaces.js";
+import { withStableDeliveryPreparation } from "../infra/outbound/delivery-queue-preparation.js";
 import { drainPendingDeliveriesCore } from "../infra/outbound/delivery-queue-recovery.js";
 import { loadUnfinishedDelivery } from "../infra/outbound/delivery-queue-storage.js";
 import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-recovery.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryAcknowledgementFinalizeError } from "../infra/session-delivery-queue.records.js";
+import { MediaFetchError } from "../media/fetch.js";
+import { SaveMediaSourceError } from "../media/store.shared.js";
 import { ensureGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
@@ -36,6 +51,7 @@ import { renderPublicSessionDocument } from "./control-ui-public-session-render.
 import { deliverQueuedSessionDelivery } from "./server-restart-sentinel.js";
 
 afterEach(() => {
+  setSubagentAnnounceDeliveryDepsForTest();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -45,8 +61,8 @@ afterEach(() => {
 
 async function withMediaSession(
   run: (fixture: Awaited<ReturnType<typeof createMediaFixture>>) => Promise<void>,
-  channel: "discord" | "webchat" = "discord",
-  options: { originatingTurn?: boolean; accountId?: string } = {},
+  channel: "discord" | "slack" | "webchat" = "discord",
+  options: Parameters<typeof createMediaFixture>[2] = {},
 ) {
   await withOpenClawTestState({ prefix: "media-queue-binding-" }, async (state) => {
     const fixture = await createMediaFixture(state, channel, options);
@@ -60,15 +76,25 @@ async function withMediaSession(
 
 async function createMediaFixture(
   state: OpenClawTestState,
-  channel: "discord" | "webchat",
-  options: { originatingTurn?: boolean; accountId?: string },
+  channel: "discord" | "slack" | "webchat",
+  options: {
+    originatingTurn?: boolean;
+    accountId?: string;
+    kind?: "image" | "video";
+    mediaMaxMb?: number;
+  },
 ) {
-  const config = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
+  const config = {
+    agents: { ownership: "explicit" as const, entries: { main: {} } },
+    ...(options.mediaMaxMb !== undefined
+      ? { channels: { [channel]: { mediaMaxMb: options.mediaMaxMb } } }
+      : {}),
+  };
   await state.writeConfig(config);
   await captureRuntimeConfigAsyncReader()();
   const scope = {
     agentId: "main",
-    sessionKey: `agent:main:${channel === "webchat" ? "" : "discord:channel:"}media-binding`,
+    sessionKey: `agent:main:${channel === "webchat" ? "" : `${channel}:channel:`}media-binding`,
     storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
   };
   const original = {
@@ -84,7 +110,8 @@ async function createMediaFixture(
       assertAllowed: () => {},
     });
   const originatingTurn = options.originatingTurn ? await acquire() : undefined;
-  const lifecycle = background.createMediaGenerationTaskLifecycle("image");
+  const kind = options.kind ?? "image";
+  const lifecycle = background.createMediaGenerationTaskLifecycle(kind);
   const handle = await lifecycle.createTaskRun({
     sessionKey: scope.sessionKey,
     requesterAgentId: "main",
@@ -92,10 +119,13 @@ async function createMediaFixture(
     requesterOrigin:
       channel === "webchat"
         ? { channel: "webchat" }
-        : { channel: "discord", to: "channel:media-binding", accountId: options.accountId },
+        : { channel, to: "channel:media-binding", accountId: options.accountId },
   });
   assert(handle, "Expected admitted media operation");
-  const mediaPath = state.statePath("media", "lighthouse.png");
+  const mediaPath = state.statePath(
+    "media",
+    kind === "video" ? "lighthouse.mp4" : "lighthouse.png",
+  );
   const queueContext = captureOpenClawStateWorkerContext();
   const send = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore").mockResolvedValue({
     status: "sent",
@@ -113,14 +143,16 @@ async function createMediaFixture(
       deliver: (entry) => deliverQueuedSessionDelivery({ entry, queueContext, deps: {} }),
     });
   const drain = drainOnce;
-  const attachments = [{ type: "image" as const, path: mediaPath, mimeType: "image/png" }];
-  const wake = () =>
+  const attachments = [
+    { type: kind, path: mediaPath, mimeType: kind === "video" ? "video/mp4" : "image/png" },
+  ];
+  const wake = (additionalAttachments: AgentGeneratedAttachment[] = []) =>
     lifecycle.wakeTaskCompletion({
       handle,
       status: "ok",
       statusLabel: "completed",
       result: "generated lighthouse",
-      attachments,
+      attachments: [...attachments, ...additionalAttachments],
     });
   return {
     state,
@@ -146,6 +178,200 @@ async function createMediaFixture(
 }
 
 describe("original requester media handoff", () => {
+  it("omits provider locations from size-rejection warnings", () =>
+    withMediaSession(
+      async ({ send, wake, pending, drain, log }) => {
+        const url =
+          "https://media.example.test/private-video/opaque-file.mp4?X-Amz-Signature=synthetic-signature";
+        send.mockResolvedValue({
+          status: "failed",
+          error: new MediaFetchError(
+            "max_bytes",
+            `Failed to fetch media from ${url}: payload exceeds maxBytes 4`,
+            { cause: SaveMediaSourceError.tooLarge(4) },
+          ),
+        });
+        expect(await wake([{ type: "video", url }])).toEqual({ status: "queued" });
+        const [entry] = await pending();
+        assert(entry, "Expected queued video completion");
+        await drain(entry.id);
+        expect(await pending()).toEqual([]);
+        const warnings = log.warn.mock.calls.flat().join("\n");
+        for (const privateValue of ["media.example.test", "private-video", "synthetic-signature"]) {
+          expect(warnings).not.toContain(privateValue);
+        }
+        expect(warnings).toContain("too large");
+      },
+      "slack",
+      { kind: "video" },
+    ));
+
+  it.each([
+    { name: "default-sized video", sizeMb: 6, rejected: false },
+    { name: "oversized video", sizeMb: 17, rejected: true },
+    { name: "video above the source read ceiling", sizeMb: 25, rejected: true, capMb: 16 },
+    { name: "legacy queued oversized video", sizeMb: 17, rejected: true, legacy: true },
+    { name: "video with failed preparation", sizeMb: 6, rejected: false, failedPreparation: true },
+  ])("settles a Slack $name without competing retries", (testCase) => {
+    const { sizeMb, rejected, legacy, capMb, failedPreparation } = testCase;
+    return withMediaSession(
+      async ({ state, scope, original, mediaPath, send, wake, pending, drain, queueContext }) => {
+        send.mockRestore();
+        const attempt = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
+        const received: number[] = [];
+        const sendMedia = vi.fn<NonNullable<ChannelOutboundAdapter["sendMedia"]>>(
+          async ({ mediaUrl, onPlatformSendDispatch }) => {
+            assert(mediaUrl, "Expected staged video");
+            await onPlatformSendDispatch?.();
+            received.push((await fs.readFile(mediaUrl)).length);
+            return { channel: "slack", messageId: "video-message" };
+          },
+        );
+        const plugin = createOutboundTestPlugin({
+          id: "slack",
+          outbound: { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
+        });
+        plugin.capabilities.mediaMaxMb = { outbound: "media-kind" };
+        const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+        const reply = rejected
+          ? "I could not upload this video because it exceeds the size limit."
+          : "Your video was delivered.";
+        const callGateway = vi.fn<SubagentAnnounceDeliveryTestDeps["callGateway"]>(async () => {
+          await appendTranscriptMessage(
+            { ...scope, sessionId: original.sessionId },
+            { message: { role: "assistant", content: [{ type: "text", text: reply }] } },
+          );
+          return {
+            result: {
+              payloads: [{ text: reply }],
+              deliveryStatus: { status: "sent", resultCount: 1 },
+            },
+          };
+        });
+        setSubagentAnnounceDeliveryDepsForTest({ callGateway });
+        if (legacy) {
+          const enqueue = queue.enqueueClaimedSessionDelivery;
+          vi.spyOn(queue, "enqueueClaimedSessionDelivery").mockImplementationOnce(
+            (payload, leaseMs, context) => {
+              assert(payload.kind === "agentTurn");
+              const { requesterBinding: _binding, ...stored } = payload;
+              return enqueue(stored, leaseMs, context);
+            },
+          );
+        }
+        await fs.mkdir(state.statePath("media"), { recursive: true });
+        const bytes = Buffer.alloc(sizeMb * 1024 * 1024);
+        Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex").copy(bytes);
+        await fs.writeFile(mediaPath, bytes);
+        const additionalAttachments: AgentGeneratedAttachment[] = rejected
+          ? [
+              {
+                type: "video",
+                url: "https://example.test/video.mp4?api_key=synthetic-private-key",
+              },
+            ]
+          : [];
+        await withPluginRuntimeRegistryScope(registry, async () => {
+          expect(await wake(additionalAttachments)).toEqual({ status: "queued" });
+          const [entry] = await pending();
+          assert(entry, "Expected queued video completion");
+          const deliveryIntentId = `generated-media-delivery:v1:${entry.id}`;
+          const preparationReceipt = () =>
+            inspectDeliveryQueueReceipt(
+              OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME,
+              deliveryIntentId,
+              true,
+              { stateDir: state.stateDir, workerContext: queueContext },
+            );
+          if (failedPreparation) {
+            await expect(
+              withStableDeliveryPreparation({
+                id: deliveryIntentId,
+                stateDir: state.stateDir,
+                run: async (owner) => {
+                  await owner.beforeFirstModifier();
+                  await owner.markPrepared();
+                  throw SaveMediaSourceError.tooLarge(5 * 1024 * 1024);
+                },
+              }),
+            ).rejects.toMatchObject({ code: "too-large" });
+          }
+          const failedFence = failedPreparation ? await preparationReceipt() : undefined;
+          if (legacy) {
+            expect(entry).not.toHaveProperty("requesterBinding");
+          }
+          await drain(entry.id);
+          expect(await pending()).toEqual([]);
+          await drain(entry.id);
+          if (failedPreparation) {
+            expect(attempt).not.toHaveBeenCalled();
+            expect(received).toEqual([]);
+            expect(callGateway).not.toHaveBeenCalled();
+            expect(await preparationReceipt()).toEqual(failedFence);
+            expect(failedFence).toMatchObject({ status: "failed" });
+            const messages = (
+              await loadTranscriptEvents({
+                ...scope,
+                sessionId: original.sessionId,
+              })
+            )
+              .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+              .filter(Boolean);
+            expect(messages).toHaveLength(1);
+            expect(messages[0]).toMatchObject({
+              display: false,
+              openclawDelivery: { mediaUrls: [mediaPath] },
+            });
+            expect(messages.map(extractStoredAssistantText).filter(Boolean)).toEqual([]);
+            expect(await fs.readFile(mediaPath)).toEqual(bytes);
+            return;
+          }
+          expect.soft(attempt).toHaveBeenCalledOnce();
+          expect(received).toEqual(rejected ? [] : [bytes.length]);
+          expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
+          expect(callGateway).toHaveBeenCalledOnce();
+          expect(callGateway.mock.calls[0]?.[0]).toMatchObject({
+            params: {
+              internalEvents: [
+                expect.objectContaining({
+                  status: "ok",
+                  mediaUrls: undefined,
+                  attachments: undefined,
+                }),
+              ],
+            },
+          });
+          if (rejected) {
+            const request = JSON.stringify(callGateway.mock.calls[0]?.[0]);
+            const events = await loadTranscriptEvents({
+              ...scope,
+              sessionId: original.sessionId,
+            });
+            const visibleReplies = events
+              .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+              .map(extractStoredAssistantText)
+              .filter(Boolean);
+            expect(visibleReplies).toEqual([reply]);
+            const uploadAttempt = attempt.mock.results[0];
+            assert(uploadAttempt?.type === "return");
+            const rejectedUpload = await uploadAttempt.value;
+            assert(rejectedUpload.status === "failed");
+            assert(rejectedUpload.error instanceof Error);
+            expect(request).not.toContain(rejectedUpload.error.message);
+            expect(request).not.toContain(mediaPath);
+            expect(request).toContain("16MB limit");
+            expect(request).not.toContain("channels.slack.mediaMaxMb");
+            expect(request).not.toContain("The host sends its files");
+            expect(request).not.toContain("synthetic-private-key");
+          }
+          expect(await fs.stat(mediaPath)).toMatchObject({ size: bytes.length });
+        });
+      },
+      "slack",
+      { kind: "video", accountId: "videos", mediaMaxMb: capMb },
+    );
+  });
+
   it.each(["rewrite", "cancel", "empty", "no-hook", "legacy", "platform-ack-loss"] as const)(
     "prepares queued generated images before the adapter: %s",
     (mode) =>

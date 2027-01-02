@@ -6,6 +6,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "../../packages/normalization-core/src/number-coercion.js";
 import { computeBackoffSchedule } from "../../packages/retry/src/index.js";
+import { formatExactMediaSize, isMediaSizeLimitError } from "../media/store.shared.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { sleep } from "../utils/sleep.js";
 import { collectErrorGraphCandidates, extractErrorCode } from "./errors.js";
@@ -13,7 +14,7 @@ import {
   isOutboundDeliveryError,
   isPlatformMessageNotDispatchedError,
   isPlatformMessageRejectedError,
-  type PlatformMessageNotDispatchedError,
+  PlatformMessageNotDispatchedError,
 } from "./outbound/deliver-types.js";
 import { getRetryAttemptErrors } from "./retry-attempt-errors.js";
 
@@ -121,7 +122,11 @@ function isProvenPreConnectCandidate(candidate: unknown): boolean {
 function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
   const retryAttempts = getRetryAttemptErrors(current);
   const retryBranches = preserveProofBranches(retryAttempts);
-  if (isPlatformMessageNotDispatchedError(current) || isProvenPreConnectCandidate(current)) {
+  if (
+    isPlatformMessageNotDispatchedError(current) ||
+    isMediaSizeLimitError(current) ||
+    isProvenPreConnectCandidate(current)
+  ) {
     return retryBranches;
   }
   const nested = [current.cause, current.original, current.error, current.reason];
@@ -144,7 +149,11 @@ function hasDeliveryNotSentProof(
       return false;
     }
     const code = extractErrorCode(candidate)?.trim().toUpperCase();
-    if (isPlatformMessageNotDispatchedError(candidate) || isProvenPreConnectCandidate(candidate)) {
+    if (
+      isPlatformMessageNotDispatchedError(candidate) ||
+      isMediaSizeLimitError(candidate) ||
+      isProvenPreConnectCandidate(candidate)
+    ) {
       if (waitFor && !(isPlatformMessageNotDispatchedError(candidate) && candidate[waitFor])) {
         return false;
       }
@@ -211,9 +220,22 @@ export function isAmbiguousDeliveryTransportError(error: unknown): boolean {
 export function findPlatformMessageRejectedError(
   err: unknown,
 ): (PlatformMessageNotDispatchedError & { readonly retryable: false }) | undefined {
-  return collectErrorGraphCandidates(err, nestedErrorCandidates).find(
-    isPlatformMessageRejectedError,
-  );
+  const candidates = collectErrorGraphCandidates(err, nestedErrorCandidates);
+  const rejected = candidates.find(isPlatformMessageRejectedError);
+  if (rejected) {
+    return rejected;
+  }
+  const size =
+    hasDeliveryNotSentProof(candidates) && !candidates.some(isSendEvidence)
+      ? candidates.find(isMediaSizeLimitError)
+      : undefined;
+  const rejection = size
+    ? new PlatformMessageNotDispatchedError(
+        `Media exceeds ${formatExactMediaSize(size.maxBytes)} limit`,
+        { cause: size, retryable: false },
+      )
+    : undefined;
+  return isPlatformMessageRejectedError(rejection) ? rejection : undefined;
 }
 
 export function resolveDeliveryNotSentRetryability(err: unknown): boolean | undefined {
@@ -223,13 +245,19 @@ export function resolveDeliveryNotSentRetryability(err: unknown): boolean | unde
 function deliveryNotSentRetryability(err: unknown, requireMarker: boolean): boolean | undefined {
   const candidates = collectErrorGraphCandidates(err, nestedErrorCandidates);
   if (
-    (requireMarker && !candidates.some(isPlatformMessageNotDispatchedError)) ||
+    (requireMarker &&
+      !candidates.some(
+        (candidate) =>
+          isPlatformMessageNotDispatchedError(candidate) || isMediaSizeLimitError(candidate),
+      )) ||
     !hasDeliveryNotSentProof(candidates) ||
     candidates.some(isSendEvidence)
   ) {
     return undefined;
   }
-  return !candidates.some(isPlatformMessageRejectedError);
+  return !candidates.some(
+    (candidate) => isPlatformMessageRejectedError(candidate) || isMediaSizeLimitError(candidate),
+  );
 }
 
 function isSendEvidence(candidate: unknown): boolean {

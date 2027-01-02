@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateAgentParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { formatValidationErrors } from "../../../../packages/gateway-protocol/src/validation-errors.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import * as transcriptMatch from "../../../config/sessions/session-transcript-match.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { InternalAgentTurnDispatchOptions } from "../../../gateway/agent-turn/internal-facade.types.js";
@@ -947,7 +948,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     });
   });
 
-  it("admits only the delivered generation as image input without widening workspace discovery", async () => {
+  it.each(["completed", "failed"] as const)("bounds %s image inspection", async (status) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-generated-inspection-"));
     try {
       const png = Buffer.from(
@@ -959,10 +960,29 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockReturnValueOnce({
         id: "session-delivery-media",
         claimed: false,
-        status: "completed",
+        status,
+      });
+      using failure = vi.spyOn(transcriptMatch, "findTranscriptEvent");
+      failure.mockResolvedValue({
+        event: {
+          type: "custom",
+          customType: "openclaw.generated-media-upload-failure:session-delivery-media",
+          data: { reason: "too-large", maxBytes: 16 * 1024 * 1024 },
+        },
       });
       const { callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "image_generate",
+        runtimeConfig: { agents: { defaults: { mediaMaxMb: 32 } } },
+        preparedRequester: {
+          binding: {
+            agentId: "main",
+            sessionKey: "agent:main:discord:channel:media",
+            storePath: "/synthetic/sessions.db",
+            sessionId: "media",
+            lifecycleRevision: null,
+          },
+          entry: { sessionId: "media", updatedAt: 1 },
+        },
         inputAttachments: [
           { type: "image", mimeType: "image/png", content: png.toString("base64") },
         ],
@@ -977,9 +997,11 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         throw new Error("Expected completion agent input");
       }
       const attachments = Reflect.get(input, "attachments");
-      expect(attachments).toEqual([
-        expect.objectContaining({ mimeType: "image/png", content: png.toString("base64") }),
-      ]);
+      expect(attachments).toEqual(
+        status === "completed"
+          ? [expect.objectContaining({ mimeType: "image/png", content: png.toString("base64") })]
+          : undefined,
+      );
       const parsed = await parseMessageWithAttachments("Review the generated image", attachments);
       const prepared = await detectAndLoadPromptImages({
         prompt: `Inspect ${unrelated.path}`,
@@ -990,12 +1012,18 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         media: parsed.media,
         imageOrder: parsed.imageOrder,
       });
-      expect(prepared.images).toHaveLength(1);
+      expect(prepared.images).toHaveLength(status === "completed" ? 1 : 0);
       expect(prepared.skippedCount).toBe(1);
       expect(sendMessage).not.toHaveBeenCalled();
       expect(input).toMatchObject({
         internalEvents: [{ mediaUrls: undefined, attachments: undefined }],
       });
+      if (status === "failed") {
+        expect(input).toMatchObject({
+          internalEvents: [{ result: expect.stringContaining("Preparation guidance: 16MB limit") }],
+        });
+        expect(JSON.stringify(input)).not.toContain("agents.defaults.mediaMaxMb");
+      }
     } finally {
       vi.unstubAllEnvs();
     }
@@ -1181,7 +1209,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
   });
 
   it.each(["unavailable", "failed"] as const)(
-    "handles %s durable media persistence",
+    "refuses an unconfirmed media handoff when persistence is %s",
     async (status) => {
       if (status === "unavailable") {
         sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockImplementationOnce(() => {
@@ -1194,24 +1222,17 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
           status,
         });
       }
-      const runTurn = vi.fn(async () => ({ delivered: true, path: "none" as const }));
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
         internalEvents: musicCompletionEvents(),
-        runTurn,
       });
-
       expectRecordFields(result, {
         delivered: false,
         path: "none",
         reason: "completion_handoff_unavailable",
       });
-      expect(runTurn).not.toHaveBeenCalled();
-      expect(callGateway).not.toHaveBeenCalled();
-      expect(sendMessage).not.toHaveBeenCalled();
-      if (status !== "unavailable") {
-        expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
-      }
+      expectNoExternalDelivery(callGateway, sendMessage);
+      expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
     },
   );
 

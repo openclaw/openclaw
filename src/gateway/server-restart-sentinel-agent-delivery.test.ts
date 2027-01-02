@@ -20,6 +20,11 @@ vi.mock("../infra/delivery-queue-sqlite.js", async (importOriginal) => ({
   inspectDeliveryQueueReceipt: mocks.inspectDeliveryQueueReceipt,
 }));
 
+vi.mock("../infra/outbound/delivery-queue-storage.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  findDeliveryIntentOwner: async () => null,
+}));
+
 vi.mock("../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getRuntimeConfig: () => ({}),

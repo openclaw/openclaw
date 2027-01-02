@@ -1,10 +1,12 @@
 import { rm } from "node:fs/promises";
+import { maxBytesForKind } from "@openclaw/media-core/constants";
+import { detectMime, kindFromMime } from "@openclaw/media-core/mime";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "./load-options.js";
 import { saveMediaBuffer } from "./store.js";
 
 export async function resolveOutboundAttachmentFromUrl(
   mediaUrl: string,
-  maxBytes: number,
+  maxBytes: number | undefined,
   options?: {
     mediaAccess?: OutboundMediaAccess;
     localRoots?: readonly string[];
@@ -18,7 +20,7 @@ export async function resolveOutboundAttachmentFromUrl(
 
 export async function stageOutboundAttachmentFromUrl(
   mediaUrl: string,
-  maxBytes: number,
+  maxBytes: number | undefined,
   options: Parameters<typeof resolveOutboundAttachmentFromUrl>[2],
   forceDocument = false,
 ): Promise<{ path: string; contentType?: string }> {
@@ -38,7 +40,7 @@ export async function stageOutboundAttachmentFromUrl(
     media.buffer,
     media.contentType ?? undefined,
     "outbound",
-    maxBytes,
+    maxBytes ?? maxBytesForKind(media.kind ?? "document"),
     media.fileName,
   );
   if (media.trustedGeneratedHtmlSource) {
@@ -54,18 +56,23 @@ export async function stageOutboundAttachmentFromUrl(
 
 export async function resolveOutboundAttachmentFromBuffer(
   buffer: Buffer,
-  maxBytes: number,
+  maxBytes: number | undefined,
   options?: {
     contentType?: string;
     filename?: string;
     assertCommitAllowed?: () => void;
   },
 ): Promise<{ path: string; contentType?: string }> {
+  const contentType =
+    options?.contentType ??
+    (maxBytes === undefined
+      ? await detectMime({ buffer, filePath: options?.filename })
+      : undefined);
   const saved = await saveMediaBuffer(
     buffer,
-    options?.contentType,
+    contentType,
     "outbound",
-    maxBytes,
+    maxBytes ?? maxBytesForKind(kindFromMime(contentType) ?? "document"),
     options?.filename,
     undefined,
     options?.assertCommitAllowed ? { assertCommitAllowed: options.assertCommitAllowed } : undefined,

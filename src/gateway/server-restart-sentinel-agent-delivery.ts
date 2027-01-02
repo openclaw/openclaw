@@ -1,5 +1,7 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { computeBackoffSchedule } from "../../packages/retry/src/index.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -9,8 +11,11 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveDeliveryQueueMediaDir } from "../config/paths.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { resolveSessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.transcript-target.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { appendPreparedTranscriptEvent } from "../config/sessions/session-transcript-event.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../config/sessions/session-transcript-turn-state.js";
+import { acquireTranscriptLease } from "../config/sessions/transcript-lease.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -20,6 +25,7 @@ import {
 } from "../infra/delivery-queue-sqlite.js";
 import type { DeliveryQueueCompletionRetention } from "../infra/delivery-queue-sqlite.types.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
+import { findDeliveryIntentOwner } from "../infra/outbound/delivery-queue-storage.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import {
   deferSessionDelivery,
@@ -36,6 +42,7 @@ import {
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { canShareVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
+import { findMediaSizeLimitError } from "../media/web-media.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
@@ -368,6 +375,54 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           stateDir: resolveStateDir(queueContext.environment),
           workerContext: queueContext,
         };
+        const intent = await findDeliveryIntentOwner(
+          deliveryIntentId,
+          deliveryQueueContext.stateDir,
+          deliveryQueueContext,
+        );
+        assertRequesterAdmissionCurrent();
+        if (intent?.namespace === "preparing" && intent.status === "failed") {
+          const transcript = await acquireTranscriptLease(
+            sessionGeneration,
+            {
+              sessionId: expectDefined(
+                binding?.sessionId ?? sessionEntry?.sessionId,
+                "queued media requester",
+              ),
+              lifecycleRevision: binding
+                ? binding.lifecycleRevision
+                : (sessionEntry?.cronRunContinuation?.lifecycleRevision ??
+                  sessionEntry?.lifecycleRevision ??
+                  null),
+            },
+            { exact: "lifecycle", env: queueContext.environment },
+          );
+          try {
+            const retained = await appendAssistantMessageToSessionTranscript({
+              agentId,
+              sessionKey: canonicalKey,
+              storePath: params.storePath,
+              idempotencyKey: `generated-media-retained:${entry.id}`,
+              assertCurrent: () => {
+                assertRequesterAdmissionCurrent();
+                transcript.assertCurrent();
+              },
+              beforeMessageWrite: ({ message }) => ({ ...message, display: false }),
+              content: [{ type: "text", text: SILENT_REPLY_TOKEN }],
+              mediaUrls,
+            });
+            if (!retained.ok) {
+              throw new Error("Failed generated-media preparation could not retain its files");
+            }
+          } finally {
+            transcript.release();
+          }
+          return await deadLetterSessionDelivery(
+            entry,
+            "generated media preparation previously failed",
+            queueContext,
+          );
+        }
         const inspectReceipt = () =>
           inspectDeliveryQueueReceipt(
             outboundDeliveryQueueName({ sessionGeneration }),
@@ -458,6 +513,48 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
         }
         if (receipt.status === "pending") {
           return await deferToOutboundOwner();
+        }
+        const sizeFailure =
+          result.status === "failed" ? findMediaSizeLimitError(result.error) : undefined;
+        if (sizeFailure && !durableMessageBatchMayHaveReachedRecipient(result)) {
+          const transcript = await acquireTranscriptLease(
+            sessionGeneration,
+            binding ?? expectDefined(sessionEntry, "queued media requester"),
+            { exact: "lifecycle", env: queueContext.environment },
+          );
+          try {
+            const target = await resolveSessionTranscriptRuntimeTarget({
+              ...sessionGeneration,
+              sessionId: (binding ?? expectDefined(sessionEntry, "queued media requester"))
+                .sessionId,
+              env: queueContext.environment,
+            });
+            await appendPreparedTranscriptEvent(
+              {
+                ...target,
+                env: queueContext.environment,
+              },
+              {
+                type: "custom",
+                id: `${entry.id}:generated-media-upload-failure`,
+                customType: `openclaw.generated-media-upload-failure:${entry.id}`,
+                appendMode: "side",
+                timestamp: Date.now(),
+                data: { reason: "too-large", maxBytes: sizeFailure.maxBytes },
+              },
+              () => {
+                assertRequesterAdmissionCurrent();
+                transcript.assertCurrent();
+              },
+            );
+          } finally {
+            transcript.release();
+          }
+          return await deadLetterSessionDelivery(
+            entry,
+            "generated media is too large to send to this chat",
+            queueContext,
+          );
         }
         if (receipt.status === "failed" || durableMessageBatchMayHaveReachedRecipient(result)) {
           return await deadLetterAmbiguous({ status: result.status, receipt: receipt.status });

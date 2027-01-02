@@ -59,11 +59,8 @@ export async function migrateDoctorDeliveryQueues(params: {
       } = await import("../infra/outbound/delivery-queue-storage.js");
       const legacy = loadLegacyPendingDeliveries(params.stateDir);
       const preparations = loadPendingLegacyDeliveryPreparations(params.stateDir);
-      if (
-        legacy.length === 0 &&
-        preparations.length === 0 &&
-        loadPendingDeliveryMigrations(params.stateDir).length === 0
-      ) {
+      const migrations = loadPendingDeliveryMigrations(params.stateDir);
+      if (legacy.length === 0 && preparations.length === 0 && migrations.length === 0) {
         return { changes: [], warnings: [] };
       }
       const { migrateLegacyPendingOutboundDeliveries } =
@@ -169,7 +166,25 @@ export async function migrateDoctorDeliveryQueues(params: {
         }
         await inspection.release();
       } else {
-        result = await migrateLegacyPendingOutboundDeliveries(migration);
+        const { listReadOnlyChannelPluginsForConfigAsync } =
+          await import("../channels/plugins/read-only.js");
+        const { resolveConfigWidePluginManifestRegistry } =
+          await import("../config/io.plugin-metadata.js");
+        const channels = new Set<string>(migrations.map((entry) => entry.channel));
+        const manifest = resolveConfigWidePluginManifestRegistry({
+          config: params.cfg,
+          stateDir: params.stateDir,
+          env,
+        });
+        const channelPlugins = await listReadOnlyChannelPluginsForConfigAsync(params.cfg, {
+          env,
+          includePersistedAuthState: false,
+          includeSetupFallbackPlugins: true,
+          manifestRecords: manifest.plugins.filter((plugin) =>
+            plugin.channels.some((channel) => channels.has(channel)),
+          ),
+        });
+        result = await migrateLegacyPendingOutboundDeliveries({ ...migration, channelPlugins });
       }
       if (result.remaining > 0) {
         warnings.push(

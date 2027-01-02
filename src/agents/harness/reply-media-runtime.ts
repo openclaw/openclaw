@@ -1,3 +1,4 @@
+import { maxBytesForKind } from "@openclaw/media-core/constants";
 import {
   addReplyPayloadMediaFailures,
   copyReplyPayloadMetadata,
@@ -55,7 +56,10 @@ export async function prepareHarnessReplyMedia(params: {
         assertCurrent();
         const relativePath = toRelativeWorkspacePath(context.workspaceDir, filePath);
         const bytes = await request.readWorkspaceFile(relativePath, {
-          maxBytes: Math.min(maxBytes, options?.maxBytes ?? maxBytes),
+          maxBytes: Math.min(
+            maxBytes ?? maxBytesForKind("document"),
+            options?.maxBytes ?? maxBytes ?? maxBytesForKind("document"),
+          ),
           signal,
         });
         assertCurrent();

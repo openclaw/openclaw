@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import {
   getDeliveryQueueEntryStatus,
   loadDeliveryQueueEntry,
@@ -355,12 +355,12 @@ describe("outbound prepared queue migration", () => {
     });
   });
 
-  it("checkpoints prepared policy before retrying failed media staging", async () => {
+  it("resumes a prepared media checkpoint with setup limits and no runtime", async () => {
     const id = "legacy-staging-retry";
     const source = path.join(
       tmpDir(),
       "delivery-queue-media",
-      "00000000-0000-4000-8000-000000000091.png",
+      "00000000-0000-4000-8000-000000000091.mp4",
     );
     const sourceEntry = {
       ...legacyEntry(id, "caption"),
@@ -387,10 +387,26 @@ describe("outbound prepared queue migration", () => {
     });
 
     await fs.mkdir(path.dirname(source), { recursive: true });
-    const bytes = createSolidPngBuffer(4096, 16, { r: 40, g: 90, b: 180 });
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex").copy(bytes);
     await fs.writeFile(source, bytes);
     log.warn.mockClear();
-    await expect(migrate(log)).resolves.toEqual({ moved: 1, skipped: 0, remaining: 0 });
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    await expect(migrate(log)).resolves.toEqual({ moved: 0, skipped: 1, remaining: 1 });
+    log.warn.mockClear();
+    await expect(
+      migrateLegacyPendingOutboundDeliveries({
+        cfg: {},
+        log,
+        stateDir: tmpDir(),
+        channelPlugins: [
+          createChannelTestPluginBase({
+            id: "matrix",
+            capabilities: { chatTypes: ["direct"], mediaMaxMb: { outbound: "media-kind" } },
+          }),
+        ],
+      }),
+    ).resolves.toEqual({ moved: 1, skipped: 0, remaining: 0 });
     expect(log.warn).not.toHaveBeenCalled();
     expect(hookMocks.runMessageSending).toHaveBeenCalledOnce();
     expect(loadDeliveryQueueEntry(OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME, id, tmpDir())).toBeNull();

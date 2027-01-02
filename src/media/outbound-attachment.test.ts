@@ -32,7 +32,6 @@ it.each(["url", "buffer"])(
       kind === "url"
         ? resolveOutboundAttachmentFromUrl(source, maxBytes, { localRoots: [state.stateDir] })
         : resolveOutboundAttachmentFromBuffer(buffer, maxBytes, {
-            contentType: "application/pdf",
             filename: "report.pdf",
           });
 
@@ -43,6 +42,27 @@ it.each(["url", "buffer"])(
     expect(await fs.readFile(saved.path)).toEqual(buffer);
     await expect(stage(buffer.length - 1)).rejects.toThrow(/exceeds .* limit/);
     expect(marker).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["url", "buffer"] as const)(
+  "keeps per-kind video limits through %s staging",
+  async (kind) => {
+    const source = state.statePath("video.mp4");
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex").copy(bytes);
+    await fs.writeFile(source, bytes);
+    const stage = (buffer: Buffer) =>
+      kind === "url"
+        ? resolveOutboundAttachmentFromUrl(source, undefined, { localRoots: [state.stateDir] })
+        : resolveOutboundAttachmentFromBuffer(buffer, undefined, {
+            filename: "video.mp4",
+          });
+    const saved = await stage(bytes);
+    expect(await fs.readFile(saved.path)).toEqual(bytes);
+    const oversized = Buffer.concat([bytes, Buffer.alloc(11 * 1024 * 1024)]);
+    await fs.writeFile(source, oversized);
+    await expect(stage(oversized)).rejects.toThrow(/16MB/);
   },
 );
 

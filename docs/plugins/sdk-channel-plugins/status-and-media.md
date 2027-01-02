@@ -43,6 +43,8 @@ Get the account's limit with `resolveChannelMediaMaxBytes(...)` from `openclaw/p
 Pass the merged account's `mediaMaxMb` through `resolveChannelLimitMb`; the agent default applies when it is
 not set. Pass the result to your media loader, capped by the platform's own limit.
 
+Declare `capabilities.mediaMaxMb.outbound: "media-kind"` to use the shared loader’s existing image, audio, video and document defaults during queued staging, message-tool sends and reply preparation. Account, channel and agent overrides take precedence. Omitting it preserves the channel’s previous default. This optional outbound declaration is separate from `mediaMaxMb.inbound`.
+
 ### Media parameters in the message tool
 
 If you add message-tool parameters that carry media sources, list them in

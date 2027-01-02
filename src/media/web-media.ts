@@ -17,7 +17,11 @@ import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-c
 import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
 import { resolveCanvasHttpPathToLocalPath } from "../canvas/documents.js";
 import { logVerbose } from "../globals.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import {
+  collectErrorGraphCandidates,
+  formatErrorMessage,
+  readErrorCauses,
+} from "../infra/errors.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import type { PinnedDispatcherPolicy, SsrFPolicy } from "../infra/net/ssrf.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -61,7 +65,7 @@ import {
 import { confirmPatchMime } from "./patch-media.js";
 import { recordSentMediaDigest } from "./sent-media-digests.js";
 import { extractOriginalFilename, getMediaDir } from "./store.js";
-import { formatMediaSize, SaveMediaSourceError } from "./store.shared.js";
+import { formatMediaSize, isMediaSizeLimitError, SaveMediaSourceError } from "./store.shared.js";
 
 export { getDefaultLocalRootsCore, LocalMediaAccessError };
 export type { LocalMediaAccessErrorCode };
@@ -73,6 +77,10 @@ export type WebMediaResult = {
   fileName?: string;
   trustedGeneratedHtmlSource?: boolean;
 };
+
+export function findMediaSizeLimitError(error: unknown) {
+  return collectErrorGraphCandidates(error, readErrorCauses).find(isMediaSizeLimitError);
+}
 
 type WebMediaOptions = {
   maxBytes?: number;
@@ -540,9 +548,7 @@ export function rethrowLocalMediaReadError(
     throw err;
   }
   if (err.code === "too-large") {
-    throw new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
-      cause: err,
-    });
+    throw SaveMediaSourceError.tooLarge(sourceReadCap, { cause: err });
   }
   if (err.code === "not-found") {
     throw localMediaNotFoundError(mediaUrl, err);
@@ -619,7 +625,11 @@ async function loadWebMediaInternal(
     }
     if (params.buffer.length > cap) {
       const label = params.kind === "image" && params.contentType === "image/gif" ? "GIF" : "Media";
-      throw new SaveMediaSourceError("too-large", formatCapLimit(label, cap, params.buffer.length));
+      throw new SaveMediaSourceError(
+        "too-large",
+        formatCapLimit(label, cap, params.buffer.length),
+        { maxBytes: cap },
+      );
     }
     if (params.kind === "image") {
       assertImageSatisfiesHardDimensionPolicy(params.buffer, imageCompression);
@@ -704,18 +714,19 @@ async function loadWebMediaInternal(
   }
 
   let data: Buffer;
-  if (readFileOverride) {
-    data = await readOutboundMediaFile(readFileOverride, mediaUrl, { maxBytes: sourceReadCap });
-  } else {
-    try {
-      data = await readLocalMediaFile(mediaUrl, localRoots, {
-        ...(inboundRoots ? { inboundRoots } : {}),
-        ...(sourceRoot ? { sourceRoot } : {}),
-        maxBytes: sourceReadCap,
-      });
-    } catch (err) {
+  try {
+    data = readFileOverride
+      ? await readOutboundMediaFile(readFileOverride, mediaUrl, { maxBytes: sourceReadCap })
+      : await readLocalMediaFile(mediaUrl, localRoots, {
+          ...(inboundRoots ? { inboundRoots } : {}),
+          ...(sourceRoot ? { sourceRoot } : {}),
+          maxBytes: sourceReadCap,
+        });
+  } catch (err) {
+    if (!readFileOverride || (err instanceof FsSafeError && err.code === "too-large")) {
       rethrowLocalMediaReadError(err, mediaUrl, sourceReadCap);
     }
+    throw err;
   }
   recordSentMediaDigest(mediaUrl, data);
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;
