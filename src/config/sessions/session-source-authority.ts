@@ -165,20 +165,11 @@ const composedSources = new WeakMap<
   readonly (SessionSourceAssertion | undefined)[]
 >();
 
-const dynamicSources = new WeakMap<
-  SessionSourceAssertion,
-  () => SessionSourceAssertion | undefined
->();
-
 export function sessionSourcePredicateKeys(
   source?: SessionSourceAssertion,
 ): readonly string[] | undefined {
   if (!source?.prepareSessionSource) {
     return [];
-  }
-  const select = dynamicSources.get(source);
-  if (select) {
-    return sessionSourcePredicateKeys(select());
   }
   const sources = composedSources.get(source);
   if (!sources) {
@@ -405,7 +396,6 @@ export function createDynamicSessionSourceAssertion(
       },
     },
   );
-  dynamicSources.set(assertion, select);
   return Object.defineProperty(assertion, "nativeSource", {
     enumerable: true,
     get: () => select()?.nativeSource,

@@ -23,7 +23,11 @@ import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-p
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "../../config/sessions/session-entry-source-authority.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import {
+  composeSessionSourceAssertion,
+  createDynamicSessionSourceAssertion,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -545,7 +549,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await inTime(later)).toMatchObject({ label: "later" });
     expect(await blocked()).toBe(1);
   });
-  it.each(["unbound conversation", "session ID"])(
+  it.each(["unbound conversation", "session ID", "dynamic session ID"])(
     "keeps the %s lookup exclusive across chats",
     async (lookup) => {
       const [a, b] = pair();
@@ -560,20 +564,33 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const check = await captureSessionEntryCurrentCheckAsyncInternal({
         agentId,
         storePath,
-        ...(lookup === "session ID"
-          ? { sessionId }
-          : { sessionKey, alternatives: [{ conversations: [address] }] }),
+        ...(lookup === "unbound conversation"
+          ? { sessionKey, alternatives: [{ conversations: [address] }] }
+          : { sessionId }),
       });
       try {
         const blocked = await hold();
         await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+        using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
+        let selected: SessionSourceAssertion | undefined;
+        const source = earlier
+          ? createDynamicSessionSourceAssertion(
+              () => selected,
+              () => expect.fail("Source changed during preparation"),
+            )
+          : check.source;
         const patch = track(
           applySessionEntryOperation(
             b.scope,
             { kind: "fields", patch: { label: "unbound" } },
-            { workerGuard: { source: check.source }, skipMaintenance: true },
+            { workerGuard: { source }, skipMaintenance: true },
           ),
         );
+        if (earlier) {
+          await poll(pending(storePath)).toBe(1);
+          selected = check.source;
+          earlier.release();
+        }
         await poll(blocked).toBe(1);
         const later = send(a, "later");
         await poll(pending(a.scope.storePath)).toBe(1);
