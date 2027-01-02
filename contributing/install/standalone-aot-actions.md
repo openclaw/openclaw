@@ -40,7 +40,11 @@ with WebKit `aaa690bfbf34c9d50775716ac2fc3c7d0573e0b8`; its executable SHA256 mu
 
 The selected Actions artifact contains one file, `toolchain.tar.gz`. Its gzip tar
 contains only regular files/directories under `toolchain/`; links and special
-files are rejected. Include `toolchain/bin/bun` and the compiler's required
+files are rejected. Global PAX headers can be empty or carry a file
+character set, comments, owner information and timestamps. For header names,
+omit `hdrcharset`, leave it empty to reset the encoding, or declare the
+default `ISO-IR 10646 2000 UTF-8`. Binary and unknown global header encodings
+are rejected. A file or directory must follow the metadata. Include `toolchain/bin/bun` and the compiler's required
 adjacent resources with their original relative layout, plus this exact
 `toolchain/manifest.json`:
 
@@ -80,6 +84,18 @@ a production app or use it as notarized distribution evidence.
 Interrupted measurement receives SIGTERM, records failure evidence, and stops
 its dedicated process group. SIGKILL or loss of the runner cannot preserve a
 final receipt; the Actions run remains the authority for an interrupted job.
+
+To retry verification, keep the workflow's `SOURCE_SHA`, `OPENCLAW_BUILD_TIMESTAMP`
+and `OPENCLAW_MACOS_DEPLOYMENT_TARGET` values. The helper compares the compiler
+receipt with its pinned commits and executable digest before running the binary.
+The verifier allows 120 seconds each for `--version` and `--help`. Pass `--timeout-ms` to
+`node scripts/aot-artifact/verify-output.mjs` to change the per-command limit.
+Use a whole number from 1 to 2147483647 milliseconds. A timeout stops the
+command and fails verification before archiving. You can retry after a smoke
+timeout in the same directory. Once an archive or success receipt exists, use
+a fresh `AOT_ROOT` to preserve the earlier run and its logs. Only one verifier
+can own the `smoke-home` directory at a time. If an interrupted run leaves
+that directory behind, use a fresh root.
 
 The `macos27-only` artifact name is intentional. Version/help smoke on the build
 host does not qualify other macOS versions or every native sidecar operation.

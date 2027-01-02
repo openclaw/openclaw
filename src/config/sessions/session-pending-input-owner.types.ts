@@ -34,3 +34,11 @@ export type SessionPendingInputOwner = Omit<
   preserveQueuedForRestart?: true;
   sources?: readonly SessionPendingInputOwner[];
 };
+
+export type SessionPendingInputTransactionOwner = Omit<
+  SessionPendingInputOwner,
+  "finish" | "release" | "relinquish" | "sources" | "promotedOwner"
+> & {
+  sources?: readonly SessionPendingInputTransactionOwner[];
+  promotedOwner?: SessionPendingInputTransactionOwner;
+};

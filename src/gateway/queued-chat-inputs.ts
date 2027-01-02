@@ -683,6 +683,7 @@ export async function continueSessionQueuedInputs(
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
+              operatorSource: owedSource,
               sourcePolicy,
             },
           },

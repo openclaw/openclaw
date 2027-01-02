@@ -2,6 +2,7 @@ import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { TerminalConnection, TerminalSessionInfo } from "./terminal-connection.ts";
+import { hasUnconfirmedTerminalInput } from "./terminal-panel-session-types.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
@@ -251,6 +252,7 @@ export class TerminalPanelSessionRecovery {
           this.details.set(tab.gatewaySessionId, {
             id: tab.gatewaySessionId,
             name: tab.folderName,
+            inputUncertain: hasUnconfirmedTerminalInput(tab),
           });
         }
       }

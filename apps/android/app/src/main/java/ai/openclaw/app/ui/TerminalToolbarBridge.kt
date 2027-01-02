@@ -14,6 +14,7 @@ internal class TerminalToolbarBridge(
   val gatewayName: () -> String,
   val onVisibleChange: (Boolean) -> Unit,
   val onBack: () -> Unit,
+  val fileChooser: TerminalFileChooser,
 ) {
   private var page: JavaScriptReplyProxy? = null
 
@@ -30,6 +31,7 @@ internal class TerminalToolbarBridge(
       buildJsonObject {
         put("gatewayName", gatewayName())
         put("keyboardVisible", keyboardVisible)
+        put("choosesFiles", true)
       }.toString(),
     )
   }

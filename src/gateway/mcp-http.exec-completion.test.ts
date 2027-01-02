@@ -263,14 +263,23 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
     });
 
     const completionSurfaces: ToolSurface[] = [];
+    const retries: Array<{ permissionMode?: string; tools: string[]; write: unknown }> = [];
     const execute = vi
       .spyOn(cliExecution, "executePreparedCliRun")
       .mockImplementation(async (wake) => {
         wake.params.onExecutionPhase?.({ phase: "model_call_started" });
         expect(wake.params.sessionKey).toBe(sessionKey);
         expect(wake.params.prompt).toContain("exec-completion-proof");
-        completionSurfaces.push(await readToolSurface(wake, signal));
         const call = await connectPreparedTurn(wake, signal);
+        if (completionSurfaces.length > 0) {
+          retries.push({
+            permissionMode: wake.params.sessionEntry?.permissionMode,
+            tools: await readMcpToolNames(call),
+            write: await call("tools/call", writeCommand(`denied-${sessionId}.txt`, "forbidden")),
+          });
+          return { text: "Retry observed." };
+        }
+        completionSurfaces.push(await readToolSurface(wake, signal));
         const launches = vi.spyOn(getProcessSupervisor(), "spawn");
         const allowedName = `allowed-${sessionId}.txt`;
         const deniedName = `denied-${sessionId}.txt`;
@@ -339,7 +348,19 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         expect(outcome.error).toContain("Session event permissions were restricted");
       }
       expect(completionSurfaces).toEqual([normalSurface]);
+      if (toolsAllow) {
+        await vi.waitFor(() => expect(retries).toHaveLength(1), { timeout: 10_000 });
+        const retry = expectDefined(retries[0], "retry after the permissions were restricted");
+        expect(retry.permissionMode).toBe("read-only");
+        expect(retry.tools).toContain("session_status");
+        expect(toolsAllow).toEqual(expect.arrayContaining(retry.tools));
+        expect(retry.write).toMatchObject({ status: 200, body: { result: { isError: true } } });
+        await expectMissing(`denied-${sessionId}.txt`);
+      }
     } finally {
+      const stop = captureExecRequestCancellation({ sessionKey });
+      stop.cancel();
+      await stop.settle();
       receipts.slice(receiptIndex).forEach((receipt) => receipt.cancel());
       await Promise.all(receipts.slice(receiptIndex).map((receipt) => receipt.settled));
       execute.mockRestore();

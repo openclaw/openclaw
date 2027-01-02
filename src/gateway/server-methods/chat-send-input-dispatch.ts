@@ -159,9 +159,13 @@ export async function handleChatSendWithStorage(
         sessionKey,
         sessionId: admittedSessionId,
         storePath,
+      }).catch((error: unknown) => {
+        clearAgentRunContext(clientRunId, lifecycleGeneration);
+        throw error;
       })
     : undefined;
   if (replacesQueued && !replaced) {
+    clearAgentRunContext(clientRunId, lifecycleGeneration);
     return;
   }
   const phase = diagnostics.scope("attachments");

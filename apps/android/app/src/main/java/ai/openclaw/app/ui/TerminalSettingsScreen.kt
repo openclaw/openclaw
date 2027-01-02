@@ -29,10 +29,13 @@ internal fun TerminalSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
 ) {
-  val isConnected by viewModel.isConnected.collectAsState()
-  val controlPage by viewModel.gatewayControlPage.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val gatewayName by viewModel.serverName.collectAsState()
+  val controlPage by viewModel.gatewayControlPage.collectAsState()
+  val methods by viewModel.gatewayMethods.collectAsState()
+  val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val currentBack by rememberUpdatedState(onBack)
+  val fileChooser = rememberTerminalFileChooser()
   var pageHasToolbar by remember { mutableStateOf(false) }
   val toolbar =
     remember {
@@ -40,34 +43,41 @@ internal fun TerminalSettingsScreen(
         gatewayName = { gatewayName.orEmpty() },
         onVisibleChange = { pageHasToolbar = it },
         onBack = { currentBack() },
+        fileChooser = fileChooser,
       )
     }
+  val name = nativeString("Terminal")
   val keyboardVisible = WindowInsets.isImeVisible
   SideEffect { toolbar.keyboardVisible = keyboardVisible }
   ControlUiScreenFrame(
-    title = nativeString("Terminal"),
-    icon = SettingsRoute.Terminal.icon,
+    title = name,
     onBack = onBack,
     modifier = Modifier.imePadding(),
     headerVisible = !pageHasToolbar,
+    fullWidthContent = pageHasToolbar,
   ) {
-    val page = controlPage
-    if (isConnected && page != null) {
+    HostedPage(
+      name = name,
+      page = controlPage,
+      isConnected = connection.isConnected,
+      gatewayName = gatewayName,
+      onBack = onBack,
+      isReconnecting = connection.isConnecting,
+      unavailable = !gatewayOffersAdminPage(methods, isAdmin, "terminal.open"),
+      unavailableDetail = nativeString("\$name doesn’t offer a terminal on this connection.", gatewayName ?: nativeString("Gateway")),
+    ) { page, onAuthRefused ->
       // Trust changes recreate the WebView; unrelated recompositions preserve live shells.
       key(page) {
         ControlUiWebView(
           page = page,
           url = terminalUrl(page.baseUrl),
           modifier = Modifier.fillMaxSize(),
+          pageName = name,
+          onAuthRefused = onAuthRefused,
           onUnhandledBack = onBack,
           terminalToolbar = toolbar,
         )
       }
-    } else {
-      ControlUiUnavailable(
-        title = nativeString("Terminal needs a connected gateway"),
-        detail = nativeString("Connect to your gateway to open a shell in the agent workspace."),
-      )
     }
   }
 }

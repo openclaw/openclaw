@@ -5,6 +5,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
 import { nativePanelTabStripCss as tabStyles } from "../panel-tab-strip-styles.ts";
+import { retainShadowStyles } from "../solid/shadow-styles.ts";
 import type { TerminalInputs } from "./terminal-panel-session-types.ts";
 import { TerminalPanelHostedActions } from "./terminal-panel-view-chrome.tsx";
 import { TerminalPanelView } from "./terminal-panel-view.tsx";
@@ -69,6 +70,7 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       page: { default: false, type: Boolean },
       routeTarget: { default: null, attribute: false },
       toolbar: { default: undefined, attribute: false },
+      onReconnect: { default: undefined, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
     updateComplete: (host) => owners.get(host)?.updateComplete,
@@ -119,10 +121,6 @@ function terminalPanel(owner: TerminalPanelOwner) {
 
 export function FocusTerminalPanel(props: Parameters<typeof TerminalPanelHost>[0]) {
   const toolbar = nativeTerminalToolbar();
-  return (
-    <>
-      {toolbar && <style>{androidStyles}</style>}
-      <TerminalPanelHost {...props} fullscreen={true} toolbar={toolbar} />
-    </>
-  );
+  onSettled(() => (toolbar ? retainShadowStyles(document, [androidStyles]) : undefined));
+  return <TerminalPanelHost {...props} fullscreen={true} toolbar={toolbar} />;
 }

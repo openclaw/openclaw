@@ -42,6 +42,9 @@ export async function slideSheetOut(
     return;
   }
   surface.style.transform = "translateY(100%)";
+  for (const animation of [slide, ...surface.getAnimations()]) {
+    animation.finish();
+  }
   slide.cancel();
   if (backdrop) {
     backdrop.style.opacity = "0";

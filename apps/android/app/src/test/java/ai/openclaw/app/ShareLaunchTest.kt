@@ -94,7 +94,7 @@ class ShareLaunchTest {
     requireNotNull(parsed)
     assertEquals("First caption\n\nSecond caption", parsed.text)
     assertEquals(listOf(first, second), parsed.attachments.map(SharedAttachment::uri))
-    assertEquals(0, parsed.droppedAttachmentCount)
+    assertEquals(emptyList<SkippedAttachment>(), parsed.skipped)
   }
 
   @Test
@@ -175,8 +175,7 @@ class ShareLaunchTest {
 
     requireNotNull(parsed)
     assertEquals(images.take(8), parsed.attachments.map(SharedAttachment::uri))
-    assertEquals(2, parsed.droppedAttachmentCount)
-    assertEquals(0, parsed.unsupportedAttachmentCount)
+    assertEquals(List(2) { SkippedAttachment(null, SkippedAttachmentReason.TooMany) }, parsed.skipped)
   }
 
   @Test
@@ -202,7 +201,7 @@ class ShareLaunchTest {
       val parsed = requireNotNull(parseShareLaunchIntent(intent, { null }) { "report.csv" })
       val expected = if (type == "image/*") listOf(SharedAttachment(file, SharedAttachmentKind.Image, type)) else emptyList()
       assertEquals(expected, parsed.attachments)
-      assertEquals(if (type == "image/*") 0 else 1, parsed.droppedAttachmentCount)
+      assertEquals(if (type == "image/*") emptyList() else listOf(SkippedAttachment("report.csv", SkippedAttachmentReason.UnsupportedType)), parsed.skipped)
     }
   }
 
@@ -250,7 +249,7 @@ class ShareLaunchTest {
           parseShareLaunchIntent(intent, resolveMimeType) { throw AssertionError("Concrete PDF should not require a name") },
         )
       assertEquals(listOf(SharedAttachment(document, SharedAttachmentKind.Document, "application/pdf")), parsed.attachments)
-      assertEquals(0, parsed.droppedAttachmentCount)
+      assertEquals(emptyList<SkippedAttachment>(), parsed.skipped)
     }
   }
 
@@ -296,8 +295,7 @@ class ShareLaunchTest {
           },
         )
       assertEquals(listOf(SharedAttachment(file, SharedAttachmentKind.Document, "text/csv")), parsed.attachments)
-      assertEquals(0, parsed.droppedAttachmentCount)
-      assertEquals(0, parsed.unsupportedAttachmentCount)
+      assertEquals(emptyList<SkippedAttachment>(), parsed.skipped)
     }
   }
 
@@ -315,15 +313,13 @@ class ShareLaunchTest {
       val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, file)
       val parsed = requireNotNull(parseShareLaunchIntent(intent, { type }) { name })
       assertTrue(parsed.attachments.isEmpty())
-      assertEquals(1, parsed.droppedAttachmentCount)
-      assertEquals(1, parsed.unsupportedAttachmentCount)
+      assertEquals(listOf(SkippedAttachment(name, SkippedAttachmentReason.UnsupportedType)), parsed.skipped)
     }
     val explicitType = Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM, file)
     for (provider in listOf(null, "*/*", "application/octet-stream")) {
-      val parsed = requireNotNull(parseShareLaunchIntent(explicitType, { provider }) { throw AssertionError("Unexpected display name lookup") })
+      val parsed = requireNotNull(parseShareLaunchIntent(explicitType, { provider }) { throw SecurityException("Name unavailable") })
       assertTrue(parsed.attachments.isEmpty())
-      assertEquals(1, parsed.droppedAttachmentCount)
-      assertEquals(1, parsed.unsupportedAttachmentCount)
+      assertEquals(listOf(SkippedAttachment(null, SkippedAttachmentReason.UnsupportedType)), parsed.skipped)
     }
   }
 
@@ -334,11 +330,11 @@ class ShareLaunchTest {
     for ((name, expected) in listOf("report.csv" to "text/csv", "notes.md" to "text/markdown", "report.pdf" to null)) {
       val parsed = requireNotNull(parseShareLaunchIntent(intent, { null }) { name })
       assertEquals(listOfNotNull(expected), parsed.attachments.map(SharedAttachment::mimeType))
-      assertEquals(if (expected == null) 1 else 0, parsed.unsupportedAttachmentCount)
+      assertEquals(if (expected == null) listOf(name) else emptyList(), parsed.skipped.map(SkippedAttachment::displayName))
     }
     val conflicting = requireNotNull(parseShareLaunchIntent(intent, { "application/*" }) { "report.pdf" })
     assertTrue(conflicting.attachments.isEmpty())
-    assertEquals(1, conflicting.unsupportedAttachmentCount)
+    assertEquals(1, conflicting.skipped.size)
   }
 
   @Test
@@ -351,11 +347,12 @@ class ShareLaunchTest {
             .setType("application/pdf")
             .putExtra(Intent.EXTRA_STREAM, payload),
         mimeTypes = mapOf(payload to "application/octet-stream"),
+        displayNames = mapOf(payload to "payload.bin"),
       )
 
     requireNotNull(parsed)
     assertEquals(emptyList<SharedAttachment>(), parsed.attachments)
-    assertEquals(1, parsed.droppedAttachmentCount)
+    assertEquals(listOf(SkippedAttachment("payload.bin", SkippedAttachmentReason.UnsupportedType)), parsed.skipped)
   }
 
   @Test
@@ -374,11 +371,12 @@ class ShareLaunchTest {
             .setType("*/*")
             .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(listOf(unsupported) + documents)),
         mimeTypes = mimeTypes,
+        displayNames = mapOf(unsupported to "payload.bin"),
       )
 
     requireNotNull(parsed)
     assertEquals(documents, parsed.attachments.map(SharedAttachment::uri))
-    assertEquals(1, parsed.droppedAttachmentCount)
+    assertEquals(1, parsed.skipped.size)
   }
 
   @Test
@@ -398,8 +396,8 @@ class ShareLaunchTest {
   fun rapidSharesKeepStableHeadUntilMatchingAcknowledgement() {
     val queue = ChatShareDraftQueue(capacity = 2)
     val owner = composerOwner("main", "agent:main:device")
-    val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList(), droppedAttachmentCount = 0)
-    val second = ChatShareDraft(id = 2, text = "second", attachments = emptyList(), droppedAttachmentCount = 0)
+    val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList())
+    val second = ChatShareDraft(id = 2, text = "second", attachments = emptyList())
 
     assertTrue(queue.enqueue(first, owner))
     assertTrue(queue.enqueue(second, owner))
@@ -419,8 +417,8 @@ class ShareLaunchTest {
   fun pendingShareQueueIsBoundedWithoutReplacingItsHead() {
     val queue = ChatShareDraftQueue(capacity = 1)
     val owner = composerOwner("main", "agent:main:device")
-    val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList(), droppedAttachmentCount = 0)
-    val overflow = ChatShareDraft(id = 2, text = "overflow", attachments = emptyList(), droppedAttachmentCount = 0)
+    val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList())
+    val overflow = ChatShareDraft(id = 2, text = "overflow", attachments = emptyList())
 
     assertTrue(queue.enqueue(first, owner))
     assertFalse(queue.enqueue(overflow, owner))
@@ -434,8 +432,8 @@ class ShareLaunchTest {
       val queue = ChatShareDraftQueue(capacity = 2)
       val ownerA = composerOwner("agent-a", "session-a")
       val ownerB = composerOwner("agent-b", "session-b")
-      val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList(), droppedAttachmentCount = 0)
-      val second = ChatShareDraft(id = 2, text = "second", attachments = emptyList(), droppedAttachmentCount = 0)
+      val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList())
+      val second = ChatShareDraft(id = 2, text = "second", attachments = emptyList())
       queue.enqueue(first, ownerA)
       queue.enqueue(second, ownerB)
 
@@ -450,8 +448,8 @@ class ShareLaunchTest {
   fun overlappingActivityLoadersCannotCommitTheSameHead() =
     runBlocking {
       val queue = ChatShareDraftQueue(capacity = 2)
-      val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList(), droppedAttachmentCount = 0)
-      val next = ChatShareDraft(id = 2, text = "second", attachments = emptyList(), droppedAttachmentCount = 0)
+      val first = ChatShareDraft(id = 1, text = "first", attachments = emptyList())
+      val next = ChatShareDraft(id = 2, text = "second", attachments = emptyList())
       val owner = composerOwner("main", "agent:main:device")
       queue.enqueue(first, owner)
       queue.enqueue(next, owner)
@@ -486,9 +484,9 @@ class ShareLaunchTest {
   fun claimedSharesMigrateTogetherWithoutRetargetingAnotherOwner() =
     runBlocking {
       val queue = ChatShareDraftQueue(capacity = 3)
-      val share = ChatShareDraft(id = 1, text = "private", attachments = emptyList(), droppedAttachmentCount = 0)
-      val otherShare = ChatShareDraft(id = 2, text = "other", attachments = emptyList(), droppedAttachmentCount = 0)
-      val nextShare = ChatShareDraft(id = 3, text = "next", attachments = emptyList(), droppedAttachmentCount = 0)
+      val share = ChatShareDraft(id = 1, text = "private", attachments = emptyList())
+      val otherShare = ChatShareDraft(id = 2, text = "other", attachments = emptyList())
+      val nextShare = ChatShareDraft(id = 3, text = "next", attachments = emptyList())
       val ownerA = composerOwner("agent-a", "session-a")
       val ownerB = composerOwner("agent-b", "session-b")
       val resolvedA = ownerA.copy(sessionKey = "agent:agent-a:device")
@@ -521,7 +519,7 @@ class ShareLaunchTest {
   fun shareOwnerIsCapturedBeforeAnyLoaderRuns() =
     runBlocking {
       val queue = ChatShareDraftQueue(capacity = 1)
-      val share = ChatShareDraft(id = 1, text = "private", attachments = emptyList(), droppedAttachmentCount = 0)
+      val share = ChatShareDraft(id = 1, text = "private", attachments = emptyList())
       val ownerA = composerOwner("agent-a", "session-a")
       val ownerB = composerOwner("agent-b", "session-b")
 
@@ -537,8 +535,8 @@ class ShareLaunchTest {
       val queue = ChatShareDraftQueue(capacity = 2)
       val ownerA = composerOwner("agent-a", "session-a", gatewayStableId = "gateway-a")
       val ownerB = composerOwner("agent-b", "session-b", gatewayStableId = "gateway-b")
-      val first = ChatShareDraft(id = 1, text = "private a", attachments = emptyList(), droppedAttachmentCount = 0)
-      val second = ChatShareDraft(id = 2, text = "private b", attachments = emptyList(), droppedAttachmentCount = 0)
+      val first = ChatShareDraft(id = 1, text = "private a", attachments = emptyList())
+      val second = ChatShareDraft(id = 2, text = "private b", attachments = emptyList())
       queue.enqueue(first, ownerA)
       queue.enqueue(second, ownerB)
 
@@ -563,5 +561,6 @@ class ShareLaunchTest {
   private fun parseShare(
     intent: Intent,
     mimeTypes: Map<Uri, String> = emptyMap(),
-  ): ShareLaunchRequest? = parseShareLaunchIntent(intent) { uri -> mimeTypes[uri] }
+    displayNames: Map<Uri, String> = emptyMap(),
+  ): ShareLaunchRequest? = parseShareLaunchIntent(intent, { uri -> mimeTypes[uri] }) { uri -> displayNames[uri] }
 }
