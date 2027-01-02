@@ -139,8 +139,20 @@ it.skipIf(process.platform === "win32").each([
           key,
         );
         expect(interrupted?.sessionId).toBe(pending.entry.sessionId);
-        expect(interrupted?.resumeAfterRestart).toBeUndefined();
         if (recoverable) {
+          expect(interrupted?.resumeAfterRestart).toMatchObject({
+            sourceRunId: runId,
+            admittedSource: {
+              kind: "gateway",
+              snapshot: { authPolicy: { authMethod: "token" } },
+            },
+            route: {
+              channel: "qa-channel",
+              to: `dm:${conversation.id}`,
+              accountId: transport.accountId,
+            },
+          });
+          expect(interrupted?.resumeAfterRestart).not.toHaveProperty("operatorSource");
           expect(interrupted?.lifecycleRunId).toBe(runId);
           expect(interrupted?.pendingShellCalls).toMatchObject({
             runId,
@@ -156,6 +168,7 @@ it.skipIf(process.platform === "win32").each([
             },
           });
         } else {
+          expect(interrupted?.resumeAfterRestart).toBeUndefined();
           expect(interrupted?.pendingShellCalls).toBeUndefined();
         }
       },
