@@ -11,6 +11,7 @@ import {
   createPayloadPatchStreamWrapper,
   transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isFireworksKimiModelId } from "./model-id.js";
 import { applyFireworksConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -48,7 +49,11 @@ function resolveNativeStreamingUsage(
   const selected = configured?.models?.find((row) => row.id.trim() === modelId);
   const route = {
     api: selected?.api ?? configured?.api ?? fallback?.api ?? "openai-completions",
-    baseUrl: selected?.baseUrl ?? configured?.baseUrl ?? fallback?.baseUrl ?? FIREWORKS_BASE_URL,
+    baseUrl:
+      normalizeOptionalString(selected?.baseUrl) ??
+      normalizeOptionalString(configured?.baseUrl) ??
+      normalizeOptionalString(fallback?.baseUrl) ??
+      FIREWORKS_BASE_URL,
   };
   return isFireworksNativeModel(route)
     ? (selected?.compat?.supportsUsageInStreaming ??

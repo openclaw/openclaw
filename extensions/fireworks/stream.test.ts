@@ -63,7 +63,13 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
   ).wrapStreamFn?.({ provider: model.provider, modelId: model.id, model, streamFn, sourceApi });
 }
 
-type SavedOptOut = { id: string; provider?: string; baseUrl?: string };
+type SavedOptOut = {
+  id: string;
+  provider?: string;
+  baseUrl?: string;
+  modelBaseUrl?: string;
+  applies?: false;
+};
 
 it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?, SavedOptOut?]>(
   [
@@ -82,18 +88,39 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
     ["configured router opt-out", {}, { id: customId }, "synthetic-session", { id: customId }],
     ["configured catalog opt-out", {}, {}, "synthetic-session", { id: glmId }],
     [
+      "configured catalog opt-out with a padded provider URL",
+      {},
+      {},
+      "synthetic-session",
+      { id: glmId, baseUrl: "https://api.fireworks.ai/inference/v1 " },
+    ],
+    [
+      "configured catalog opt-out with a padded model URL",
+      {},
+      {},
+      "synthetic-session",
+      { id: glmId, modelBaseUrl: " https://api.fireworks.ai/inference/v1/ " },
+    ],
+    [
+      "configured catalog opt-out with a blank model URL",
+      {},
+      {},
+      "synthetic-session",
+      { id: glmId, modelBaseUrl: "  " },
+    ],
+    [
       "native route with a proxy alias",
       {},
       {},
       "synthetic-session",
-      { id: glmId, provider: "fireworks-ai", baseUrl: proxy },
+      { id: glmId, provider: "fireworks-ai", baseUrl: proxy, applies: false },
     ],
     [
       "native route with a different saved endpoint",
       {},
       {},
       "synthetic-session",
-      { id: glmId, baseUrl: proxy },
+      { id: glmId, baseUrl: proxy, applies: false },
     ],
     [
       "stream usage opt-out",
@@ -119,7 +146,14 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
             [optOut.provider ?? "fireworks"]: {
               ...catalog,
               baseUrl: optOut.baseUrl ?? catalog.baseUrl,
-              models: [{ ...template, id: optOut.id, compat: { supportsUsageInStreaming: false } }],
+              models: [
+                {
+                  ...template,
+                  id: optOut.id,
+                  baseUrl: optOut.modelBaseUrl,
+                  compat: { supportsUsageInStreaming: false },
+                },
+              ],
             },
           },
         },
@@ -181,7 +215,7 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
   expect(payload).not.toHaveProperty("prompt_cache_retention");
   if (
     overrides.baseUrl === proxy ||
-    (optOut?.id === originalModel.id && !optOut.baseUrl) ||
+    (optOut?.id === originalModel.id && optOut.applies !== false) ||
     overrides.compat?.supportsUsageInStreaming === false ||
     overrides.params?.streaming === false
   ) {
