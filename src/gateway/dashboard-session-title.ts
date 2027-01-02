@@ -31,7 +31,7 @@ import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-prop
 import { formatErrorMessage } from "../infra/errors.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
-import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { isDashboardSessionKey, parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import {
   SESSION_TITLE_OPENING_MAX_CHARS,
   SESSION_TITLE_SOURCE_MAX_CHARS,
@@ -604,29 +604,36 @@ export async function maybeGenerateDashboardSessionTitle(
 export async function maybeRefineSessionTitle(
   params: Pick<
     SessionTitleParams,
-    "cfg" | "agentId" | "sessionId" | "sessionKey" | "storePath" | "onTitleStateChanged"
+    | "cfg"
+    | "agentId"
+    | "sessionId"
+    | "sessionKey"
+    | "storePath"
+    | "onTitleStateChanged"
+    | "operatorAuthority"
   >,
 ): Promise<boolean> {
-  if (!params.cfg.session?.refineTitles) {
+  if (!params.cfg.session?.refineTitles || !isDashboardSessionKey(params.sessionKey)) {
     return false;
   }
+  const { operatorAuthority } = params;
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
   const stored = await readSessionEntryReadOnlyInWorker(scope, () => {});
-  if (stored?.sessionId !== params.sessionId || !stored.titleReviewAfter) {
+  if (stored?.sessionId !== params.sessionId || !stored.$titleReviewAfter) {
     return false;
   }
   let reviewed: SessionEntry | undefined;
   await patchSessionEntryCore(
     scope,
     (current) => {
-      if (!isSameSessionOccurrence(current, stored) || !current.titleReviewAfter) {
+      if (!isSameSessionOccurrence(current, stored) || !current.$titleReviewAfter) {
         return null;
       }
       const automatic = Boolean(current.displayName) && !current.label?.trim();
-      const remaining = automatic ? current.titleReviewAfter - 1 : 0;
+      const remaining = automatic ? current.$titleReviewAfter - 1 : 0;
       reviewed = automatic && remaining === 0 ? current : undefined;
-      return { titleReviewAfter: remaining || undefined };
+      return { $titleReviewAfter: remaining || undefined };
     },
     { preserveActivity: true, requireWriteSuccess: true },
   );
@@ -648,6 +655,8 @@ export async function maybeRefineSessionTitle(
         agentId: params.agentId,
         entry,
         prompt: SESSION_TITLE_REFINE_PROMPT,
+        operatorAuthority,
+        abortSignal: operatorAuthority?.signal,
         sourceText: [
           `Current title: ${entry.displayName}`,
           ...messages.map((text) => `User: ${truncateUtf16Safe(text, 300)}`),
@@ -769,7 +778,7 @@ async function requestSessionTitle(
               return {
                 displayName,
                 ...(timelyTitle && dashboard && params.cfg.session?.refineTitles
-                  ? { titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
+                  ? { $titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
                   : {}),
               };
             }

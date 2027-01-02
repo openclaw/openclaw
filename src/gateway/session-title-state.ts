@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 
@@ -16,20 +17,30 @@ function requestKey(target: SessionTitleTarget) {
 
 export const SESSION_TITLE_REVIEW_AFTER = 6;
 const PREPARED_TITLE_LIMIT = 256;
-const preparedTitles = new Set<string>();
-const preparedTitleKey = (agentId: string, title: string) => `${agentId}\0${title}`;
+type PreparedTitle = { connId?: string; agentId: string; message: string; title?: string };
+const preparedTitles = new Map<string, string>();
+const preparedTitleKey = ({ agentId, message, title }: PreparedTitle) =>
+  JSON.stringify([agentId, truncateUtf16Safe(message.trim(), 1_000), title]);
 
-export function rememberPreparedSessionTitle(agentId: string, title: string) {
-  const key = preparedTitleKey(agentId, title);
-  preparedTitles.delete(key);
-  preparedTitles.add(key);
+export function rememberPreparedSessionTitle(prepared: PreparedTitle) {
+  if (!prepared.connId) {
+    return;
+  }
+  preparedTitles.delete(prepared.connId);
+  preparedTitles.set(prepared.connId, preparedTitleKey(prepared));
   if (preparedTitles.size > PREPARED_TITLE_LIMIT) {
-    preparedTitles.delete(preparedTitles.values().next().value!);
+    preparedTitles.delete(preparedTitles.keys().next().value!);
   }
 }
 
-export const isPreparedSessionTitle = (agentId: string, title: string) =>
-  preparedTitles.has(preparedTitleKey(agentId, title));
+export function takePreparedSessionTitle(request: PreparedTitle): boolean {
+  const { connId } = request;
+  return Boolean(
+    connId &&
+    preparedTitles.get(connId) === preparedTitleKey(request) &&
+    preparedTitles.delete(connId),
+  );
+}
 
 const pending = new Map<string, { request: Promise<boolean>; started: boolean }>();
 const creating = new Set<string>();

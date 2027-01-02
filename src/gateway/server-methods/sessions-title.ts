@@ -134,7 +134,12 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
           });
           assertCurrent();
           if (title && cfg.session?.refineTitles) {
-            rememberPreparedSessionTitle(agent.agentId, title);
+            rememberPreparedSessionTitle({
+              connId: client?.connId,
+              agentId: agent.agentId,
+              message: request.message,
+              title,
+            });
           }
           return [true, { title }];
         } catch (error) {

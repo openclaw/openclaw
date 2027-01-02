@@ -9,7 +9,9 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { isCrustaceanSlug } from "../agents/session-slug.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import * as labels from "../auto-reply/reply/conversation-label-generator.js";
@@ -673,7 +675,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     ["the subject changed", "Plan a team offsite", true, undefined, "Plan a team offsite", 2],
     ["the title still fits", "Invoice follow-up", true, undefined, "Invoice follow-up", 2],
     ["the user renamed the chat", "Plan an offsite", true, "My chat", "Invoice follow-up", 1],
-    ["the title request fails", "", true, undefined, "Invoice follow-up", 2],
+    ["both title models return nothing", "", true, undefined, "Invoice follow-up", 3],
     ["the setting is off", "Plan an offsite", false, undefined, "Invoice follow-up", 1],
   ] as const)(
     "reviews an automatic title once after six follow-ups: %s",
@@ -719,7 +721,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
             displayName: expected,
             ...(label ? { label } : {}),
           });
-          if (requestCount === 2) {
+          if (requestCount > 1) {
             const body = JSON.stringify(requests[1]!.body);
             expect(body).toContain("Current title: Invoice follow-up");
             expect(body).toContain("Fix invoice");
@@ -729,6 +731,50 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       );
     },
   );
+
+  it("does not review a title with a model the sender may not use", async () => {
+    await withTitleProvider(
+      "Plan a team offsite",
+      async ({ cfg: baseCfg, storePath, requests }) => {
+        const cfg = { ...baseCfg, session: { refineTitles: true } };
+        const scope = { agentId: "main", sessionKey: "agent:main:dashboard:limited", storePath };
+        const sessionId = "limited";
+        const review = async (allow: string[]) => {
+          await replaceSessionEntry(scope, {
+            sessionId,
+            updatedAt: 1,
+            displayName: "Invoice follow-up",
+            $titleReviewAfter: 1,
+          });
+          return await maybeRefineSessionTitle({
+            ...scope,
+            cfg,
+            sessionId,
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: "limited",
+              scopes: ["operator.write"],
+              modelPolicy: prepareOperatorModelPolicy({
+                cfg,
+                policy: { sourceAgent: "main", allow },
+                manifestPlugins: [],
+              }),
+            }),
+          });
+        };
+        await appendProjectionMessages(
+          { ...scope, sessionId },
+          { role: "user", content: "Plan the offsite", timestamp: 1 },
+        );
+        await expect(review([`${provider}/not-configured-here`])).resolves.toBe(false);
+        expect(requests).toHaveLength(0);
+        expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
+
+        await expect(review([modelRef])).resolves.toBe(true);
+        expect(requests).toHaveLength(1);
+        expect(loadSessionEntry(scope)?.displayName).toBe("Plan a team offsite");
+      },
+    );
+  });
 
   it("leaves native chat titles alone when the setting is on", async () => {
     await withTitleProvider("Invoice follow-up", async ({ cfg: baseCfg, storePath, requests }) => {

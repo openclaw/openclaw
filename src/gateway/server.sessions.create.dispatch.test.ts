@@ -259,28 +259,41 @@ test("chat.send names its session before startup or progress", async ({ signal }
   }
 });
 
-test("sessions.create schedules a title review only for titles the Gateway prepared", async () => {
+test("sessions.create schedules a title review only for the draft the Gateway titled", async () => {
   const { storePath } = await createSessionStoreDir();
-  rememberPreparedSessionTitle("main", "Prepared title");
-  const create = async (suffix: string, displayName: string) => {
-    const key = `agent:main:dashboard:${suffix}`;
-    const created = await directSessionReq("sessions.create", {
-      agentId: "main",
-      key,
-      displayName,
-    });
+  const owner = ensureProfileForEmail("title-review@example.test");
+  const client: GatewayClient = { ...identifiedClient(owner.id), connId: "title-review" };
+  const draft = { agentId: "main", message: "Plan the release", title: "Prepared title" };
+  const create = async (
+    suffix: string,
+    { connId = "title-review", message = draft.message, displayName = draft.title } = {},
+  ) => {
+    rememberPreparedSessionTitle({ connId: "title-review", ...draft });
+    const key = `agent:main:${suffix}`;
+    const created = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", key, displayName, message },
+      { client: { ...client, connId } },
+    );
     expect(created.ok, JSON.stringify(created.error)).toBe(true);
-    return loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
+    const entry = loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
+    expect(entry?.displayName).toBe(displayName);
+    return entry;
   };
+  const review = "$titleReviewAfter";
   try {
-    expect(await create("setting-off", "Prepared title")).not.toHaveProperty("titleReviewAfter");
+    expect(await create("dashboard:setting-off")).not.toHaveProperty([review]);
     testState.sessionConfig = { refineTitles: true };
     await (await getGatewayConfigModule()).writeConfigFile(loadGatewayTestConfig());
-    expect(await create("prepared", "Prepared title")).toMatchObject({
-      displayName: "Prepared title",
-      titleReviewAfter: 6,
-    });
-    expect(await create("caller", "Caller title")).not.toHaveProperty("titleReviewAfter");
+    expect(await create("dashboard:prepared")).toHaveProperty([review], 6);
+    for (const [suffix, change] of [
+      ["dashboard:own-title", { displayName: "Caller title" }],
+      ["dashboard:other-draft", { message: "Book the offsite" }],
+      ["dashboard:other-connection", { connId: "title-review-2" }],
+      ["ios-chat", {}],
+    ] as const) {
+      expect(await create(suffix, change), suffix).not.toHaveProperty([review]);
+    }
   } finally {
     testState.sessionConfig = undefined;
   }

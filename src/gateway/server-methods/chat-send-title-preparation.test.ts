@@ -37,6 +37,7 @@ import * as transcript from "../session-transcript-title-reader.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import type { DeliveredChatSendReply } from "./chat-send-command-replies.js";
 import { createReplyDispatch } from "./chat-send-reply-dispatch.test-support.js";
+import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
 
@@ -186,6 +187,25 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       title = sessionTitleRequests.get(scope);
       expect(title).toBeDefined();
     },
+    followUp: async (
+      rawMessage: string,
+      normalizedAttachments: NormalizedChatSendRequest["normalizedAttachments"] = [],
+    ) => {
+      const work: Promise<unknown>[] = [];
+      scheduleChatDashboardSessionTitle(
+        {
+          ...scope,
+          admittedSessionId: scope.sessionId,
+          cfg,
+          context,
+          request: { rawMessage, normalizedAttachments },
+          trackTitle: (naming) => work.push(naming),
+        },
+        undefined,
+        inputAnchor,
+      );
+      await Promise.all(work);
+    },
     fail: async () => {
       generation.reject(new Error("utility unavailable"));
       await title;
@@ -213,6 +233,34 @@ async function withTitle(
     }
   });
 }
+
+it("counts every recorded follow-up towards the title review", async () => {
+  const cfg = {
+    agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
+    session: { refineTitles: true },
+  };
+  await withTitle({ cfg }, async ({ scope, append, start, fail, followUp }) => {
+    const remaining = () => loadSessionEntry(scope)?.$titleReviewAfter;
+    await append("Plan the next release");
+    await start("Plan the next release");
+    await fail();
+    expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+
+    generate.mockResolvedValue("Release planning");
+    await append("Include the changelog");
+    await followUp("Include the changelog");
+    expect(loadSessionEntry(scope)?.displayName).toBe("Release planning");
+    expect(remaining()).toBe(5);
+
+    await append("[image]");
+    await followUp("", [{ type: "image", mimeType: "image/png", content: "AA==" }]);
+    expect(remaining()).toBe(4);
+
+    await append("/status");
+    await followUp("/status");
+    expect(remaining()).toBe(4);
+  });
+});
 
 const titleOutcomes = ["persisted", "failed", "retried", "preview write failed"];
 it.each(titleOutcomes)("publishes pending and %s title settlement", async (outcome) => {

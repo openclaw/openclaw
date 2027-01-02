@@ -45,6 +45,7 @@ import {
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
+import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
 import {
@@ -125,7 +126,7 @@ import {
   sessionCreationFailure,
   unavailableSessionRequest,
 } from "./session-request-error.js";
-import { isPreparedSessionTitle, SESSION_TITLE_REVIEW_AFTER } from "./session-title-state.js";
+import { SESSION_TITLE_REVIEW_AFTER } from "./session-title-state.js";
 import {
   loadGatewaySessionEntryReadOnlyInWorker,
   resolveGatewaySessionStoreTargetInWorker,
@@ -838,10 +839,8 @@ async function createGatewaySessionInScope(
           ...(createdNewEntry && displayName
             ? {
                 displayName,
-                ...(params.cfg.session?.refineTitles &&
-                !incognito &&
-                isPreparedSessionTitle(target.agentId, displayName)
-                  ? { titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
+                ...(params.reviewTitle && !incognito && isDashboardSessionKey(target.canonicalKey)
+                  ? { $titleReviewAfter: SESSION_TITLE_REVIEW_AFTER }
                   : {}),
               }
             : {}),

@@ -130,6 +130,7 @@ export type CreateGatewaySessionParams = {
   agentId?: string;
   label?: string;
   displayName?: string;
+  reviewTitle?: boolean;
   firstRunWelcome?: NonNullable<InternalSessionEntry["pendingFirstRunWelcome"]>;
   category?: string;
   model?: string;

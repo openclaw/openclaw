@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   getReplyPayloadMetadata,
   isHostNoticePayload,
@@ -46,6 +47,7 @@ type DashboardSessionTitleRequest = {
   request: Pick<NormalizedChatSendRequest, "normalizedAttachments" | "rawMessage">;
   sessionKey: string;
   storePath: string;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export function holdCreatedDashboardSessionTitle(
@@ -155,13 +157,16 @@ export function scheduleChatDashboardSessionTitle(
       isThinTitleOpening(stripInboundMetadata(params.request.rawMessage)))
       ? retryAfter?.then(openingReplyText)
       : undefined;
-  if (
-    !isDashboardSessionTitleCandidate({
-      sessionKey: params.sessionKey,
-      userMessage: titleSource,
-      openingReply,
-    })
-  ) {
+  const needsTitle = isDashboardSessionTitleCandidate({
+    sessionKey: params.sessionKey,
+    userMessage: titleSource,
+    openingReply,
+  });
+  const followUp =
+    params.cfg.session?.refineTitles === true &&
+    Boolean(inputAnchor?.activeMessagePosition) &&
+    !params.request.rawMessage.trim().startsWith("/");
+  if (!needsTitle && !followUp) {
     return;
   }
   const recorded = params.recordedInputStorePath === undefined ? undefined : inputAnchor;
@@ -181,6 +186,7 @@ export function scheduleChatDashboardSessionTitle(
     )
       ? selectBySessionId(params.admittedOccurrence, params.admittedSessionId)
       : undefined;
+  const releaseOperator = followUp ? params.operatorAuthority?.retain?.() : undefined;
   const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     const target = {
       cfg: params.cfg,
@@ -195,22 +201,26 @@ export function scheduleChatDashboardSessionTitle(
           agentId: params.agentId,
         }),
     };
-    const generated = maybeGenerateDashboardSessionTitle({
-      ...target,
-      expectedOccurrence,
-      currentUserMessage: params.request.rawMessage,
-      userMessage: titleSource,
-      ...(retryAfter ? { retryAfter } : {}),
-      ...(openingReply ? { openingReply } : {}),
-      onFallback: () =>
-        params.context.logGateway.warn(
-          "session title generation exhausted; no model title generated",
-        ),
-    });
-    const named = inputAnchor?.activeMessagePosition
-      ? generated.then((stored) => stored || maybeRefineSessionTitle(target))
-      : generated;
-    await named.catch((error: unknown) => {
+    const nameSession = async () => {
+      if (needsTitle) {
+        await maybeGenerateDashboardSessionTitle({
+          ...target,
+          expectedOccurrence,
+          currentUserMessage: params.request.rawMessage,
+          userMessage: titleSource,
+          ...(retryAfter ? { retryAfter } : {}),
+          ...(openingReply ? { openingReply } : {}),
+          onFallback: () =>
+            params.context.logGateway.warn(
+              "session title generation exhausted; no model title generated",
+            ),
+        });
+      }
+      if (followUp) {
+        await maybeRefineSessionTitle({ ...target, operatorAuthority: params.operatorAuthority });
+      }
+    };
+    await nameSession().catch((error: unknown) => {
       const signal = getAsyncWorkSignal();
       const stopped =
         error === signal?.reason ||
@@ -220,10 +230,12 @@ export function scheduleChatDashboardSessionTitle(
         throw error;
       }
     });
-  }, "chat-send:background").catch((err: unknown) => {
-    params.context.logGateway.warn(
-      `dashboard session title generation failed: ${formatForLog(err)}`,
-    );
-  });
+  }, "chat-send:background")
+    .catch((err: unknown) => {
+      params.context.logGateway.warn(
+        `dashboard session title generation failed: ${formatForLog(err)}`,
+      );
+    })
+    .finally(releaseOperator);
   params.trackTitle?.(work);
 }
