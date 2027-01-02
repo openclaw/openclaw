@@ -185,6 +185,7 @@ export async function deliverDiscordReply(params: {
           rest,
           ...(allowedMentions ? { allowedMentions } : {}),
         }),
+      ...(allowedMentions ? { discordAllowedMentions: allowedMentions } : {}),
       discordVoice: (
         recipient: string,
         audioPath: string,

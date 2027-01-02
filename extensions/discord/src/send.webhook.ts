@@ -27,6 +27,7 @@ import {
   resolveDiscordSuppressEmbeds,
 } from "./send.message-request.js";
 import { createDiscordSendReceiptFromResults, createDiscordSendResult } from "./send.receipt.js";
+import type { DiscordAllowedMentions } from "./send.shared.js";
 import type { DiscordSendResult } from "./send.types.js";
 
 const DISCORD_WEBHOOK_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
@@ -40,10 +41,12 @@ type DiscordWebhookSendOpts = {
   threadId?: string | number;
   username?: string;
   avatarUrl?: string;
+  allowedMentions?: DiscordAllowedMentions;
   tableMode?: MarkdownTableMode;
+  textPrepared?: boolean;
   wait?: boolean;
   signal?: AbortSignal;
-  chunking?: { maxChars?: number; maxLines?: number };
+  chunking?: Parameters<typeof chunkDiscordTextWithMode>[1];
   onPlatformSendDispatch?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   onDeliveryResult?: (result: DiscordSendResult) => Promise<void> | void;
@@ -99,6 +102,7 @@ export async function sendWebhookMessageDiscord(
     cfg: opts.cfg,
     account,
     tableMode: opts.tableMode,
+    textPrepared: opts.textPrepared,
     textLimit: opts.chunking?.maxChars,
   });
   const flags = resolveDiscordMessageFlags({
@@ -130,6 +134,7 @@ export async function sendWebhookMessageDiscord(
   });
   const request = createDiscordRetryRunner({ signal: deadline.signal });
   const chunks = chunkDiscordTextWithMode(textWithMentions, {
+    chunkMode: opts.chunking?.chunkMode,
     maxChars: textLimit,
     maxLines: opts.chunking
       ? (opts.chunking.maxLines ?? account.config.maxLinesPerMessage)
@@ -151,6 +156,7 @@ export async function sendWebhookMessageDiscord(
               content,
               username: normalizeOptionalString(opts.username),
               avatar_url: normalizeOptionalString(opts.avatarUrl),
+              allowed_mentions: opts.allowedMentions,
               ...(flags ? { flags } : {}),
             }),
             signal: deadline.signal,
