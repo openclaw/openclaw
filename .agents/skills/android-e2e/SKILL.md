@@ -17,7 +17,7 @@ Values used below. Shell variables do not persist between separate commands, so 
 
 ## Build and run
 
-1. Boot an existing AVD headless on ports you own. `-read-only` keeps your AVD's disk and snapshot unchanged, so installs and data wipes vanish on exit:
+1. Choose a phone AVD running API 31 or newer. Boot it headless on ports you own. `-read-only` keeps your AVD's disk and snapshot unchanged, so installs and data wipes vanish on exit:
 
    ```sh
    "$ANDROID_HOME/emulator/emulator" -list-avds
@@ -38,6 +38,8 @@ Values used below. Shell variables do not persist between separate commands, so 
    ```
 
    The wait makes 60 tries, 2 s apart, and cuts off each `adb` probe after 5 s, so it ends within about seven minutes and normally well under one; it also stops as soon as the emulator process exits. A failed boot prints `boot failed`, stops the emulator this attempt started, and exits non-zero. The emulator's own log is in `${TMPDIR:-/tmp}/android-e2e-emu-$port.log`. If `adb devices` fails or times out, check ADB before retrying. Try the next even `port` (5582, 5584, …) only if either port or the serial is taken. Nothing else may run against `$serial` until the chain prints `owned`.
+
+   After `owned`, run `"$adb" -s "$serial" shell getprop ro.build.version.sdk`. Continue only if it reports 31 or higher.
 
    Turn off animations for stable screenshots: `"$adb" -s "$serial" shell settings put global window_animation_scale 0`, then the same for `transition_animation_scale` and `animator_duration_scale`.
 
@@ -125,7 +127,7 @@ State the specific difference this change makes: what `main` shows and what the 
 
 Each step ends on a check.
 
-1. JDK 17, the Android SDK with `platform-tools` and `emulator`, and at least one AVD. Check: `java -version` reports 17, `"$adb" version` runs, and `"$ANDROID_HOME/emulator/emulator" -list-avds` lists an AVD.
+1. JDK 17, the Android SDK with `platform-tools` and `emulator`, and a phone AVD running API 31 or newer. Check: `java -version` reports 17, `"$adb" version` runs, and `"$ANDROID_HOME/emulator/emulator" -list-avds` lists that AVD.
 2. Checkout: `pnpm install --frozen-lockfile`. Check: `pnpm android:assemble` ends with `BUILD SUCCESSFUL`.
 3. Isolated environment, in every shell that runs `oc`, the Gateway, the mock or `ios:behavior`. `--profile` alone keeps an inherited `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, and other inherited `OPENCLAW_*` variables can select another agent directory or Gateway. Clear them all, then set this task's paths:
 
