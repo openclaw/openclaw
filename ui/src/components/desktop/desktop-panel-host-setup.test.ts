@@ -27,7 +27,7 @@ afterEach(() => document.body.replaceChildren());
 
 async function mount(
   environment: EnvironmentSummary,
-  desktopSetup: { state: string } | Error,
+  desktopSetup: NonNullable<EnvironmentSummary["desktopSetup"]> | Error,
   canPatch: boolean,
   alternatives: EnvironmentSummary[] = [],
   documentMode = false,
@@ -181,6 +181,24 @@ describe("Desktop host setup guidance", () => {
     button("Check again")?.click();
     await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
     expect(observeHost(request)).toHaveLength(1);
+  });
+
+  it("keeps native provider failures separate from server setup on Windows", async () => {
+    const { panel, button, connect } = await mount(
+      { ...gatewayHost, platform: "win32" },
+      {
+        state: "unsupported",
+        transport: "native",
+        detail: "Start the provider in an interactive session.",
+      },
+      true,
+    );
+    await waitForSolid(() => expect(panel.textContent).toContain("Native desktop sharing"));
+    expect(panel.textContent).toContain("Start the provider in an interactive session.");
+    expect(panel.textContent).not.toMatch(/VNC|server password|Screen Sharing/);
+    expect(button(ENABLE)).toBeUndefined();
+    expect(button("Check again")).toBeDefined();
+    expect(connect).not.toHaveBeenCalled();
   });
 
   it("points to an administrator when this connection cannot patch config", async () => {

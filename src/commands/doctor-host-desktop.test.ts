@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { note } from "../../packages/terminal-core/src/note.js";
 import * as hostSource from "../gateway/desktop/host-source.js";
+import * as rfbProbe from "../gateway/desktop/rfb-probe.js";
 import * as execRunner from "../process/exec-runner.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import {
@@ -56,6 +57,21 @@ it("reports managed configured and failed states distinctly", async () => {
   expect(note).toHaveBeenCalledWith("managed (configured)", "Host desktop");
   await expect(collectHostDesktopHealthFindings(config)).resolves.toMatchObject([
     { severity: "warning", message: "managed (failed: startxfce4 not installed)" },
+  ]);
+});
+
+it("leaves native sharing unprobed without offering to enable Screen Sharing", async () => {
+  vi.mocked(hostSource.inspectHostDesktop).mockRestore();
+  vi.spyOn(rfbProbe, "probeRfbServer").mockResolvedValue({
+    kind: "unreachable",
+    connectionRefused: true,
+  });
+  const config = { desktop: { host: { enabled: true, native: true } } };
+  const confirmRuntimeRepair = vi.fn(async () => false);
+  await noteHostDesktopHealth(config, { prompter: { shouldRepair: true, confirmRuntimeRepair } });
+  expect(confirmRuntimeRepair).not.toHaveBeenCalled();
+  await expect(collectHostDesktopHealthFindings(config)).resolves.toMatchObject([
+    { severity: "info", message: expect.stringContaining("native") },
   ]);
 });
 

@@ -9,6 +9,7 @@ public enum OpenClawNodeErrorCode: String, Codable, Sendable {
     case notReady = "NODE_NOT_READY"
     case systemRunDenied = "SYSTEM_RUN_DENIED"
     case permissionMissing = "PERMISSION_MISSING"
+    case desktopLocked = "COMPUTER_DESKTOP_LOCKED"
 }
 
 public enum OpenClawPermissionState: String, Codable, Sendable {

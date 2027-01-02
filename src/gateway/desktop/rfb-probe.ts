@@ -1,5 +1,6 @@
 import net from "node:net";
 import { Duplex } from "node:stream";
+import { hasErrnoCode } from "../../infra/errno.js";
 import {
   attachRfbPreauthStream,
   negotiateServer,
@@ -14,7 +15,7 @@ export type RfbProbeResult =
   | { kind: "rfb"; securityTypes: number[] }
   | { kind: "auth-rejected"; reason: string }
   | { kind: "not-rfb"; banner: string }
-  | { kind: "unreachable" }
+  | { kind: "unreachable"; connectionRefused?: true }
   | { kind: "timeout" };
 
 const MAX_RFB_DESKTOP_NAME_BYTES = 4096;
@@ -173,6 +174,7 @@ export async function connectRfbServer(params: {
   deadline.unref();
   const reader = createSocketReader(socket);
   let retained = false;
+  let connected = false;
   let stream: ConnectedRfbStream | undefined;
   const onAbort = () =>
     (stream ?? socket).destroy(
@@ -184,7 +186,10 @@ export async function connectRfbServer(params: {
   socket.once("close", () => params.signal?.removeEventListener("abort", onAbort));
   try {
     await new Promise<void>((resolve, reject) => {
-      socket.once("connect", resolve);
+      socket.once("connect", () => {
+        connected = true;
+        resolve();
+      });
       socket.once("error", reject);
     });
     let bannerBytes: Buffer;
@@ -231,6 +236,9 @@ export async function connectRfbServer(params: {
     params.signal?.throwIfAborted();
     if (error instanceof SocketTimeoutError) {
       return { kind: "timeout" };
+    }
+    if (!connected && hasErrnoCode(error, "ECONNREFUSED")) {
+      return { kind: "unreachable", connectionRefused: true };
     }
     return { kind: "unreachable" };
   } finally {

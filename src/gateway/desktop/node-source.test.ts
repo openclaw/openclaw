@@ -1,15 +1,23 @@
+import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js";
+import {
+  captureGatewayDeviceRevocation,
+  invalidateGatewayDeviceRevocation,
+} from "../device-revocation.js";
 import { NodeRegistry } from "../node-registry.js";
 import { createWorkerSupervisorNodeClient } from "../server-methods/nodes.runner-inventory.test-support.js";
 import { createNodeDesktopService } from "./node-source.js";
 import { createNodeDesktopStreamBroker } from "./node-stream-broker.js";
 import * as observeBridge from "./observe-bridge.js";
-import type { DesktopObserveRequester } from "./observe-requester.js";
+import {
+  type DesktopObserveRequester,
+  resolveDesktopObserveRequester,
+} from "./observe-requester.js";
 import { createDesktopSessionRegistry } from "./session-registry.js";
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -37,7 +45,7 @@ function createFixture(boundary: "activation" | "pairing" | "attachment") {
     await gate.release.promise;
     return value;
   };
-  const forwarded = vi.fn(() => gate.reached.resolve());
+  const forwarded = vi.fn((_frame: unknown) => gate.reached.resolve());
   const pairing = { identity: "identity", generation: "generation" };
   const nodeRegistry = new NodeRegistry({
     resolveCurrentPairingState: async () => (boundary === "pairing" ? hold(pairing) : pairing),
@@ -100,6 +108,56 @@ function createFixture(boundary: "activation" | "pairing" | "attachment") {
     },
   };
 }
+
+it("opens a paired native stream without asking for external desktop credentials", async () => {
+  const fixture = createFixture("attachment");
+  const stream = new PassThrough();
+  const pending = fixture.service.observe({ nodeId: "node-1", control: false });
+  await fixture.gate.reached.promise;
+  fixture.attached.resolve({ stream, auth: "paired-native" });
+  const result = await pending;
+  expect(result).toMatchObject({ auth: "none", preauthenticated: true, control: false });
+  expect(result.wsPath).toMatch(/^\/desktop\/observe\?token=/u);
+});
+
+it("cancels the paired native invocation on device revocation before socket cleanup", async () => {
+  const fixture = createFixture("attachment");
+  const context = {};
+  const mint = vi.spyOn(observeBridge, "mintDesktopObserverToken");
+  const admitted = vi.fn(() => true);
+  const connection = new AbortController();
+  const grant = captureGatewayDeviceRevocation(
+    context,
+    { deviceId: "viewer" },
+    admitted,
+    connection.signal,
+  );
+  const requester = resolveDesktopObserveRequester({
+    client: { ...createWorkerSupervisorNodeClient("viewer"), connectionSignal: connection.signal },
+    hasCurrentClientAuthority: grant.isCurrent,
+  });
+  const stream = new PassThrough();
+  const pending = fixture.service.observe({ nodeId: "node-1", control: true, requester });
+  await fixture.gate.reached.promise;
+  fixture.attached.resolve({ stream, auth: "paired-native" });
+  await pending;
+  grant.release();
+  const viewer = mint.mock.calls[0]![0].requester;
+  expect(admitted).toHaveBeenCalled();
+  admitted.mockClear();
+  expect(viewer?.isCurrent()).toBe(true);
+  expect(admitted).not.toHaveBeenCalled();
+  expect(stream.destroyed).toBe(false);
+  const closed = once(stream, "close");
+  invalidateGatewayDeviceRevocation(context, "viewer");
+  expect(connection.signal.aborted).toBe(false);
+  expect(viewer?.signal?.aborted).toBe(true);
+  expect(viewer?.isCurrent()).toBe(false);
+  expect(admitted).not.toHaveBeenCalled();
+  expect(String(fixture.forwarded.mock.lastCall?.[0])).toContain('"event":"node.invoke.cancel"');
+  await closed;
+  expect(stream.destroyed).toBe(true);
+});
 
 it("refuses an advertised desktop without pairing approval", async () => {
   const fixture = createFixture("attachment");

@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { execution } from "./commands.test-helpers.js";
+import { registerComputerUseProvider } from "openclaw/plugin-sdk/computer-use";
+import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTestProvider, execution } from "./commands.test-helpers.js";
 import { cuaToolResult } from "./cua-driver-contract.test-fixtures.js";
 
 const mocks = vi.hoisted(() => {
@@ -99,6 +101,27 @@ async function prepareExpiry() {
 }
 
 describe("CUA Driver direct session", () => {
+  it("rechecks desktop authority after native session startup before input", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<Record<string, never>>();
+    mocks.startSession.mockImplementationOnce(async () => {
+      entered.resolve();
+      return await release.promise;
+    });
+    let allowed = true;
+    const acting = driver.click(clickInput, undefined, () => {
+      if (!allowed) {
+        throw new Error("viewer authority revoked");
+      }
+    });
+    const rejected = expect(acting).rejects.toThrow("viewer authority revoked");
+    await entered.promise;
+    allowed = false;
+    release.resolve({});
+    await rejected;
+    expect(mocks.click).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.isToolError.mockReturnValue(false);
@@ -114,6 +137,52 @@ describe("CUA Driver direct session", () => {
     for (const created of drivers.splice(0)) {
       await created.dispose();
     }
+  });
+
+  it.each(["linux", "win32"] as const)(
+    "reopens a %s viewer only after the old native runtime drains",
+    async (platform) => {
+      const replacement = makeDriver();
+      const commands: OpenClawPluginNodeHostCommand[] = [];
+      registerComputerUseProvider(
+        { registerNodeHostCommand: (command) => commands.push(command) },
+        createTestProvider(driver, platform),
+      );
+      vi.mocked(createCuaDriver).mockReturnValueOnce(replacement);
+      const command = commands.find((entry) => entry.command === "computer.act")!;
+      const signal = new AbortController().signal;
+      const open = () => command.openDesktop!({ signal, assertCurrent: () => {} });
+      const viewer = await open();
+      const type = { action: "type", text: "hello" } as const;
+      mocks.typeText.mockResolvedValueOnce(cuaToolResult({}));
+      await viewer.act(type, signal);
+      mocks.shutdown.mockRejectedValueOnce(new Error("shutdown interrupted"));
+      const [, next] = await Promise.all([viewer.close("desktop-disconnect"), open()]);
+      expectCalls(1, "typeText", "endSession", "close");
+      expectCalls(2, "shutdown");
+      mocks.typeText.mockResolvedValueOnce(cuaToolResult({}));
+      await next.act(type, signal);
+      expectCalls(2, "createConfigured", "typeText");
+      mocks.shutdown
+        .mockRejectedValueOnce(new Error("failed"))
+        .mockRejectedValueOnce(new Error("failed again"));
+      await expect(next.close("desktop-disconnect")).rejects.toThrow(/restart/i);
+      await expect(open()).rejects.toThrow(/restart/i);
+      expectCalls(4, "shutdown");
+      expectCalls(2, "createConfigured", "typeText", "endSession", "close");
+    },
+  );
+
+  it("reports a failed terminal session close without blocking a confirmed native shutdown", async () => {
+    const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    onTestFinished(() => warning.mockRestore());
+    await driver.prepareExecution?.();
+    mocks.endSession.mockRejectedValueOnce(new Error("private session failure"));
+    await driver.dispose();
+    expectCalls(1, "endSession", "close", "shutdown");
+    expect(warning).toHaveBeenCalledWith(
+      "CUA session cleanup failed, but the native runtime shut down.",
+    );
   });
 
   it("matches the installed CUA Driver desktop input enum contract", async () => {
@@ -352,6 +421,30 @@ describe("CUA Driver direct session", () => {
       }
     },
   );
+
+  it("keeps the registration blocked if an expired runtime cannot confirm shutdown", async () => {
+    const commands: OpenClawPluginNodeHostCommand[] = [];
+    registerComputerUseProvider(
+      { registerNodeHostCommand: (command) => commands.push(command) },
+      createTestProvider(driver),
+    );
+    const command = commands.find((entry) => entry.command === "computer.act")!;
+    const signal = new AbortController().signal;
+    const open = () => command.openDesktop!({ signal, assertCurrent: () => {} });
+    const viewer = await open();
+    await prepareExpiry();
+    mocks.shutdown
+      .mockRejectedValueOnce(new Error("failed"))
+      .mockRejectedValueOnce(new Error("failed again"));
+    const act = () => viewer.act({ action: "type", text: "must not type" }, signal);
+    await expect(act()).rejects.toThrow(/restart/i);
+    await expect(act()).rejects.toThrow(/restart/i);
+    await expect(viewer.close("desktop-disconnect")).rejects.toThrow(/restart/i);
+    await expect(open()).rejects.toThrow(/restart/i);
+    expectCalls(1, "createConfigured", "endSession", "close");
+    expectCalls(2, "shutdown");
+    expect(mocks.typeText).not.toHaveBeenCalled();
+  });
 
   it("reports failed expired-session cleanup and recovers on the next provider action", async () => {
     const computer = await execution(driver);

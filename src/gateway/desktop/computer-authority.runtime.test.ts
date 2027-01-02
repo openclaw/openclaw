@@ -220,6 +220,9 @@ module.exports = {
       hostDesktopService: {
         assertAvailable: () => {},
         assertComputerInputAllowed: () => {},
+        inspectSetup: async () => {
+          throw new Error("Unexpected desktop setup inspection");
+        },
         takeControl: () => {},
         reconcileRuntimePolicy: async () => {},
         observe: async () => {
@@ -366,6 +369,7 @@ it.each(["sync", "async", "reject"] as const)(
       label: "Synthetic computer",
       generation: "fixture-generation",
     };
+    const withViewer = cleanupMode === "async";
     const lifecycleFile = state.path("provider-lifecycle.txt");
     fs.writeFileSync(
       fixture.runtimeSource,
@@ -375,34 +379,61 @@ const { registerComputerUseProvider } = require("openclaw/plugin-sdk/computer-us
 const record = (event) => appendFileSync(${JSON.stringify(lifecycleFile)}, event + "\\n");
 process.once("exit", (code) => record("exit:" + code));
 record("runtime:" + process.execPath);
+let available = true;
+let onAvailabilityChange;
 module.exports = {
   id: ${JSON.stringify(pluginId)},
   register: (api) => registerComputerUseProvider(api, {
       id: ${JSON.stringify(pluginId)},
       label: "Synthetic computer",
-      isAvailable: () => true,
-      watchAvailability: () => () => {
-        record("watch-stop:start");
-        const finish = () => {
-          record("watch-stop:done");
-          if (${JSON.stringify(cleanupMode)} === "reject") {
-            throw new Error("synthetic watcher cleanup failed");
-          }
+      supportsRevocableDesktop: true,
+      isAvailable: () => available,
+      watchAvailability: (_, onChange) => {
+        onAvailabilityChange = onChange;
+        return () => {
+          record("watch-stop:start");
+          const finish = () => {
+            record("watch-stop:done");
+            if (${JSON.stringify(cleanupMode)} === "reject") {
+              throw new Error("synthetic watcher cleanup failed");
+            }
+          };
+          return ${JSON.stringify(cleanupMode)} === "sync"
+            ? finish()
+            : require("node:fs/promises").readFile(${JSON.stringify(lifecycleFile)}).then(finish);
         };
-        return ${JSON.stringify(cleanupMode)} === "sync"
-          ? finish()
-          : require("node:fs/promises").readFile(${JSON.stringify(lifecycleFile)}).then(finish);
       },
       capabilities: () => (${JSON.stringify(computerCapabilities(provider))}),
       async openExecution({ executionId, sessionKey }) {
         record("open:" + executionId);
+        const queued = Promise.withResolvers();
+        const afterStop = Promise.withResolvers();
         return {
           async snapshot() { return JSON.stringify({ format: "png", base64: "c3ludGhldGljLXBpeGVscw==" }); },
-          async act(paramsJSON) {
+          async act(paramsJSON, signal, assertAuthority) {
             const params = JSON.parse(paramsJSON);
+            if (assertAuthority) {
+              record("viewer:queued");
+              queued.resolve();
+              await afterStop.promise;
+              try {
+                assertAuthority();
+                record("viewer:effect");
+              } catch (error) {
+                record("viewer:cancelled");
+                throw error;
+              }
+            } else if (${JSON.stringify(withViewer)}) {
+              await queued.promise;
+              process.stdin.once("data", afterStop.resolve);
+            }
             return JSON.stringify({ ok: true, action: params.action, details: { executionId, sessionKey } });
           },
-          async close(reason) { record("close:" + reason); },
+          async close(reason) {
+            record("close:" + reason);
+            available = false;
+            onAvailabilityChange();
+          },
         };
       },
     }),
@@ -424,6 +455,7 @@ module.exports = {
     });
     const executionId = "123e4567-e89b-42d3-a456-426614174000";
     const invocation = { sessionKey: "fixture-session", assertCurrent: () => {} };
+    let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
     try {
       expect((await child.ready).provider).toEqual(provider);
       await expect(
@@ -433,6 +465,17 @@ module.exports = {
           params: { executionId },
         }),
       ).resolves.toEqual({ format: "png", base64: "c3ludGhldGljLXBpeGVscw==" });
+      if (withViewer) {
+        const desktopId = "123e4567-e89b-42d3-a456-426614174001";
+        await child.invoke({ ...invocation, command: "desktop.open", params: { desktopId } });
+        pending = Promise.allSettled([
+          child.invoke({
+            ...invocation,
+            command: "desktop.act",
+            params: { desktopId, params: { action: "left_click", x: 3, y: 4 } },
+          }),
+        ]);
+      }
       await expect(
         child.invoke({
           ...invocation,
@@ -452,10 +495,14 @@ module.exports = {
         await closing;
       }
     }
+    if (pending) {
+      expect(await pending).toMatchObject([{ status: "rejected" }]);
+    }
     expect(child.isCurrent()).toBe(false);
     expect(fs.readFileSync(lifecycleFile, "utf8").trim().split("\n")).toEqual([
       `runtime:${process.execPath}`,
       `open:${executionId}`,
+      ...(withViewer ? ["viewer:queued", "viewer:cancelled"] : []),
       "close:completion",
       "watch-stop:start",
       "watch-stop:done",

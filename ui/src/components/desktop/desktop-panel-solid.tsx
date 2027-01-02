@@ -259,7 +259,7 @@ function DesktopPresentation(props: {
           </DesktopActionNotice>
           <DesktopNotice
             errorText={null}
-            noticeText={null}
+            noticeText={props.view.content.pasteNotice}
             availability={props.view.content.availability}
           />
           <DesktopAudioNotice state={props.view.audio.state()} />

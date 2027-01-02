@@ -180,21 +180,27 @@ export function createNodeDesktopService(params: {
         pairingGeneration,
       });
       assertAuthorized();
+      let releaseRevocation: (() => void) | undefined;
       const active: ActiveNodeDesktopStream = params.desktopRegistry.createStream({
         sourceKey,
         ownerEpoch: session.ownerEpoch,
         onStopped: () => {
+          releaseRevocation?.();
           session.active.delete(active);
         },
       });
       if (!active.reserve()) {
         throw new Error("node desktop observer limit reached");
       }
-      const signal = request.requester?.signal
-        ? AbortSignal.any([active.signal, request.requester.signal])
-        : active.signal;
       session.active.add(active);
       try {
+        releaseRevocation = request.requester?.retainRevocation?.();
+        const requesterSignal = AbortSignal.any([
+          ...(request.requester?.signal ? [request.requester.signal] : []),
+          ...(request.requester?.revocationSignal ? [request.requester.revocationSignal] : []),
+        ]);
+        const signal = AbortSignal.any([active.signal, requesterSignal]);
+        signal.throwIfAborted();
         const ticket = params.streamBroker.mint({
           nodeId: request.nodeId,
           connId: node.connId,
@@ -224,7 +230,9 @@ export function createNodeDesktopService(params: {
         assertAuthorized();
 
         let preauth: RfbPreauthDescriptor;
-        if (attached.auth === "vnc-password") {
+        if (attached.auth === "paired-native") {
+          preauth = { auth: "paired-native" };
+        } else if (attached.auth === "vnc-password") {
           const password = attached.vncPassword ?? request.credentials?.password;
           if (!password) {
             throw new DesktopCredentialsRequiredError(
@@ -245,7 +253,9 @@ export function createNodeDesktopService(params: {
           preauth = { auth: attached.auth, credentials: { username, password } };
         }
 
-        registerSecretValueForRedaction(preauth.credentials.password);
+        if (preauth.auth !== "paired-native") {
+          registerSecretValueForRedaction(preauth.credentials.password);
+        }
         const attachment = active.publish();
         if (!attachment) {
           throw new Error("node desktop session was superseded before publication");
@@ -254,7 +264,10 @@ export function createNodeDesktopService(params: {
           sourceKey,
           ownerEpoch: session.ownerEpoch,
           control: request.control,
-          requester: request.requester,
+          requester:
+            preauth.auth === "paired-native"
+              ? { ...request.requester, signal: requesterSignal, isCurrent: () => !signal.aborted }
+              : request.requester,
           attachment,
           preauth,
           onAbandon: active.stop,
@@ -265,7 +278,7 @@ export function createNodeDesktopService(params: {
           wsPath: `/desktop/observe?token=${minted.token}`,
           expiresAtMs: minted.expiresAtMs,
           control: request.control,
-          auth: attached.auth,
+          auth: attached.auth === "paired-native" ? ("none" as const) : attached.auth,
           preauthenticated: true as const,
         };
       } catch (error) {

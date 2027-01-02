@@ -14,19 +14,21 @@ const HOST_SETUP_HINTS: Record<string, string> = {
 };
 
 export function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading: boolean }) {
-  const state = () => props.setup.environment.desktopSetup?.state;
+  const setup = () => props.setup.environment.desktopSetup;
+  const state = () => setup()?.state;
+  const native = () => setup()?.transport === "native";
   const ready = () => state() === "ready" || state() === "managed";
   const mac = () => props.setup.environment.platform === "darwin";
-  const copy = () => hostDesktopSetupCopy(state(), mac(), false);
+  const copy = () => hostDesktopSetupCopy(setup(), mac(), false);
   return (
     <div class="desktop-status" role="status">
       <div>{t("desktop.hostDesktopOff")}</div>
-      <h2>{t(copy().title)}</h2>
-      <div>{t(HOST_SETUP_HINTS[copy().hint] ?? copy().hint)}</div>
-      {state() === "needs-server" || state() === "ready" ? (
+      <h2>{t(copy().titleKey)}</h2>
+      <div>{t(HOST_SETUP_HINTS[copy().hintKey] ?? copy().hintKey)}</div>
+      {!native() && (state() === "needs-server" || state() === "ready") ? (
         <div>{t(mac() ? "desktop.screenSharingNetwork" : "desktop.desktopServerNetwork")}</div>
       ) : null}
-      {state() === "ready" ? (
+      {!native() && state() === "ready" ? (
         <div>
           {t(mac() ? "desktop.hostScreenSharingAccount" : "desktop.hostDesktopServerAccount")}
         </div>

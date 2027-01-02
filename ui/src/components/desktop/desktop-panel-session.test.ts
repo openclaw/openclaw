@@ -91,6 +91,23 @@ describe("session desktop connection", () => {
     return { panel, gateway, connect, disconnect };
   }
 
+  it.each([
+    { auth: "none", preauthenticated: true, nativeInput: true },
+    { auth: "vnc-password", preauthenticated: true, nativeInput: false },
+    { auth: "none", preauthenticated: false, nativeInput: false },
+  ] as const)(
+    "projects native keyboard encoding only from the admitted native carrier ($auth/$preauthenticated)",
+    async ({ auth, preauthenticated, nativeInput }) => {
+      const request = requests({
+        "environments.status": () => desktopEnvironment,
+        "desktop.observe": () => ({ ...observation, auth, preauthenticated }),
+      });
+      const { connect } = await mount(request);
+      await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+      expect(connect.mock.calls[0]?.[0].nativeInput).toBe(nativeInput);
+    },
+  );
+
   it("keeps a live source when a property burst restores the same connection inputs", async () => {
     const request = requests({ "environments.status": () => desktopEnvironment });
     const onFocusTargetChange = vi.fn();

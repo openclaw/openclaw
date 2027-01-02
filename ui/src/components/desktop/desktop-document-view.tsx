@@ -71,6 +71,8 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
                 disabled={props.state !== "connected" || !props.controlling}
                 onKeyDown={(event) => props.keyboard.handleKeyboardEvent(event)}
                 onKeyUp={(event) => props.keyboard.handleKeyboardEvent(event)}
+                onSelect={(event) => props.keyboard.rememberSelection(event.currentTarget)}
+                onBeforeInput={(event) => props.keyboard.rememberSelection(event.currentTarget)}
                 onInput={(event) => props.keyboard.handleInput(event)}
               />
             </div>

@@ -59,6 +59,10 @@ vi.mock("./node-worker-workspace.js", () => ({
 
 // mock-isolation: lifecycle tests control plugin activity and availability without loading host plugins.
 vi.mock("./plugin-node-host.js", () => ({
+  hasRegisteredNodeHostComputerDesktop: vi.fn(() => false),
+  openRegisteredNodeHostComputerDesktop: vi.fn(async () => {
+    throw new Error("native desktop provider is absent from this fixture");
+  }),
   ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
   hasRegisteredNodeHostCommandActiveWork: mocks.pluginHasActiveWork,
   notifyRegisteredNodeHostCommandDisconnect: mocks.disconnectPlugins,

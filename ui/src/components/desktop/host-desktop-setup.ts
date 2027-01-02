@@ -12,20 +12,27 @@ export type HostDesktopRuntimeConfig = Pick<
 > & { state: Pick<RuntimeConfigCapability["state"], "lastError"> };
 
 export function hostDesktopSetupCopy(
-  state: string | undefined,
+  setup: EnvironmentSummary["desktopSetup"],
   mac: boolean,
   enabled: boolean,
-): { title: string; hint: string } {
+): { titleKey: string; hintKey: string } {
+  if (setup?.transport === "native" && !enabled) {
+    return {
+      titleKey: "systems.nativeDesktopSharing",
+      hintKey: mac ? "systems.nativeDesktopMacHint" : "systems.nativeDesktopHint",
+    };
+  }
+  const state = setup?.state;
   const ready = state === "ready" || state === "managed";
   return {
-    title: enabled
+    titleKey: enabled
       ? "systems.desktopSetupEnabled"
       : ([
           ["managed", "systems.managedDesktopConfigured"],
           ["ready", mac ? "systems.screenSharingDetected" : "systems.desktopDetected"],
           ["needs-server", mac ? "systems.screenSharingNeeded" : "systems.desktopServerNeeded"],
         ].find(([kind]) => kind === state)?.[1] ?? "systems.desktopSetupAttention"),
-    hint: enabled
+    hintKey: enabled
       ? "systems.desktopSetupConnecting"
       : ready
         ? "systems.desktopSetupEnableHint"

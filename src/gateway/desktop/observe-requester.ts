@@ -1,16 +1,23 @@
 import type { IncomingMessage } from "node:http";
 import {
+  readGatewayDeviceRevocationSignal,
+  retainGatewayDeviceRevocation,
+} from "../device-revocation.js";
+import {
   getRemoteControlUiIngressContext,
   hasCurrentRemoteControlUiIngress,
   readGatewayIngressTransport,
 } from "../ingress-attribution.js";
 import type { GatewayClient } from "../server-methods/client-types.js";
 import type { RemoteIngressPrincipalSnapshot } from "../server/client-identity-types.js";
+import { gatewayTransportInvalidationSignal } from "../server/ws-policy-close.js";
 
 export type DesktopObserveRequester = {
   connId?: string;
   operatorName?: string;
   signal?: AbortSignal;
+  revocationSignal?: AbortSignal;
+  retainRevocation?: () => (() => void) | undefined;
   remoteIngressPrincipal?: RemoteIngressPrincipalSnapshot;
   openclawIdPeerKey?: string;
   isCurrent: () => boolean;
@@ -24,13 +31,18 @@ export function resolveDesktopObserveRequester(options: {
   if (!client) {
     return undefined;
   }
+  const invalidated = gatewayTransportInvalidationSignal(client);
   return {
     connId: client.connId,
     operatorName:
       client.authenticatedUserProfile?.displayName?.trim() ||
       client.authenticatedUserId?.trim() ||
       undefined,
-    signal: client.connectionSignal,
+    signal: client.connectionSignal
+      ? AbortSignal.any([client.connectionSignal, invalidated])
+      : invalidated,
+    revocationSignal: readGatewayDeviceRevocationSignal(hasCurrentClientAuthority),
+    retainRevocation: () => retainGatewayDeviceRevocation(hasCurrentClientAuthority),
     remoteIngressPrincipal: client.internal?.remoteIngressPrincipal,
     openclawIdPeerKey: client.internal?.openclawIdPeerKey,
     isCurrent: () =>

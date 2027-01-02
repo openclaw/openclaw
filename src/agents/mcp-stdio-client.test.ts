@@ -136,6 +136,29 @@ describe("createMcpStdioClient", () => {
       }
     },
   );
+  it("checks caller authority after startup before sending a protected request", async () => {
+    const release = createDeferred();
+    const { client, sent } = createFixture("2025-06-18", release.promise);
+    let allowed = true;
+    const pending = client.request(
+      "tools/call",
+      {},
+      {
+        timeoutMs: 1000,
+        assertCurrent() {
+          if (!allowed) {
+            throw new Error("viewer authority revoked");
+          }
+        },
+      },
+    );
+    const rejected = expect(pending).rejects.toThrow("viewer authority revoked");
+    allowed = false;
+    release.resolve();
+    await rejected;
+    expect(sent("tools/call")).toBe(false);
+    expect(client.isAvailable()).toBe(true);
+  });
 
   it("keeps the connection when one stdout chunk contains multiple bounded messages", async () => {
     vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(0.25);
