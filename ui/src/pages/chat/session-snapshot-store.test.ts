@@ -495,20 +495,55 @@ describe("persistent chat session snapshots", () => {
     reads.mockRestore();
   });
 
-  it("persists board removal before any transcript is in memory", async () => {
-    const memory: ChatMessageCache = new Map();
-    const store = makeStore(memory);
-    await seed(boardSnapshot(sessionKey, "saved conversation"));
-    cacheChatBoardSnapshotAfterHydration(
-      { ...snapshotHost, chatMessagesBySession: memory },
-      { sessionKey: rawKey(sessionKey) },
-      null,
-      100,
-      () => true,
-    );
-    await store.flush();
-    expect((await new SessionSnapshotStore().read(sessionKey))?.board).toBeNull();
-  });
+  it.each(["idle", "pending", "empty disk", "cleared history"])(
+    "persists board updates before transcript hydration (%s)",
+    async (mode) => {
+      const memory: ChatMessageCache = new Map();
+      const store = makeStore(memory);
+      const saved = { ...boardSnapshot(sessionKey, "saved conversation"), deltaCursor: "before" };
+      if (mode !== "empty disk") {
+        await seed(saved);
+      }
+      if (mode !== "idle") {
+        const preview = untimedMessage("assistant", "Preview", {
+          id: "answer",
+          seq: 1,
+          truncated: true,
+          reason: "oversized",
+        });
+        cacheSnapshot(memory, sessionKey, snapshot(boundedHistoryRow(preview)));
+      }
+      cacheChatBoardSnapshotAfterHydration(
+        { ...snapshotHost, chatMessagesBySession: memory },
+        { sessionKey: rawKey(sessionKey) },
+        mode === "empty disk" ? saved.board.snapshot : null,
+        100,
+        () => true,
+      );
+      if (mode === "cleared history") {
+        cacheSnapshot(memory, sessionKey, {
+          messages: [],
+          sessionId: null,
+          pagination: { hasMore: false, completeSnapshot: true },
+        });
+      }
+      await store.flush();
+      const reopened = await readSnapshot();
+      if (mode === "empty disk" || mode === "cleared history") {
+        expect(reopened).toMatchObject({
+          board: mode === "empty disk" ? saved.board : null,
+          messages: [],
+          sessionId: null,
+          pagination: mode === "empty disk" ? { hasMore: false } : { completeSnapshot: true },
+        });
+        expect(reopened?.deltaCursor).toBeUndefined();
+      } else if (mode === "pending") {
+        expect(reopened).toEqual({ ...saved, board: null });
+      } else {
+        expect(reopened?.board).toBeNull();
+      }
+    },
+  );
 
   it.each(["plain", "pairing", "legacy", "referenceable", "slash-only"])(
     "persists raw metadata with its receipts unless privacy projection changes it (%s)",

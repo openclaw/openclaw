@@ -9,7 +9,7 @@ import {
 } from "../../lib/chat/row-display-facts.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import * as json from "../../lib/snapshot-json.ts";
-import { pendingTailEntry } from "./chat-history-pagination.ts";
+import { isMetadataOnlySnapshot, pendingTailEntry } from "./chat-history-pagination.ts";
 import {
   consumePrewarmedChatSnapshot,
   discardPrewarmedChatSnapshot,
@@ -27,6 +27,7 @@ import type {
   ChatCacheObserver,
   ChatMessageCache,
   ChatSessionSnapshot,
+  SettleSnapshot,
 } from "./session-message-cache.ts";
 import {
   accessSidebarSnapshot,
@@ -62,7 +63,7 @@ const CHAT_SNAPSHOT_IDLE_TIMEOUT_MS = 1000;
 
 type PendingSessionState = Parameters<typeof createSnapshotRecord>[1] & {
   weight: number;
-  ifEmpty?: () => void;
+  settle?: SettleSnapshot;
 };
 type SnapshotReadScope = {
   isCurrent: () => boolean;
@@ -292,7 +293,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
         snapshot?: ChatSessionSnapshot | null;
       }
     | undefined;
-  private readonly readScopes = new Map<string, { readers: number }>();
+  private readonly readScopes = new Map<string, { readers: number; conditional: boolean }>();
   private readonly savedAtBySession = new Map<string, number>();
   private savedAtSeed: Promise<void> | null = null;
   private cancelScheduledWrite: (() => void) | null = null;
@@ -316,9 +317,10 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     });
   }
 
-  captureReadScope(sessionKey: string): SnapshotReadScope {
+  captureReadScope(sessionKey: string, conditional = false): SnapshotReadScope {
     const generation = snapshotStoreGeneration;
-    const entry = this.readScopes.get(sessionKey) ?? { readers: 0 };
+    const entry = this.readScopes.get(sessionKey) ?? { readers: 0, conditional: false };
+    entry.conditional ||= conditional;
     this.readScopes.set(sessionKey, entry);
     entry.readers += 1;
     let disposed = false;
@@ -333,6 +335,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
         }
         disposed = true;
         entry.readers -= 1;
+        if (conditional) {
+          entry.conditional = false;
+        }
         if (entry.readers === 0 && this.readScopes.get(sessionKey) === entry) {
           this.readScopes.delete(sessionKey);
         }
@@ -490,19 +495,25 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     sessionKey: string,
     snapshot: ChatSessionSnapshot,
     weight: number,
-    ifEmpty?: () => void,
+    settle?: SettleSnapshot,
   ): void {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
     }
+    const queued = this.pending.get(sessionKey);
     if (snapshot.messages.some(pendingTailEntry)) {
-      const queued = this.pending.get(sessionKey);
       const held =
         queued?.snapshot.sessionId === snapshot.sessionId && queued.snapshot.messages.length;
-      if (!held || queued.ifEmpty) {
-        this.schedule(sessionKey, snapshot, weight, ifEmpty ?? (() => undefined));
+      if (!held || queued.settle) {
+        this.schedule(sessionKey, snapshot, weight, settle ?? (() => undefined));
       }
       void this.flush();
+      return;
+    }
+    if (
+      isMetadataOnlySnapshot(snapshot) &&
+      (queued?.settle || this.readScopes.get(sessionKey)?.conditional)
+    ) {
       return;
     }
     discardPrewarmedChatSnapshot(sessionKey);
@@ -557,26 +568,33 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       const pending = this.pending;
       this.pending = new Map();
       const scopes = new Map(
-        [...pending.keys()].map((sessionKey) => [sessionKey, this.captureReadScope(sessionKey)]),
+        [...pending].map(([key, state]) => [
+          key,
+          this.captureReadScope(key, Boolean(state.settle)),
+        ]),
       );
       try {
         const records: PreparedSnapshotRecord[] = [];
         let weight = 0;
         for (const [sessionKey, state] of pending) {
           pending.delete(sessionKey);
-          if (state.ifEmpty) {
-            const { isCurrent } = scopes.get(sessionKey)!;
+          if (state.settle) {
+            const { isCurrent, dispose } = scopes.get(sessionKey)!;
             const previous = await readSnapshotRecord(
               sessionKey,
               await readStoredChatSnapshotRecord(sessionKey),
               isCurrent,
             );
             if (isCurrent() && !this.pending.has(sessionKey)) {
+              dispose();
               const replaced = previous && previous.sessionId !== state.snapshot.sessionId;
-              if (replaced && state.snapshot.messages.every(pendingTailEntry)) {
+              state.settle(!replaced && previous?.messages.length ? previous : undefined);
+              if (
+                replaced &&
+                state.snapshot.messages.every(pendingTailEntry) &&
+                !this.pending.has(sessionKey)
+              ) {
                 await this.delete(sessionKey, "cache-eviction");
-              } else if (replaced || !previous?.messages.length) {
-                state.ifEmpty();
               }
             }
             continue;
@@ -670,13 +688,13 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     sessionKey: string,
     snapshot: ChatSessionSnapshot,
     weight: number,
-    ifEmpty?: () => void,
+    settle?: SettleSnapshot,
   ): void {
     const pending = {
       savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
       snapshot,
       weight,
-      ifEmpty,
+      settle,
     };
     this.pending.delete(sessionKey);
     this.pending.set(sessionKey, pending);
@@ -686,7 +704,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       totalWeight -= this.pending.get(oldestKey)!.weight;
       this.pending.delete(oldestKey);
     }
-    if (this.cancelScheduledWrite || this.draining || ifEmpty) {
+    if (this.cancelScheduledWrite || this.draining || settle) {
       return;
     }
     const timer = globalThis.setTimeout(() => {

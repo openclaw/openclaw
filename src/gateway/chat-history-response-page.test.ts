@@ -22,6 +22,36 @@ it("keeps no-flag native history rows complete and chronological", () => {
   expect({ messages, hasMore }).toEqual({ messages: rows, hasMore: false });
 });
 
+it.each([32, 9216])("keeps the visible answer before a reasoning-only row (%i bytes)", (size) => {
+  const entry = (seq: number) => ({
+    id: `row-${seq}`,
+    seq,
+    transcriptPosition: { source: "history", rawSeq: seq },
+  });
+  const answer = {
+    role: "assistant",
+    content: [{ type: "text", text: "a".repeat(6144) }],
+    __openclaw: entry(1),
+  };
+  const prompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
+  const thinking = {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "thinking", thinking: "x".repeat(size) }],
+    __openclaw: entry(3),
+  };
+  const page = prepareChatHistoryResponsePage(
+    { messages: [answer, prompt, thinking] },
+    { entry: undefined, maxHistoryBytes: 8192, boundedTail: true, messageId: undefined },
+  );
+  expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(8192);
+  expect(page.messages).toMatchObject([
+    { __openclaw: { id: "row-1", reason: "oversized", truncated: true } },
+    prompt,
+    size < 8192 ? thinking : { phase: "commentary", __openclaw: { id: "row-3", truncated: true } },
+  ]);
+});
+
 it("defers only native display pages and keeps their pagination until final encoding", () => {
   const params: ChatHistoryPageParams = {
     encodeResponse: true,

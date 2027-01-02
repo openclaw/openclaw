@@ -10,7 +10,7 @@ import { participantPalette } from "../../../lib/reactive/participant-palette.ts
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { formatSessionChannelLabel } from "../../../lib/session-display.ts";
 import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
-import { tailEntryRetries } from "../chat-history-pagination.ts";
+import { pendingTailEntry, tailEntryRetries } from "../chat-history-pagination.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
 import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
@@ -125,11 +125,12 @@ function PreparedMessage(props: {
   const isStreaming = () =>
     props.group.isStreaming && props.index === props.group.messages.length - 1;
   const options = createMemo(() => {
-    const { actions: actionDetails, tailEntry } = prepared();
+    const { actions: actionDetails } = prepared();
+    const row = props.item.message;
     let assistantMessageDisclosure: AssistantMessageDisclosure | undefined;
     const fullMessage = actionDetails?.fullMessage;
-    if (tailEntry) {
-      assistantMessageDisclosure = tailEntryRetries.get(tailEntry);
+    if (pendingTailEntry(row)) {
+      assistantMessageDisclosure = tailEntryRetries.get(row);
     } else if (fullMessage) {
       const { messageId, state: expansion } = fullMessage;
       const retriesExhausted =
@@ -146,7 +147,7 @@ function PreparedMessage(props: {
           : {}),
       };
     }
-    const entryId = persistedMessageEntryId(props.item.message) ?? undefined;
+    const entryId = persistedMessageEntryId(row) ?? undefined;
     return {
       ...resolveFileLinkOwnerOptions(props.group, props.options, entryId),
       firstBubbleKey:

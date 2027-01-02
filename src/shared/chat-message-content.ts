@@ -2,7 +2,7 @@ import {
   asOptionalObjectRecord,
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
-import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { readNonBlankString, readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../agents/delivery-evidence-values.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
@@ -102,9 +102,23 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   return explicitPhase;
 }
 
+function isReasoningType(type: unknown): boolean {
+  return type === "thinking" || type === "reasoning" || type === "redacted_thinking";
+}
+
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
   const row = asOptionalRecord(message);
-  return row?.openclawStreamFallback || row?.stopReason === "toolUse"
+  return row?.openclawStreamFallback ||
+    row?.stopReason === "toolUse" ||
+    (Array.isArray(row?.content) &&
+      !row.content.some((value) => {
+        const block = asOptionalRecord(value);
+        return isAssistantTextContentBlockType(block?.type)
+          ? readNonBlankString(block?.text)
+          : block && !isReasoningType(block.type);
+      }) &&
+      !readNonBlankString(row.text) &&
+      !hasPersistedMedia(row))
     ? "commentary"
     : resolveAssistantMessagePhase(row);
 }
@@ -233,10 +247,7 @@ function collectAssistantSilenceBlockFact(value: unknown): AssistantSilenceBlock
   const text = tagged && tagged.text === undefined ? SILENT_REPLY_TOKEN : raw;
   const trimmed = text?.trim().toUpperCase();
   return {
-    ignored:
-      block?.type === "thinking" ||
-      block?.type === "reasoning" ||
-      block?.type === "redacted_thinking",
+    ignored: isReasoningType(block?.type),
     text:
       text === undefined
         ? undefined

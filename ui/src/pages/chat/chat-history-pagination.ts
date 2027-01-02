@@ -114,3 +114,15 @@ export function sameChatHistoryPagination(
   }
   return !left.hasMore && !right.hasMore && left.completeSnapshot === right.completeSnapshot;
 }
+
+export const isMetadataOnlySnapshot = (page: {
+  sessionId: string | null;
+  messages: readonly unknown[];
+  pagination: ChatHistoryPagination;
+  board?: unknown;
+  composer?: unknown;
+}) =>
+  page.sessionId === null &&
+  !page.messages.length &&
+  (page.board !== undefined || page.composer !== undefined) &&
+  sameChatHistoryPagination(page.pagination, { hasMore: false });

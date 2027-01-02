@@ -13,6 +13,7 @@ import {
   createInitializationContext,
   createGatewayBrowserClientFixture,
 } from "./chat-application-context.test-support.ts";
+import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { boundedHistoryRow, pendingTailEntry } from "./chat-history-pagination.ts";
 import {
   commitCurrentChatHistorySnapshot,
@@ -450,7 +451,7 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
-  it.each(["absent", "empty", "drop", "memory", "disk", "manual", "echo"])(
+  it.each(["absent", "empty", "drop", "memory", "disk", "disk first", "manual", "echo"])(
     "reopens the readable prompt without skipping the missing answer (%s)",
     async (initial) => {
       installTranscriptDomMocks();
@@ -458,7 +459,7 @@ describe("stored chat snapshot hydration", () => {
       const sessionKey = "agent:main:offline-prompt";
       const sessionId = "saved-session";
       const manual = initial === "manual" || initial === "echo";
-      const replacement = initial === "memory" || initial === "disk";
+      const replacement = initial === "memory" || initial === "disk" || initial === "disk first";
       const interrupted = initial === "drop" || manual || replacement;
       const prompt = {
         ...row(interrupted ? 3 : 2, "Readable prompt".padEnd(4096, "p")),
@@ -547,8 +548,10 @@ describe("stored chat snapshot hydration", () => {
       const { pane, start, dispose } = networkHydration(sessionKey, client);
       const store = expectDefined(pane.sessionSnapshotStore, "snapshot store");
       const release = createDeferred();
+      const board = { sessionKey, revision: 1, tabs: [], widgets: [] };
       if (replacement) {
         const old = {
+          board: { snapshot: board, receivedAtMs: 10 },
           messages: [row(1, "Previous conversation")],
           sessionId: "previous",
           deltaCursor: "previous-cursor",
@@ -557,22 +560,31 @@ describe("stored chat snapshot hydration", () => {
         };
         const host = { settings: loadSettings(), client };
         const target = { sessionKey };
-        writeSnapshotFixture(store, resolveChatSnapshotKey(host, target), old);
+        const key = resolveChatSnapshotKey(host, target);
+        writeSnapshotFixture(store, key, old);
         await store.flush();
         if (initial === "memory") {
           const memory = expectDefined(pane.chatMessagesBySession, "message cache");
           cacheChatSessionSnapshot(memory, host, target, { ...old, deltaCursor: undefined });
         } else {
-          const read = store.read.bind(store);
-          vi.spyOn(store, "read").mockImplementationOnce(async (key) => {
-            const saved = await read(key);
-            await release.promise;
-            return saved;
-          });
+          const saved = await store.read(key);
+          vi.spyOn(store, "read").mockReturnValueOnce(release.promise.then(() => saved));
+          if (initial === "disk first") {
+            const write = store.write.bind(store);
+            vi.spyOn(store, "write").mockImplementationOnce((...args) => {
+              write(...args);
+              release.resolve();
+            });
+          }
         }
       }
       const state = start();
+      const hydration = chatHistoryRequests(state).initialSnapshotHydration?.promise;
       try {
+        if (initial === "disk first") {
+          cacheChatBoardSnapshotAfterHydration(state, { sessionKey }, board, 20, () => true);
+          await hydration;
+        }
         if (interrupted) {
           await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
           expect(state.chatMessages[1]).toEqual(prompt);
@@ -581,7 +593,7 @@ describe("stored chat snapshot hydration", () => {
           store.disconnect();
           await store.whenIdle();
           release.resolve();
-          await chatHistoryRequests(state).initialSnapshotHydration?.promise;
+          await hydration;
         } else {
           await vi.waitFor(() => expect(exact).toHaveBeenCalledOnce());
         }
@@ -619,6 +631,9 @@ describe("stored chat snapshot hydration", () => {
           pagination: { olderCursor: "older-2", nextOffset: 2 },
         });
         expect(saved?.displayedLeafEntryId).not.toBe("previous-leaf");
+        if (initial === "disk first") {
+          expect(saved?.board).toEqual({ snapshot: board, receivedAtMs: 20 });
+        }
         expect(saved?.deltaCursor).toBeUndefined();
         expect(saved?.historyState).toBeUndefined();
         const memory: ChatMessageCache = new Map();

@@ -30,6 +30,7 @@ import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pa
 import {
   boundedHistoryRow,
   chatHistoryTrimOrder,
+  isMetadataOnlySnapshot,
   nativeHistoryMessagePosition,
   pendingTailEntry,
   sameChatHistoryPagination,
@@ -349,9 +350,11 @@ export function retireCachedPrivateDisplay(cache: ChatMessageCache | undefined):
   }
 }
 
+export type SettleSnapshot = (saved?: ChatSessionSnapshot) => void;
+
 export type ChatCacheObserver = {
   delete: (sessionKey: string, reason?: SessionSnapshotInvalidationReason) => void | Promise<void>;
-  write: (key: string, page: ChatSessionSnapshot, weight: number, ifEmpty?: () => void) => void;
+  write: (key: string, page: ChatSessionSnapshot, weight: number, settle?: SettleSnapshot) => void;
 };
 
 const chatCacheObservers = new WeakMap<ChatMessageCache, ChatCacheObserver>();
@@ -576,21 +579,36 @@ export function cacheChatSessionSnapshot(
       const pending = boundChatSessionSnapshot(incoming);
       if (pending) {
         const observer = chatCacheObservers.get(cache);
-        const save = () => {
+        const settle = (saved?: ChatSessionSnapshot) => {
+          const cached = cache.get(cacheKey);
+          const current = cached?.snapshot;
+          const metadata = current && isMetadataOnlySnapshot(current);
           if (
-            cache.get(cacheKey)?.snapshot !== retained ||
+            (!metadata && current !== retained) ||
             resolveChatSnapshotKey(host, target) !== cacheKey
           ) {
             return;
           }
-          if (readable) {
-            saveRows(incoming, incoming.messages);
+          const page = saved ?? incoming;
+          const updated = metadata
+            ? {
+                ...page,
+                board: current.board === undefined ? page.board : current.board,
+                composer: current.composer === undefined ? page.composer : current.composer,
+              }
+            : page;
+          if (!saved && readable) {
+            saveRows(updated, updated.messages);
+          } else if (saved && metadata) {
+            cacheChatSessionSnapshot(cache, host, target, updated);
+          } else if (metadata && cached) {
+            observer?.write(cacheKey, current, cached.weight);
           }
         };
         if (!observer) {
-          return save();
+          return settle();
         }
-        observer.write(cacheKey, pending.snapshot, pending.weight, save);
+        observer.write(cacheKey, pending.snapshot, pending.weight, settle);
       }
     }
     return;
