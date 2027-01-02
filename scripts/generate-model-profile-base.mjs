@@ -144,7 +144,12 @@ const profileSources = /** @type {const} */ ([
   [
     "GOOGLE_GEMINI_3_8_FLASH",
     "extensions/google/model-profiles/gemini-3-8-flash.yml",
-    { provider: "google", canonicalModelId: "gemini-3.8-flash", defaultThinkingLevels: ["medium"] },
+    {
+      provider: "google",
+      canonicalModelId: "gemini-3.8-flash",
+      defaultThinkingLevels: ["medium"],
+      inlineInstructions: true,
+    },
   ],
   [
     "GOOGLE_GEMINI_4_ARGON",
@@ -277,7 +282,7 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_55",
     "extensions/anthropic/model-profiles/opus-5-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-5-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-5-5" }, inlineInstructions: true },
   ],
   [
     "ELEVENLABS_REALTIME_TRANSCRIPTION",
@@ -735,7 +740,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_MAX",
     "extensions/qwen/model-profiles/qwen-3-8-max.yml",
-    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
+    {
+      ...tieredChatDefault,
+      provider: "qwen",
+      canonicalModelId: "qwen3.8-max",
+      inlineInstructions: true,
+    },
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
@@ -797,7 +807,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
-    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
+    {
+      ...tieredChatDefault,
+      provider: "qwen-token-plan",
+      canonicalModelId: "qwen3.8-max",
+      inlineInstructions: true,
+    },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
@@ -1208,19 +1223,43 @@ function resolvePluginLeaf(profile, prepared, association) {
 }
 
 /**
+ * @param {import("agentprofiles").AgentProfileV2Chat["prompt"]} prompt
+ * @param {boolean} allowed
+ */
+function inlineChatInstructions(prompt, allowed) {
+  if (!allowed || prompt === undefined) {
+    return undefined;
+  }
+  const text = prompt?.instructions?.text;
+  if (typeof text !== "string" || !text.trim()) {
+    throw new Error("Expected non-empty inline chat instructions");
+  }
+  return { prompt: { instructions: { text } } };
+}
+
+/**
  * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
  * @param {string} path
  * @param {unknown} value
  * @param {object} defaults
+ * @param {boolean} [inlineInstructions]
  */
-function checkDirectChatDefault(resolved, path, value, defaults) {
-  const origin = resolved.origins[path];
+function checkDirectChatDefault(resolved, path, value, defaults, inlineInstructions = false) {
+  const instructions = inlineChatInstructions(
+    resolved.common?.behavior?.chat?.prompt,
+    inlineInstructions,
+  );
+  const chat = { defaults, ...instructions };
+  const paths = instructions ? [path, "/behavior/chat/prompt/instructions"] : [path];
   if (
     value === undefined ||
-    !isDeepStrictEqual(resolved.common, { behavior: { chat: { defaults } } }) ||
-    origin?.profileId !== resolved.profileId ||
-    origin.inherited ||
-    origin.kind !== "profile"
+    !isDeepStrictEqual(resolved.common, { behavior: { chat } }) ||
+    paths.some((key) => {
+      const origin = resolved.origins[key];
+      return (
+        origin?.profileId !== resolved.profileId || origin.inherited || origin.kind !== "profile"
+      );
+    })
   ) {
     throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
   }
@@ -1229,8 +1268,9 @@ function checkDirectChatDefault(resolved, path, value, defaults) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
  * @param {ChatFallbackAssociation["fallback"]} fallback
+ * @param {boolean} inlineInstructions
  */
-function chatFallback(resolved, fallback) {
+function chatFallback(resolved, fallback, inlineInstructions) {
   const defaults = resolved.common?.behavior?.chat?.defaults;
   const retention = defaults?.cache?.retention;
   const level = defaults?.reasoning?.level;
@@ -1248,7 +1288,7 @@ function chatFallback(resolved, fallback) {
       { reasoning: { level } },
     ],
   })[fallback];
-  checkDirectChatDefault(resolved, path, value, expected);
+  checkDirectChatDefault(resolved, path, value, expected, inlineInstructions);
   return { suffix, value };
 }
 
@@ -1359,8 +1399,8 @@ const inheritedChatParents = new Map([
   ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
 ]);
 
-/** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
-function checkHostChatSource(profile, exportStem) {
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem @param {boolean} inlineInstructions */
+function checkHostChatSource(profile, exportStem, inlineInstructions) {
   if (exportStem === "OPENAI") {
     const { providers, ...scope } = profile.appliesTo ?? {};
     if (
@@ -1420,7 +1460,10 @@ function checkHostChatSource(profile, exportStem) {
       },
     };
   } else {
-    chat = { defaults: { reasoning: { level: defaults?.reasoning?.level } } };
+    chat = {
+      defaults: { reasoning: { level: defaults?.reasoning?.level } },
+      ...inlineChatInstructions(prompt, inlineInstructions),
+    };
   }
   const parent = exportStem === "OPENAI_GPT5" ? "openclaw/gpt-5" : "openclaw/base";
   if (
@@ -1722,6 +1765,10 @@ export async function generateModelProfileModules(sources = profileSources, opti
     exportStem,
     source,
     binding,
+    inlineInstructions:
+      binding !== undefined &&
+      "inlineInstructions" in binding &&
+      binding.inlineInstructions === true,
     association: binding && "selector" in binding ? undefined : binding,
     profile: parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8")),
   }));
@@ -1741,7 +1788,7 @@ export async function generateModelProfileModules(sources = profileSources, opti
     if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
       throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
     }
-    for (const { exportStem, association, profile } of entries) {
+    for (const { exportStem, association, profile, inlineInstructions } of entries) {
       if (
         profile.spec["openclaw.ai"]?.embedded?.chat?.defaults?.tools?.compactToolSearch !==
         undefined
@@ -1754,7 +1801,7 @@ export async function generateModelProfileModules(sources = profileSources, opti
         !privateIds.has(id) &&
         (!association || "model" in association)
       ) {
-        checkHostChatSource(profile, exportStem);
+        checkHostChatSource(profile, exportStem, inlineInstructions);
       }
     }
   }
@@ -1791,7 +1838,14 @@ export async function generateModelProfileModules(sources = profileSources, opti
   /** @type {Array<{symbol: string; binding: HostBinding}>} */
   const pluginBindings = [];
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
-  for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
+  for (const {
+    exportStem,
+    source,
+    binding,
+    association: manifestDefault,
+    profile,
+    inlineInstructions,
+  } of entries) {
     const { namespace, name } = profile.metadata;
     const profileId = `${namespace}/${name}`;
     const selectorOnly =
@@ -1861,6 +1915,7 @@ export async function generateModelProfileModules(sources = profileSources, opti
           : chatFallback(
               resolved,
               "fallback" in association ? association.fallback : "defaultThinkingLevel",
+              inlineInstructions,
             );
       if (
         "defaultThinkingLevels" in association &&

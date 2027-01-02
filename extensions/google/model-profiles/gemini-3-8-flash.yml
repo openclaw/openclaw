@@ -15,3 +15,6 @@ spec:
         defaults:
           reasoning:
             level: medium
+        prompt:
+          instructions:
+            text: "Pass arrays and objects directly, not as JSON strings."

@@ -34,7 +34,7 @@ const GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE = JSON.parse(
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-3-8-flash"},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-3-8-flash"},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}},"prompt":{"instructions":{"text":"Pass arrays and objects directly, not as JSON strings."}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE = JSON.parse(
@@ -46,7 +46,7 @@ const GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE = JSON.parse(
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const ANTHROPIC_OPUS_55_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5-5"},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5-5"},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}},"prompt":{"instructions":{"text":"Wait for the tool result before using it in another call."}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const ANTHROPIC_SONNET_55_MODEL_PROFILE = JSON.parse(
@@ -222,7 +222,7 @@ const VLLM_NEMOTRON_3_SUPER_MODEL_PROFILE = JSON.parse(
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const QWEN_38_MAX_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-3-8-max"},"extends":"openclaw/base","appliesTo":{"providers":["qwen"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"xhigh"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-3-8-max"},"extends":"openclaw/base","appliesTo":{"providers":["qwen"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"xhigh"}},"prompt":{"instructions":{"text":"Use the native tool call, not a text imitation."}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const QWEN_TOKEN_PLAN_GLM_5_1_MODEL_PROFILE = JSON.parse(
@@ -254,7 +254,7 @@ const QWEN_4_MAX_MODEL_PROFILE = JSON.parse(
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const QWEN_TOKEN_PLAN_QWEN_38_MAX_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-token-plan-qwen-3-8-max"},"extends":"openclaw/base","appliesTo":{"providers":["qwen-token-plan"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"xhigh"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"qwen-token-plan-qwen-3-8-max"},"extends":"openclaw/base","appliesTo":{"providers":["qwen-token-plan"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"xhigh"}},"prompt":{"instructions":{"text":"Use the native tool call, not a text imitation."}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE = JSON.parse(

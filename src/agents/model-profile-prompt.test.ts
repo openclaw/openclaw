@@ -51,6 +51,43 @@ function resolveAuthoredPrompt(prompt: Record<string, unknown>) {
 }
 
 describe("model profile prompt projection", () => {
+  it.each([
+    ["anthropic", "claude-opus-5-5", "anthropic-opus-5-5", "medium", "Wait for the tool result"],
+    [
+      "google",
+      "gemini-3.8-flash",
+      "google-gemini-3-8-flash",
+      "medium",
+      "Pass arrays and objects directly",
+    ],
+    ["qwen", "qwen3.8-max", "qwen-3-8-max", "xhigh", "Use the native tool call"],
+    [
+      "qwen-token-plan",
+      "qwen3.8-max",
+      "qwen-token-plan-qwen-3-8-max",
+      "xhigh",
+      "Use the native tool call",
+    ],
+  ])(
+    "renders the %s/%s tool guidance once without changing reasoning",
+    (providerId, canonicalModelId, name, level, phrase) => {
+      const { resolved } = resolveBuiltInModelProfile({
+        ...context,
+        providerId,
+        canonicalModelId,
+        classes: providerId === "anthropic" ? ["openclaw:anthropic-opus-5-5"] : [],
+      });
+      const prompt = prepareModelProfilePrompt(resolved);
+      expect(prompt.origins.instructions).toBe(`openclaw/${name}`);
+      expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(level);
+      const rendered = buildAgentHarnessBasePrompt({
+        toolNames: ["exec"],
+        promptContribution: prompt.contribution,
+      });
+      expect(rendered.split(phrase)).toHaveLength(2);
+    },
+  );
+
   it("preserves supplied host classes and appends the matched model class without mutation", () => {
     const classes = Object.freeze(["caller-class", GPT5_PROMPT_CLASS]);
     expect(resolveModelProfileClasses(" outer/vendor:GPT-5.8-preview ", classes)).toEqual([

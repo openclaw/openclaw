@@ -358,6 +358,20 @@ it("keeps an unassociated chat profile host-only", async () => {
 
 it.each([
   [baseSource, { defaults: { context: { budgetTokens: 1000 } } }],
+  [
+    "extensions/anthropic/model-profiles/opus-5-5.yml",
+    { prompt: { instructions: { text: "inline" }, runtimeInstructions: { text: "extra" } } },
+  ],
+  [
+    "extensions/google/model-profiles/gemini-3-8-flash.yml",
+    { prompt: { instructions: { text: "inline" }, runtimeInstructions: { text: "extra" } } },
+    "Unsupported profile fallback or non-leaf origin",
+  ],
+  [
+    "extensions/qwen/model-profiles/qwen-4-max.yml",
+    { prompt: { instructions: { text: "unregistered" } } },
+    "Unsupported profile fallback or non-leaf origin",
+  ],
   ["src/agents/model-profiles/gpt-5.yml", { defaults: { tools: { parallelCalls: false } } }],
   ["extensions/openai/model-profiles/gpt-5.yml", { compaction: { mode: "off" } }],
   [

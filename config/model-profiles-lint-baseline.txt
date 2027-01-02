@@ -12,7 +12,6 @@ no-scalar-leaf-wrapper extensions/anthropic/model-profiles/fable-5.yml	1
 no-scalar-leaf-wrapper extensions/anthropic/model-profiles/haiku-5-5.yml	1
 no-scalar-leaf-wrapper extensions/anthropic/model-profiles/modern-output-limit.yml	1
 no-scalar-leaf-wrapper extensions/anthropic/model-profiles/mythos-5.yml	1
-no-scalar-leaf-wrapper extensions/anthropic/model-profiles/opus-5-5.yml	1
 no-scalar-leaf-wrapper extensions/anthropic/model-profiles/opus-sonnet-5-6.yml	1
 no-scalar-leaf-wrapper extensions/anthropic/model-profiles/opus-sonnet-5.yml	1
 no-scalar-leaf-wrapper extensions/anthropic/model-profiles/sonnet-5-5.yml	1
@@ -27,7 +26,6 @@ no-scalar-leaf-wrapper extensions/deepseek/model-profiles/v4-pro.yml	1
 no-scalar-leaf-wrapper extensions/google/model-profiles/gemini-3-5-flash.yml	1
 no-scalar-leaf-wrapper extensions/google/model-profiles/gemini-3-6-flash.yml	1
 no-scalar-leaf-wrapper extensions/google/model-profiles/gemini-3-7-flash.yml	1
-no-scalar-leaf-wrapper extensions/google/model-profiles/gemini-3-8-flash.yml	1
 no-scalar-leaf-wrapper extensions/google/model-profiles/gemini-4-argon.yml	1
 no-scalar-leaf-wrapper extensions/google/model-profiles/gemini-4-high.yml	1
 no-scalar-leaf-wrapper extensions/kimi-coding/model-profiles/coding.yml	1
@@ -56,14 +54,12 @@ no-scalar-leaf-wrapper extensions/ollama/model-profiles/cloud-thinking.yml	1
 no-scalar-leaf-wrapper extensions/openrouter/model-profiles/deepseek-v4.yml	1
 no-scalar-leaf-wrapper extensions/particle/model-profiles/particle-1.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/qwen-3-8-flash.yml	1
-no-scalar-leaf-wrapper extensions/qwen/model-profiles/qwen-3-8-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/qwen-4-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-glm-5-1.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-glm-5.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml	1
-no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-qwen-4-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-thinking-only.yml	1
 no-scalar-leaf-wrapper extensions/tencent/model-profiles/tokenhub-hy4.yml	1
