@@ -1,3 +1,4 @@
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -10,8 +11,14 @@ import {
   type SessionGoalManagementInput,
 } from "./goals-operations.types.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
-import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
+import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
+import {
+  readSessionEntryRow,
+  writeSessionEntry,
+  type ResolvedSessionEntryRow,
+} from "./session-accessor.sqlite-entry-store.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
+import { bindSessionWindowEntryProjection } from "./session-accessor.sqlite-session-row.js";
 import {
   bindSessionWorkerBackend,
   transferSessionEntryWorkerCandidate,
@@ -38,7 +45,7 @@ export type SessionGoalManagementCandidate = {
 
 export type SessionGoalManagementOperations = {
   "session.goal.mutate": {
-    input: SessionGoalManagementInput & { sources: SessionSourcePredicate[] };
+    input: SessionGoalManagementInput & { sources: SessionSourcePredicate[]; keyed: boolean };
     output: ReturnType<typeof transferSessionEntryWorkerCandidate>;
   };
 };
@@ -51,9 +58,12 @@ export function bindSqliteWorkerBackend(
     input,
     bound,
     "Goal",
-    ({ admit, writeTransaction }) => {
+    ({ admit, writeTransaction }, database) => {
       return ({ input: request }) => {
-        const commit = (current: OpenClawAgentDatabase) => {
+        const commit = (
+          current: OpenClawAgentDatabase,
+          fresh: ResolvedSessionEntryRow | undefined,
+        ) => {
           const validation = readSessionSourceValidation(current, request.sources);
           const { refusedSource } = validation;
           if (refusedSource) {
@@ -70,7 +80,7 @@ export function bindSqliteWorkerBackend(
               sourceValidation: validation,
             });
           }
-          const { previous, ...result } = mutateSessionGoalInDatabase(current, request);
+          const { previous, ...result } = mutateSessionGoalInDatabase(current, request, fresh);
           const candidate: SessionGoalManagementCandidate = {
             kind: "session-goal-management",
             result,
@@ -90,19 +100,35 @@ export function bindSqliteWorkerBackend(
           };
           return transferSessionEntryWorkerCandidate(current, admit, candidate);
         };
-        const local = request.sources.every(
-          (source) =>
-            source.sessionKey === request.sessionKey &&
-            !source.transcript &&
-            !source.conversationAlternatives?.some((alternative) => alternative.length),
-        );
-        return writeTransaction(
-          "session.goal.mutate",
-          "Goal transaction",
-          commit,
-          undefined,
-          false,
-          local ? request.sessionKey : undefined,
+        const { sessionKey } = request;
+        const postgres = isPostgresSqlConnection(database.db);
+        const read = (current: OpenClawAgentDatabase) =>
+          readSessionEntryRow(current, sessionKey, "full", postgres ? true : undefined);
+        if (postgres && request.keyed) {
+          const receipt = writeTransaction(
+            "session.goal.mutate",
+            "Goal transaction",
+            (current) => {
+              const fresh = read(current);
+              if (
+                fresh &&
+                fresh.row.window?.session_scope !==
+                  bindSessionWindowEntryProjection({ entry: fresh.entry, sessionKey }).session_scope
+              ) {
+                return undefined;
+              }
+              return commit(current, fresh);
+            },
+            undefined,
+            false,
+            sessionKey,
+          );
+          if (receipt) {
+            return receipt;
+          }
+        }
+        return writeTransaction("session.goal.mutate", "Goal transaction", (current) =>
+          commit(current, read(current)),
         );
       };
     },
@@ -113,8 +139,8 @@ export function bindSqliteWorkerBackend(
 function mutateSessionGoalInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionGoalManagementInput,
+  fresh: ResolvedSessionEntryRow | undefined,
 ): SessionGoalManagementCommit {
-  const fresh = readSessionEntryRow(database, input.sessionKey);
   if (!fresh || fresh.entry.sessionId !== input.expectedSessionId) {
     throw new SessionGoalOperationError(
       "session-rebound",
@@ -130,7 +156,10 @@ function mutateSessionGoalInDatabase(
     database,
     input.sessionKey,
     mergeSessionEntry(fresh.entry, { goal }),
-    { canonicalPreviousEntry: fresh.entry },
+    {
+      canonicalPreviousEntry: fresh.entry,
+      canonicalPreviousWindow: captureSessionEntrySnapshot(fresh).window,
+    },
   );
   return { result, sessionEntry, previous: fresh.entry };
 }

@@ -1,3 +1,4 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { SessionGoalOperationError } from "./goals-operations.types.js";
 import type {
@@ -14,7 +15,11 @@ import {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
-import type { SessionSourceAssertion } from "./session-source-authority.js";
+import {
+  prepareSessionSourceAuthority,
+  type PreparedSessionSourceAuthority,
+  type SessionSourceAssertion,
+} from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionGoalOperation, SessionGoalOperationResult } from "./goals-operations.types.js";
@@ -86,26 +91,55 @@ export async function mutateSessionGoal(
     expectedSessionId: options.expectedSessionId,
     operation: options.operation,
   };
-  return runExclusiveSqliteSessionWrite(
-    resolved,
-    async () => {
-      const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
-      const client = await import("./goals-management.js").catch(async (error: unknown) => {
-        await execution.release();
-        throw error;
-      });
-      return client.mutateSessionGoalInWorker(
-        { ...databaseOptions, path: resolved.path },
-        resolved.agentId,
-        execution,
-        input,
-        options.assertCurrent,
-      );
-    },
-    "session.goal.mutate",
-    undefined,
-    "foreground",
-    undefined,
-    [input.sessionKey],
-  );
+  const assertion = options.assertCurrent;
+  let prepared: PreparedSessionSourceAuthority | undefined;
+  let chatKeys = [input.sessionKey];
+  const resolveKeys = async () => {
+    prepared = await prepareSessionSourceAuthority(assertion);
+    if (
+      prepared.transaction ||
+      prepared.checks.some(
+        ({ predicate }) =>
+          predicate.sessionKey !== input.sessionKey ||
+          predicate.transcript ||
+          predicate.conversationAlternatives?.some((alternative) => alternative.length > 0),
+      )
+    ) {
+      chatKeys = [];
+    }
+    return chatKeys;
+  };
+  try {
+    return await runExclusiveSqliteSessionWrite(
+      resolved,
+      async () => {
+        const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
+        const client = await import("./goals-management.js").catch(async (error: unknown) => {
+          await execution.release();
+          throw error;
+        });
+        return client.mutateSessionGoalInWorker(
+          { ...databaseOptions, path: resolved.path },
+          resolved.agentId,
+          execution,
+          input,
+          chatKeys,
+          async () => {
+            const source = prepared ?? (await prepareSessionSourceAuthority(assertion));
+            prepared = undefined;
+            return source;
+          },
+        );
+      },
+      "session.goal.mutate",
+      undefined,
+      "foreground",
+      undefined,
+      chatKeys,
+      undefined,
+      assertion?.prepareSessionSource && getDatabaseEngineInput("agent") ? resolveKeys : undefined,
+    );
+  } finally {
+    await prepared?.release?.();
+  }
 }

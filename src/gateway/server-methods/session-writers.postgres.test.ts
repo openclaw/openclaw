@@ -486,37 +486,51 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
-  it("commits a reaction and a goal while another chat is blocked", async () => {
-    const [a, b] = pair();
-    const messageId = await send(b, "react here");
-    const { sessionId: expectedSessionId, sessionKey, agentId, storePath } = b.scope;
-    const target = await captureSessionEntryCurrentCheckAsyncInternal({
+  async function goalSource({ scope }: Chat, field: "goal" | "pluginOwnerId") {
+    const { agentId, sessionKey, storePath } = scope;
+    const source = await captureSessionEntryCurrentCheckAsyncInternal({
       agentId,
       sessionKey,
       storePath,
-      fields: ["pluginOwnerId"],
+      fields: [field],
+      errorMessage: "source changed",
     });
-    onTestFinished(target.release);
-    const blocked = await block(a);
-    const reaction = setSessionReactionAsync(b.scope, {
-      expectedSessionId,
+    onTestFinished(source.release);
+    return source.source;
+  }
+  function startGoal(
+    { scope }: Chat,
+    assertCurrent?: Parameters<typeof mutateSessionGoal>[0]["assertCurrent"],
+  ) {
+    return mutateSessionGoal({
+      ...scope,
+      expectedSessionId: scope.sessionId,
+      assertCurrent,
+      operation: { action: "start", operationId: "start", goalId: "goal", objective: "Review" },
+    });
+  }
+  function react({ scope }: Chat, messageId: string) {
+    return setSessionReactionAsync(scope, {
+      expectedSessionId: scope.sessionId,
       messageId,
       identityId: "reader",
       emoji: "👍",
     });
-    const goal = mutateSessionGoal({
-      ...b.scope,
-      expectedSessionId,
-      assertCurrent: target.source,
-      operation: { action: "start", operationId: "start", goalId: "goal", objective: "Review" },
-    });
+  }
+  it("commits a reaction and a goal while another chat is blocked", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const source = await goalSource(b, "pluginOwnerId");
+    const blocked = await block(a);
+    const reaction = react(b, messageId);
+    const goal = startGoal(b, source);
     const results = await Promise.all([inTime(reaction), inTime(goal)]);
     expect(results).toMatchObject([{ changed: true }, { result: { goalId: "goal" } }]);
     const sql = `select r.emoji, n.entry_json::jsonb->'goal'->>'objective' as objective
       from ${b.schema}.session_nodes n join ${b.schema}.session_reactions r
       on r.session_key=n.session_key and r.session_id=n.current_session_id
       where n.session_key=$1 and r.message_id=$2`;
-    expect((await client.query(sql, [sessionKey, messageId])).rows).toEqual([
+    expect((await client.query(sql, [b.scope.sessionKey, messageId])).rows).toEqual([
       { emoji: "👍", objective: "Review" },
     ]);
     expect(await blocked()).toBe(1);
@@ -524,43 +538,98 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   it("orders reactions and goal edits behind a goal that checks another chat", async () => {
     const [a, b] = pair();
     const messageId = await send(b, "react here");
-    const { agentId, sessionKey, storePath } = a.scope;
-    const source = await captureSessionEntryCurrentCheckAsyncInternal({
-      agentId,
-      sessionKey,
-      storePath,
-    });
-    onTestFinished(source.release);
+    const source = await goalSource(a, "pluginOwnerId");
     const blocked = await hold();
     await gate!.query("select pg_advisory_xact_lock_shared($1)", [a.key]);
-    const target = { ...b.scope, expectedSessionId: b.scope.sessionId };
-    const start = track(
-      mutateSessionGoal({
-        ...target,
-        assertCurrent: source.source,
-        operation: { action: "start", operationId: "start", goalId: "goal", objective: "Review" },
-      }),
-    );
+    const start = track(startGoal(b, source));
     await poll(blocked).toBe(1);
-    const reaction = track(
-      setSessionReactionAsync(b.scope, {
-        expectedSessionId: b.scope.sessionId,
-        messageId,
-        identityId: "reader",
-        emoji: "👍",
-      }),
-    );
+    const reaction = track(react(b, messageId));
     const pause = track(
       mutateSessionGoal({
-        ...target,
+        ...b.scope,
+        expectedSessionId: b.scope.sessionId,
         operation: { action: "pause", operationId: "pause", goalId: "goal" },
       }),
     );
-    await poll(pending(storePath)).toBe(2);
+    await poll(pending(b.scope.storePath)).toBe(2);
     await gate!.query("ROLLBACK");
     expect((await start).result.goal?.status).toBe("active");
     expect((await reaction).changed).toBe(true);
     expect((await pause).result.goal?.status).toBe("paused");
+  });
+  it("rejects a goal after an earlier queued change to its source chat", async () => {
+    const [a, b] = pair();
+    const source = await goalSource(a, "goal");
+    using held = await reserve(a);
+    const earlier = track(startGoal(a));
+    const waiting = pending(a.scope.storePath);
+    await poll(waiting).toBe(1);
+    let finished = false;
+    const later = track(
+      startGoal(b, source)
+        .then(
+          () => "committed",
+          (error: unknown) => error,
+        )
+        .finally(() => {
+          finished = true;
+        }),
+    );
+    await poll(() => waiting() === 2 || finished).toBe(true);
+    held.release();
+    expect((await earlier).result.goal?.status).toBe("active");
+    expect(await later).toMatchObject({ message: "source changed" });
+    expect((await exact(b))?.goal).toBeUndefined();
+  });
+  it("saves a goal without replaying a shared conversation label", async () => {
+    const a = chat({ fresh: true }),
+      b = chat({ fresh: true });
+    const channel = "reef",
+      accountId = "default",
+      to = randomUUID();
+    for (const { scope } of [a, b]) {
+      withEngineStoreAdmission(() =>
+        replaceSessionEntrySync(scope, {
+          sessionId: scope.sessionId,
+          updatedAt: Date.now(),
+          chatType: "direct",
+          delivery: {
+            kind: "external",
+            route: { channel, accountId, target: { to } },
+            context: { channel, accountId, to },
+            origin: { provider: channel, accountId, to },
+          },
+        }),
+      );
+    }
+    await hold();
+    const table = `${a.schema}.conversations`;
+    const update = `update ${table} set label='new label' where delivery_target=$1`;
+    expect((await gate!.query(update, [to])).rowCount).toBe(1);
+    const goal = startGoal(b);
+    const saved = await inTime(goal);
+    await gate!.query("COMMIT");
+    await goal;
+    const sql = `select label from ${table} where delivery_target=$1`;
+    expect((await client.query(sql, [to])).rows).toEqual([{ label: "new label" }]);
+    expect(saved).toMatchObject({ result: { goal: { objective: "Review" } } });
+  });
+  it("takes exclusive access before a goal repairs a mismatched conversation scope", async () => {
+    const b = chat();
+    const { sessionId } = b.scope;
+    const table = `${b.schema}.session_windows`;
+    const change = `update ${table} set session_scope='group' where session_id=$1`;
+    expect((await client.query(change, [sessionId])).rowCount).toBe(1);
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+    const goal = track(startGoal(b));
+    await poll(blocked).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect((await goal).result.goal?.objective).toBe("Review");
+    const sql = `select session_scope from ${table} where session_id=$1`;
+    expect((await client.query(sql, [sessionId])).rows).toEqual([
+      { session_scope: "conversation" },
+    ]);
   });
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",

@@ -14,10 +14,8 @@ import type {
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import {
   acceptSessionSourceValidation,
-  prepareSessionSourceAuthority,
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
-  type SessionSourceAssertion,
   type SessionSourceValidation,
 } from "./session-source-authority.js";
 
@@ -26,12 +24,13 @@ export async function mutateSessionGoalInWorker(
   agentId: string,
   execution: OpenClawAgentDatabaseExecution,
   input: SessionGoalManagementInput,
-  assertion: SessionSourceAssertion | undefined,
+  chatKeys: readonly string[],
+  prepareSource: () => Promise<PreparedSessionSourceAuthority>,
 ): Promise<SessionGoalManagementResult> {
   let source: PreparedSessionSourceAuthority;
   try {
     execution.assertCurrent();
-    source = await prepareSessionSourceAuthority(assertion);
+    source = await prepareSource();
   } catch (error) {
     await releaseSessionSourceAuthorities([execution], [error]);
     throw error;
@@ -42,7 +41,7 @@ export async function mutateSessionGoalInWorker(
     SessionGoalManagementResult
   >({
     database,
-    chatKeys: [input.sessionKey],
+    chatKeys,
     retainedExecution: execution,
     agentId,
     candidateKind: "session-goal-management",
@@ -75,7 +74,11 @@ export async function mutateSessionGoalInWorker(
           input: { agentId: database.agentId },
           command: {
             type: "session.goal.mutate",
-            input: { ...input, sources: source.checks.map(({ predicate }) => predicate) },
+            input: {
+              ...input,
+              sources: source.checks.map(({ predicate }) => predicate),
+              keyed: chatKeys.length > 0,
+            },
           },
         }),
       ),
