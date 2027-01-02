@@ -13,7 +13,11 @@ import {
   type FaceTimeCallStatusEvent,
 } from "./call-events.js";
 import type { FaceTimeConfig } from "./config.js";
-import { assertFaceTimeNativeAction } from "./helper-results.js";
+import {
+  assertFaceTimeNativeAction,
+  FaceTimeHelperUnsupportedActionError,
+  type HelperActionResult,
+} from "./helper-results.js";
 import type { FaceTimeHelperPeer, FaceTimeHelperSocketServer } from "./helper-rpc.js";
 import {
   doesFaceTimeCallMatchPendingDial,
@@ -153,22 +157,37 @@ export function createFaceTimeCallEventHandler(params: {
     retainAliases(call, event);
     let answerAttempted = false;
     try {
-      await params.callControl.startCallTalk(call);
-      if (
-        call.lifecycleAbort.signal.aborted ||
-        params.calls.active !== call ||
-        call.carrierHangupPending
-      ) {
-        throw new Error("FaceTime call closed before answer");
-      }
       const generation = call.beginAnswering();
       answerAttempted = true;
-      const answerResult = await call.runCarrierCommand({
-        generation,
-        action: async () => await params.helper.answerCall(callUUID),
-      });
-      assertFaceTimeNativeAction("answer", answerResult);
+      let answerResult: HelperActionResult;
+      try {
+        answerResult = await call.runCarrierCommand({
+          generation,
+          action: async () => await params.helper.answerCallWithMutedDownlink(callUUID),
+        });
+        assertFaceTimeNativeAction("answer-muted-downlink", answerResult);
+      } catch (error) {
+        if (!(error instanceof FaceTimeHelperUnsupportedActionError)) {
+          throw error;
+        }
+        answerAttempted = false;
+        await params.callControl.startCallTalk(call);
+        if (
+          call.lifecycleAbort.signal.aborted ||
+          params.calls.active !== call ||
+          call.carrierHangupPending
+        ) {
+          throw new Error("FaceTime call closed before answer", { cause: error });
+        }
+        answerAttempted = true;
+        answerResult = await call.runCarrierCommand({
+          generation,
+          action: async () => await params.helper.answerCall(callUUID),
+        });
+        assertFaceTimeNativeAction("answer", answerResult);
+      }
       retainHelperResultPeers(call, answerResult);
+      await params.callControl.startCallTalk(call);
       await params.callControl.activateCallTalk(call);
       params.logger.info("[facetime] answered authorized FaceTime call");
     } catch (error) {
@@ -223,6 +242,9 @@ export function createFaceTimeCallEventHandler(params: {
     }
     call.promoteCarrierCallUUID(callUUID);
     updateCallStatus(call, event);
+    if (call.phase === "answering") {
+      return;
+    }
     try {
       await params.callControl.startCallTalk(call);
       await params.callControl.activateCallTalk(call);

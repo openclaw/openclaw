@@ -8,6 +8,7 @@ import {
   DIAL_BUNDLES,
   FaceTimeHelperAmbiguousError,
   FaceTimeHelperUnavailableError,
+  FaceTimeHelperUnsupportedActionError,
   type FaceTimeHelperPeer,
   type HelperActionResult,
 } from "./helper-results.js";
@@ -123,6 +124,10 @@ export class FaceTimeHelperSocketServer {
 
   async answerCall(callUUID: string): Promise<HelperActionResult> {
     return await this.#sendActionToAll("answer-call", { callUUID });
+  }
+
+  async answerCallWithMutedDownlink(callUUID: string): Promise<HelperActionResult> {
+    return await this.#sendActionToAll("answer-call-muted-downlink", { callUUID });
   }
 
   async startCall(
@@ -563,6 +568,19 @@ export class FaceTimeHelperSocketServer {
           requiredPeerProcessIds.every((processId) => fulfilledProcessIds.has(processId)),
         helperResults: fulfilled,
       };
+    }
+    if (
+      results.every(
+        (result) =>
+          result.status === "rejected" &&
+          result.reason instanceof Error &&
+          !(result.reason instanceof FaceTimeHelperAmbiguousError) &&
+          result.reason.message === "Unknown action",
+      )
+    ) {
+      throw new FaceTimeHelperUnsupportedActionError(
+        "FaceTime helper action is unsupported: " + action,
+      );
     }
     const firstRejected = results.find(
       (result): result is PromiseRejectedResult => result.status === "rejected",

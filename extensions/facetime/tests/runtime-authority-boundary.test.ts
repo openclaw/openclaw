@@ -69,15 +69,46 @@ async function createWireHelper(socket: net.Socket) {
     "\n",
   );
   const actions: Payload[] = [];
+  let callPresent = false;
   await peer.authenticate(() => {
     lines.on("line", (line) => {
       const payload = peer.decode(JSON.parse(line) as Payload);
       actions.push(payload);
+      let response: Payload;
+      switch (payload.action) {
+        case "answer-call-muted-downlink":
+          callPresent = true;
+          response = {
+            outcome: "answered-muted",
+            muted: true,
+            is_uplink_muted: true,
+            downlink_muted: true,
+          };
+          break;
+        case "safety-mute":
+          response = {
+            outcome: "safe-muted",
+            muted: true,
+            is_uplink_muted: true,
+            downlink_muted: true,
+          };
+          break;
+        case "leave-call":
+          callPresent = false;
+          response = { outcome: "termination-requested" };
+          break;
+        case "inspect-call":
+          response = { outcome: callPresent ? "present" : "absent", found: callPresent };
+          break;
+        case "find-outgoing-call":
+          response = { found: true, call_uuid: "recovered-call" };
+          break;
+        default:
+          response = { found: false, cancelled: true, tombstoned: true };
+      }
       peer.send({
         transactionId: payload.transactionId,
-        ...(payload.action === "find-outgoing-call"
-          ? { found: true, call_uuid: "recovered-call" }
-          : { found: false, cancelled: true, tombstoned: true }),
+        ...response,
       });
     });
   });
@@ -156,7 +187,21 @@ describe("FaceTime production authority boundary", () => {
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining("isolated capture effect reached"),
     );
-    expect(peer.actions).toEqual([]);
+    for (const action of ["answer-call-muted-downlink", "leave-call"]) {
+      expect(peer.actions).toContainEqual(
+        expect.objectContaining({
+          action,
+          data: { callUUID: "recovered-call" },
+        }),
+      );
+    }
+    expect(
+      peer.actions.every(({ action }) =>
+        ["answer-call-muted-downlink", "safety-mute", "leave-call", "inspect-call"].includes(
+          String(action),
+        ),
+      ),
+    ).toBe(true);
   });
 
   it.each([
