@@ -358,7 +358,16 @@ export function createBackgroundCompactionHarness() {
             fx.summaries === "unusable"
               ? "No sections here."
               : body.includes("## Lasting facts")
-                ? `${CHECKPOINT}\n\n## Lasting facts\n- lasting-fact-from-history`
+                ? [
+                    `${CHECKPOINT}\n\n## Lasting facts\n- lasting-fact-from-history`,
+                    ...new Set(
+                      body.match(
+                        body.includes("carried-by-checkpoint")
+                          ? /(?<=\\n- )stated-fact-\w+/gu
+                          : /stated-fact-\w+/gu,
+                      ),
+                    ),
+                  ].join("\n- ")
                 : CHECKPOINT,
             size,
           );

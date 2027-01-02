@@ -431,7 +431,7 @@ export function createRequestBoundaryCompaction(params: {
     const readLastReplyAnchor = async () => {
       const target = params.session.sessionManager.getSessionTarget();
       const reply = params.session.sessionManager[sessionManagerReadTranscriptBranch]().findLast(
-        (entry) => entry.type === "message" && entry.message.role === "assistant",
+        (entry) => entry.type === "message" && entry.message.role !== "user",
       );
       if (!target?.storePath || !reply) {
         return undefined;

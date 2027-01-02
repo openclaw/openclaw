@@ -9,6 +9,7 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
@@ -466,6 +467,7 @@ describe("shared memory gateway", () => {
       expect(compactions(key)).toBe(1);
       expect(notesBodies[0]).not.toContain("carried-by-checkpoint");
       expectReusedPrefix(answers[0]!, notesBodies[0]!);
+      expect(toolResults(notesBodies[0]!)).toEqual(toolResults(summaryBodies[0]!));
       expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
       held.shift()?.();
       await maintenanceSettled(key);
@@ -476,28 +478,32 @@ describe("shared memory gateway", () => {
   );
 
   it.each([
-    { turn: "outlasts the cache", compacted: 1 },
-    { turn: "compacts twice", compacted: 2 },
+    { turn: "outlasts the cache", compacted: 1, expires: true },
+    { turn: "compacts twice", compacted: 2, expires: false },
+    { turn: "compacts twice and outlasts the cache", compacted: 2, expires: true },
   ])(
     "carries lasting facts into the notes of a long turn that $turn",
-    async ({ compacted }) => {
+    async ({ compacted, expires }) => {
       await start("memory");
-      const key = `agent:main:long-turn-facts-${compacted}`;
+      const key = `agent:main:long-turn-facts-${compacted}-${expires}`;
       fx.summaries = "write";
+      const question = "Plan a dinner, stated-fact-peanuts";
+      await send(key, question, 1_000);
       await runLongTurn(key, [
         { size: ABOVE_TRIGGER },
         { size: ABOVE_TRIGGER + 1_000 },
         ...(compacted === 1
-          ? [{ size: 20_000, before: () => expireHistory(key) }]
+          ? []
           : [{ size: 60_000, calls: 4, reads: true as const }, { size: ABOVE_TRIGGER }]),
+        { size: 20_000, ...(expires ? { before: () => expireHistory(key) } : {}) },
         { size: 21_000 },
       ]);
       await until(() => expect(notesBodies).toHaveLength(1));
       await maintenanceSettled(key);
       expect(compactions(key)).toBe(compacted);
       expect(count("summary")).toBe(compacted);
-      expect(notesBodies[0]).toContain("lasting-fact-from-history");
-      expect(summaryBodies.at(-1)).toContain("## Lasting facts");
+      expect(summaryBodies[0]).toContain(question);
+      expect(notesBodies[0]).toContain("\\n- stated-fact-peanuts");
       expect(stored(key)?.idleSummary).toBeUndefined();
     },
     180_000,
@@ -612,6 +618,51 @@ describe("shared memory gateway", () => {
         expect(body).not.toContain("First question");
         expect(body).not.toContain("carried-by-checkpoint");
       }
+    },
+    180_000,
+  );
+
+  it.each(["is gone", "cannot be read once"] as const)(
+    "handles owed notes of a chat that was reset when its history %s",
+    async (history) => {
+      await start("memory");
+      const key = `agent:main:long-turn-reset-${history.replaceAll(" ", "-")}`;
+      fx.notes = "hold";
+      fx.summaries = "write";
+      await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
+      await until(() => expect(count("notes")).toBe(1));
+      const { sessionId } = stored(key)!;
+      await chat.client.request("sessions.reset", { key });
+      fx.notes = "write";
+      if (history === "is gone") {
+        runOpenClawAgentWriteTransaction(
+          ({ db }) =>
+            db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(sessionId),
+          { agentId: "main" },
+        );
+      } else {
+        const open = SessionManager.openModelContextAsync.bind(SessionManager);
+        let failed = false;
+        vi.spyOn(SessionManager, "openModelContextAsync").mockImplementation((...args) => {
+          if (!failed && args[0].sessionId === sessionId) {
+            failed = true;
+            return Promise.reject(new Error("database is locked"));
+          }
+          return open(...args);
+        });
+        await send(key, "A new start", 5_000);
+        await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+        await maintenanceSettled(key);
+        expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
+      }
+      await send(key, "Asked in the new chat", 5_000);
+      await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+      await maintenanceSettled(key);
+      expect(count("notes")).toBe(history === "is gone" ? 1 : 2);
+      expect(stored(key)?.memoryFlush?.kind).not.toBe("failed");
+      await send(key, "Asked again in the new chat", 5_000);
+      await maintenanceSettled(key);
+      expect(count("notes")).toBe(history === "is gone" ? 1 : 2);
     },
     180_000,
   );

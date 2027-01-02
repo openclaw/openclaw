@@ -100,7 +100,8 @@ export async function openSummarizedHistory(
   try {
     const through = await readActiveTranscriptEntryAnchorAsync(source, signal);
     if (!through) {
-      throw new Error("The summarized reply is no longer in the active transcript.");
+      log.warn("The summarized history is gone; notes cannot quote it.");
+      return null;
     }
     const manager = await SessionManager.openModelContextAsync(source, {
       through,

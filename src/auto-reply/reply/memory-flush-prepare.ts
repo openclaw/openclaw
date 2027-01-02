@@ -184,6 +184,10 @@ export async function prepareMemoryFlushAttempt(params: {
     );
     const owed = sessionEntry.idleSummary;
     const chatWasReset = owed?.expiresAt === Number.MAX_SAFE_INTEGER;
+    if (chatWasReset && summarized === null) {
+      release();
+      return null;
+    }
     if (chatWasReset && !summarized) {
       throw new Error("Notes are due for a history before the reset that cannot be read.");
     }
@@ -193,11 +197,11 @@ export async function prepareMemoryFlushAttempt(params: {
       Date.now() < owed.expiresAt &&
       owed.route.provider === selection.provider &&
       owed.route.model === selection.model &&
-      summarized !== undefined &&
+      summarized &&
       readToolCheckpointSource(summarized[sessionManagerReadTranscriptBranch]()).pin !== undefined;
     params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
-      ...(cached || chatWasReset ? { history: summarized } : {}),
+      ...((cached || chatWasReset) && summarized ? { history: summarized } : {}),
       admission: params.preflightAdmission,
       source: {
         agentId,
