@@ -49,6 +49,9 @@ export function isCdpHostnameBlockedByPolicy(
   if (!normalizedHostname || blockedHostnames.length === 0) {
     return false;
   }
+  if (blockedHostnames.some((pattern) => pattern === "*" || pattern === "*.")) {
+    return true;
+  }
   return matchesHostnameAllowlist(normalizedHostname, blockedHostnames);
 }
 

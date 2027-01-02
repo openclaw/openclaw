@@ -128,6 +128,8 @@ describe("SSRF policy and pinning", () => {
     [{}, { blockedHostnames: [] }, true],
     [{}, { blockedHostnames: ["a"] }, false],
     [{ blockedHostnames: ["a"] }, { blockedHostnames: ["*.test"] }, false],
+    [{}, { blockedHostnames: ["*"] }, false],
+    [{}, { blockedHostnames: ["*."] }, false],
     [
       { dangerouslyAllowPrivateNetwork: true },
       { dangerouslyAllowPrivateNetwork: true, allowRfc2544BenchmarkRange: true },
@@ -224,6 +226,8 @@ describe("SSRF policy and pinning", () => {
   it.each([
     [" TRACKER.Example.COM... ", " tracker.example.com. "],
     ["ads.example.com", "*.example.com"],
+    ["example.com", "*"],
+    ["example.com", "*."],
   ])("blocks configured pattern %s / %s before DNS and allow rules", async (hostname, pattern) => {
     const lookupFn = vi.fn(async () => [ipv4]);
     const policy = resolveSsrFPolicyForUrl(new URL("https://tracker.example.com"), {
