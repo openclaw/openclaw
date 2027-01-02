@@ -20,7 +20,10 @@ import {
   sessionAttentionTooltipParts,
   sessionAttentionIconName,
 } from "../session-attention-presentation.ts";
-import { resolveSessionYieldWaitLabel } from "../session-leading-indicator.ts";
+import {
+  resolveSessionYieldWaitLabel,
+  showsSessionWaitRing,
+} from "../session-leading-indicator.ts";
 import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
@@ -86,6 +89,7 @@ export function SessionGlyph(props: {
   content: JSX.Element;
   running: boolean;
   queued?: boolean;
+  waiting?: boolean;
   runningLabel?: string;
   circular?: boolean;
   badge?: JSX.Element;
@@ -113,7 +117,10 @@ export function SessionGlyph(props: {
               class={[
                 "spinner-art",
                 "session-glyph__ring",
-                { "session-glyph__ring--queued": props.queued },
+                {
+                  "session-glyph__ring--queued": props.queued,
+                  "session-glyph__ring--waiting": props.waiting,
+                },
               ]}
               role="img"
               aria-label={label()}
@@ -121,7 +128,13 @@ export function SessionGlyph(props: {
           }
         >
           <span
-            class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
+            class={[
+              "session-glyph__trace",
+              {
+                "session-glyph__trace--queued": props.queued,
+                "session-glyph__trace--waiting": props.waiting,
+              },
+            ]}
             role="img"
             aria-label={label()}
           >
@@ -137,7 +150,7 @@ export function SessionGlyph(props: {
                 />
               </Show>
             </svg>
-            <Show when={!props.queued}>
+            <Show when={!props.queued && !props.waiting}>
               <span class="session-glyph__trace-run" style="left:16px;top:0">
                 <svg
                   viewBox="-11 -11 22 22"
@@ -456,6 +469,7 @@ export function renderSessionLeadingState(props: {
   const running = createMemo(
     () => ownRunActive() || (!pausedForMessage() && (Boolean(waitLabel()) || subagentsWorking())),
   );
+  const waiting = createMemo(() => showsSessionWaitRing(session()));
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
@@ -552,6 +566,7 @@ export function renderSessionLeadingState(props: {
         content={hasContent() ? content : undefined}
         running={showRun()}
         queued={ownRunQueued() && !subagentsWorking()}
+        waiting={waiting()}
         runningLabel={runningLabel()}
         circular={!hasIcon() && Boolean(channelAvatarUrl() || hasOwner())}
         ring={

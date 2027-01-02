@@ -13,6 +13,17 @@ export function resolveSessionYieldWaitLabel(reasons: SidebarRecentSession["yiel
       : undefined;
 }
 
+export function showsSessionWaitRing(session: SidebarRecentSession): boolean {
+  const reasons = session.yieldWaitReasons;
+  return Boolean(
+    reasons?.includes("background-command") &&
+    !reasons.includes("children") &&
+    !(session.isRunVisuallyActive ?? session.hasActiveRun) &&
+    !session.hasActiveSubagentRun &&
+    !(session.subagentSummary?.runningChildCount ?? session.runningChildCount),
+  );
+}
+
 export function showsSessionActivity(row: SidebarRecentSession): boolean {
   return Boolean(
     row.isRunVisuallyActive ||
