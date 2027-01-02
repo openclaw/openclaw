@@ -220,10 +220,12 @@ function createTierAndHintMatcher(
   const hintWildcards = new Map<string, HintRule[]>();
   const exactTier = new Map<string, boolean>();
   const tierWildcards = new Map<string, TierRule[]>();
-  let hintOrder = 0;
-  let tierOrder = 0;
+  const authoredKeyOrder = new Map<string, number>();
+  let entryOrder = 0;
 
   for (const [hintPath, hint] of Object.entries(hints)) {
+    const order = entryOrder++;
+    authoredKeyOrder.set(hintPath, order);
     const parts = splitPath(hintPath);
     if (parts.length === 0) {
       continue;
@@ -251,7 +253,7 @@ function createTierAndHintMatcher(
     const prefix = parts.slice(0, firstWildcard).join(".");
     const key = `${parts.length}:${prefix}`;
     const hintBucket = hintWildcards.get(key);
-    const hintRule: HintRule = { parts, hint, wildcardCount, order: hintOrder++ };
+    const hintRule: HintRule = { parts, hint, wildcardCount, order };
     if (hintBucket) {
       hintBucket.push(hintRule);
     } else {
@@ -263,7 +265,7 @@ function createTierAndHintMatcher(
         parts,
         advanced: hint.advanced!,
         wildcardCount,
-        order: tierOrder++,
+        order,
       };
       if (tierBucket) {
         tierBucket.push(tierRule);
@@ -357,6 +359,13 @@ function createTierAndHintMatcher(
       const dirtyBuckets = new Set<TierRule[]>();
       for (const [path, advanced] of entries) {
         const parts = splitPath(path);
+        if (parts.length === 0) {
+          continue;
+        }
+        const rootSegment = parts[0]!;
+        if (allowedRoots && rootSegment !== "*" && !allowedRoots.has(rootSegment)) {
+          continue;
+        }
         const firstWildcard = parts.indexOf("*");
         if (firstWildcard === -1) {
           exactTier.set(parts.join("."), advanced);
@@ -375,7 +384,9 @@ function createTierAndHintMatcher(
           bucket = [];
           tierWildcards.set(key, bucket);
         }
-        bucket.push({ parts, advanced, wildcardCount, order: tierOrder++ });
+        const order = authoredKeyOrder.get(path) ?? entryOrder++;
+        authoredKeyOrder.set(path, order);
+        bucket.push({ parts, advanced, wildcardCount, order });
         dirtyBuckets.add(bucket);
       }
       for (const bucket of dirtyBuckets) {

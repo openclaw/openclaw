@@ -322,6 +322,16 @@ describe("loadGatewayRuntimeConfigSchema", () => {
 
     expect(secondHints).toBe(firstHints);
     expect(secondSchema).toBe(firstSchema);
+
+    const channelChangedConfig: OpenClawConfig = {
+      ...secondConfig,
+      plugins: { entries: { matrix: { enabled: true } } },
+    };
+    const rebuiltSchema = loadGatewayRuntimeConfigSchema(channelChangedConfig);
+    expect(rebuiltSchema).not.toBe(firstSchema);
+    expect(
+      loadGatewayRuntimeConfigSchema({ ...channelChangedConfig, logging: { level: "warn" } }),
+    ).toBe(rebuiltSchema);
   });
 
   it("does not execute plugin setup probes while selecting channel schemas", async () => {
