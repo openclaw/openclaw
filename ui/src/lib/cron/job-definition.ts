@@ -6,14 +6,19 @@ export function patchCronJobDefinition(
   client: GatewayBrowserClient,
   job: Pick<CronJob, "id" | "configRevision">,
   patch: Record<string, unknown>,
-  ...options: [Parameters<GatewayBrowserClient["request"]>[2]?]
+  option?: Parameters<GatewayBrowserClient["request"]>[2] | "standalone",
 ): Promise<CronJob & { warning?: string }> {
   if (!job.configRevision) {
     throw new Error(t("cron.missingConfigRevision"));
   }
   return client.request<CronJob>(
     "cron.update",
-    { id: job.id, expectedConfigRevision: job.configRevision, patch },
-    ...options,
+    {
+      id: job.id,
+      expectedConfigRevision: job.configRevision,
+      patch,
+      ...(option === "standalone" ? { standalone: true } : {}),
+    },
+    ...(option && option !== "standalone" ? [option] : []),
   );
 }

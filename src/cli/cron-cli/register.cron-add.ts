@@ -389,6 +389,7 @@ export function registerCronAddCommand(cron: Command) {
             }
 
             const params = {
+              ...(opts.standalone ? { standalone: true } : {}),
               name,
               declarationKey,
               displayName,

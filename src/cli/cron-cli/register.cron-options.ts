@@ -23,6 +23,12 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--session <target>", "Session target (main|isolated|current|session:<id>)")
     .option("--session-key <key>", "Session key for job routing")
     .option(
+      "--standalone",
+      create
+        ? "Run as your signed-in account without a parent conversation"
+        : "Detach from the parent conversation and authorize with your account (requires --expected-config-revision)",
+    )
+    .option(
       "--wake <mode>",
       "Deprecated (now|next-heartbeat). Use the schedule to control job timing.",
       create ? "now" : undefined,

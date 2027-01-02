@@ -179,6 +179,7 @@ export function Advanced(
             <CronSelect
               {...props}
               field="payloadKind"
+              disabled={props.form.standalone}
               label={t("cron.form.action")}
               options={[
                 { value: "systemEvent", label: t("cron.form.systemEvent") },

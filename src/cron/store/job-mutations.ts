@@ -34,6 +34,7 @@ import {
   applyCronSaver,
   reconcileCronChannelRequesterAuthority,
   reconcileRuntimeAuthority,
+  resolveCronRequesterExecutionRevision,
 } from "../service/jobs-tool-policy.js";
 import { assertFailureDestinationSupport } from "../service/jobs-validation.js";
 import { applyDeclarativeJobSpec, createJob, prepareCronUpdateDraft } from "../service/jobs.js";
@@ -42,6 +43,7 @@ import {
   requiresCronRecreation,
   suspendedCronProfile,
 } from "../service/openclaw-id-impact.js";
+import { applyStandaloneCronJob } from "../standalone.js";
 import { type CronCreatorChannelCheck, resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import type {
@@ -400,6 +402,38 @@ export function planCronJobMutation(
         throw new TypeError("This automation is no longer offered to you. Refresh and try again.");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (options.makeStandalone) {
+        if (
+          Object.keys(mutation.patch).length > 0 ||
+          options.sourceConversation ||
+          options.bindSourceConversation ||
+          options.expectedOfferedOwner !== undefined ||
+          options.retireTemporary ||
+          options.adoptPersonalOwner ||
+          options.runtimeAuthority ||
+          options.toolsAllowProvenance ||
+          options.toolsAllowExecTarget ||
+          options.scheduledToolPolicy !== undefined ||
+          options.reauthorizeOpenClawId ||
+          options.watchedCommandExited
+        ) {
+          throw new TypeError("Make this automation standalone separately from other edits.");
+        }
+        applyStandaloneCronJob(nextJob, { cronConfig, defaultAgentId });
+        nextJob.ownerProfileId = options.makeStandalone.ownerProfileId;
+        if (
+          previousJob.ownerProfileId !== options.makeStandalone.storedOwnerProfileId ||
+          options.saver?.profileId !== nextJob.ownerProfileId ||
+          options.saver?.unsigned !== false ||
+          options.saver.guestLimit ||
+          options.makeStandalone.executionRevision !==
+            resolveCronRequesterExecutionRevision(nextJob)
+        ) {
+          throw new TypeError(
+            "Making an automation standalone requires fresh independent authorization from its current owner.",
+          );
+        }
+      }
       if (previousJob.openClawIdSuspension) {
         const profileId = suspendedCronProfile(previousJob);
         if (
@@ -423,65 +457,71 @@ export function planCronJobMutation(
       const patch = previousJob.openClawIdSuspension
         ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
         : mutation.patch;
-      prepareCronUpdateDraft(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      if (!options.makeStandalone) {
+        prepareCronUpdateDraft(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      }
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
-      prepareDelivery?.(previousJob, nextJob);
-      if (nextJob.delivery && options.preparedFailureDestination) {
-        nextJob.delivery.failureDestination = options.preparedFailureDestination;
-        assertFailureDestinationSupport(nextJob);
-      }
-      if (
-        previousJob.failureDeliveryIntent &&
-        (patch.delivery?.failureDestination?.to !== undefined ||
-          !isDeepStrictEqual(
-            declaredDeliveryFields(previousJob.delivery),
-            declaredDeliveryFields(nextJob.delivery),
-          ) ||
-          previousJob.agentId !== nextJob.agentId ||
-          previousJob.sessionKey !== nextJob.sessionKey ||
-          previousJob.sessionTarget !== nextJob.sessionTarget ||
-          previousJob.ownerProfileId !== nextJob.ownerProfileId)
-      ) {
-        delete nextJob.failureDeliveryIntent;
-      }
-      if (options.failureDeliveryIntent) {
-        nextJob.failureDeliveryIntent = options.failureDeliveryIntent;
-      }
-      finalizeUpdatedJob({
-        job: previousJob,
-        nextJob,
-        now,
-        schedulingInputsRequested:
-          mutation.patch.sessionTarget !== undefined ||
-          "sessionKey" in mutation.patch ||
-          "agentId" in mutation.patch ||
-          mutation.patch.payload !== undefined ||
-          mutation.patch.schedule !== undefined ||
-          options.streamSandbox !== undefined ||
-          mutation.patch.enabled !== undefined ||
-          "trigger" in mutation.patch ||
-          "pacing" in mutation.patch,
-        scheduleChanged: mutation.patch.schedule !== undefined,
-        disableRequested: patch.enabled === false,
-        explicitTriggerState: mutation.patch.state,
-        streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
-        isJobActive: () => previousJob?.state.runningAtMs !== undefined,
-        userTimezone,
-      });
-      if (options.retireTemporary) {
-        if (
-          previousJob.lifetime !== "temporary" ||
-          patch.enabled !== false ||
-          nextJob.enabled ||
-          nextJob.lifetime !== "temporary"
-        ) {
-          throw new TypeError("Refresh the temporary automation and review it again.");
+      if (options.makeStandalone) {
+        nextJob.updatedAtMs = now;
+      } else {
+        prepareDelivery?.(previousJob, nextJob);
+        if (nextJob.delivery && options.preparedFailureDestination) {
+          nextJob.delivery.failureDestination = options.preparedFailureDestination;
+          assertFailureDestinationSupport(nextJob);
         }
-        nextJob.state.retiredAtMs ??= now;
+        if (
+          previousJob.failureDeliveryIntent &&
+          (patch.delivery?.failureDestination?.to !== undefined ||
+            !isDeepStrictEqual(
+              declaredDeliveryFields(previousJob.delivery),
+              declaredDeliveryFields(nextJob.delivery),
+            ) ||
+            previousJob.agentId !== nextJob.agentId ||
+            previousJob.sessionKey !== nextJob.sessionKey ||
+            previousJob.sessionTarget !== nextJob.sessionTarget ||
+            previousJob.ownerProfileId !== nextJob.ownerProfileId)
+        ) {
+          delete nextJob.failureDeliveryIntent;
+        }
+        if (options.failureDeliveryIntent) {
+          nextJob.failureDeliveryIntent = options.failureDeliveryIntent;
+        }
+        finalizeUpdatedJob({
+          job: previousJob,
+          nextJob,
+          now,
+          schedulingInputsRequested:
+            mutation.patch.sessionTarget !== undefined ||
+            "sessionKey" in mutation.patch ||
+            "agentId" in mutation.patch ||
+            mutation.patch.payload !== undefined ||
+            mutation.patch.schedule !== undefined ||
+            options.streamSandbox !== undefined ||
+            mutation.patch.enabled !== undefined ||
+            "trigger" in mutation.patch ||
+            "pacing" in mutation.patch,
+          scheduleChanged: mutation.patch.schedule !== undefined,
+          disableRequested: patch.enabled === false,
+          explicitTriggerState: mutation.patch.state,
+          streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
+          isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+          userTimezone,
+        });
+        if (options.retireTemporary) {
+          if (
+            previousJob.lifetime !== "temporary" ||
+            patch.enabled !== false ||
+            nextJob.enabled ||
+            nextJob.lifetime !== "temporary"
+          ) {
+            throw new TypeError("Refresh the temporary automation and review it again.");
+          }
+          nextJob.state.retiredAtMs ??= now;
+        }
       }
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
@@ -525,8 +565,9 @@ export function planCronJobMutation(
     }
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
-      previousJob:
-        previousJob && options.bindSourceConversation
+      previousJob: options.makeStandalone
+        ? undefined
+        : previousJob && options.bindSourceConversation
           ? { ...previousJob, sourceConversation: nextJob.sourceConversation }
           : previousJob,
       toolsAllowProvenance: options.toolsAllowProvenance,
@@ -535,10 +576,12 @@ export function planCronJobMutation(
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
-      previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
+      !options.makeStandalone &&
+      previousJob !== undefined &&
+      nextJob.ownerProfileId !== previousJob.ownerProfileId;
     applyCronSaver({
       job: nextJob,
-      previousJob,
+      previousJob: options.makeStandalone ? undefined : previousJob,
       saver: options.saver,
     });
     if (!changedOwner) {

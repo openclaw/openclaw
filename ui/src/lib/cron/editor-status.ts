@@ -6,6 +6,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { retireCronViewerActions } from "./human-owner.ts";
 import { readCronStatus } from "./state.ts";
 import type { CronState } from "./types.ts";
 
@@ -74,6 +75,7 @@ export async function loadCronStatus(
         (fresh) => {
           if (ownsSelectedJob()) {
             if (fresh?.id !== selectedJob.id) {
+              state.cronEditingJob = retireCronViewerActions(selectedJob);
               return;
             }
             selectedJob.state = fresh.state;
@@ -82,6 +84,9 @@ export async function loadCronStatus(
               fresh.ownerProfileId !== selectedJob.ownerProfileId;
             if (changed) {
               opts?.onDefinitionChanged?.(fresh);
+              if (ownsSelectedJob()) {
+                state.cronEditingJob = retireCronViewerActions(selectedJob);
+              }
               return;
             }
             if (!fresh.configRevision) {
@@ -89,6 +94,7 @@ export async function loadCronStatus(
             }
             if (
               fresh.canManage !== selectedJob.canManage ||
+              fresh.canMakeStandalone !== selectedJob.canMakeStandalone ||
               fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
               fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
               fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
@@ -97,6 +103,7 @@ export async function loadCronStatus(
               state.cronEditingJob = {
                 ...selectedJob,
                 canManage: fresh.canManage,
+                canMakeStandalone: fresh.canMakeStandalone,
                 canAcceptTransfer: fresh.canAcceptTransfer,
                 reauthorizationRequired: fresh.reauthorizationRequired,
                 transferBlockedBySuspension: fresh.transferBlockedBySuspension,
@@ -106,8 +113,11 @@ export async function loadCronStatus(
           }
         },
         (error: unknown) => {
-          if (ownsSelectedJob() && request.reportErrors && (!opts?.coalesce || !request.queued)) {
-            state.cronError = formatUiError(error);
+          if (ownsSelectedJob()) {
+            state.cronEditingJob = retireCronViewerActions(selectedJob);
+            if (request.reportErrors && (!opts?.coalesce || !request.queued)) {
+              state.cronError = formatUiError(error);
+            }
           }
         },
       )

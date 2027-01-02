@@ -14,6 +14,9 @@ const enCron = {
     linkUnavailable: "Couldn’t open this automation. Reload this page to try again.",
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
+    standaloneSessionRequired:
+      "Standalone automations require an isolated session without a session key.",
+    standaloneDeliveryRequired: "Choose a delivery mode supported by this standalone automation.",
     changedOnGateway:
       "This automation changed on the Gateway. Check the latest settings shown here, then try again.",
     toggleConflict:
@@ -131,6 +134,14 @@ const enCron = {
       pauseJob: "Pause: {name}",
       resumeJob: "Resume: {name}",
       clone: "Clone",
+      makeStandalone: "Make standalone",
+      standaloneUnsaved:
+        "To make this automation standalone, open Edit and save or discard your changes first.",
+      standaloneTitle: "Make “{name}” standalone?",
+      standaloneMessage:
+        "Archiving the chat will no longer pause this automation. It will run under your account in the agent’s workspace, without the chat’s memory or permissions.",
+      standaloneDetails:
+        "Check the prompt or script, file paths, and delivery first. The schedule and history stay the same. Paused automations stay paused.",
       remove: "Delete",
       removeConfirmTitle: "Delete “{name}”?",
       removeConfirmMessage:
@@ -265,6 +276,10 @@ const enCron = {
       timezoneHelp: "Leave blank to use the time zone of the computer running OpenClaw.",
       activeHoursTimezoneHelp: "Leave blank to use your time zone.",
       runsIn: "Runs in",
+      standalone: "Run independently of chats",
+      standaloneHelp:
+        "Keep running when a chat is archived. Use your account and the agent’s workspace, not a chat’s memory or permissions.",
+      standaloneSession: "Choose its own session and remove the chat destination first.",
       mainSession: "Main session",
       currentSession: "Its own session with recent chat",
       reportTo: "Report to",

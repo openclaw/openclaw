@@ -6,6 +6,7 @@ import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
+import { canOfferStandalone } from "../../cron/standalone.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -122,15 +123,23 @@ export function cronViewerAccess(
   const pending = view.pendingOwnerProfileId;
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
+    const actions =
+      current &&
+      !pending &&
+      human.directWriter &&
+      canOfferStandalone(current) &&
+      human.owns(current)
+        ? { canManage, canMakeStandalone: true }
+        : { canManage };
     if (!current || !human.admin) {
-      return { canManage };
+      return actions;
     }
     if (current.openClawIdSuspension) {
       return { canManage, transferBlockedBySuspension: true };
     }
     const canAcceptTransfer = canTakeCronJobOwnership(current);
     const sharedOwner = human.profileId === GATEWAY_OWNER_PROFILE_ID && human.directWriter;
-    return { canManage, ...(!canAcceptTransfer || sharedOwner ? { canAcceptTransfer } : {}) };
+    return { ...actions, ...(!canAcceptTransfer || sharedOwner ? { canAcceptTransfer } : {}) };
   }
   const offer =
     current &&

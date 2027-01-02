@@ -18,6 +18,7 @@ import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import type { CronDeliveryChannelRead } from "../../cron/delivery-target-validation.js";
 import { cronAddResultReadView } from "../../cron/job-read-view.js";
 import { readPluginCommandCreation } from "../../cron/plugin-command-creation.js";
+import { assertStandaloneCronDefinition } from "../../cron/standalone.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
 import { cronCreateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
@@ -45,7 +46,11 @@ import {
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
-import { canTakeCronJobOwnership, isAnotherPersonsCronJob } from "./cron-human-owner.js";
+import {
+  canTakeCronJobOwnership,
+  captureHumanCronAccess,
+  isAnotherPersonsCronJob,
+} from "./cron-human-owner.js";
 import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
@@ -103,9 +108,39 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const callerScope = readCronCallerScope(client);
+  const { standalone, ...definition } = candidate;
   // SAFETY: cron.add validates this shape; createJob normalizes its nullable selectors.
-  const jobCreate = applyCronCreateCallerScopeDefault(candidate as CronJobCreate, callerScope);
+  const jobCreate = applyCronCreateCallerScopeDefault(definition as CronJobCreate, callerScope);
   const cfg = context.getRuntimeConfig();
+  if (standalone) {
+    if (
+      callerScope ||
+      !client?.internal?.authenticatedOperator ||
+      !captureHumanCronAccess(client).directWriter
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.add",
+        "Sign in directly to create a standalone automation.",
+      );
+      return;
+    }
+    if (
+      jobCreate.sessionTarget !== "isolated" ||
+      jobCreate.sessionKey ||
+      jobCreate.owner ||
+      jobCreate.declarationKey ||
+      jobCreate.activationPending ||
+      commandCreation.creation
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.add",
+        "Use an isolated job without a conversation, owner override, or declaration key.",
+      );
+      return;
+    }
+  }
   const creator = await prepareCronCreatorSession({
     context,
     client,
@@ -209,6 +244,24 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       },
       cfg,
     );
+    if (
+      standalone &&
+      (!creatorOptions.saver ||
+        creatorOptions.saver.unsigned !== false ||
+        creatorOptions.saver.guestLimit ||
+        creatorOptions.saver.profileId !== sessionCreatorProfileId(creatorOptions.createdActor))
+    ) {
+      throw new TypeError("Authorize this automation from your signed-in account.");
+    }
+    if (standalone) {
+      assertStandaloneCronDefinition(
+        { ...jobCreate, createdActor: creatorOptions.createdActor },
+        {
+          cronConfig: cfg.cron,
+          defaultAgentId,
+        },
+      );
+    }
     await assertValidCronSessionTarget(jobCreate, cfg);
     if (!jobCreate.declarationKey) {
       await assertValidCronCreateDelivery(

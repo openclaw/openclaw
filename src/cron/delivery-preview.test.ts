@@ -34,6 +34,7 @@ import {
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
 import {
+  assertStandaloneDeliveryUnchanged,
   resolveCronDeliveryPreview,
   resolveCronDeliveryPreviews,
   resolveCronReportDestination,
@@ -262,6 +263,30 @@ it("previews the outgoing Telegram topic when an automation keeps a separate thr
       job.delivery = { mode: "announce", channel: "telegram", to, threadId: 111 };
       expect(await preview()).toEqual(externalPreview(expected));
     }
+  }));
+
+it("checks a standalone webhook job’s separate Telegram failure topic", () =>
+  withCurrentOrigin({}, async ({ cfg, job }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    cfg.session = { ...cfg.session, dmScope: "per-channel-peer" };
+    job.sessionKey = "agent:main:telegram:direct:12345:thread:12345:42";
+    job.delivery = { mode: "webhook", to: "https://example.test/report" };
+    job.failureAlert = { mode: "announce", channel: "telegram", accountId: "default", to: "12345" };
+    const check = () =>
+      assertStandaloneDeliveryUnchanged(cfg, job, {
+        ...job,
+        sessionTarget: "isolated",
+        sessionKey: undefined,
+      });
+    await expect(check()).rejects.toThrow(/thread/);
+    job.failureAlert.threadId = 42;
+    await expect(check()).resolves.toBeUndefined();
   }));
 
 it("prefers the persistent target over the creator's route", () =>

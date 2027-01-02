@@ -116,6 +116,31 @@ The last three have a `--no-` form. `edit --clear-active-hours` and `edit --clea
 
 `--light-context` runs an isolated agent job without the workspace bootstrap files. On `add` or `create`, pass a message with `--message` or as a positional argument; `--light-context` is rejected with `--system-event`, `--command`, `--command-argv`, or `--script` before reading script input.
 
+### Run independently of a conversation
+
+`--session isolated` gives each run its own session. It does **not** remove a job's link to the conversation that created it. Use `--standalone` for a recurring duty that should keep running after you archive or delete that conversation.
+
+```bash
+openclaw automations add "0 7 * * *" "Summarize overnight updates." \
+  --name "Morning brief" --standalone --tools read --no-deliver
+
+openclaw automations get <jobId>
+openclaw automations edit <jobId> --standalone --expected-config-revision <configRevision>
+```
+
+| Option                                  | Use                                                                                             |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--standalone`                          | Create an independent job or detach an existing job as its owner.                               |
+| `--expected-config-revision <revision>` | Required with `edit --standalone`. Pass the `configRevision` you reviewed in `automations get`. |
+
+Sign in as the job's owner. Review the prompt or script, allowed tools, paths, and delivery in the output of `get`. Pass the `configRevision` from that same output. If the job changes, review it again before retrying. This authorizes execution under your account in the agent's workspace, without the conversation's workspace, memory, or grants. Paths in the prompt or script are not rewritten.
+
+Use a time-based script or agent turn and choose no delivery, a webhook, or an explicit external channel, account (`--account`), and recipient. For new jobs, omit `--session-key`. Detach an existing `current` or `isolated` job separately from other edits, between runs. Its ID, run history, schedule, delivery, and enabled state stay the same. A paused job stays paused until you run `openclaw automations enable <jobId>`.
+
+Detaching removes the link without keeping a copy of the original conversation identifiers on the job. Automatic repair requests no longer go to the original conversation. For separate failure alerts, use a webhook or set the external channel, recipient, and sending account (`--failure-alert-account-id`). Specify any required thread explicitly before detaching.
+
+Jobs with a pending owner transfer, a pinned execution target, a separate app grant, or an account binding that cannot be carried over stay unchanged. Create a new standalone job for those cases.
+
 ### Binding older jobs to their conversation
 
 Older jobs can know their conversation only by session key. They still use its memory. To also give them the conversation's resources, ask the agent in that conversation to bind the job. You must be a Control UI administrator or the channel owner. `openclaw automations bind` does not work from a terminal.

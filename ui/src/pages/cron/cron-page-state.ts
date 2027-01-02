@@ -7,6 +7,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
@@ -16,6 +17,7 @@ import {
   canManageCronJob,
   canAcceptCronTransfer,
   resolveCronTakeover,
+  retireCronViewerActions,
   canExecuteCronJob,
 } from "../../lib/cron/human-owner.ts";
 import {
@@ -27,6 +29,7 @@ import {
   invalidateCronRefresh,
   isCronMutationBlocked,
   loadCronJobsPage,
+  makeCronStandalone,
   removeCronJob,
   resumeCronDraft,
   runCronJob,
@@ -209,7 +212,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (changed) {
         invalidateCronMutation(cron);
         const retireViewer = (job: CronJob) => ({
-          ...job,
+          ...retireCronViewerActions(job),
           canManage: undefined,
           canAcceptTransfer: undefined,
         });
@@ -865,6 +868,38 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
     onApplyReviewOffer: (job: CronJob, offer: CronReviewOffer) =>
       runCronAdminTask(job, (cronState) => applyCronReviewOffer(cronState, job, offer)),
+    onMakeStandalone: async (job: CronJob) => {
+      const view = presentation.capture();
+      const scope = gateway.capture();
+      if (!scope || !job.canMakeStandalone || !job.configRevision) {
+        return;
+      }
+      if (cron.cronFormEdited) {
+        cron.cronNotice = t("cron.actions.standaloneUnsaved");
+        publish();
+        return;
+      }
+      const confirmed = await showConfirmDialog({
+        title: t("cron.actions.standaloneTitle", { name: job.displayName ?? job.name }),
+        message: t("cron.actions.standaloneMessage"),
+        details: t("cron.actions.standaloneDetails"),
+        confirmLabel: t("cron.actions.makeStandalone"),
+      });
+      if (
+        !confirmed ||
+        !presentation.isCurrent(view) ||
+        !gateway.isCurrent(scope) ||
+        !cron.cronEditingJob?.canMakeStandalone ||
+        cron.cronEditingJob.id !== job.id ||
+        cron.cronEditingJob.configRevision !== job.configRevision ||
+        cron.cronFormEdited ||
+        !readingHistory()
+      ) {
+        return;
+      }
+      const selected = cron.cronEditingJob;
+      await presentation.runTask((current) => makeCronStandalone(current, selected));
+    },
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));

@@ -2,6 +2,7 @@ import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAddOptions, CronSaver } from "../service/job-options.types.js";
 import type { CronNotificationIntent } from "../service/notification-intents.js";
+import type { CronUpdateOptions } from "../service/state.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type {
   CronDelivery,
@@ -31,6 +32,7 @@ type CronJobMutationOptions = Pick<
 > & {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
+  makeStandalone?: CronUpdateOptions["makeStandalone"];
   watchedCommandExited?: true;
   retireTemporary?: true;
   expectedOfferedOwner?: string;

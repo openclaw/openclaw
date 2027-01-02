@@ -34,6 +34,10 @@ export function canManageCronJob(
   );
 }
 
+export function retireCronViewerActions(job: CronJob): CronJob {
+  return job.canMakeStandalone ? { ...job, canMakeStandalone: undefined } : job;
+}
+
 export function canAcceptCronTransfer(
   gateway: ApplicationContext["gateway"],
   job: CronJob,

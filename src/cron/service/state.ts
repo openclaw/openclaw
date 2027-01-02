@@ -679,6 +679,11 @@ export type CronUpdateOptions = Pick<
   watchedCommandExited?: true;
   retireTemporary?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
+  makeStandalone?: {
+    storedOwnerProfileId: string;
+    ownerProfileId: string;
+    executionRevision: string;
+  };
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 };
 

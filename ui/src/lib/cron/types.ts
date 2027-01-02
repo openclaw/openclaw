@@ -28,6 +28,7 @@ export type CronFormState = {
   description: string;
   agentId: string;
   sessionKey: string;
+  standalone?: boolean;
   clearAgent: boolean;
   enabled: boolean;
   lifetime?: CronJob["lifetime"];

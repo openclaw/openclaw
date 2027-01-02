@@ -533,6 +533,7 @@ async function prepareUpdate(params: {
       toolsAllowProvenance: opts?.toolsAllowProvenance,
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
+      makeStandalone: opts?.makeStandalone,
       watchedCommandExited: opts?.watchedCommandExited,
       retireTemporary: opts?.retireTemporary,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
