@@ -108,9 +108,12 @@ Without named operator roles (`gateway.roles`), chat apps get only alerts that n
 
 **When you get no message.** OpenClaw skips a notification when you already see it:
 
-- The conversation is in that same chat account.
+- The agent's finished answer is already in that direct message.
+- For an approval, the request came from that same chat account.
 - You are viewing the session in the Control UI.
 - [Approval forwarding](/tools/exec-approvals) or the channel's own approval messages cover that account.
+
+When the agent asks a question in that direct message, you get the notification there as well.
 
 Approval alerts go to the person who asked and to administrators. OpenClaw does not send another message when an approval is resolved.
 
