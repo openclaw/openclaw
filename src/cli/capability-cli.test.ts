@@ -1645,6 +1645,12 @@ describe("capability cli", () => {
     }
   });
 
+  it.each(["", " \t"])("rejects blank video --output %j before generation", async (output) => {
+    await expect(generateVideo("--output", output)).rejects.toThrow("exit 1");
+    expect(mocks.generateVideo).not.toHaveBeenCalled();
+    expectRuntimeErrorContains("--output must not be blank.");
+  });
+
   it.each(["   ", "0", "-5", "0.4", "abc", "Infinity", "1e309", "9007199254740992"])(
     "rejects invalid video duration %s before dispatch",
     async (duration) => {
