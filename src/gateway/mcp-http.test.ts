@@ -494,7 +494,7 @@ const DEEP_RESEARCH_ACTION_SCHEMA = {
 };
 
 describe("buildMcpToolSchema", () => {
-  it("preserves own prototype-named union properties without requiring inherited names", () => {
+  it("preserves own prototype-named properties and explicit required-only constraints", () => {
     const properties = Object.fromEntries(
       ["__proto__", "toString"].map((key) => [key, { type: "string" }]),
     );
@@ -510,7 +510,7 @@ describe("buildMcpToolSchema", () => {
     expect(entry?.inputSchema.properties).toEqual(properties);
     expect(Object.keys(entry?.inputSchema.properties ?? {})).toEqual(["__proto__", "toString"]);
     expect(JSON.stringify(entry?.inputSchema.properties)).toContain('"__proto__"');
-    expect(entry?.inputSchema.required).toEqual(["__proto__", "toString"]);
+    expect(entry?.inputSchema.required).toEqual(["__proto__", "toString", "valueOf"]);
   });
 
   it("flattens usable schemas from malformed and boolean union variants", () => {
