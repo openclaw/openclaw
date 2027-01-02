@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -190,17 +192,33 @@ class ChatImagePreviewTest {
   @Test
   fun draftPhotoDoesNotFlashFallbackIconWhileBase64Decodes() {
     val encoded = android.util.Base64.encodeToString(pngFixture("DRAFT"), android.util.Base64.NO_WRAP)
-    val item = PendingAttachment(id = "draft-1", fileName = "photo.png", mimeType = "image/png", base64 = encoded)
+    val previewBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.asImageBitmap()
+    val items =
+      mutableStateOf(
+        listOf(
+          PendingAttachment(
+            id = "draft-1",
+            fileName = "photo.png",
+            mimeType = "image/png",
+            base64 = "",
+            preparation = AttachmentPreparation.Preparing,
+            previewUri = "content://picker/photo.png",
+          ),
+        ),
+      )
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
-        ClawDesignTheme { ChatDraftAttachments(listOf(item), onRemove = {}, onRetry = {}) }
+        ClawDesignTheme { ChatDraftAttachments(items.value, onRemove = {}, onRetry = {}, loadPreview = { _, _ -> previewBitmap }) }
       }
     }
     composeRule.waitForIdle()
-    val pending = composeRule.onNodeWithContentDescription("View photo.png").captureToImage().asAndroidBitmap()
-    val bg = pending.getPixel(pending.width / 2, 8)
-    val noFallbackIcon = (pending.width / 4 until pending.width * 3 / 4).all { x -> pending.getPixel(x, pending.height / 2) == bg }
-    assertTrue(noFallbackIcon)
+    composeRule.runOnIdle {
+      items.value = listOf(PendingAttachment(id = "draft-1", fileName = "photo.png", mimeType = "image/png", base64 = encoded))
+    }
+    composeRule.waitForIdle()
+    val handoff = composeRule.onNodeWithContentDescription("View photo.png").captureToImage().asAndroidBitmap()
+    val pixel = handoff.getPixel(handoff.width / 2, handoff.height / 2)
+    assertTrue(Color.red(pixel) > 200 && Color.green(pixel) < 40)
   }
 
   private fun openPhoto(restoration: StateRestorationTester? = null) {
