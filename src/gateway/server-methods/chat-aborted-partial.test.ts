@@ -2,7 +2,8 @@ import { rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
   CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
   FailoverError,
@@ -16,6 +17,7 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { bindAgentAssistantSource } from "../../infra/agent-events.js";
@@ -23,12 +25,22 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { describeWatchdogStop } from "../../sessions/session-controller.watchdog-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { fillSessionStoreQueue } from "../session-read-capacity.test-support.js";
+import * as sessionWorker from "../session-utils-store-worker.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import * as partial from "./chat-aborted-partial.js";
 import { createAbortTestRunState } from "./chat.abort.test-helpers.js";
+
+const diskFull = useSqliteWorkerFault([
+  {
+    name: "disk_full",
+    match: /^insert into transcript_events\b/u,
+    sql: `CREATE TEMP TRIGGER disk_full BEFORE INSERT ON main.transcript_events
+      BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`,
+  },
+]);
 
 async function armStoppedRun(
   sessionsDir: string,
@@ -108,6 +120,8 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
       await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
       const beforeParent = await loadTranscriptEvents(parent);
       try {
+        await using queue = cause === "rpc" ? fillSessionStoreQueue() : undefined;
+        using reads = queue ? undefined : vi.spyOn(sessionStoreLane.pool, "run");
         await withOwnedSessionTranscriptWrites(
           {
             sessionTarget: parent,
@@ -118,6 +132,14 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
         );
         producer.resolve(undefined);
         await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+        if (queue) {
+          expect(queue.refusals).toHaveLength(0);
+          expect(queue.pool.getSnapshot().pendingTasks).toBeGreaterThan(0);
+          queue.release();
+        } else {
+          expect(reads).toHaveBeenCalled();
+          expect(reads?.mock.calls.some(([, options]) => options.pointRead)).toBe(false);
+        }
         const saved = (await loadTranscriptEvents(run.scope)).filter(
           (event) => (event as { type?: string }).type === "message",
         );
@@ -138,6 +160,34 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
         run.registration.cleanup();
       }
     }),
+);
+
+it.each([
+  { name: "nothing when the turn had already finished", finished: true, saved: 0 },
+  { name: "once when the message and its turn are both stopped", finished: false, saved: 1 },
+])("saves $name", ({ finished, saved }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const producer = createDeferred<unknown>();
+    const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+    try {
+      if (finished) {
+        producer.resolve(undefined);
+        await producer.promise;
+      }
+      run.stop("watchdog");
+      run.stop("rpc");
+      producer.resolve(undefined);
+      await run.entry.adapter.abortedPartialSave;
+      const events = await loadTranscriptEvents(run.scope);
+      expect(events.filter((event) => JSON.stringify(event).includes(run.text))).toHaveLength(
+        saved,
+      );
+    } finally {
+      producer.resolve(undefined);
+      await run.entry.adapter.abortedPartialSave;
+      run.registration.cleanup();
+    }
+  }),
 );
 
 it.each([
@@ -196,17 +246,15 @@ it("saves a stopped reply once the full disk has space again", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const producer = createDeferred<unknown>();
     const run = await armStoppedRun(state.sessionsDir(), producer.promise);
-    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     try {
-      db.exec(`CREATE TRIGGER disk_full BEFORE INSERT ON transcript_events
-        BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+      diskFull.enable();
       run.stop();
       producer.resolve(undefined);
       await vi.waitFor(() =>
         expect(run.warn).toHaveBeenCalledWith(expect.stringContaining("disk is full")),
       );
       expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
-      db.exec("DROP TRIGGER disk_full");
+      diskFull.disable();
       await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
       const saved = (await loadTranscriptEvents(run.scope)).filter(
         (event) => (event as { type?: string }).type === "message",
@@ -214,7 +262,7 @@ it("saves a stopped reply once the full disk has space again", () =>
       expect(saved).toHaveLength(1);
       expect(run.broadcast).not.toHaveBeenCalled();
     } finally {
-      db.exec("DROP TRIGGER IF EXISTS disk_full");
+      diskFull.disable();
       await run.entry.adapter.abortedPartialSave;
       run.registration.cleanup();
     }
@@ -269,6 +317,63 @@ it.each(["shared turn history", "normal runner"] as const)(
           [{ type: "text", text: "Tail." }],
         ]);
       } finally {
+        producer.resolve(undefined);
+        await run.entry.adapter.abortedPartialSave;
+        run.registration.cleanup();
+      }
+    }),
+);
+
+it.for(["discard", "reject"] as const)(
+  "settles the pending Stop lookup before %s returns",
+  (outcome, test) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const producer = createDeferred<unknown>();
+      const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+      const cancelled = createDeferred();
+      const release = createDeferred();
+      const settled: string[] = [];
+      using read = vi
+        .spyOn(sessionWorker, "loadGatewaySessionEntryReadOnlyInWorker")
+        .mockImplementationOnce(async ({ signal }) => {
+          signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+          await release.promise;
+          settled.push("lookup");
+          throw new Error("Snapshot withdrawn");
+        });
+      try {
+        run.stop();
+        const save = expectDefined(run.entry.adapter.abortedPartialSave, "partial save").then(
+          (result) => {
+            settled.push("save");
+            return result;
+          },
+        );
+        if (outcome === "reject") {
+          producer.reject(new Error("Producer settlement failed"));
+        } else {
+          producer.resolve(
+            new FailoverError("Producer validation failed", {
+              reason: "format",
+              code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+            }),
+          );
+        }
+        expect(
+          await withinTest(
+            Promise.race([cancelled.promise.then(() => "cancelled"), save.then(() => "returned")]),
+            test.signal,
+          ),
+        ).toBe("cancelled");
+        expect(read.mock.calls[0]?.[0].pointRead).toBe(true);
+        release.resolve();
+        expect(await save).toBe(
+          outcome === "reject" ? partial.ABORTED_PARTIAL_PERSISTENCE_WARNING : undefined,
+        );
+        expect(settled).toEqual(["lookup", "save"]);
+        expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
+      } finally {
+        release.resolve();
         producer.resolve(undefined);
         await run.entry.adapter.abortedPartialSave;
         run.registration.cleanup();

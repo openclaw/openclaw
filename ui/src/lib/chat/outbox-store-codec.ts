@@ -5,6 +5,7 @@ import { readNonBlankString as normalizeOptionalString } from "@openclaw/normali
 import { readChatAppContext } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import { normalizeQueueMode } from "../../../../src/auto-reply/reply/queue/normalize.js";
 import { readChatWorkContext } from "../../../../src/chat/work-context.js";
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
@@ -38,8 +39,6 @@ export type StoredComposerState = {
   gatewayOwner: string;
   sessions: Record<string, StoredComposerSession>;
   recovery: Record<string, StoredComposerRecovery>;
-  legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
-  recoveryBlocked?: true;
   retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
@@ -84,7 +83,6 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.savedRecording === right.savedRecording &&
     JSON.stringify(recordingTarget(left.attachments)) ===
       JSON.stringify(recordingTarget(right.attachments)) &&
-    left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.offlineTarget === right.offlineTarget &&
     (!left.offlineTarget ||
@@ -275,14 +273,8 @@ export function normalizeStoredQueueItem(
   if (sessionId) {
     item.sessionId = sessionId;
     if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
-      item.offlineTarget = entry.offlineTarget;
+      item.offlineTarget = "captured";
     }
-  }
-  if (
-    (item.intent || item.offlineTarget) &&
-    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
-  ) {
-    item.expectedLeafEntryId = entry.expectedLeafEntryId;
   }
   if (typeof entry.orderKey === "number" && Number.isFinite(entry.orderKey)) {
     item.orderKey = entry.orderKey;
@@ -300,6 +292,8 @@ export function normalizeStoredQueueItem(
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
+  } else if (item.offlineTarget) {
+    item.queueMode = offlineQueueMode(text);
   }
   if (attachments.length) {
     item.attachments = attachments;
@@ -319,7 +313,7 @@ export function normalizeStoredQueueItem(
     (entry.sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
   ) {
     item.sendState = "failed";
-    item.sendError = "Command was interrupted. Review the conversation before retrying.";
+    item.sendError = t("chat.sendErrors.commandInterrupted");
   } else if (entry.sendState === "steering") {
     item.sendState = "waiting-reconnect";
   } else if (entry.sendState === "submitting") {
@@ -337,7 +331,12 @@ export function normalizeStoredQueueItem(
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
+  for (const key of [
+    "sendError",
+    "sendRunId",
+    "supersededFailureRunId",
+    "replacesQueued",
+  ] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
@@ -345,6 +344,9 @@ export function normalizeStoredQueueItem(
   }
   if (entry.waitingForInjection === true) {
     item.waitingForInjection = true;
+  }
+  if (entry.paused === true) {
+    item.paused = true;
   }
   if (
     item.sendState === "failed" &&
@@ -379,16 +381,18 @@ export function normalizeStoredQueueItem(
   }
   const attempted =
     item.sendRunId && ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined);
+  if (attempted && entry.admissionPending === true) {
+    item.admissionPending = true;
+  }
   if (
-    attempted &&
-    item.offlineTarget === "guarded" &&
-    (entry.sendState === "held" || entry.sendState === "sending")
+    (item.intent || item.offlineTarget || item.admissionPending) &&
+    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
   ) {
-    const stopped = normalizeOptionalString(entry.retryAbortedAttempt);
-    if (stopped) {
-      item.retryAbortedAttempt = stopped;
-      item.sendState = "held";
-    }
+    item.expectedLeafEntryId = entry.expectedLeafEntryId;
+  }
+  if (attempted && entry.offlineTarget === "guarded") {
+    item.sendState = "held";
+    item.sendError ??= t("chat.sendErrors.sendInterrupted");
   }
   if (
     attempted &&
@@ -414,7 +418,7 @@ export function normalizeStoredQueueItem(
   }
   if (
     attempted &&
-    item.offlineTarget === "guarded" &&
+    item.offlineTarget &&
     entry.sendState !== "failed" &&
     item.sendState === "failed"
   ) {
@@ -425,6 +429,10 @@ export function normalizeStoredQueueItem(
     item.sendError = t("chat.queue.destinationMismatch");
   }
   return item;
+}
+
+export function offlineQueueMode(text: string): "followup" | undefined {
+  return /^\s*\//u.test(text) || isBangCommandInput(text) ? undefined : "followup";
 }
 
 export function normalizeStoredSession(
@@ -448,18 +456,11 @@ export function normalizeStoredSession(
   if (Array.isArray(entry.queue) && entry.queue.length > MAX_RETAINED_QUEUE_ITEMS) {
     return null;
   }
-  const normalizedQueue = Array.isArray(entry.queue)
+  const queue = Array.isArray(entry.queue)
     ? entry.queue
         .map((item) => normalizeStoredQueueItem(item, scope))
         .filter((item): item is ChatQueueItem => item !== null)
     : undefined;
-  const removedQueueItemIds = Array.isArray(entry.removedQueueItemIds)
-    ? entry.removedQueueItemIds
-        .map(normalizeOptionalString)
-        .filter((id): id is string => id !== undefined)
-    : undefined;
-  const removedIds = new Set(removedQueueItemIds ?? []);
-  const queue = normalizedQueue?.filter((item) => !removedIds.has(item.id));
   const updatedAt = asFiniteNumber(entry.updatedAt) ?? Date.now();
   const storedDraftRevision =
     typeof entry.draftRevision === "number" && Number.isSafeInteger(entry.draftRevision)

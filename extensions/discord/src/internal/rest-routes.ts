@@ -26,6 +26,10 @@ export function createRouteKey(method: string, path: string): string {
   return `${method.toUpperCase()} ${redactWebhookTokenInPath(pathname)}`;
 }
 
+export function isInteractionCallback(routeKey: string): boolean {
+  return /^POST \/interactions\/\d+\/[^/]+\/callback$/.test(routeKey);
+}
+
 function readTopLevelRouteKey(path: string): string {
   const [pathname = path] = path.split("?");
   const [first, id, token] = pathname.replace(/^\/+/, "").split("/");

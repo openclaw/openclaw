@@ -1,6 +1,8 @@
 import type { Client, ClientConfig } from "pg";
 
 export const APPLICATION_NAME_BYTES = 63;
+export const POSTGRES_APPLICATION_NAME_IF_EMPTY =
+  "CASE WHEN current_setting('application_name') = '' THEN set_config('application_name', $1, false) END";
 
 function hasPostgresApplicationName(connectionString: string) {
   if (connectionString.startsWith("/")) {

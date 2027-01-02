@@ -18,7 +18,6 @@ export type ProfileSource = readonly [
         runtime?: "muse";
         canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
-        pluginOnly?: true;
       }
     | {
         provider: string | readonly string[];
@@ -26,19 +25,17 @@ export type ProfileSource = readonly [
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
         fallback: "defaultThinkingLevel";
         classId?: never;
-        pluginOnly?: never;
       }
     | {
         provider: string;
         classId: string;
         fallback: "cacheRetention" | "defaultThinkingLevel";
-        pluginOnly?: true;
       }
     | {
-        provider: string;
-        classId: string;
-        fallback: "defaultMaxOutputTokens";
-        pluginOnly: true;
+        consumer:
+          | "anthropic-api-key-config"
+          | "anthropic-modern-catalog"
+          | "mantle-claude-transport";
       }
     | {
         provider: string;
@@ -89,4 +86,5 @@ export type ProfileSource = readonly [
 
 export function generateModelProfileModules(
   sources?: readonly ProfileSource[],
+  options?: { compileHostRegistry?: boolean },
 ): Promise<Map<string, string>>;

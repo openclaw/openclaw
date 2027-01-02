@@ -137,6 +137,7 @@ export function resolveSkillManifestMetadata(
   const install = resolveOpenClawManifestInstall(metadataObj, parseInstallSpec);
   const osRaw = resolveOpenClawManifestOs(metadataObj);
   return {
+    sandboxRuntime: metadataObj.sandboxRuntime === "node" ? "node" : undefined,
     always: typeof metadataObj.always === "boolean" ? metadataObj.always : undefined,
     emoji: readStringValue(metadataObj.emoji),
     homepage: readStringValue(metadataObj.homepage),

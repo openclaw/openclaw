@@ -53,6 +53,7 @@ import {
   claimSessionControllerTask,
   tryClaimSessionControllerTask,
   wakeSessionControllerMailboxes,
+  reorderSessionControllerInputs,
 } from "./session-controller.mailbox.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import {
@@ -160,6 +161,45 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("publishes changed waiting order for observing clients", () => {
+    const target = captureSessionTarget({
+      storeScope: "store",
+      sessionKey: key,
+      agentId: "mailbox",
+      incarnation: "queue-order",
+    });
+    const first = reserveSource({ target, protocolRunId: "first" });
+    reserveSource({ target, protocolRunId: "second" });
+    const changes: unknown[] = [];
+    const stop = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === key && event.reason === "agent.input.queue-status") {
+        changes.push(event);
+      }
+    });
+    try {
+      reorderSessionControllerInputs(target, ["first", "second"]);
+      expect(changes).toEqual([]);
+      reorderSessionControllerInputs(target, ["second", "first"]);
+      expect(first.mailbox.entries.map((input) => input.protocolRunId)).toEqual([
+        "second",
+        "first",
+      ]);
+      expect(changes).toEqual([
+        {
+          sessionKey: key,
+          agentId: "mailbox",
+          reason: "agent.input.queue-status",
+          scope: "runtime",
+        },
+      ]);
+      reorderSessionControllerInputs(target, ["second", "first"]);
+      reorderSessionControllerInputs(target, []);
+      expect(changes).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it("publishes runnable turns through settlement, not unbound injections", async () => {
     const run = source("steer");
     const target = captureSessionTarget({
@@ -975,6 +1015,23 @@ describe("controller mailbox scheduling", () => {
     await vi.waitFor(() => expect(newer.claim).toBeDefined());
     expect(paused.claim).toBeUndefined();
     await releaseClaim(await newerClaim);
+    expect(paused.claim).toBeUndefined();
+    paused.paused = undefined;
+    paused.mailbox.wake();
+    await releaseClaim(await pausedClaim);
+  });
+
+  it("stops optional maintenance for the next message, not for a paused one", async () => {
+    const maintenance = reserveSource({ adapter: { optionalMaintenance: true } });
+    const claim = await claimSessionControllerTask(maintenance, () => {});
+    const paused = reserveSource();
+    paused.paused = true;
+    const pausedClaim = claimSessionControllerTask(paused, () => {});
+    expect(claim.abortController.signal.aborted).toBe(false);
+    const nextClaim = claimSessionControllerTask(reserveSource(), () => {});
+    expect(claim.abortController.signal.aborted).toBe(true);
+    await releaseClaim(claim);
+    await releaseClaim(await nextClaim);
     expect(paused.claim).toBeUndefined();
     paused.paused = undefined;
     paused.mailbox.wake();

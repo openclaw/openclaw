@@ -343,7 +343,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (roster !== this.roster) {
       this.sidebarContinuation?.dispose();
       this.stopRoster?.();
-      this.roster?.setInvolvingMe(false);
+      if (this.inputs.sidebarAgentsMode !== "roster" || roster) {
+        this.roster?.setInvolvingMe(false);
+      }
       this.roster = roster;
       this.stopRoster = roster?.subscribe(this.requestSessionDataUpdate);
       this.updateSessions(this.context.sessions);

@@ -95,6 +95,7 @@ import {
 import { buildMessageToolThreadingContext } from "./message-tool-threading-context.js";
 import { createMessageToolTurnAuthority } from "./message-tool-turn-authority.js";
 import {
+  hasNoReplyControlToken,
   hasSanitizedSendPayloadContent,
   sanitizeMessageToolVisiblePayload,
   type VisibleTextSuppressionReason,
@@ -368,6 +369,15 @@ function* createMessageToolSteps(
             suppressedVisiblePayloadReason === "inbound_metadata_echo"
               ? "Suppressed outbound message text because it matched inbound runtime metadata."
               : "Suppressed outbound message text because it matched internal runtime context.",
+        });
+      }
+      if ((action === "send" || action === "broadcast") && hasNoReplyControlToken(params)) {
+        decisions.recordVisibleTextSuppressed("no_reply_control_token");
+        return jsonResult({
+          status: "suppressed",
+          reason: "no_reply_control_token",
+          message:
+            "Nothing was sent: NO_REPLY is not message text. To send the rest of this message, call again without NO_REPLY. If this turn owes a reply or result, finish with that. If it may end silently, make NO_REPLY the entire final answer.",
         });
       }
       if (explicitTargetGuard) {

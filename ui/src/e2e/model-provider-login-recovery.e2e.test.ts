@@ -9,6 +9,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { installProviderFromCatalog } from "./model-providers.test-support.ts";
 import { wizardNotFound } from "./model-setup-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -96,7 +97,7 @@ async function startSignIn(
   if (replies.pluginEntry) {
     await page.getByRole("button", { name: "Example browser sign-in", exact: true }).click();
   } else {
-    await page.locator('[data-models-catalog-provider="example"] button').click();
+    await installProviderFromCatalog(page, "example");
   }
   const login = await gateway.waitForRequest("models.authLogin");
   const params = login.params;
@@ -233,6 +234,9 @@ suite.define(() => {
       const dialog = page.locator("openclaw-modal-dialog");
       await dialog.getByText("This sign-in session ended.", { exact: false }).waitFor();
       expect(await dialog.getByRole("button", { name: "Start sign-in again" }).count()).toBe(0);
+      expect(
+        await dialog.getByRole("button", { name: "Add a provider", exact: true }).count(),
+      ).toBe(0);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await dialog.waitFor({ state: "detached" });
       await page.getByRole("heading", { name: "Providers", exact: true }).waitFor();

@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { MODEL_PRICING_SOURCES } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelCatalogCost } from "@openclaw/model-catalog-core/model-catalog-types";
+import { findInlineModelMatch } from "../agents/embedded-agent-runner/model.configured-overrides.js";
 import { normalizeProviderId } from "../agents/model-ref-shared.js";
 import { createStaticProviderModelIdNormalizer } from "../agents/model-selection-normalize.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
@@ -313,7 +314,10 @@ export function resolveModelPricing(
   key: string,
 ): PricingValue | undefined {
   const provider = key.slice(0, key.indexOf("/"));
-  if (hasPrivatePricingEndpoint(context, provider, key)) {
+  const modelId = key.slice(provider.length + 1);
+  const providers = context.config.models?.providers;
+  const model = providers && findInlineModelMatch({ providers, provider, modelId });
+  if (isPrivateOrLoopbackUrl(model?.baseUrl) || hasPrivatePricingEndpoint(context, provider, key)) {
     return undefined;
   }
   const own = resolveProviderModelPricing(context, provider, key);
@@ -324,7 +328,6 @@ export function resolveModelPricing(
   if (policy?.external === false) {
     return undefined;
   }
-  const modelId = key.slice(provider.length + 1);
   const target = policy?.priceAs ?? context.vendorKeys.get(modelId)?.split("/", 1)[0];
   if (!target || target === provider) {
     return undefined;
@@ -405,5 +408,7 @@ export function modelCatalogPricingFingerprint(context: PricingContext): string 
         .map((model) => ({ id: model.id, baseUrl: model.baseUrl }))
         .toSorted((a, b) => a.id.localeCompare(b.id)),
     }));
-  return JSON.stringify({ policyVersion: 3, pricing: context.fingerprint, configuredEndpoints });
+  const order = Object.keys(resolvedConfig.models?.providers ?? {});
+  const pricing = context.fingerprint;
+  return JSON.stringify({ policyVersion: 4, pricing, configuredEndpoints, order });
 }

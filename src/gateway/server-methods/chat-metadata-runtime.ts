@@ -24,6 +24,7 @@ import {
   listUserProfileAuthLinksAsync,
   readUserProfileAuthLinksAsync,
 } from "../../state/user-model-accounts.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type {
   ChatMetadataReadParams,
@@ -267,6 +268,7 @@ export function createGatewayChatMetadataRuntime(params: {
                 cfg: generation.facts.config,
                 agentId,
                 includeArgs: true,
+                provider: INTERNAL_MESSAGE_CHANNEL,
                 scope: "text",
               })
             ).commands;
@@ -424,7 +426,10 @@ export function createGatewayChatMetadataRuntime(params: {
   >();
   const retainedModelsList = async (key: string, request: PreparedModelsListRequest) => {
     const published = publishedModelLists.get(key);
-    if (!published) {
+    if (
+      !published ||
+      published.result.models.some((row) => (row.listingValidUntil ?? Infinity) <= Date.now())
+    ) {
       return undefined;
     }
     const { requesterProfileId } = request;
@@ -473,6 +478,12 @@ export function createGatewayChatMetadataRuntime(params: {
       readCurrent(request.agentId, async (read) => {
         generation = read;
         const prepared = await read.modelLists.read(request);
+        if (
+          !request.params.preparedOnly &&
+          (prepared?.listingRenewalAt ?? Infinity) <= Date.now()
+        ) {
+          return { isCurrent: () => true, read: () => undefined };
+        }
         return prepared ?? { isCurrent: () => true, read: () => undefined };
       });
     try {
