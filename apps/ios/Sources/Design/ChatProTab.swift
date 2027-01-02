@@ -129,6 +129,10 @@ struct ChatProTab: View {
     /// Dictation was already running in the parent chat when Side chat opened; its words belong to the parent.
     @State private var parentHoldsDictation = false
     @State private var sideChatRequest: UUID?
+    /// Side chats the Gateway found that the loaded session list leaves out.
+    @State private var foundSideChats: ChatSideChatLookup?
+    /// Side chats whose archive the Gateway has not answered yet. It still lists them as open.
+    @State private var archivingSideChats: Set<String> = []
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -148,8 +152,87 @@ struct ChatProTab: View {
         self.sideChat = visit
     }
 
+    private var sideChatSwitcher: ChatSideChatSwitcher? {
+        guard let model = self.viewModel, let row = model.activeSessionEntry(), !row.isIncognitoSession,
+              let owner = self.sideChatOwner else { return nil }
+        let target = model.currentSessionTarget
+        guard let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId else { return nil }
+        return ChatSideChatSwitcher(
+            chats: self.sideChats(of: row.key, in: model),
+            parent: row,
+            holdsVoiceNote: self.sideChatOwnsVoiceNote,
+            select: { key in
+                guard self.sideChat?.model.sessionKey != key else { return }
+                self.sideChatDraft?.isSetAside = true
+                self.presentSideChat(ChatSideChatVisit(key: key, appModel: self.appModel, incognito: false))
+            },
+            startNew: {
+                if self.resumeSideChatDraft(parent: target, owner: owner) { return }
+                self.discardSideChatDraft()
+                self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
+            },
+            archive: { self.archiveSideChat($0, parent: model, target: target, owner: owner) })
+    }
+
+    /// Returns to the parent chat once the Gateway has archived the side chat. Undo restores it, and shows it again
+    /// only if the person is still in that parent chat with no other side chat open.
+    private func archiveSideChat(
+        _ chat: OpenClawChatSessionEntry,
+        parent model: OpenClawChatViewModel,
+        target: OpenClawChatSessionTarget,
+        owner: ChatSideChatOwner)
+    {
+        guard !self.areSessionActionsDisabled, !self.sideChatOwnsVoiceNote,
+              !self.archivingSideChats.contains(chat.key),
+              let archive = model.setSessionArchived(chat, archived: true) else { return }
+        self.archivingSideChats.insert(chat.key)
+        Task { @MainActor in
+            let isArchived = await archive.value
+            self.archivingSideChats.remove(chat.key)
+            guard isArchived else {
+                self.appModel.toasts.post(.failure(String(localized: "Couldn’t archive this side chat. Try again.")))
+                return
+            }
+            self.foundSideChats?.remove(chat.key)
+            if self.sideChat?.model.sessionKey == chat.key { self.sideChat = nil }
+            self.appModel.toasts.post(OpenClawToast(
+                String(localized: "Side chat archived"),
+                systemImage: "archivebox",
+                action: .undo {
+                    Task { @MainActor in
+                        guard self.sideChatOwner == owner, await model.restoreSession(chat) else { return }
+                        if self.foundSideChats?.owner == owner { self.foundSideChats?.restore(chat) }
+                        guard self.canPresentOverChat, self.sideChatOwner == owner,
+                              self.viewModel === model, model.currentSessionTarget == target else { return }
+                        self.presentSideChat(
+                            ChatSideChatVisit(key: chat.key, appModel: self.appModel, incognito: false))
+                    }
+                }))
+        }
+    }
+
+    private func sideChats(of parentKey: String, in model: OpenClawChatViewModel) -> [OpenClawChatSessionEntry] {
+        let loaded = Set(model.sessions.map(\.key))
+        let found = self.foundSideChats?.rows(for: self.sideChatOwner) ?? []
+        return ChatSideChat.existing(
+            in: model.sessions + found.filter { !loaded.contains($0.key) },
+            parentKey: parentKey,
+            except: self.archivingSideChats)
+    }
+
+    private func resumeSideChatDraft(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner) -> Bool {
+        guard let draft = self.sideChatDraft, draft.resumes(parent: parent, owner: owner) else { return false }
+        self.sideChatDraft?.isSetAside = false
+        self.presentSideChat(draft.visit)
+        return true
+    }
+
     private func closeSideChat(_ visit: ChatSideChatVisit) {
         if self.sideChatDraft?.visit.id == visit.id {
+            if self.sideChatDraft?.isSetAside == true, visit.model.isAwaitingSessionOpen {
+                self.discardSideChatVoiceNote()
+                return
+            }
             if self.keepsSideChatDraft, visit.model.isAwaitingSessionOpen {
                 self.keepsSideChatDraft = false
                 return
@@ -202,11 +285,44 @@ struct ChatProTab: View {
             if !row.isIncognitoSession, let owner = self.sideChatOwner,
                let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId
             {
-                if let draft = self.sideChatDraft, draft.resumes(parent: target, owner: owner) {
-                    self.presentSideChat(draft.visit)
-                } else {
-                    self.discardSideChatDraft()
-                    self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
+                if self.sideChatDraft?.opensBeforeLatest(parent: target, owner: owner) == true,
+                   self.resumeSideChatDraft(parent: target, owner: owner)
+                { return }
+                let show = { (latest: OpenClawChatSessionEntry?) in
+                    if self.sideChatDraft?.resumes(parent: target, owner: owner) != true { self.discardSideChatDraft() }
+                    if let latest {
+                        self.presentSideChat(
+                            ChatSideChatVisit(key: latest.key, appModel: self.appModel, incognito: false))
+                    } else if !self.resumeSideChatDraft(parent: target, owner: owner) {
+                        self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
+                    }
+                }
+                if let latest = ChatSideChat.existing(
+                    in: model.sessions, parentKey: row.key, except: self.archivingSideChats).first
+                {
+                    self.foundSideChats = nil
+                    show(latest)
+                    return
+                }
+                let id = UUID()
+                self.sideChatRequest = id
+                Task { @MainActor in
+                    defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
+                    let isCurrent = {
+                        self.sideChatRequest == id && self.sideChat == nil && self.sideChatOwner == owner
+                            && self.viewModel === model && model.currentSessionTarget == target
+                    }
+                    do {
+                        let found = try await ChatSideChat.findExisting(
+                            parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
+                        guard isCurrent() else { return }
+                        self.foundSideChats = found.isEmpty ? nil : ChatSideChatLookup(owner: owner, chats: found)
+                        show(found.first { !self.archivingSideChats.contains($0.key) })
+                    } catch {
+                        guard isCurrent() else { return }
+                        self.appModel.toasts.post(
+                            .failure(String(localized: "Couldn’t load your side chats. Try again.")))
+                    }
                 }
                 return
             }
@@ -381,7 +497,7 @@ struct ChatProTab: View {
         .onChange(of: self.appModel.pendingDesktopCommand) { _, intent in
             guard self.isCurrentRoute, let intent else { return }
             self.appModel.pendingDesktopCommand = nil
-            guard self.canPresentQuestionDesktop, let model = self.viewModel,
+            guard self.canPresentOverChat, let model = self.viewModel,
                   intent.matches(model),
                   intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
             else { return }
@@ -449,7 +565,7 @@ struct ChatProTab: View {
         return self.desktopPresentations.automatic(in: model)
     }
 
-    private var canPresentQuestionDesktop: Bool {
+    private var canPresentOverChat: Bool {
         !self.isChatObscured && self.isReadyForQuestionDesktop
     }
 
@@ -592,9 +708,12 @@ struct ChatProTab: View {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
         }
+        let authority = self.appModel.operatorAuthorityGeneration
         return OpenClawForwardedSessionAccess(
-            generation: self.appModel.operatorAuthorityGeneration,
+            generation: authority,
             missing: self.$unavailableSessionLinks,
+            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1, authority: authority) },
+            resender: self.appModel.sentMessageResender,
             read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
@@ -790,20 +909,27 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
-            .sheet(item: self.$sideChat) { visit in
-                ChatSideChatSheet(
-                    visit: visit,
-                    assistantName: self.agentDisplayName,
-                    userAccent: self.chatUserAccent,
-                    options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
-                    dictationControl: self.parentHoldsDictation ? nil : Self.dictationControl(appModel: self.appModel),
-                    voiceNoteControl: self.sideChatVoiceNoteControl,
-                    onClose: { self.closeSideChat(visit) })
-                    .environment(
-                        \.openClawChatSessionLinkAvailable,
-                        .init(unavailable: self.unavailableSessionLinks) { url in
-                            self.sessionLinkAvailability?(url) == false ? false : nil
-                        })
+            .sheet(isPresented: Binding(get: { self.sideChat != nil }, set: { if !$0 { self.sideChat = nil } })) {
+                // Switching side chats replaces the content; the sheet itself stays up.
+                if let visit = self.sideChat {
+                    ChatSideChatSheet(
+                        visit: visit,
+                        assistantName: self.agentDisplayName,
+                        userAccent: OpenClawBrand.accent,
+                        options: self
+                            .chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
+                        dictationControl: self.parentHoldsDictation ? nil : Self
+                            .dictationControl(appModel: self.appModel),
+                        voiceNoteControl: self.sideChatVoiceNoteControl,
+                        onClose: { self.closeSideChat(visit) },
+                        switcher: self.sideChatSwitcher)
+                        .id(visit.id)
+                        .environment(
+                            \.openClawChatSessionLinkAvailable,
+                            .init(unavailable: self.unavailableSessionLinks) { url in
+                                self.sessionLinkAvailability?(url) == false ? false : nil
+                            })
+                }
             }
             .onChange(of: self.appModel.chatDictationPhase != .idle) { _, dictating in
                 self.parentHoldsDictation = ChatSideChat.parentHoldsDictation(
@@ -826,6 +952,7 @@ struct ChatProTab: View {
             }
             .onDisappear {
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
                 // A kept draft and its voice note end with this presenter.
                 self.discardSideChatDraft()
                 self.discardSideChatVoiceNote()
@@ -840,6 +967,18 @@ struct ChatProTab: View {
                       !Task.isCancelled, generation == self.sideChatGeneration else { return }
                 self.sideChatRoute = (generation, route)
             }
+            .task(id: self.foundSideChats?.id) {
+                guard let id = self.foundSideChats?.id else { return }
+                let subscription = await ChatSideChatLookup.makeSessionEventSubscription(
+                    gateway: self.appModel.operatorSession)
+                defer { subscription.cancel() }
+                for await frame in subscription.events {
+                    guard self.foundSideChats?.id == id else { return }
+                    if var lookup = self.foundSideChats, lookup.apply(frame) {
+                        self.foundSideChats = lookup
+                    }
+                }
+            }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
                 // Screenshots open Share without a tap: `--openclaw-open-share-sheet`.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-share-sheet"),
@@ -853,6 +992,7 @@ struct ChatProTab: View {
                 self.discardSideChatDraft()
                 self.sideChat = nil
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
             }
     }
 
@@ -1004,7 +1144,7 @@ struct ChatProTab: View {
                 loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
-                userAccent: self.chatUserAccent,
+                userAccent: OpenClawBrand.accent,
                 displayOptions: self.chatTraceDisplayOptions(
                     reasoningVisible: owner.activeSessionPresentation?.reasoningVisible == true),
                 assistantName: self.agentDisplayName,
@@ -1013,7 +1153,6 @@ struct ChatProTab: View {
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
                 assistantAvatarImage: self.agentAvatarImage,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
                 allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,
@@ -1501,10 +1640,6 @@ struct ChatProTab: View {
             (self.isAttachmentOwnerPinned
                 ? self.appModel.chatPresentation.hasVerifiedOfflineRoutingIdentity
                 : self.appModel.hasVerifiedChatOfflineRoutingIdentity)
-    }
-
-    private var chatUserAccent: Color {
-        ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent
     }
 
     private var isAttachmentOwnerPinned: Bool {

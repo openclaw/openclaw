@@ -2,12 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import * as timers from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
+import { openOpenClawAgentSqliteWorkerStore } from "../../state/openclaw-agent-worker-store.js";
 import { expectCollected } from "../../test-utils/retention.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
@@ -18,10 +22,8 @@ import {
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import * as transcriptMaintenance from "./session-transcript-index-maintenance.js";
-import {
-  readSessionTranscriptIndexStatus,
-  readTranscriptIndexBacklog,
-} from "./session-transcript-projection-writer.js";
+import type { TranscriptProjectionPublicationOperations } from "./session-transcript-projection-publication.worker.js";
+import { readTranscriptIndexBacklog } from "./session-transcript-projection-writer.js";
 import * as readiness from "./session-transcript-reconcile-readiness.js";
 import * as fixtures from "./session-transcript-reconcile.fixtures.test-support.js";
 import {
@@ -153,8 +155,25 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
 it("observes foreground traversal completion while foreign writes continue", async () => {
   const { options, scope, close } = readinessScope("backlog-admission", "zz-late");
   let restoreDrain: (() => void) | undefined;
+  let closePeer: (() => Promise<void>) | undefined;
   try {
-    const { db } = await seedLateBacklog(options, scope);
+    const { db, path } = await seedLateBacklog(options, scope);
+    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+    const peer =
+      await openOpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>(
+        { ...options, path },
+        { execution },
+        {
+          moduleUrl: resolveRuntimeWorkerUrl(
+            runtimeProcessEntrypoints.sessionTranscriptProjectionPublication,
+          ),
+          input: undefined,
+        },
+      );
+    closePeer = async () => {
+      await peer.close();
+      await execution.release();
+    };
     fixtures.markRebuild(db);
     const foreignCommit = db.prepare(
       "UPDATE session_windows SET updated_at = updated_at + 1 WHERE session_id = 'a-000'",
@@ -189,7 +208,14 @@ it("observes foreground traversal completion while foreign writes continue", asy
             foreignCommit.run();
             foreground = true;
             try {
-              await expect(readSessionTranscriptIndexStatus(options)).resolves.toBe(true);
+              await expect(
+                readTranscriptIndexBacklog(
+                  { ...options, path },
+                  peer,
+                  () => {},
+                  new AbortController().signal,
+                ),
+              ).resolves.toMatchObject({ sessionIds: [scope.sessionId] });
             } finally {
               foreground = false;
             }
@@ -231,6 +257,7 @@ it("observes foreground traversal completion while foreign writes continue", asy
   } finally {
     restoreDrain?.();
     observer.onTask = undefined;
+    await closePeer?.();
     await close();
   }
 });

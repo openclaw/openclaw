@@ -10,15 +10,16 @@ import type {
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { findSelectableAgent } from "../../lib/agents/display.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
-import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
+import { chatModelKey, buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
   hasUnrestrictedModelCatalogSnapshot,
   invalidateModelCatalogCache,
   type ModelCatalogReadScope,
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
-import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
+import { peekModelCatalog, resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
@@ -31,13 +32,16 @@ import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
   NewSessionModelSelection,
+  reconcilePreference,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
+  type SavedModelPatch,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
+  isDraftModelListed,
   resolveDraftModelControls,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
@@ -542,16 +546,71 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         catalog: this.catalog,
         linkedModel,
       },
-      !linkedModel &&
-        !this.metadataState.refreshFailed &&
-        !this.metadataState.pendingProviders?.length &&
-        !policy?.restricted &&
-        this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null,
+      !linkedModel && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null
+        ? this.sharedCatalog()
+        : undefined,
     );
     if (changed) {
       this.notify();
     }
+  }
+
+  private sharedCatalog() {
+    const { agentId, metadataClient, metadataScope } = this;
+    return () => {
+      if (!metadataClient || !metadataScope) {
+        return undefined;
+      }
+      const fresh = peekModelCatalog(metadataClient, metadataScope);
+      const result = fresh ?? peekModelCatalog(metadataClient, metadataScope, { allowStale: true });
+      return (
+        result && {
+          options: {
+            agent:
+              this.agentId === agentId
+                ? this.pendingAgent
+                : findSelectableAgent(
+                    this.pendingContext?.agents.state.agentsList?.agents ?? [],
+                    agentId,
+                  ),
+            defaults: this.pendingContext?.sessions.state.result?.defaults,
+            modelSelectionPolicy: result.modelSelectionPolicy,
+            catalog: result.models,
+          },
+          confirmed:
+            fresh !== undefined &&
+            !fresh.pendingProviders?.length &&
+            !fresh.modelSelectionPolicy?.restricted,
+        }
+      );
+    };
+  }
+
+  protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
+    const { selected, agentRuntime } = this;
+    const shown = this.sharedCatalog()();
+    const model =
+      (selected &&
+        shown?.confirmed &&
+        reconcilePreference({ model: selected, agentRuntime }, shown.options).model) ||
+      selected;
+    if (model && !isDraftModelListed(model, this.catalog, agentRuntime)) {
+      return () => undefined;
+    }
+    return (saved) => {
+      const savedModel = saved?.model ?? "";
+      if (!savedModel || !model) {
+        return savedModel === model ? { thinkingLevel } : undefined;
+      }
+      const sameModel = chatModelKey(savedModel) === chatModelKey(model);
+      const resolved =
+        sameModel ||
+        (shown?.confirmed &&
+          reconcilePreference({ model: savedModel, agentRuntime }, shown.options).model === model);
+      return resolved && (saved?.agentRuntime ?? "") === (agentRuntime ?? "")
+        ? { ...(sameModel ? {} : { model }), thinkingLevel }
+        : undefined;
+    };
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -620,7 +679,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
-    const change = this.selectModelIntent(
+    const target = this.selectModelIntent(
       value,
       agentRuntime,
       {
@@ -632,10 +691,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
-    if (change === false) {
+    if (target === false) {
       return;
     }
-    const { target, runtimeChanged } = change;
     this.metadataState.displayOnly = false;
     if (this.draftAccount && this.draftAccount.provider !== target?.provider) {
       this.clearDraftAccount();
@@ -646,7 +704,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         model: buildQualifiedChatModelValue(target.model, target.provider),
       };
     }
-    this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
+    this.persistSelection();
     this.onDraftSelectionChange?.();
     this.notify();
   }

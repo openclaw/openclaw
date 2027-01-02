@@ -579,6 +579,28 @@ it.each([
   expect(runtime.error).not.toHaveBeenCalled();
 });
 
+it.each([false, true])("distinguishes missing and empty scratch, JSON=%s", async (json) => {
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const args = ["scratch", "job-1", ...(json ? ["--json"] : [])];
+  const message =
+    "Gateway cron.scratch.get reply did not include scratch as null or an object with text content. Try again, or contact the Gateway admin if the problem persists.";
+  for (const reply of [null, undefined, {}, { scratch: false }, { scratch: { content: 1 } }]) {
+    rpc.mockResolvedValueOnce(reply);
+    const failure = await runJson(args).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ExpectedCliError);
+    expect(failure).toMatchObject({ message, humanOutput: message, machineOutput: message });
+  }
+  expect(runtime.writeJson).not.toHaveBeenCalled();
+  for (const content of [null, "", "note"]) {
+    const scratch = content === null ? null : { content, revision: 1, updatedAtMs: 0 };
+    const reply = { scratch, currentRevision: 1, maxBytes: 262144 };
+    rpc.mockResolvedValueOnce(reply);
+    await runJson(args);
+    expect(readJson()).toEqual(json ? reply : undefined);
+  }
+  expect(stdout.mock.calls).toEqual(json ? [] : [[""], ["note"]]);
+});
+
 it("reports visibility and scheduler hints when toggling jobs", async () => {
   Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

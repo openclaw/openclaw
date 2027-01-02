@@ -274,12 +274,19 @@ export async function stopSessionExecProcesses(
     keys.has(session.scopeKey) &&
     (session.adopted?.launcherStartedAt ?? session.startedAt) <= startedBy &&
     (!session.exited || session.finalizing === true);
-  await drainExecSessions(
-    listExecSessionsForCancellation().filter(matches),
-    assertCurrent,
-    "Session",
-    matches,
-  );
+  const selected = new WeakSet<ProcessSession>();
+  for (;;) {
+    const sessions = listExecSessionsForCancellation().filter(
+      (session) => !selected.has(session) && matches(session),
+    );
+    if (sessions.length === 0) {
+      return;
+    }
+    for (const session of sessions) {
+      selected.add(session);
+    }
+    await drainExecSessions(sessions, assertCurrent, "Session", matches);
+  }
 }
 
 type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;

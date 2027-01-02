@@ -454,7 +454,9 @@ export function createCodeModeTools(
     runtime?.sourceReplyCell.attach(controlResult, result.status);
     return copyInternalToolResultState(controlResult, {
       ...controlResult,
-      ...(runtimeRefresh.isRequested() ? { terminate: runtimeRefresh.isPending() } : {}),
+      ...(runtimeRefresh.requestSource() === "tool"
+        ? { terminate: runtimeRefresh.isPending() }
+        : {}),
     });
   };
   const execTool = markCodeModeControlTool({

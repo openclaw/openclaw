@@ -91,6 +91,8 @@ export type SessionOrigin = {
   avatar?: string;
   accountId?: string;
   threadId?: string | number;
+  threadParentId?: string;
+  policyChannel?: string;
 };
 
 export type SessionDeliveryState =
@@ -350,6 +352,9 @@ type SessionEntryCore = SessionEntryProvenance &
     suppressErrorNotice?: boolean;
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
+    queuePausedAt?: number;
+    queuePausedFor?: Record<string, number>;
+    queueOrder?: string[];
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
@@ -573,6 +578,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     };
     operatorSource?: QueuedOperatorRecoverySource;
     sourcePolicy?: unknown;
+    route?: DeliveryContext;
     scope?: string;
   };
   operatorSources?: Record<

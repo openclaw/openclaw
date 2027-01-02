@@ -53,6 +53,7 @@ const rawSqliteAllowPathGroups = {
   ],
   "sqlite-vec native extension probe, candidate queries, and index writes": [
     "src/infra/database-engine/sqlite-vec.ts",
+    "src/infra/database-engine/sqlite-vector-query.ts",
     "src/infra/database-engine/sqlite-vector.ts",
   ],
   "isolated vector reader owns connection-local query-only and busy-timeout pragmas": [

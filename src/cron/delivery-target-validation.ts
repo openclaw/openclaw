@@ -41,6 +41,11 @@ export type CronDeliveryChannelRead = {
   resolution?: { ok: boolean; channel?: string };
 };
 
+export type CronReportSnapshotPlan = CronDeliveryPlan & { onlyIfEmbedded: boolean };
+
+export type CronReportDestination = Required<Pick<CronDelivery, "channel" | "to" | "accountId">> &
+  Pick<CronDelivery, "threadId">;
+
 function assertNonBlankStringField(field: string, value: unknown) {
   if (value === undefined || value === null) {
     return;

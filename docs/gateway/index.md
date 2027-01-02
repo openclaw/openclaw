@@ -254,6 +254,15 @@ For a shared or always-on host, save the user unit example as `/etc/systemd/syst
 User=<user>
 ```
 
+If root owns the npm package, start Node directly. `sudo openclaw update` refuses a unit that starts `openclaw` itself:
+
+```ini
+[Service]
+ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway --port 18789
+```
+
+Your paths may differ: `command -v node` shows the first one, and `npm root -g` shows the folder that contains `openclaw/openclaw.mjs`. Run both as root. The `User=` account must be able to run that Node. To update later, see [Linux system service run by another account](/install/updating#linux-system-service-run-by-another-account).
+
 <Warning>
 Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.
 </Warning>

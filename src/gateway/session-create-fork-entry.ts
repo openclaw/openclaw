@@ -24,7 +24,11 @@ export function buildForkedGatewaySessionEntry(
     totalTokens: undefined,
     totalTokensFresh: false,
     totalTokensVersion: undefined,
-    cliSessionBindings: forkCliSessionBindings(parent.entry, cliBackendSupportsSessionFork),
+    cliSessionBindings: forkCliSessionBindings(
+      parent.entry,
+      cliBackendSupportsSessionFork,
+      fork.sessionId,
+    ),
     cliHistoryBoundary: forkCliHistoryBoundary(parent.entry, fork.sessionId),
     cliSessionIds: undefined,
     claudeCliSessionId: undefined,

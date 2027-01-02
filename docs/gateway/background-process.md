@@ -53,9 +53,9 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 - A hidden subagent's services stop when the subagent finishes. To keep a service, start it from the parent session.
 - When a one-shot `openclaw agent --local` run ends, its services keep running and are printed.
 - Processes a command leaves behind (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon such as `nginx`) are reported with a session ID, so you can stop them. Their later output is discarded; redirect it to a file to keep it.
-- In Docker and Podman sandboxes, leftover processes from one command share one session ID. Custom images need `tr` and `grep`; without them, leftover processes are not tracked or stopped.
-- If **Stop** or `process kill` cannot confirm that a leftover sandbox session stopped, the session stays open so you can retry. If OpenClaw cannot check the sandbox when a command finishes, it warns you and does not create a session.
-- Each sandbox process check is limited to 4.5 seconds. On a slow container engine, raise [`timeouts."sandbox.process-scan"`](/gateway/configuration-reference#operation-timeouts).
+- In Docker and Podman sandboxes, leftover processes from one command share one session ID. Custom images need `tr` and `grep`; without them, leftover processes are not tracked or stopped. A process that switches to another user can also be missed, and then counts as stopped.
+- If **Stop** or `process kill` cannot confirm that a leftover sandbox session stopped, the session stays open so you can retry. If OpenClaw cannot check the sandbox when a command finishes, it warns you and does not create a session. You can still archive the session or delete the agent, even if a process is running.
+- Each sandbox process check is limited to 4.5 seconds. A lower setting applies to checks only; stopping processes always gets at least 4.5 seconds. On a slow container engine, raise [`timeouts."sandbox.process-scan"`](/gateway/configuration-reference#operation-timeouts).
 - On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself. It does not keep the command's [secret egress proxy](/gateway/secrets/secret-store-and-egress) access open, so later requests can fail with `407`. If it needs no stored secret, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
 - A `pty` request can fall back to a non-terminal process with a warning. OpenClaw cloud workers always do.
 
@@ -174,7 +174,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 | `poll`      | Read new output and exit status. `timeout` waits up to 30000 ms.       |
 | `log`       | Read all kept output. Supports line-based `offset` and `limit`.        |
 | `write`     | Send stdin (`data`, optional `eof`).                                   |
-| `send-keys` | Send key tokens or bytes to a terminal session.                        |
+| `send-keys` | Send key tokens or bytes; Enter uses CR for terminals, LF for pipes.   |
 | `submit`    | Send Enter: a carriage return to a terminal, or a line feed to a pipe. |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.         |
 | `kill`      | Request termination.                                                   |
@@ -183,7 +183,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 - `process` sees commands from its own session and parent sessions of the same agent. It does not see sibling sessions or other agents. Participants can only list, poll, and read logs.
 - `kill` returns `cancellationRequested: true` before the process has stopped. Use `poll` to confirm. `finalizationFailed: true` means cleanup failed.
 - Use the full session ID, including the suffix after `:`. If you leave the suffix out, `process` does nothing and lists the full IDs of the matching commands you can access.
-- An unknown session ID does not prove that the process stopped.
+- An unknown session ID does not prove that the command stopped or had no side effects. Use `process list` to find the original command. If you can identify it, use its full ID with `poll` or `log`. Check saved output and external state before retrying. Repeat the command only when safe.
 - `waitingForInput` appears when a session accepts input and has been idle for 15 seconds. Read `log` first, then send input.
 - `log` without `offset` and `limit` returns the last 200 lines. With only `offset`, it returns everything from that line.
 - In [Code Mode](/tools/code-mode), failures include an `error` message alongside `status: "failed"`.

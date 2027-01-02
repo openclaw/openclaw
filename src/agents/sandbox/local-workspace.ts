@@ -36,7 +36,7 @@ import {
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
 import { getSandboxSurvivors, sandboxSurvivors } from "./process-survivors.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
 
@@ -112,7 +112,10 @@ export async function prepareLocalSandboxWorkspace(params: {
   try {
     const projectionPath = await localWorkspaceProjectionPath(owner);
     assertCurrent();
-    lifetime.use(await acquireSandboxRuntimeUse({ workspaceDir: projectionPath }));
+    const workspaceUse = lifetime.use(
+      await acquireSandboxRuntimeUse({ workspaceDir: projectionPath }),
+    );
+    let scopeUse: SandboxRuntimeUse | undefined;
     assertCurrent();
     markManagedWorktreePreparation();
     assertLocalSandboxWorkspaceBackend(params.sandbox.backend);
@@ -260,10 +263,25 @@ export async function prepareLocalSandboxWorkspace(params: {
         try {
           assertCurrent();
           lifetime.use(use);
+          scopeUse = use;
         } catch (error) {
           use[Symbol.dispose]();
           throw error;
         }
+      },
+      retireUnusedRuntime: async (run: (assertCurrent: () => void) => Promise<void>) => {
+        if (!scopeUse) {
+          return;
+        }
+        await workspaceUse.retireUnused(async (assertWorkspaceCurrent) => {
+          await scopeUse!.retireUnused(async (assertScopeCurrent) => {
+            await run(() => {
+              assertCurrent();
+              assertWorkspaceCurrent();
+              assertScopeCurrent();
+            });
+          });
+        });
       },
       retain: () => {
         assertCurrent();
@@ -387,8 +405,12 @@ function createWorkspaceSync(projection: {
       failure ??= { error, reported: true };
     }
   };
-  const copyAll = async () => {
+  const copyAll = async (includeActive: boolean) => {
     await (earlierChecked ??= checkEarlier());
+    if (includeActive && active > 0) {
+      await running;
+      await start();
+    }
     await drain();
     if (failure) {
       await start();
@@ -435,15 +457,16 @@ function createWorkspaceSync(projection: {
         deferred = true;
       },
       settle: async () => {
-        await copyAll();
+        await copyAll(true);
         throwFailure();
       },
       finish: async () => {
+        const includeActive = deferred;
         deferred = false;
         if (noticed) {
           return;
         }
-        await copyAll();
+        await copyAll(includeActive);
         if (failure) {
           noticed = true;
           failure.reported = true;

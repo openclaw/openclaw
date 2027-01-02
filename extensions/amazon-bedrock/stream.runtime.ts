@@ -78,6 +78,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createBedrockStreamClient, getConfiguredBedrockRegion } from "./bedrock-client.js";
 import { formatBedrockError, readBedrockRejectedEarlierItem } from "./bedrock-error.js";
 import {
+  buildBedrockInferenceConfig,
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
   resolveBedrockPromptCachePolicy,
@@ -387,13 +388,9 @@ function streamBedrock(
         modelId: model.id,
         messages: convertMessages(context, model, cachePoint, toolConfig !== undefined),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
-        inferenceConfig: {
-          ...(options.maxTokens !== undefined && { maxTokens: options.maxTokens }),
-          ...(options.temperature !== undefined &&
-            !sendsAdaptiveThinking &&
-            model.id !== "us.xai.grok-4.6" &&
-            model.id !== "global.xai.grok-4.6" && { temperature: options.temperature }),
-        },
+        inferenceConfig: buildBedrockInferenceConfig(options, model, {
+          adaptiveThinking: sendsAdaptiveThinking,
+        }),
         toolConfig,
         additionalModelRequestFields,
         ...(usesClaude5RequestContract(model)

@@ -698,6 +698,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
+    private(set) var activeLeafEntryId: String?
     var lastRunId: String?
     var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
@@ -898,8 +899,16 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
         self.pinned == true
     }
 
+    var isNeverRead: Bool {
+        self.lastActivityAt != nil && self.createdAt == nil && self.lastReadAt == nil
+    }
+
     public var isArchived: Bool {
         self.archived == true
+    }
+
+    var isSideChat: Bool {
+        self.createdSurface == "side-chat"
     }
 
     public func isSnoozed(at now: Date = .now) -> Bool {

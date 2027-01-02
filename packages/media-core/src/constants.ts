@@ -1,3 +1,12 @@
+import { normalizeMimeType } from "./mime-hints.js";
+
+export {
+  HEADERLESS_CSV_MIME_TYPE,
+  isHeaderlessCsvMime,
+  isNativeAudioFileHint,
+  normalizeMimeType,
+} from "./mime-hints.js";
+
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 export const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
@@ -29,6 +38,10 @@ export function mediaKindFromMime(mime?: string | null): MediaKind | undefined {
     return "document";
   }
   return undefined;
+}
+
+export function kindFromMime(mime?: string | null): MediaKind | undefined {
+  return mediaKindFromMime(normalizeMimeType(mime));
 }
 
 const MAX_BYTES_BY_KIND = new Map<MediaKind, number>([

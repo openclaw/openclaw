@@ -174,6 +174,7 @@ it.skipIf(process.platform === "win32")(
         throw new Error("Unexpected cleanup lease");
       },
       probeCleanup: async (callback) => callback(),
+      retireUnusedRuntime: async () => {},
       retain: () => {
         throw new Error("Unexpected retain");
       },
@@ -245,6 +246,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       assertOwnerCurrent: () => {},
       retainCleanup: unexpected,
       probeCleanup: unexpected,
+      retireUnusedRuntime: unexpected,
       retain: unexpected,
       provision: unexpected,
       checkpoint: unexpected,
@@ -298,6 +300,7 @@ it("restores skill folders that the background workspace check removed", async (
     assertOwnerCurrent: () => {},
     retainCleanup: () => assert.fail("Unexpected cleanup lease"),
     probeCleanup: async () => assert.fail("Unexpected cleanup probe"),
+    retireUnusedRuntime: async () => {},
     retain: () => assert.fail("Unexpected retain"),
     provision: async () => {
       presentAtProvision = (await fs.stat(skills).catch(() => undefined))?.isDirectory() ?? false;

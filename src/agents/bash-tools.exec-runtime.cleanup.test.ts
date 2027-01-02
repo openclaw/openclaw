@@ -13,7 +13,7 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { createStubChildAdapter } from "../process/supervisor/supervisor.test-support.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { captureExecRequestCancellation } from "./bash-process-control.js";
+import { captureExecRequestCancellation, drainAgentExecProcesses } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -704,11 +704,50 @@ it.each([
     expect(finalizeExec).toHaveBeenCalledOnce();
     expect(probe).toHaveBeenCalledTimes(early || timedOut ? 0 : 1);
     expect(terminate).toHaveBeenCalledTimes(stop === "none" ? 0 : 1);
-    expect(run.session.cleanupUncertain === true).toBe(stop === "none");
+    expect(run.session.cleanupUncertain).not.toBe(true);
     expect(warnings.join(" ").includes("could not check")).toBe(stop === "none");
     expect(listRunningSessions().filter((item) => item.scopeKey === scopeKey)).toEqual([]);
     await stopReleasedProcesses();
     expect(terminate).toHaveBeenCalledTimes(stop === "none" ? 0 : 1);
+  });
+});
+
+it("keeps a failed sandbox scan from blocking agent deletion while Stop stays unconfirmed", async () => {
+  const identity = { runId: "sandbox-unchecked", sessionKey: "agent:main:unchecked" };
+  const artifacts = createEnteredGate();
+  queueRun(async () => createRunExit());
+  await withExecRequestTurn({ identity }, async () => {
+    const request = captureExecRequestCancellation(identity);
+    const run = await runTestExecProcess({
+      agentId: "unchecked",
+      scopeKey: "sandbox-unchecked",
+      requestOwners: captureExecRequestOwners(identity),
+      sandbox: {
+        containerName: "shared-fixture",
+        workspaceDir: "/workspace",
+        containerWorkdir: "/workspace",
+        prepareProcessCleanup: (env) =>
+          createContainerProcessCleanup(async () => {
+            throw new Error("engine disconnected");
+          }, env),
+        buildExecSpec: async ({ env }) => ({
+          argv: ["sandbox-fixture"],
+          env,
+          stdinMode: "pipe-closed",
+        }),
+        finalizeExec: () => artifacts.wait(),
+      },
+    });
+    markBackgrounded(run.session);
+    await artifacts.entered;
+    artifacts.release();
+    const result = await run.promise;
+    expect(result.status).toBe("completed");
+    expect(result.aggregated).toContain("could not check");
+    expect(getFinishedSession(run.session.id)).toBe(run.session);
+    await drainAgentExecProcesses("unchecked", () => {});
+    request.cancel();
+    await expect(request.settle()).rejects.toThrow();
   });
 });
 
