@@ -64,6 +64,30 @@ async function healthyInstall(): Promise<Fixture> {
   return { env, stateDir, databasePath };
 }
 
+it("passes the SQLite busy allowance to the requested integrity check without changing the database", async () => {
+  const { env, databasePath } = await healthyInstall();
+  const before = fs.readFileSync(databasePath);
+  const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  try {
+    for (const busy of [225, 90_000, undefined]) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "database.sqlite.busy": busy }));
+      check.mockClear();
+      const plan = await planAgentDatabaseMigration({
+        env,
+        configuredAgentDatabaseTargets: [],
+        integrityCheck: "quick",
+      });
+      expect(plan.databases[0]?.conditions.integrity).toBe("none");
+      expect(
+        check.mock.calls.filter(([pathname]) => pathname === databasePath).map(([, ms]) => ms),
+      ).toEqual([busy ?? 5_000]);
+      expect(fs.readFileSync(databasePath).equals(before)).toBe(true);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 let migratedAgent: Buffer | undefined;
 async function createGuardFixture(): Promise<Fixture> {
   if (!migratedAgent) {

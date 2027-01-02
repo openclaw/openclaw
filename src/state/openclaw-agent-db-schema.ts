@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { migrateMemoryIndexSourcesIdentity } from "../../packages/memory-host-sdk/src/host/memory-schema.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
@@ -512,6 +513,10 @@ function ensureAgentSchema(
   }
 }
 
+export function resolveAgentDatabaseBusyTimeoutMs() {
+  return resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+}
+
 export function ensureOpenClawAgentDatabaseSchema(
   db: DatabaseSync,
   options: Parameters<typeof ensureOpenClawAgentDatabaseSchemaSteps>[1],
@@ -525,6 +530,7 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
     register?: boolean;
     onMigrationWarning?: (warning: string) => void;
     versionMigrationOnly?: boolean;
+    busyTimeoutMs?: number;
     integrityCheck?: "quick" | "full";
   },
 ): SqliteIntegrityOperation<void> {
@@ -534,6 +540,8 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
   if (!options.versionMigrationOnly) {
     revokeSqliteDatabaseAdmissions(db);
   }
+  const busyTimeoutMs = options.busyTimeoutMs ?? resolveAgentDatabaseBusyTimeoutMs();
+  setSqliteBusyTimeout(db, busyTimeoutMs);
   const foundVersion = readSqliteUserVersion(db);
   // Without a requested check, a store recorded as damaged waits for checked Doctor recovery
   // before any migration write, including text normalization.
@@ -600,7 +608,6 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
     maintenanceAuthority.invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   }
   ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
-  setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
   assertSupportedAgentSchemaVersion(db, pathname);
   assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
   const withIntegrityMutation: AgentSchemaMutationGuard = (run) =>
@@ -613,6 +620,7 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
       : run();
   if (!options.versionMigrationOnly && readSqliteUserVersion(db) !== AGENT_MEDIA_SCHEMA_VERSION) {
     const integrity = agentDatabaseIntegrityBeforeMutationSteps(db, agentId, pathname, {
+      busyTimeoutMs,
       integrityCheck: options.integrityCheck,
     });
     try {
@@ -632,7 +640,7 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
       integrity.return(false);
     }
   }
-  configureSqlitePreSchemaPragmas(db, { busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS });
+  configureSqlitePreSchemaPragmas(db, { busyTimeoutMs });
   ensureAgentSchema(
     db,
     agentId,

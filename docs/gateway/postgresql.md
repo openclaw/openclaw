@@ -476,16 +476,16 @@ Startup, update and legacy copies don’t count. [Review legacy copies](/cli/bac
 
 ### Timeouts and durability
 
-Fixed limits override role, database and DSN settings:
+[Timeouts](/gateway/configuration-reference#operation-timeouts) override role, database and DSN settings on new connections:
 
-| Limit                                                                   | Value      |
-| ----------------------------------------------------------------------- | ---------- |
-| Connection wait                                                         | 60 seconds |
-| `lock_timeout`                                                          | 60 seconds |
-| `statement_timeout`                                                     | 90 seconds |
-| `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
-| Supported `tcp_keepalives_idle`/`_interval`/`_count`                    | 60s/30s/4  |
-| Extra wait for a statement still running                                | 5 minutes  |
+| Limit                                                                   | Default   |
+| ----------------------------------------------------------------------- | --------- |
+| Connection                                                              | 60s       |
+| `lock_timeout` (`infra.postgres-lock`)                                  | 60s       |
+| `statement_timeout` (`infra.postgres-statement`)                        | 90s       |
+| `statement_timeout` for migrations, search rebuilds, ports and restores | 1h        |
+| Supported `tcp_keepalives_idle`/`_interval`/`_count`                    | 60s/30s/4 |
+| Active statement grace                                                  | 5m        |
 
 After timeouts, check load, locks, network and storage.
 

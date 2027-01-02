@@ -21,6 +21,7 @@ import {
   hasPendingCurrentVersionAgentDatabaseMigration,
   hasPendingSessionKeyContractSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
+import { resolveAgentDatabaseBusyTimeoutMs } from "../state/openclaw-agent-db-schema.js";
 import {
   hasPendingSessionAdditiveSchema,
   hasPendingSessionEntryValidity,
@@ -28,7 +29,6 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { agentReaderFloor } from "../state/openclaw-schema-versions.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
 import { isTruthyEnvValue } from "./env.js";
 import { findCanonicalSqliteIndexDrift } from "./sqlite-index-schema.js";
@@ -342,7 +342,7 @@ async function planAgentDatabaseMaintenance(
           ),
         ),
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveAgentDatabaseBusyTimeoutMs(),
           signal: resolveSqliteInspectionSignal() ?? controller.signal,
           beforeResume: () => undefined,
         },

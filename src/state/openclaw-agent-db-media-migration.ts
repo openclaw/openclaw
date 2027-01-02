@@ -16,11 +16,13 @@ import {
 import { ensureOpenClawAgentSchema } from "./openclaw-agent-db-schema.js";
 import { assertSupportedAgentMigrationSchemas } from "./openclaw-agent-db-session-migrations.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
 export function* migrateOpenClawAgentDatabaseToMediaPrerequisiteSchemaSteps(
   db: DatabaseSync,
-  options: OpenClawAgentDatabaseOptions & { integrityCheck?: "quick" | "full" },
+  options: OpenClawAgentDatabaseOptions & {
+    busyTimeoutMs?: number;
+    integrityCheck?: "quick" | "full";
+  },
 ): SqliteIntegrityOperation<void> {
   const targetVersion = AGENT_MEDIA_SCHEMA_VERSION - 1;
   const userVersion = readSqliteUserVersion(db);
@@ -35,11 +37,10 @@ export function* migrateOpenClawAgentDatabaseToMediaPrerequisiteSchemaSteps(
     maintenanceAuthority.invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   }
   yield* agentDatabaseIntegrityBeforeMutationSteps(db, agentId, pathname, {
+    busyTimeoutMs: options.busyTimeoutMs,
     integrityCheck: options.integrityCheck,
   });
-  configureSqlitePreSchemaPragmas(db, {
-    busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  });
+  configureSqlitePreSchemaPragmas(db, { busyTimeoutMs: options.busyTimeoutMs });
   ensureOpenClawAgentSchema(
     db,
     agentId,

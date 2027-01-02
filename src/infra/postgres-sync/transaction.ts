@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
+import {
+  POSTGRES_LOCK_TIMEOUT_MS,
+  POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
+  POSTGRES_STATEMENT_TIMEOUT_MS,
+} from "../database-engine/policy.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
 import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
 import {
@@ -76,17 +80,22 @@ export function tryReservePostgresTransactionSync(db: PostgresSqlConnection): bo
   );
 }
 
+type TransactionOptions = PostgresTransactionOptions & {
+  resetLock?: boolean;
+  resetStatement?: boolean;
+};
+
 export function runPostgresTransactionSync<T>(
   db: PostgresSqlConnection,
   operation: () => T,
-  options?: PostgresTransactionOptions,
+  options?: TransactionOptions,
   readOnly = false,
   reserved = false,
 ): T {
   return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
 }
 
-type ReadSnapshotOptions<T> = PostgresTransactionOptions & {
+type ReadSnapshotOptions<T> = TransactionOptions & {
   shouldCommit?: (result: T) => boolean;
 };
 
@@ -123,6 +132,10 @@ function runTransaction<T>(
         throw new Error("Nested PostgreSQL write exceeds the reserved session keys");
       }
     }
+    const resetLock =
+      options?.maintenance && options.resetLock
+        ? `SET LOCAL lock_timeout = '${POSTGRES_LOCK_TIMEOUT_MS}ms'; `
+        : "";
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
     try {
@@ -147,7 +160,10 @@ function runTransaction<T>(
             begin += `; SELECT pg_advisory_xact_lock(${key.readInt32BE(0)}, ${key.readInt32BE(4)})`;
           }
         } else {
-          begin += `; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`;
+          if (options?.maintenance && options.resetStatement) {
+            begin += `; SET LOCAL statement_timeout = '${POSTGRES_STATEMENT_TIMEOUT_MS}ms'`;
+          }
+          begin += `; ${resetLock}SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`;
         }
         if (readOnly) {
           db.exec(begin);
@@ -159,7 +175,14 @@ function runTransaction<T>(
         options?.maintenance && nested
           ? String(db.prepare("SHOW statement_timeout").get()!.statement_timeout)
           : undefined;
+      const previousLock =
+        nested && resetLock
+          ? String(db.prepare("SHOW lock_timeout").get()!.lock_timeout)
+          : undefined;
       if (options?.maintenance) {
+        if (resetLock && (nested || reserved || readOnly)) {
+          db.exec(resetLock);
+        }
         db.exec(`SET LOCAL statement_timeout = '${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms'`);
       }
       const result = operation();
@@ -167,6 +190,9 @@ function runTransaction<T>(
       if (nested) {
         if (previousTimeout !== undefined) {
           db.prepare("SELECT set_config('statement_timeout', ?, true)").get(previousTimeout);
+        }
+        if (previousLock !== undefined) {
+          db.prepare("SELECT set_config('lock_timeout', ?, true)").get(previousLock);
         }
         db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
       } else {

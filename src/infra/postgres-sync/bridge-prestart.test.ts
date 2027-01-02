@@ -1,12 +1,18 @@
 import { DatabaseSync } from "node:sqlite";
-import { MessageChannel, MessagePort, type Worker } from "node:worker_threads";
+import {
+  MessageChannel,
+  MessagePort,
+  receiveMessageOnPort,
+  type Worker,
+} from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
+import { databaseEngineAdapters } from "../database-engine/adapters.js";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
 import { createPostgresBridge, preparePostgresBridge } from "./bridge-prestart.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { bindPostgresPool, postgresPoolWorkerFailure } from "./pool-state.js";
 import { closePostgresPool } from "./pool.js";
-import type { BridgeWorkerData } from "./protocol.js";
+import type { BridgeRequest, BridgeWorkerData } from "./protocol.js";
 
 const observed = vi.hoisted(() => ({ workers: [] as Worker[], connections: [] as Int32Array[] }));
 
@@ -33,6 +39,7 @@ afterEach(async () => {
 });
 
 function observeConnections() {
+  const settings: Array<[number, number]> = [];
   // oxlint-disable-next-line typescript/unbound-method
   const post = MessagePort.prototype.postMessage;
   vi.spyOn(MessagePort.prototype, "postMessage").mockImplementation(function (
@@ -41,10 +48,12 @@ function observeConnections() {
   ) {
     const data = args[0] as { connection?: BridgeWorkerData };
     if (data.connection) {
+      settings.push([data.connection.lockTimeoutMs, data.connection.statementTimeoutMs]);
       observed.connections.push(new Int32Array(data.connection.signal));
     }
     return Reflect.apply(post, this, args);
   });
+  return settings;
 }
 
 function prepare(overrides: Partial<typeof params> = {}, signal?: AbortSignal) {
@@ -69,6 +78,45 @@ function open(overrides: Partial<typeof params> = {}) {
     anchor.close();
   }
 }
+
+it("matches prepared and admitted store timeouts and keeps explicit bridge values", async () => {
+  const settings = observeConnections();
+  const { url, schema, storeId } = params;
+  using anchor = new DatabaseSync(":memory:");
+  const admit = () =>
+    withEngineStoreAdmission(() =>
+      databaseEngineAdapters.postgres.openConnection({
+        anchor,
+        input: { connection: url, schemaPrefix: "fixture" },
+        storeId,
+        namespace: schema,
+        schema: { id: "fixture", version: 1, sqlite: "" },
+        openSqlite() {},
+      }),
+    );
+  try {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "infra.postgres-lock": 321, "infra.postgres-statement": 120_000 }),
+    );
+    await using scope = preparePostgresBridge({ url, schema, storeId });
+    scope.run(() => expect(admit).toThrow("Check database.postgres.connection"));
+    expect(settings).toEqual([[321, 120_000]]);
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "infra.postgres-lock": 120_000, "infra.postgres-statement": 654 }),
+    );
+    expect(admit).toThrow("Check database.postgres.connection");
+    open();
+    expect(settings).toEqual([
+      [321, 120_000],
+      [120_000, 654],
+      [60_000, 90_000],
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("prepares a logical bridge once and connects only when its factory opens", async () => {
   const scope = prepare();
@@ -138,6 +186,64 @@ function bindPoolFixture(failed: boolean[], start: number, nextStep?: string) {
     },
   };
 }
+
+it("keeps ordinary timeouts out of maintenance entry and connection control", () => {
+  using pool = bindPoolFixture([false], 0);
+  using anchor = new DatabaseSync(":memory:");
+  let setup: BridgeWorkerData | undefined;
+  const requests: BridgeRequest[] = [];
+  vi.spyOn(pool.services[0]!.port, "postMessage").mockImplementation(({ connection }) => {
+    setup = connection;
+  });
+  vi.spyOn(Atomics, "wait").mockImplementation(() => {
+    const data = setup!;
+    const request = receiveMessageOnPort(data.port)!.message as BridgeRequest;
+    requests.push(request);
+    const sql = request.operation === "query" ? request.sql : "";
+    data.port.postMessage(
+      {
+        id: request.id,
+        result: {
+          inTransaction: sql.startsWith("BEGIN") || sql.startsWith("SET LOCAL"),
+          command: sql === "COMMIT" ? "COMMIT" : undefined,
+          rows: [],
+          fields: [],
+          rowCount: 0,
+        },
+      },
+      [],
+    );
+    Atomics.store(new Int32Array(data.signal), 0, request.id);
+    return "ok";
+  });
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({ "infra.postgres-lock": 5, "infra.postgres-statement": 10 }),
+  );
+  try {
+    withEngineStoreAdmission(() => {
+      const db = new PostgresSyncConnection(params.url, params.schema, anchor, params.storeId);
+      try {
+        db.runTransaction(() => undefined, { maintenance: true });
+        db.exec("SELECT 1");
+      } finally {
+        db.close();
+      }
+    });
+    expect(requests.map((request) => request.deadlineMs)).toEqual([
+      120_000, 3_630_000, 3_630_000, 3_630_000, 30_010, 120_000,
+    ]);
+    expect(requests[1]).toMatchObject({
+      sql: expect.stringContaining(
+        "SET LOCAL statement_timeout = '90000ms'; SET LOCAL lock_timeout = '60000ms'; SELECT pg_advisory_xact_lock",
+      ),
+    });
+    expect(requests[2]).toMatchObject({ sql: "SET LOCAL statement_timeout = '3600000ms'" });
+  } finally {
+    setup?.port.close();
+    vi.unstubAllEnvs();
+  }
+});
 
 it("wraps past failed I/O services and opens one fresh bridge on the healthy service", () => {
   using pool = bindPoolFixture([true, false, true, true], 3);

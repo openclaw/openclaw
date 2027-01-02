@@ -101,6 +101,7 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
   pathname: string,
   {
     runtimeAdmission = false,
+    busyTimeoutMs = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
     diagnostics,
     verification,
     reuseRuntimeIntegrity = false,
@@ -109,6 +110,7 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
     integrityTables,
   }: {
     runtimeAdmission?: boolean;
+    busyTimeoutMs?: number;
     diagnostics?: SqliteIntegrityDiagnostics;
     verification?: { verifiedAt: number };
     reuseRuntimeIntegrity?: boolean;
@@ -124,7 +126,7 @@ export function* agentDatabaseIntegrityBeforeMutationSteps(
     }
     return false;
   }
-  setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+  setSqliteBusyTimeout(database, busyTimeoutMs);
   const userVersion =
     getAdmittedSqliteSchemaFacts(database)?.userVersion ?? readSqliteUserVersion(database);
   const hasApplicationSchema = userVersion === 0 && hasAgentDatabaseApplicationSchema(database);

@@ -24,10 +24,12 @@ import {
   assertSupportedAgentSchemaVersion,
   readExistingAgentSchemaMeta,
 } from "./openclaw-agent-db-schema-helpers.js";
-import { ensureOpenClawAgentDatabaseSchemaSteps } from "./openclaw-agent-db-schema.js";
+import {
+  ensureOpenClawAgentDatabaseSchemaSteps,
+  resolveAgentDatabaseBusyTimeoutMs,
+} from "./openclaw-agent-db-schema.js";
 import { AGENT_FTS_SCHEMAS } from "./openclaw-agent-fts-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
-import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db.js";
 import type { OpenClawStateLeaseContext } from "./openclaw-state-lease.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-maintenance-context.js";
 
@@ -101,12 +103,12 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
   };
   assertOwned();
   invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
-  const database = openNodeSqliteDatabase(pathname);
+  const busyTimeoutMs = resolveAgentDatabaseBusyTimeoutMs();
+  const database = openNodeSqliteDatabase(pathname, { timeout: busyTimeoutMs });
   try {
     invalidateSqliteSchemaFacts(database);
     configureSqliteMaintenanceCache(database);
     enableNodeSqliteKyselyStatementCache(database);
-    database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
     const metadata = readExistingAgentSchemaMeta(database);
     if (!metadata) {
       if (options.register) {
@@ -148,6 +150,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       await repairIndexes();
     }
     const operation = ensureOpenClawAgentDatabaseSchemaSteps(database, {
+      busyTimeoutMs,
       agentId,
       path: pathname,
       env,
@@ -156,7 +159,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
         options.integrityCheck ?? getOpenClawDatabaseMaintenanceScope()?.sqliteIntegrityCheck,
     });
     await runSqliteIntegrityOperationInWorker(operation, {
-      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs,
       signal: maintenance.signal,
       beforeResume: () => {
         assertOwned();
