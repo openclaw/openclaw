@@ -4,6 +4,19 @@ import { makeCronStreamSandboxTarget } from "../stream-sandbox.test-support.js";
 import type { CronSchedule } from "../types.js";
 import { projectCronJobThroughStorageCodec as project, rowToCronJob } from "./row-codec.js";
 
+it.each([undefined, 0, 30_000, 300_000])(
+  "preserves stored padded cron timing (%s ms)",
+  (staggerMs) => {
+    const schedule: CronSchedule = {
+      kind: "cron",
+      expr: "00 * * * *",
+      tz: "UTC",
+      ...(staggerMs === undefined ? {} : { staggerMs }),
+    };
+    expect(project(makeCronJob({ schedule })).schedule).toEqual(schedule);
+  },
+);
+
 const stream: CronSchedule = {
   kind: "stream",
   command: ["node", "events.mjs"],

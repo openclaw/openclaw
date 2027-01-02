@@ -227,7 +227,7 @@ function summarizeAutomations(result, agentId, warnings) {
       job.sessionTarget === `session:agent:${agentId}:main` ? "main" : job.sessionTarget;
     const { kind, expr, staggerMs, tz } = job.schedule ?? {};
     const schedule = kind === "cron" && typeof expr === "string" ? expr.trim() : "";
-    const cron = hasFiveCronFields(schedule) ? schedule : schedule.replace(/^0\s+/, "");
+    const cron = hasFiveCronFields(schedule) ? schedule : schedule.replace(/^00?\s+/, "");
     if (!hasFiveCronFields(cron)) {
       warnings.push(`Skipped “${job.name}” because templates don’t support its schedule.`);
       continue;
@@ -248,7 +248,8 @@ function summarizeAutomations(result, agentId, warnings) {
     if (
       job.activeHours ||
       job.idleOnly ||
-      (staggerMs !== undefined && staggerMs !== (resolveDefaultCronStaggerMs(expr) ?? 0))
+      (staggerMs ?? resolveDefaultCronStaggerMs(expr, "stored") ?? 0) !==
+        (resolveDefaultCronStaggerMs(cron) ?? 0)
     ) {
       warnings.push(`Skipped “${job.name}” because a template can’t keep its timing restrictions.`);
       continue;
