@@ -44,7 +44,10 @@ import {
   resultsBeingRead,
   resultTurnEnds,
 } from "./registry/subagent-delivery-state.js";
-import { subagentWorkerOutcomeStatus } from "./registry/subagent-lifecycle-events.js";
+import {
+  subagentCompletionStatus,
+  subagentWorkerOutcomeStatus,
+} from "./registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "./registry/subagent-registry-execution-cleanup.js";
 import {
   getSubagentRunsForRequesterSession,
@@ -365,7 +368,7 @@ function owedResult(
     runId: run.runId,
     childSessionKey: run.childSessionKey,
     label: helperName(run),
-    status: subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome),
+    status: subagentCompletionStatus(run.endedReason, run.execution.outcome),
     deliveryContext: destination,
     private: run.completionTarget === "parent" ? true : undefined,
     turnTainted,

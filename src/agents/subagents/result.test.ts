@@ -190,6 +190,18 @@ describe("what the parent reads", () => {
     },
   );
 
+  it.each([
+    ["a restart", SUBAGENT_ENDED_REASON_GATEWAY_RESTART, "the Gateway restarted", "interrupted"],
+    ["an older version's shutdown", "subagent-error", "Gateway stopped", "killed"],
+  ] as const)(
+    "tells the chat that %s ended the helper",
+    async (_name, endedReason, error, outcome) => {
+      const { options } = await deliver({ endedReason, outcome: { status: "error", error } });
+
+      expect(options?.subagentCompletions).toMatchObject([{ label: "Weather check", outcome }]);
+    },
+  );
+
   it("cuts a very long result and says where the rest is", async () => {
     const { text } = await deliver({
       completion: { required: true, resultText: `${"a".repeat(160_000)}TAIL` },
