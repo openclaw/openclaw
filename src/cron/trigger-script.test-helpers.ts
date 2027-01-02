@@ -29,6 +29,8 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
     ...makeCronJob({
       id: params.jobId,
       agentId: params.agentId,
+      ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+      ...(params.sessionTarget ? { sessionTarget: params.sessionTarget } : {}),
       payload: { ...payload, toolsAllow: toolGrantNames(params.toolsAllow) },
       state: { triggerState: params.state },
       ...(params.scheduledToolPolicy?.mode === "account"

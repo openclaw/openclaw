@@ -55,7 +55,7 @@ openclaw automations create "*/15 * * * *" \
   --to "-1001234567890"
 ```
 
-Set `--agent` for agent and script jobs. Without it, the job belongs to the agent in `--session-key`, then to the default agent. If there is neither, creation fails.
+Set `--agent` for agent and script jobs. Without it, the job belongs to the agent in `--session-key`, then to the default agent. If there is neither, creation fails. If you leave out `--agent`, OpenClaw checks a condition trigger as `agents.defaults.systemAgent.agentId` when you set it, and the check fails if the session key or target conversation names another agent or your role requires a sandbox.
 
 ### What the job does
 

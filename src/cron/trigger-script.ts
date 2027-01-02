@@ -58,7 +58,7 @@ import {
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { CronHostRefusalError } from "./host-refusal.js";
@@ -79,6 +79,7 @@ import {
 } from "./script-payload.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { observePrAutoFix, prAutoFixFailureCode } from "./session-pr-auto-fix.js";
+import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
 import { cronScriptReferencesMcp, resolveCronRunToolsAllow } from "./tools-allow.js";
 import { createCronScriptToolExecutor, triggerStateNamespace } from "./trigger-script-headless.js";
@@ -146,6 +147,9 @@ type PrepareTriggerRuntime = (params: {
   runtimeConfig: OpenClawConfig;
   jobId: string;
   agentId?: string;
+  sessionKey?: string;
+  sessionTarget?: CronScriptInvocation["job"]["sessionTarget"];
+  occurrenceAgentId?: string;
   toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   ownerSender?: ScheduledToolPolicyContext["ownerSender"];
@@ -180,8 +184,27 @@ type CachedTriggerRuntime = PreparedTriggerRuntime & {
   isCurrent: () => boolean;
 };
 
-function resolveTriggerAgentId(config: OpenClawConfig, agentId?: string): string {
-  return agentId?.trim() ? normalizeAgentId(agentId) : resolveDefaultAgentId(config);
+function resolveTriggerAgentId(
+  config: OpenClawConfig,
+  job: Pick<
+    Parameters<PrepareTriggerRuntime>[0],
+    "agentId" | "sessionKey" | "sessionTarget" | "occurrenceAgentId"
+  >,
+): string {
+  if (job.agentId?.trim()) {
+    return normalizeAgentId(job.agentId);
+  }
+  const occurrenceAgentId = job.occurrenceAgentId;
+  const namesAnotherAgent = [
+    job.sessionKey,
+    resolveCronSessionTargetSessionKey(job.sessionTarget),
+  ].some((key) => {
+    const agentId = parseAgentSessionKey(key)?.agentId;
+    return agentId !== undefined && normalizeAgentId(agentId) !== occurrenceAgentId;
+  });
+  return occurrenceAgentId && !namesAnotherAgent
+    ? occurrenceAgentId
+    : resolveDefaultAgentId(config);
 }
 
 async function prepareTriggerRuntime(
@@ -190,7 +213,7 @@ async function prepareTriggerRuntime(
 ): Promise<PreparedTriggerRuntime> {
   const { signal: preparationSignal } = params;
   preparationSignal?.throwIfAborted();
-  const agentId = resolveTriggerAgentId(params.runtimeConfig, params.agentId);
+  const agentId = resolveTriggerAgentId(params.runtimeConfig, params);
   const selectedAgentConfig = resolveAgentConfig(params.runtimeConfig, agentId);
   const agentConfigOverride = params.agentId?.trim() ? selectedAgentConfig : undefined;
   const { agentDefaults, cfgWithAgentDefaults: config } = resolveCronAgentConfig({
@@ -397,8 +420,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     scope: ReturnType<typeof createHeadlessDeadlineScope>,
     preparationLimits: { cancelSignal?: AbortSignal; wallClockMs: number },
   ): Promise<{ runtime: CachedTriggerRuntime; release: () => void }> => {
-    const agentId = resolveTriggerAgentId(request.runtimeConfig, request.agentId);
+    const agentId = resolveTriggerAgentId(request.runtimeConfig, request);
     const toolsAllowKey = JSON.stringify([
+      Boolean(request.agentId?.trim()),
       request.toolsAllow ?? null,
       request.scheduledToolPolicy ?? null,
       request.ownerSender ?? null,
@@ -512,10 +536,17 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
         );
       }
+      const occurrenceAgentId =
+        job.payload.kind !== "script" && !job.agentId?.trim() && params.occurrence.agentId
+          ? normalizeAgentId(params.occurrence.agentId)
+          : undefined;
       const request = {
         runtimeConfig: deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
         jobId: job.id,
         agentId: job.agentId,
+        sessionKey: job.sessionKey,
+        sessionTarget: job.sessionTarget,
+        occurrenceAgentId,
         toolsAllow,
         scheduledToolPolicy: resolveCronScheduledToolPolicy({
           toolsAllow,
@@ -529,6 +560,18 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: job.toolsAllowProvenance?.callerOrigin,
       };
+      if (
+        occurrenceAgentId &&
+        resolveTriggerAgentId(request.runtimeConfig, request) === occurrenceAgentId
+      ) {
+        await evaluationScope.wait(() =>
+          params.occurrence
+            .admitRequester({ agentId: occurrenceAgentId })
+            .catch((error: unknown) => {
+              throw isOwnerAccessMissing(error) ? new CronHostRefusalError(error) : error;
+            }),
+        );
+      }
       const { runtime, release } = await resolveCachedRuntime(request, evaluationScope, {
         cancelSignal: params.abortSignal,
         wallClockMs: params.wallClockMs,

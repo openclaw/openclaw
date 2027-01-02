@@ -17,6 +17,7 @@ import {
   readPluginCommandScheduledJob,
   runPluginCommandScheduledTurn,
 } from "./plugin-command-scheduled-run.js";
+import { createGatewayCronAgentDeps } from "./server-cron-agent-run.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const now = 1_800_000_000_000;
@@ -284,4 +285,25 @@ describe("scheduled plugin command loaded-owner checks", () => {
       clock.mockRestore();
     }
   });
+});
+
+it("starts the agent turn of a fired condition as the agent its occurrence was admitted for", async () => {
+  const requested: unknown[] = [];
+  const { runIsolatedAgentJob } = createGatewayCronAgentDeps({
+    deps: {},
+    storePath: "unused",
+    resolveCronAgent: (agentId) => {
+      requested.push(agentId);
+      throw new Error("agent requested");
+    },
+  });
+  const occurrence = { ...TEST_SCHEDULED_OCCURRENCE, agentId: "ops" };
+  const turn = (job: CronStoredJob) =>
+    runIsolatedAgentJob({ occurrence, job, message: "run", deliveryAttemptFence: null });
+  const trigger = { script: "return { fire: true };" };
+  const agentless = { ...scheduledJob(), agentId: undefined };
+  for (const job of [agentless, { ...agentless, trigger }, { ...scheduledJob(), trigger }]) {
+    await expect(turn(job)).rejects.toThrow("agent requested");
+  }
+  expect(requested).toEqual([undefined, "ops", "main"]);
 });

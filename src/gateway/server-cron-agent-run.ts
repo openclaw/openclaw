@@ -31,7 +31,9 @@ function createGatewayCronAgentJobRunner(
 ): CronServiceDeps["runIsolatedAgentJob"] {
   return async (request) => {
     const { job } = request;
-    const { agentId, cfg } = params.resolveCronAgent(job.agentId);
+    const { agentId, cfg } = params.resolveCronAgent(
+      job.agentId?.trim() || !job.trigger ? job.agentId : request.occurrence.agentId,
+    );
     const pluginCommandResult = await runPluginCommandScheduledTurn({
       request,
       cfg,

@@ -24,7 +24,7 @@ import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
-import { noteActiveCronJobOperator } from "./active-jobs.js";
+import { bindActiveCronJobOperator } from "./active-jobs.js";
 import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
@@ -258,6 +258,7 @@ export async function admitScheduledOccurrence(
     ) {
       return undefined;
     }
+    const noteOperator = bindActiveCronJobOperator(job.id);
     const admission = await admitScheduledRequesterGrant(
       await captureRuntimeConfigAsyncReader()(),
       run.agentId,
@@ -265,13 +266,13 @@ export async function admitScheduledOccurrence(
       undefined,
       checksCronOwnerAtStart(job) ? startScope : null,
     );
-    noteActiveCronJobOperator(
-      job.id,
+    noteOperator(
       admission?.principal.kind === "profile" ? admission.principal.profileId : undefined,
     );
     return admission;
   };
   return {
+    agentId: params.agentId,
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
     ownerSender: () => ownerSender,
@@ -318,6 +319,9 @@ export async function admitScheduledOccurrence(
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
             creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
+            ...(requesterAdmission?.sandboxRequired && job.trigger && !job.agentId?.trim()
+              ? { creatorRoleSandbox: "required" as const }
+              : {}),
           },
           parentRow,
           requesterAdmission?.grant.owner,

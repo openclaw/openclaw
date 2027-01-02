@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
 import { prepareOwnedPluginLoadContext } from "../agents/prepared-model-runtime.plugin-context.js";
@@ -22,6 +23,7 @@ import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type HeadlessParams = Parameters<
@@ -190,6 +192,69 @@ it("borrows the current Gateway plugins for detached conditions before and after
   } finally {
     await owner.close();
   }
+});
+
+it("evaluates an agent-less condition as the agent its occurrence was admitted for", async () => {
+  const workspaces = { main: state.path("main-workspace"), other: state.path("other-workspace") };
+  config.agents = {
+    ownership: "explicit",
+    defaults: { ...config.agents?.defaults, systemAgent: { agentId: "main" } },
+    entries: {
+      main: { workspace: workspaces.main },
+      other: { workspace: workspaces.other, model: "test/own" },
+    },
+  };
+  setCurrentPluginMetadataSnapshot(
+    loadPluginMetadataSnapshot({ config, workspaceDir: state.workspaceDir }),
+    { config },
+  );
+  let model: unknown;
+  const runtime = createCronScriptRuntime({
+    config,
+    runHeadless: (params) => {
+      model = params.ctx.runtimeConfig?.agents?.defaults?.model;
+      return executeProbe(params, true);
+    },
+  });
+  const admitRequester = vi.fn(TEST_SCHEDULED_OCCURRENCE.admitRequester);
+  const occurrence = { ...TEST_SCHEDULED_OCCURRENCE, agentId: "other", admitRequester };
+  const job = { ...invocation("agentless"), agentId: undefined, occurrence };
+
+  admitRequester.mockRejectedValueOnce(new Error("requester refused"));
+  expect(await runtime.evaluateTrigger(job)).toMatchObject({
+    error: expect.stringContaining("requester refused"),
+  });
+  const entered = createDeferred();
+  const pending = createDeferred();
+  const abort = new AbortController();
+  admitRequester.mockImplementationOnce(async () => {
+    entered.resolve();
+    await pending.promise;
+  });
+  const cancelled = runtime.evaluateTrigger({ ...job, abortSignal: abort.signal });
+  await entered.promise;
+  abort.abort();
+  expect(await cancelled).toMatchObject({ kind: "error", code: "aborted" });
+  pending.resolve();
+  expect(fs.existsSync(workspaces.other)).toBe(false);
+  const ran = { agentId: "other", sessionKey: "agent:other:cron:agentless:trigger" };
+  const fired = { kind: "evaluated", fire: true, state: { state: ran } };
+  for (const owned of [{}, { sessionKey: "agent:other:main" }]) {
+    expect(await runtime.evaluateTrigger({ ...job, ...owned })).toMatchObject(fired);
+  }
+  expect(admitRequester).toHaveBeenLastCalledWith({ agentId: "other" });
+  expect(model).toBeUndefined();
+  expect(await runtime.evaluateTrigger({ ...job, agentId: "other" })).toMatchObject(fired);
+  expect(model).toEqual({ primary: "test/own" });
+  const unselected = { kind: "error", error: expect.stringContaining("AGENT_SELECTION_REQUIRED") };
+  for (const conflict of [
+    { sessionKey: "agent:main:main" },
+    { sessionTarget: "session:agent:main:main" as const },
+  ]) {
+    expect(await runtime.evaluateTrigger({ ...job, ...conflict })).toMatchObject(unselected);
+  }
+  expect(await runtime.executePayload(job)).toMatchObject(unselected);
+  expect(fs.existsSync(workspaces.main)).toBe(false);
 });
 
 it.each(["gateway", "standalone"] as const)(

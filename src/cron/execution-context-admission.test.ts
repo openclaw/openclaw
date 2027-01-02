@@ -285,8 +285,46 @@ describe("admitScheduledOccurrence", () => {
           } else {
             await expect(admitted).resolves.toBeUndefined();
             expect(marker?.operatorProfileId).toBe(profile.id);
+            if (marker) {
+              marker.operatorProfileId = undefined;
+            }
+            const late = occurrence.admitRequester({ agentId: "main" });
+            const nextRun = markCronJobActive(stored.id);
+            await late;
+            expect(marker).toMatchObject({ operatorProfileId: profile.id });
+            expect(nextRun?.operatorProfileId).toBeUndefined();
           }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
+        } finally {
+          occurrence.release();
+        }
+      }
+      const member = { ...cfg.gateway.roles.definitions.member, sandbox: "required" as const };
+      setRuntimeConfigSnapshot({
+        gateway: {
+          roles: {
+            ...cfg.gateway.roles,
+            definitions: { ...cfg.gateway.roles.definitions, member },
+          },
+        },
+      });
+      const condition = { ...stored, agentId: undefined, trigger: { script: "return {};" } };
+      for (const [saved, sandbox] of [
+        [condition, { required: true, basis: ["creator-role"] }],
+        [{ ...condition, agentId: "main" }, { required: false }],
+      ] as const) {
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: saved,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          expect(occurrence.agentId).toBe("main");
+          expect((await occurrence.mint({ ...RUN, cfg })).result).toMatchObject({
+            status: "ready",
+            facts: { resources: { sandbox } },
+          });
         } finally {
           occurrence.release();
         }
