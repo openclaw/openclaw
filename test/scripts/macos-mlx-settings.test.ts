@@ -59,17 +59,17 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-const rejectedEntries: HeaderData[] = [
-  { path: ".git/config" },
-  { path: "../outside" },
-  { type: "SymbolicLink", linkpath: "/outside" },
-  { type: "SymbolicLink", linkpath: "../outside" },
-  { type: "Link", linkpath: "source" },
-  { size: 2 * 1024 ** 3 + 1 },
-  { size: 512 },
+const rejectedEntries: [HeaderData, string][] = [
+  [{ path: ".git/config" }, "Invalid source path"],
+  [{ path: "../outside" }, "Invalid source path"],
+  [{ type: "SymbolicLink", linkpath: "/outside" }, "Invalid source link"],
+  [{ type: "SymbolicLink", linkpath: "../outside" }, "Source link escapes its own revision"],
+  [{ type: "Link", linkpath: "source" }, "Unsupported source entry"],
+  [{ size: 2 * 1024 ** 3 + 1 }, "Source export exceeds bound"],
+  [{ size: 512 }, "Truncated input"],
 ];
 
-it.each(rejectedEntries)("rejects invalid source archives before extraction %j", (entry) => {
+it.each(rejectedEntries)("rejects invalid source archives %j", (entry, diagnostic) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mlx-source-"));
   try {
     const header = Buffer.alloc(512);
@@ -80,6 +80,7 @@ it.each(rejectedEntries)("rejects invalid source archives before extraction %j",
     );
     const result = extractSource(root);
     expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(diagnostic);
     expect(result.stderr.trim()).toMatch(/\[macos-mlx-settings-source\] FAILED \(exit 1\)$/u);
     expect(fs.existsSync(path.join(root, "stable"))).toBe(false);
   } finally {
@@ -240,7 +241,7 @@ it.skipIf(process.platform === "win32")(
           { mode: 0o700 },
         );
       }
-      const env = onMac ? process.env : { ...process.env, PATH: root };
+      const env = { PATH: onMac ? process.env.PATH : root };
       const original = execFileSync(
         "ruby",
         ["--disable=gems", "-e", "puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)"],
@@ -258,7 +259,7 @@ console.log(JSON.stringify({pid:process.pid,started:budget.started}));
       const launch = () =>
         JSON.parse(
           execFileSync(process.execPath, ["--input-type=module", "-e", program, original], {
-            env,
+            env: { ...process.env, ...env, RUBYOPT: "--invalid-option" },
             encoding: "utf8",
             timeout: 15_000,
           }),
