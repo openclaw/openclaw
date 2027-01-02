@@ -29,6 +29,7 @@ export function requestModelsList(params: {
   agentId?: string;
   runtimeConfig?: OpenClawConfig;
   getRuntimeConfig?: () => OpenClawConfig;
+  readPublishedRows?: () => ModelCatalogEntry[] | undefined;
   metadataSnapshot?: PluginMetadataSnapshot;
   loadGatewayModelCatalog: (params?: {
     agentId?: string;
@@ -98,7 +99,8 @@ export function requestModelsList(params: {
     },
     readPrepared: async () => {
       if (published && published.config === getRuntimeConfig()) {
-        return published;
+        const entries = params.readPublishedRows?.();
+        return entries ? { ...published, entries, routeVariants: entries } : published;
       }
       published = params.publishedCatalog
         ? {

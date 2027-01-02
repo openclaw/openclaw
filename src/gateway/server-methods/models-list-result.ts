@@ -102,14 +102,19 @@ type PreparedModelsListResult = {
   listingRenewalAt?: number;
   read: () => ModelsListResult;
   isCurrent: () => boolean;
+  isPublished?: () => Promise<boolean>;
 };
 
 export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
-  const prepared = await prepareModelsListResult(params);
+  let prepared = await prepareModelsListResult(params);
   if (params.yieldToPendingRequests) {
     await params.yieldToPendingRequests();
+    if (!(await prepared.isPublished?.()) || !prepared.isCurrent()) {
+      const published = { ...params.params, refresh: false, preparedOnly: true };
+      prepared = await prepareModelsListResult({ ...params, params: published });
+    }
   }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
@@ -159,9 +164,7 @@ export async function prepareModelsListResult({
       refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
-    if (params.yieldToPendingRequests) {
-      await params.yieldToPendingRequests();
-    }
+    await params.yieldToPendingRequests?.();
     await withCurrentReadAuthority(authority, () => {});
   }
   const ownerSnapshot =
@@ -187,6 +190,10 @@ export async function prepareModelsListResult({
   if (!snapshot) {
     throw new Error("Model catalog omitted its published snapshot");
   }
+  const isPublished = async () =>
+    source.kind === "gateway" &&
+    (await readModelsListCatalog(source.context, initialAgentId, authority))?.entries ===
+      snapshot.entries;
   const sourceOwner = publishedOwner ?? ownerSnapshot;
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;
@@ -701,6 +708,7 @@ export async function prepareModelsListResult({
       );
       const projectPublic = createPublicProjector(inventoryProjector, inventory);
       return {
+        isPublished,
         isCurrent: () => isCurrent() && inventoryProjector.isCurrent(),
         read: () => ({
           models: entries.flatMap(({ entry, host }) => {
@@ -795,6 +803,7 @@ export async function prepareModelsListResult({
     );
 
     return {
+      isPublished,
       listingRenewalAt: selectedListings?.listingRenewalAt,
       isCurrent: () => isCurrent() && projector.isCurrent(),
       read: () => {

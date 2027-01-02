@@ -657,23 +657,31 @@ describe("models.list", () => {
   });
 
   it.each([
-    { stop: "first", reply: [true, { models: [{ id: "new" }] }, undefined] },
-    { stop: "second", reply: [false, undefined, { code: "UNAVAILABLE", retryable: true }] },
-  ])("discovers once when the catalog is replaced at the $stop stop", async ({ stop, reply }) => {
+    { stop: "first", change: "owner" },
+    { stop: "second", change: "owner" },
+    { stop: "second", change: "rows" },
+  ])("lists the $change published at the $stop stop and discovers once", async (testCase) => {
     let config: OpenClawConfig = {};
-    const replaceAt = (reached: string) =>
-      setImmediate(() => (config = reached === stop ? {} : config));
+    let publishedRows: (typeof EXPECTED_DEMO_IDENTITY)[] | undefined;
+    const publishAt = (stop: string) =>
+      setImmediate(() => {
+        if (stop === testCase.stop) {
+          config = testCase.change === "owner" ? {} : config;
+          publishedRows = [{ ...EXPECTED_DEMO_IDENTITY, id: "new" }];
+        }
+      });
     const { createModelVisibilityPolicy } = visibilityPolicy;
     using policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
-    policy.mockImplementation((params) => {
-      replaceAt("second");
+    policy.mockImplementationOnce((params) => {
+      publishAt("second");
       return createModelVisibilityPolicy(params);
     });
-    const discover = vi.fn(() => replaceAt("first"));
+    const discover = vi.fn(() => publishAt("first"));
     const respond = await listModels({
       view: "all",
       refresh: true,
       getRuntimeConfig: () => config,
+      readPublishedRows: () => publishedRows,
       loadGatewayModelCatalog: async (params) => {
         if (params?.readOnly === false) {
           discover();
@@ -681,7 +689,7 @@ describe("models.list", () => {
         return [{ ...EXPECTED_DEMO_IDENTITY, id: params?.readOnly ? "new" : "old" }];
       },
     });
-    expect(respond.mock.calls[0]).toMatchObject(reply);
+    expect(respond.mock.calls[0]).toMatchObject([true, { models: [{ id: "new" }] }, undefined]);
     expect(discover).toHaveBeenCalledOnce();
   });
 
