@@ -218,7 +218,10 @@ export async function settleAgentFallbackCycle(params: {
         !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
         failureObservation === undefined) ||
         failureReason === "timeout" ||
-        failureReason === "unknown") &&
+        failureReason === "unknown" ||
+        (failureObservation?.failoverReason === "server_error" &&
+          failureObservation.httpStatus === 502 &&
+          failureObservation.providerRuntimeFailureKind === "timeout")) &&
       suppressPendingExecFailureNotice(turn, cycle.runId)
     ) {
       runResult.meta.suppressErrorNotice = true;
