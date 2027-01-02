@@ -21,7 +21,6 @@ import {
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
-  SettingsLoadingSkeleton,
   LearnMoreLink,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
@@ -45,19 +44,18 @@ const APPROVAL_HISTORY_PAGE_SIZE = 50;
 const APPROVAL_HISTORY_REQUIRED_SCOPE = "operator.approvals";
 const APPROVALS_DOCS_URL = "https://docs.openclaw.ai/tools/exec-approvals";
 
-function StandingGrantsEmpty(props: { loaded: boolean; loading?: boolean }) {
+function ApprovalEmpty(props: { loaded: boolean; loading?: boolean; history?: boolean }) {
+  const empty = () => t(props.history ? "approvalHistory.empty" : "standingGrants.empty");
   return (
     <SettingsEmpty
       message={
-        <span class="standing-grants-empty" data-empty-message={t("standingGrants.empty")}>
-          <span>
-            {t(
-              props.loaded
-                ? "standingGrants.empty"
-                : props.loading
-                  ? "common.loading"
-                  : "approvalHistory.unknown",
-            )}
+        <span class="approval-empty" data-empty-message={empty()}>
+          <span
+            role={props.loading ? "status" : undefined}
+            aria-busy={props.loading ? "true" : undefined}
+            aria-label={props.loading && props.history ? t("approvalHistory.loading") : undefined}
+          >
+            {props.loaded ? empty() : t(props.loading ? "common.loading" : "approvalHistory.unknown")}
           </span>
         </span>
       }
@@ -455,10 +453,10 @@ export function ApprovalsPage() {
                 description={t("standingGrants.description")}
                 notice={<ApprovalErrorNotice error={view().grantsError} />}
               >
-                <Loading on={requestGeneration()} fallback={<StandingGrantsEmpty loaded={false} />}>
+                <Loading on={requestGeneration()} fallback={<ApprovalEmpty loaded={false} />}>
                   {readGrants()}
                   {view().grants.length === 0 ? (
-                    <StandingGrantsEmpty loaded={view().grantsLoaded} loading={connecting()} />
+                    <ApprovalEmpty loaded={view().grantsLoaded} loading={connecting()} />
                   ) : (
                     <ul class="standing-grants" aria-labelledby="standing-grants-title">
                       <For each={view().grants} keyed={(grant) => grant.grantId}>
@@ -481,18 +479,14 @@ export function ApprovalsPage() {
               >
                 <Loading
                   on={historyLoadingKey()}
-                  fallback={<SettingsLoadingSkeleton label={t("approvalHistory.loading")} />}
+                  fallback={<ApprovalEmpty history loaded={false} loading />}
                 >
                   {readHistory()}
                   {!historyItems()?.length ? (
-                    <SettingsEmpty
-                      message={t(
-                        connecting() && !historyItems()
-                          ? "common.loading"
-                          : view().error || !historyItems()
-                            ? "approvalHistory.unknown"
-                            : "approvalHistory.empty",
-                      )}
+                    <ApprovalEmpty
+                      history
+                      loaded={Boolean(historyItems()) && !view().error}
+                      loading={connecting() && !historyItems()}
                     />
                   ) : (
                     <ul
