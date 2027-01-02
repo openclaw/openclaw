@@ -2,6 +2,8 @@ package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.ui.cronWakeModeLabel
 import ai.openclaw.app.ui.cronWakeModeOptions
@@ -13,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -250,21 +253,6 @@ class CronJobManagementTest {
   }
 
   @Test
-  fun queuedRunCompletionNoticeMatchesTerminalHistoryStatus() {
-    listOf(
-      Triple("ok", "Automation run finished.", GatewayCronNoticeKind.Success),
-      Triple("skipped", "Automation run skipped.", GatewayCronNoticeKind.Warning),
-      Triple("error", "Automation run failed.", GatewayCronNoticeKind.Error),
-      Triple(null, "Automation run finished with an unknown status.", GatewayCronNoticeKind.Warning),
-    ).forEach { (status, message, kind) ->
-      assertEquals(
-        GatewayCronActionState.Notice(id = "job", message = nativeText(message), kind = kind),
-        cronRunCompletionNotice("job", status),
-      )
-    }
-  }
-
-  @Test
   fun pendingRunRegistryDedupesOnlyTheSameJobAndIgnoresStaleTrackers() {
     val registry = PendingCronRunRegistry()
     val snapshots = mutableListOf<Set<String>>()
@@ -287,7 +275,7 @@ class CronJobManagementTest {
   }
 
   @Test
-  fun mapsCronRevisionConflicts() {
+  fun failedActionsSeparateConflictsRefusedRunsAndUnconfirmedRuns() {
     val conflict =
       ErrorShape(
         code = "INVALID_REQUEST",
@@ -301,8 +289,10 @@ class CronJobManagementTest {
       )
     val generic = conflict.copy(details = conflict.details?.copy(code = "OTHER"))
 
-    assertTrue(isCronJobRevisionConflict(conflict))
-    assertFalse(isCronJobRevisionConflict(generic))
+    assertTrue(isCronJobRevisionConflict(GatewayRequestRejected(conflict)))
+    assertFalse(isCronJobRevisionConflict(GatewayRequestRejected(generic)))
+    assertTrue(cronActionFailureNotice("job", GatewayCronAction.Run, GatewayRequestRejected(generic)).runNotStarted)
+    assertFalse(cronActionFailureNotice("job", GatewayCronAction.Run, GatewayRequestOutcomeUnknown("lost")).runNotStarted)
   }
 
   @Test

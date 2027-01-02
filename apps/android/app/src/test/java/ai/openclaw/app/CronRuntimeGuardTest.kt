@@ -73,7 +73,7 @@ class CronRuntimeGuardTest {
       actionMutex.lock()
       try {
         runtime.runCronJob("job-1")
-        runtime.setCronJobEnabled(id = "job-1", enabled = false)
+        runtime.setCronJobEnabled(id = "job-1", enabled = false, configRevision = null)
         delay(50)
 
         assertEquals(

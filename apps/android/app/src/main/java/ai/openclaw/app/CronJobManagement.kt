@@ -1,8 +1,10 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestDefinitiveFailure
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -69,6 +71,7 @@ sealed interface GatewayCronActionState {
     val message: NativeText,
     val kind: GatewayCronNoticeKind,
     val deleted: Boolean = false,
+    val runNotStarted: Boolean = false,
   ) : GatewayCronActionState
 }
 
@@ -304,21 +307,51 @@ internal fun cronRunShouldRefresh(outcome: GatewayCronRunOutcome): Boolean =
     GatewayCronRunOutcome.Rejected -> false
   }
 
-internal fun cronRunCompletionNotice(
-  jobId: String,
-  status: String?,
-): GatewayCronActionState.Notice {
-  val (message, kind) =
-    when (status) {
-      "ok" -> nativeText("Automation run finished.") to GatewayCronNoticeKind.Success
-      "skipped" -> nativeText("Automation run skipped.") to GatewayCronNoticeKind.Warning
-      "error" -> nativeText("Automation run failed.") to GatewayCronNoticeKind.Error
-      else -> nativeText("Automation run finished with an unknown status.") to GatewayCronNoticeKind.Warning
-    }
-  return GatewayCronActionState.Notice(id = jobId, message = message, kind = kind)
-}
+internal fun isCronJobRevisionConflict(error: Throwable): Boolean = (error as? GatewayRequestRejected)?.gatewayError?.details?.code == "CRON_JOB_CHANGED"
 
-internal fun isCronJobRevisionConflict(error: ErrorShape): Boolean = error.details?.code == "CRON_JOB_CHANGED"
+internal fun cronActionFailureNotice(
+  jobId: String,
+  action: GatewayCronAction,
+  error: Throwable,
+): GatewayCronActionState.Notice =
+  when {
+    isCronJobRevisionConflict(error) -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("This automation changed on the gateway. Review the latest version and try again."),
+        kind = GatewayCronNoticeKind.Warning,
+      )
+    }
+
+    action == GatewayCronAction.Run && error is GatewayRequestDefinitiveFailure -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Manual run didn’t start."),
+        kind = GatewayCronNoticeKind.Warning,
+        runNotStarted = true,
+      )
+    }
+
+    action == GatewayCronAction.Run -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Couldn’t confirm the run. Check recent runs before trying again."),
+        kind = GatewayCronNoticeKind.Warning,
+      )
+    }
+
+    else -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message =
+          error.message
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::verbatimText) ?: nativeText("Cron action failed."),
+        kind = GatewayCronNoticeKind.Error,
+      )
+    }
+  }
 
 internal fun GatewayCronJobDetail.toCronJobEdit(): GatewayCronJobEdit =
   GatewayCronJobEdit(

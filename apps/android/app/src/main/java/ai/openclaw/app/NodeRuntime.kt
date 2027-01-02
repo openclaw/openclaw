@@ -932,9 +932,10 @@ class NodeRuntime internal constructor(
   }
 
   private data class CronActionResult(
-    val message: NativeText,
+    val message: NativeText?,
     val kind: GatewayCronNoticeKind,
     val refresh: Boolean,
+    val runNotStarted: Boolean = false,
   )
 
   internal constructor(
@@ -2708,25 +2709,28 @@ class NodeRuntime internal constructor(
             }
           }
           CronActionResult(
-            message = if (outcome.runId == null) nativeText("Automation started.") else nativeText("Automation run queued."),
+            message = null,
             kind = GatewayCronNoticeKind.Success,
             refresh = cronRunShouldRefresh(outcome),
           )
         }
 
         is GatewayCronRunOutcome.Skipped -> {
+          val alreadyRunning = outcome.reason == GatewayCronRunSkipReason.AlreadyRunning
           CronActionResult(
-            message = outcome.reason.messageText,
+            message = if (alreadyRunning) outcome.reason.messageText else nativeText("Manual run didn’t start. \${reason}", outcome.reason.messageText),
             kind = GatewayCronNoticeKind.Warning,
             refresh = cronRunShouldRefresh(outcome),
+            runNotStarted = !alreadyRunning,
           )
         }
 
         GatewayCronRunOutcome.Rejected -> {
           CronActionResult(
-            message = nativeText("Gateway rejected the automation run."),
-            kind = GatewayCronNoticeKind.Error,
+            message = nativeText("Manual run didn’t start."),
+            kind = GatewayCronNoticeKind.Warning,
             refresh = false,
+            runNotStarted = true,
           )
         }
 
@@ -2740,6 +2744,7 @@ class NodeRuntime internal constructor(
   fun setCronJobEnabled(
     id: String,
     enabled: Boolean,
+    configRevision: String?,
   ) {
     launchCronAction(
       id = id,
@@ -2750,6 +2755,7 @@ class NodeRuntime internal constructor(
         "cron.update",
         buildJsonObject {
           put("id", JsonPrimitive(jobId))
+          configRevision?.let { put("expectedConfigRevision", JsonPrimitive(it)) }
           put(
             "patch",
             buildJsonObject {
@@ -2759,7 +2765,7 @@ class NodeRuntime internal constructor(
         }.toString(),
       )
       CronActionResult(
-        message = if (enabled) nativeText("Automation enabled.") else nativeText("Automation paused."),
+        message = null,
         kind = GatewayCronNoticeKind.Success,
         refresh = true,
       )
@@ -2771,21 +2777,11 @@ class NodeRuntime internal constructor(
     edit: GatewayCronJobEdit,
   ) {
     launchCronAction(id = original.id, action = GatewayCronAction.Save) { gatewayScope, _ ->
-      try {
-        requestGatewayData(
-          gatewayScope,
-          "cron.update",
-          buildCronUpdateParams(original = original, edit = edit),
-        )
-      } catch (err: GatewayRequestRejected) {
-        if (!isCronJobRevisionConflict(err.gatewayError)) throw err
-        reloadCronJobIfSelected(original.id)
-        return@launchCronAction CronActionResult(
-          message = nativeText("This automation changed on the gateway. Review the latest version before saving again."),
-          kind = GatewayCronNoticeKind.Warning,
-          refresh = false,
-        )
-      }
+      requestGatewayData(
+        gatewayScope,
+        "cron.update",
+        buildCronUpdateParams(original = original, edit = edit),
+      )
       CronActionResult(
         message = nativeText("Automation updated."),
         kind = GatewayCronNoticeKind.Success,
@@ -8067,7 +8063,7 @@ class NodeRuntime internal constructor(
       return
     }
     scope.launch {
-      var completionState: GatewayCronActionState.Notice? = null
+      var completionState: GatewayCronActionState? = null
       try {
         val result = perform(actionScope, jobId)
         val deleted = action == GatewayCronAction.Delete
@@ -8079,27 +8075,22 @@ class NodeRuntime internal constructor(
           if (!deleted) reloadCronJobIfSelected(jobId)
         }
         completionState =
-          GatewayCronActionState.Notice(
-            id = jobId,
-            message = result.message,
-            kind = result.kind,
-            deleted = deleted,
-          )
+          result.message?.let { message ->
+            GatewayCronActionState.Notice(
+              id = jobId,
+              message = message,
+              kind = result.kind,
+              deleted = deleted,
+              runNotStarted = result.runNotStarted,
+            )
+          } ?: GatewayCronActionState.Idle
       } catch (err: CancellationException) {
         throw err
       } catch (err: Throwable) {
-        val message =
-          err.message
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let(::verbatimText)
-            ?: nativeText("Cron action failed.")
-        completionState =
-          GatewayCronActionState.Notice(
-            id = jobId,
-            message = message,
-            kind = GatewayCronNoticeKind.Error,
-          )
+        if (isCronJobRevisionConflict(err) || (action == GatewayCronAction.Run && err !is GatewayRequestDefinitiveFailure)) {
+          reloadCronJobIfSelected(jobId)
+        }
+        completionState = cronActionFailureNotice(jobId, action, err)
       } finally {
         cronActionMutex.unlock()
         val notice = completionState
@@ -8169,10 +8160,12 @@ class NodeRuntime internal constructor(
             if (!isGatewayDataScopeCurrent(gatewayScope)) return@launch
             null
           }
-        if (completedRun == null) delay(CRON_RUN_TRACKING_POLL_MS)
+        if (completedRun == null) {
+          cronJobDetailRequestGuard.beginIfCurrent(jobId) {}?.let { loadCronJobDetailFromGateway(it) }
+          delay(CRON_RUN_TRACKING_POLL_MS)
+        }
       }
       if (!isGatewayDataScopeCurrent(gatewayScope)) return@launch
-      val terminalRun = completedRun ?: return@launch
 
       val pendingCleared =
         withCurrentGatewayData(gatewayScope) {
@@ -8184,15 +8177,6 @@ class NodeRuntime internal constructor(
 
       refreshCronFromGateway()
       reloadCronJobIfSelected(jobId)
-      publishGatewayData(gatewayScope) {
-        val currentAction = _cronActionState.value
-        val canPublish =
-          currentAction == GatewayCronActionState.Idle ||
-            (currentAction is GatewayCronActionState.Notice && currentAction.id == jobId)
-        if (canPublish) {
-          _cronActionState.value = cronRunCompletionNotice(jobId, terminalRun.status)
-        }
-      }
     }
   }
 
