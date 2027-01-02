@@ -100,7 +100,7 @@ final class IOSChatViewModelOwner {
             if existing.accessRevision >= visit.model.sessionSharingRevision { previous = existing }
         }
         let catalog = ChatInfoCatalog(scope: scope, accessRevision: revision, allowsSavedThumbnails: allowsSaved)
-        if let previous { catalog.keepContents(of: previous) }
+        if let previous { catalog.keepMedia(of: previous) }
         if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
         self.infoCatalogs.append(catalog)
         return catalog

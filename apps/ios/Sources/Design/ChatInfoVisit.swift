@@ -64,12 +64,10 @@ final class ChatInfoCatalog {
         self.allowsSavedThumbnails = allowsSavedThumbnails
     }
 
-    func keepContents(of previous: ChatInfoCatalog) {
+    func keepMedia(of previous: ChatInfoCatalog) {
         self.media = previous.media
         self.previewID = previous.previewID
         self.missing = previous.missing
-        self.automations = previous.automations
-        self.usage = previous.usage
     }
 }
 
