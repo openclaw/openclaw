@@ -14,9 +14,13 @@ export class ConversationScribeScopeError extends Error {
 }
 
 export function readConversationScribeScope(prompt: string) {
+  const block = /^[ \t]*Settings:[ \t]*\r?\n((?:[ \t]*-[^\r\n]*(?:\r?\n|$))*)/m.exec(prompt);
+  const lines = (block?.[1] ?? prompt)
+    .split(/\r?\n/)
+    .filter((line) => line.trimStart().startsWith("- Conversations:"));
   const settings =
     /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
-      prompt,
+      lines.length === 1 ? lines[0] : "",
     );
   if (!settings) {
     throw new ConversationScribeScopeError();

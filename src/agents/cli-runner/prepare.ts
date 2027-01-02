@@ -99,6 +99,7 @@ import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
 } from "../internal-runtime-context.js";
+import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
@@ -816,6 +817,18 @@ async function prepareCliRunContextWithinReadFence(
   params.assertCurrent?.();
   const scopedMcpTools = {
     observeMemoryImport: memoryScribe?.observe,
+    conversationScribe:
+      params.toolBindings?.knowledge_scribe === "conversations"
+        ? ConversationScribeWork.fromPrompt(
+            sessionLabel,
+            params.prompt,
+            runConfig.agents?.defaults?.userTimezone,
+            undefined,
+            typeof params.toolBindings.knowledge_scribe_started_at === "number"
+              ? params.toolBindings.knowledge_scribe_started_at
+              : undefined,
+          )
+        : undefined,
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
     ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
   };

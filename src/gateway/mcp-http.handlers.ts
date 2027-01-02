@@ -67,6 +67,7 @@ function normalizeToolCallContent(result: unknown): ContentBlock[] {
 }
 
 export async function handleMcpJsonRpc(params: {
+  observeTool?: (name: string, result: unknown, error: boolean) => void;
   message: JsonRpcRequest;
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
@@ -138,8 +139,9 @@ export async function handleMcpJsonRpc(params: {
         authorizeToolCall: params.authorizeToolCall,
         onToolCallResult: params.onToolCallResult,
         onToolCallPrepared: params.onToolCallPrepared,
-        present: (result, isError) =>
-          copyInternalToolResultState(
+        present: (result, isError) => {
+          params.observeTool?.(toolName, result, isError);
+          return copyInternalToolResultState(
             result,
             jsonRpcResult(id, {
               content: presentToolErrorResult(
@@ -152,7 +154,8 @@ export async function handleMcpJsonRpc(params: {
               ).content,
               isError,
             }),
-          ),
+          );
+        },
       });
       if (!("message" in execution)) {
         return execution.value;

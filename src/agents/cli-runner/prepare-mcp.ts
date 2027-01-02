@@ -92,6 +92,7 @@ export async function prepareCliMcpToolProjection(
       | "authProfileStoreAgentDir"
       | "getCurrentUserMessages"
       | "observeMemoryImport"
+      | "conversationScribe"
     >;
     forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;

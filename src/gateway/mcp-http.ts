@@ -404,6 +404,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   memoryAudience: boundClientGrant?.memoryAudience,
                   skillsSnapshot: boundClientGrant?.skillsSnapshot,
                   skillEnv: boundClientGrant?.skillEnv,
+                  conversationScribe: boundClientGrant?.conversationScribe,
                   observeMemoryImport: boundClientGrant?.observeMemoryImport,
                   getCurrentUserMessages: boundClientGrant?.getCurrentUserMessages,
                   cfg: toolCfg,
@@ -562,6 +563,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       throw new Error(execution.message);
                     }
                     const { result, isError } = execution.value;
+                    boundClientGrant?.conversationScribe?.observe(toolName, result, isError);
                     if (isError && !resolveToolResultFailureKind(result)) {
                       throw new Error(
                         readToolExecutionRefusal(result)?.reason ??
@@ -660,6 +662,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                         });
                       }
                     : undefined,
+                  observeTool: boundClientGrant?.conversationScribe?.observe.bind(
+                    boundClientGrant.conversationScribe,
+                  ),
                   onToolCallResult: cliCaptureHandle
                     ? (result) => {
                         recordMcpLoopbackToolCallResult({

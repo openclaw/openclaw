@@ -10,6 +10,7 @@ import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
 import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
+import type { ConversationScribeWork } from "../agents/knowledge-conversation-scribe.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
@@ -176,6 +177,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   requestScope?: PluginRuntimeGatewayRequestScope;
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
+  conversationScribe?: ConversationScribeWork;
   observeMemoryImport?: MemoryScribeWork["observe"];
   cronRequesterGrantIssuer?: (
     authority: AgentRunDelegatedAuthority,
@@ -328,6 +330,7 @@ export function mintMcpLoopbackClientGrant(
     withGroupThreadTurn: bindGroupThreadTurn(),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
+    conversationScribe: params.conversationScribe,
     observeMemoryImport: params.observeMemoryImport,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
     withCronManagementToolConstruction: params.withCronManagementToolConstruction,
@@ -562,6 +565,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       withGroupThreadTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
+      conversationScribe?: ConversationScribeWork;
       observeMemoryImport?: MemoryScribeWork["observe"];
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
       abortSignal?: AbortSignal;
@@ -635,6 +639,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       : undefined,
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
+    conversationScribe: grant.conversationScribe,
     observeMemoryImport: grant.observeMemoryImport,
     abortSignal: grant.abortSignal,
     withCronManagementToolConstruction: withCronManagementToolConstruction
