@@ -100,7 +100,6 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
       return resolveAgentRoute({
         ...routeInput,
         cfg: { session: params.cfg.session },
-        // A legacy ACP key names a harness; its Gateway runtime belongs to the account owner.
         defaultAgentId: listAgentIds(params.cfg).includes(boundAgentId)
           ? boundAgentId
           : resolveTelegramAccountOwnerAgentId(params),

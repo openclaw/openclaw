@@ -286,7 +286,7 @@ describe("monitorTelegramProvider", () => {
     });
 
     await expect(
-      monitorTelegramProvider({ token: "owner-token", accountId: "default", ownerAgentId: "main" }),
+      startMonitor({ token: "owner-token", accountId: "default", ownerAgentId: "main" }).task,
     ).rejects.toThrow("polling failed");
     expect(owner).toThrow(expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" }));
   });
