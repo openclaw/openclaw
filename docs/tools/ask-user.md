@@ -16,6 +16,11 @@ decisions that are yours to make, or for a step only you can do, such as a brows
 | Discord, Slack, Telegram                                       | Native buttons or text           |
 | ACP bridge, iMessage, Mattermost, Signal, WhatsApp, others     | Ordinary text, without this tool |
 
+Without `--deliver`, [`openclaw agent`](/cli/agent) gets the question back as the reply. If the
+session remembers a Discord, Slack, or Telegram chat, the question goes there instead, even when
+you used the Control UI since. The command then prints nothing until you answer in that chat or the
+question times out. With `--local`, the agent cannot use this tool.
+
 Hidden subagents and ACP sessions do not have the tool. You can deny it with the normal tool
 policy.
 
