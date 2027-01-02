@@ -7,8 +7,14 @@ import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../../config/
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as childRuntime from "../../infra/child-runtime-viability.js";
+import * as readerState from "../../infra/database-engine/postgres-reader-status.js";
+import {
+  postgresReaderBlocked,
+  ReaderAdmissionError,
+} from "../../infra/database-engine/postgres-reader.js";
 import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { recordStartupMigrationWarnings } from "../../infra/state-migrations.messages.js";
+import * as statusSummary from "../../status/summary.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { beginAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
@@ -39,6 +45,7 @@ async function callStatus(
     respond: respond as never,
     context: {
       hostLifecycle,
+      getRuntimeConfig: () => config,
       cron: { getSuspensionBlockerCount: () => 0 },
     } as never,
     client: { connect: { role: "operator", scopes } } as never,
@@ -401,6 +408,39 @@ describe("Gateway status owner routing", () => {
       const admin = await callStatus(config, ["operator.admin"]);
       expect(admin.startupMigrationWarning).toContain(warning);
       expect(admin.startupMigrationWarning).toContain(hint);
+    });
+  });
+
+  it("reports unavailable details and the reader reason without a CLI projection", async () => {
+    const status = postgresReaderBlocked("replay-pending", 3540);
+    vi.spyOn(readerState, "postgresReaderStatus").mockReturnValue(status);
+    vi.spyOn(statusSummary, "prepareStatusSummary").mockRejectedValue(
+      new ReaderAdmissionError(status),
+    );
+    const cfg: OpenClawConfig = {
+      database: {
+        engine: "postgres",
+        postgres: {
+          connection: "postgresql://writer.example.test/db",
+          readConnection: "postgresql://reader.example.test/db",
+        },
+      },
+    };
+    const result = await callStatus(cfg);
+    expect(result).toMatchObject({
+      partial: true,
+      databaseReader: status,
+      unavailable: ["sessions", "heartbeat"],
+      runtimeVersion: expect.any(String),
+      pid: process.pid,
+    });
+    expect(result).not.toHaveProperty("databaseStores");
+    expect(JSON.stringify(result)).not.toContain("reader.example.test");
+    expect(await callStatus(cfg, ["operator.read"], { includeCliProjection: true })).toMatchObject({
+      databaseReader: status,
+      databaseStores: expect.arrayContaining([
+        expect.objectContaining({ path: null, reader: status }),
+      ]),
     });
   });
 

@@ -7,6 +7,7 @@ import { postgresStoreNamespace } from "../infra/database-engine/postgres-schema
 import { withPostgresConnection } from "../infra/database-engine/postgres-store-metadata.js";
 import { assertDatabasePortStartupAllowed } from "../infra/database-port-recovery.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { createGatewayPostgresCustody } from "../infra/gateway-postgres-custody.js";
 import { acquireStateDatabaseSchemaLease } from "../infra/gateway-state-owner.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { openExistingStatePostgresConnection } from "../state/openclaw-state-db-engine.js";
@@ -49,8 +50,17 @@ export async function prepareDatabaseState(options: {
     }
     phase = "schema-custody";
     const acquired = acquireStateDatabaseSchemaLease(pathname, { busyTimeoutMs: 0 });
+    const postgres =
+      input.reader && input.ownership === "installation" && !input.ownerLock
+        ? createGatewayPostgresCustody()
+        : undefined;
+    const signal = postgres?.signal();
     await using lease = {
       ...acquired,
+      assertCurrent() {
+        acquired.assertCurrent();
+        signal?.throwIfAborted();
+      },
       async [Symbol.asyncDispose]() {
         try {
           await closeOpenClawStateDatabaseByPathAsync(pathname);
@@ -59,6 +69,7 @@ export async function prepareDatabaseState(options: {
             "Shared-state resources did not close; ownership remains retained.",
           );
         }
+        await postgres?.release();
         acquired.release();
       },
     };
@@ -73,6 +84,11 @@ export async function prepareDatabaseState(options: {
       throw new StatePreparationError(
         "Shared-state anchor does not match the expected store and namespace.",
       );
+    }
+    if (postgres) {
+      phase = "installation-custody";
+      await postgres.acquire();
+      lease.assertCurrent();
     }
     phase = "namespace-inspection";
     const namespaceExists = async (client: Client) => {
@@ -120,6 +136,7 @@ export async function prepareDatabaseState(options: {
         validate();
       }
     });
+    lease.assertCurrent();
     return {
       ok: true,
       status: exists ? "ready" : "prepared",

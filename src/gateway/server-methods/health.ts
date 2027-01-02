@@ -8,7 +8,7 @@ import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { readGatewayMaintenanceWork } from "../../infra/gateway-active-work.js";
 import { getGatewayRecentCrashes } from "../../infra/gateway-crash.js";
 import { buildColdStartStatusSummary } from "../../status/empty-summary.js";
-import { prepareStatusSummary } from "../../status/summary.js";
+import { prepareStatusSummary, readStatusRuntimeFields } from "../../status/summary.js";
 import type { HealthSummary } from "../health/types.js";
 import { createGatewayServerActiveWorkInspectors } from "../server-active-work.js";
 import type { GatewayShutdownStatus } from "../server-public.js";
@@ -128,7 +128,11 @@ export const healthHandlers: GatewayRequestHandlers = {
         publish: () => ({
           summary: {
             ...buildColdStartStatusSummary(),
+            ...readStatusRuntimeFields(includeSensitive),
+            hostDesktop: hostDesktopStatus,
             partial: true,
+            databaseReader: blocked.reader,
+            unavailable: ["sessions", "heartbeat"],
             ...(params.includeCliProjection === true
               ? {
                   databaseStores: includeSensitive

@@ -303,6 +303,32 @@ export async function getStatusSummary(options: Parameters<typeof prepareStatusS
   return (await prepareStatusSummary(options)).publish().summary;
 }
 
+export function readStatusRuntimeFields(includeSensitive: boolean) {
+  const sqliteWal = readOpenClawStateWalHealth();
+  return {
+    runtimeVersion: resolveRuntimeServiceVersion(process.env),
+    sqliteWal: sqliteWal && !includeSensitive ? { ...sqliteWal, error: undefined } : sqliteWal,
+    modelReasoningWarning: readModelReasoningWarning(includeSensitive),
+    installationReplacementWarning: getGatewayInstallationReplacement()?.message,
+    degradedSecretOwners: listActiveDegradedSecretOwners().map(
+      ({ ownerKind, ownerId, state, degradationState, paths, reason }) => ({
+        ownerKind,
+        ownerId,
+        state,
+        degradationState: degradationState ?? "cold",
+        paths,
+        reason: redactSecretDegradationReason(reason),
+      }),
+    ),
+    degradedPlugins: listActiveDegradedPlugins().map(({ pluginId, state, diagnostic }) => ({
+      pluginId,
+      state,
+      diagnostic: toPublicPluginVerificationDiagnostic(diagnostic),
+    })),
+    failedPlugins: listFailedPluginIds(),
+  };
+}
+
 export async function prepareStatusSummary(
   options: {
     includeSensitive?: boolean;
@@ -518,11 +544,10 @@ export async function prepareStatusSummary(
           ),
         ),
       );
-      const sqliteWal = readOpenClawStateWalHealth();
       return {
         sessionStores: publishedStores,
         summary: {
-          runtimeVersion: resolveRuntimeServiceVersion(process.env),
+          ...readStatusRuntimeFields(includeSensitive),
           ...(sessionMaintenanceWarnings ? { sessionMaintenanceWarnings } : {}),
           ...(databaseStores
             ? {
@@ -549,8 +574,6 @@ export async function prepareStatusSummary(
                 },
               }
             : {}),
-          sqliteWal:
-            sqliteWal && !includeSensitive ? { ...sqliteWal, error: undefined } : sqliteWal,
           hostDesktop: hostDesktopStatus,
           linkChannel: linkContext
             ? {
@@ -570,8 +593,6 @@ export async function prepareStatusSummary(
             [readStartupMigrationWarning(includeSensitive), heartbeat.selectionWarning]
               .filter(Boolean)
               .join("\n") || undefined,
-          modelReasoningWarning: readModelReasoningWarning(includeSensitive),
-          installationReplacementWarning: getGatewayInstallationReplacement()?.message,
           ...(utilityModelWarnings.length
             ? {
                 utilityModelWarnings: includeSensitive
@@ -586,22 +607,6 @@ export async function prepareStatusSummary(
               }
             : {}),
           secretEgressProxy,
-          degradedSecretOwners: listActiveDegradedSecretOwners().map(
-            ({ ownerKind, ownerId, state, degradationState, paths, reason }) => ({
-              ownerKind,
-              ownerId,
-              state,
-              degradationState: degradationState ?? "cold",
-              paths,
-              reason: redactSecretDegradationReason(reason),
-            }),
-          ),
-          degradedPlugins: listActiveDegradedPlugins().map(({ pluginId, state, diagnostic }) => ({
-            pluginId,
-            state,
-            diagnostic: toPublicPluginVerificationDiagnostic(diagnostic),
-          })),
-          failedPlugins: listFailedPluginIds(),
           sessions: {
             paths: includeSensitive ? publishedStores.paths : [],
             count: publishedStores.count,

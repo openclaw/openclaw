@@ -1,7 +1,7 @@
 import "./port-command-worker.test-support.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -418,6 +418,49 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
       ).toEqual([{ agent_id: "retired", created_at: 17 }]);
     }, true);
   }, 120_000);
+
+  it("settles a lost PostgreSQL commit reply on the writer when the reader is offline", async () => {
+    assert(connection);
+    const proxy = await loseOneCommittedReply(connection);
+    try {
+      await fixture(async ({ state, source, client }) => {
+        assert(client);
+        const storeId = randomUUID();
+        const namespace = `port_settle_${storeId.replaceAll("-", "")}`;
+        const targetPath = state.path("staged.sqlite");
+        const config = {
+          database: {
+            engine: "postgres" as const,
+            postgres: {
+              connection: proxy.connection,
+              readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+            },
+          },
+        };
+        try {
+          await tasks.runDatabasePortTask(
+            {
+              operation: "stage",
+              to: "postgres",
+              sourcePath: source,
+              targetPath,
+              namespace,
+              storeId,
+              config,
+            },
+            { assertCurrent() {} },
+          );
+          expect(proxy.dropped()).toBe(1);
+          expect(readBackupEngine(targetPath)).toEqual({ engine: "postgres", namespace, storeId });
+          expect(await canonicalPostgres(client, namespace)).toEqual(canonical(source));
+        } finally {
+          await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+        }
+      }, true);
+    } finally {
+      await proxy.close();
+    }
+  }, 120000);
 
   it("reconnects after a committed PostgreSQL transaction loses its reply before authorizing the anchor", async () => {
     assert(connection);

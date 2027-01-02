@@ -1,5 +1,5 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
@@ -39,7 +39,7 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
     await client.end();
   });
 
-  function fixture(readConnection?: string) {
+  function fixture(readConnection?: string, ownership?: "installation") {
     const root = roots.make("prepare-state-");
     const stateDir = path.join(root, "state");
     const pathname = path.join(stateDir, "state", "openclaw.sqlite");
@@ -59,7 +59,7 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
       JSON.stringify({
         database: {
           engine: "postgres",
-          postgres: { connection, readConnection, schemaPrefix: "prepare" },
+          postgres: { connection, readConnection, ownership, schemaPrefix: "prepare" },
         },
       }),
     );
@@ -99,10 +99,15 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
     return JSON.parse(output.join(""));
   }
 
-  it.each([undefined, "postgresql://localhost/test?host=/nonexistent&sslmode=disable"])(
-    "prepares the exact absent namespace and revalidates without changing anchor or data (reader %s)",
-    async (readConnection) => {
-      const { pathname, storeId, namespace } = fixture(readConnection);
+  const unavailable = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
+  it.each([
+    [undefined, undefined],
+    [unavailable, undefined],
+    [unavailable, "installation"],
+  ] as const)(
+    "prepares and revalidates the exact namespace without changing the anchor or data (reader %s, ownership %s)",
+    async (readConnection, ownership) => {
+      const { pathname, storeId, namespace } = fixture(readConnection, ownership);
       const anchor = fs.readFileSync(pathname);
       expect(await run(storeId, namespace)).toMatchObject({
         ok: true,
@@ -134,6 +139,31 @@ describe.skipIf(!connection)("database prepare-state against PostgreSQL", () => 
       expect(fs.readFileSync(pathname)).toEqual(anchor);
     },
   );
+
+  it("refuses preparation while another installation owner holds the prefix, then releases custody", async () => {
+    const { storeId, namespace } = fixture(unavailable, "installation");
+    const key = createHash("sha256")
+      .update("openclaw.gateway-owner:prepare")
+      .digest()
+      .readBigInt64BE()
+      .toString();
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [key]);
+    try {
+      expect(await run(storeId, namespace, 1)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("schema prefix prepare") },
+      });
+      expect(
+        (await client.query("SELECT 1 FROM pg_namespace WHERE nspname=$1", [namespace])).rows,
+      ).toEqual([]);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1::bigint)", [key]);
+    }
+    expect(await run(storeId, namespace)).toMatchObject({ ok: true, status: "prepared" });
+    expect(
+      (await client.query("SELECT pg_try_advisory_xact_lock($1::bigint) AS acquired", [key])).rows,
+    ).toEqual([{ acquired: true }]);
+  });
 
   it("refuses a mismatched anchor and an incomplete existing namespace without bootstrap", async () => {
     const { pathname, storeId, namespace } = fixture();

@@ -337,12 +337,8 @@ async function stage(
       if (error instanceof DatabasePortDataError) {
         throw error;
       }
-      await withDatabasePortConnection(
-        task.config,
-        async (db) =>
-          compare(await inspectPostgres(db, descriptor, task, true, legacyDigest), verification),
-        undefined,
-        { readOnly: true },
+      await withDatabasePortConnection(task.config, async (db) =>
+        compare(await inspectPostgres(db, descriptor, task, true, legacyDigest), verification),
       );
     }
     assertCurrent();
