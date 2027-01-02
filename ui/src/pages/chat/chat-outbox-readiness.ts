@@ -176,7 +176,7 @@ export async function retryChatDelivery(
         : undefined))
     : undefined;
   if (host.chatLoading && (manualRetry || (retriesFailedDelivery && item.offlineTarget))) {
-    const ready = await waitForQueuedChatHistory(host, item, host.sessionKey);
+    const ready = await waitForQueuedChatHistory(host, item, host.sessionKey, { userInitiated });
     if (!ready || ready === "storage-failed") {
       return;
     }

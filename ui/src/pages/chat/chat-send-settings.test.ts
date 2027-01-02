@@ -26,12 +26,11 @@ import { findAdvancingChatInput } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import "./chat-outbox-readiness.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { clearChatQueue, resumeChatQueue } from "./chat-queue-controls.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import {
-  clearChatQueue,
   flushChatQueueForEvent,
-  resumeChatQueue,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
