@@ -115,7 +115,7 @@ export function createGatewayMetadataObserver(
   isCurrent: (snapshot: ApplicationGatewaySnapshot) => boolean,
 ) {
   let target: ModelCatalogTarget | undefined;
-  let startedAt: number;
+  let startedAt: number | undefined;
   let read: ReturnType<typeof beginModelCatalogSnapshot> | undefined;
   let held:
     | {
@@ -133,10 +133,8 @@ export function createGatewayMetadataObserver(
     !Array.isArray(value) &&
     Object.values(value).every((field) => field === undefined || typeof field === "string");
   return {
-    captureTarget(value: ModelCatalogTarget | undefined) {
-      if (!target) {
-        startedAt = Date.now();
-      }
+    captureTarget(value: ModelCatalogTarget | undefined, origin?: number) {
+      startedAt = origin;
       target = value;
       offered = undefined;
       return value;

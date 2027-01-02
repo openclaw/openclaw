@@ -133,7 +133,7 @@ export function beginModelCatalogRead(
 ): ModelCatalogRead {
   const scope = options && modelCatalogParams(options);
   return {
-    startedAt: Date.now(),
+    startedAt: performance.now(),
     client,
     cache: getModelCatalogCache(client),
     scope,
@@ -147,7 +147,7 @@ export function beginModelCatalogRead(
 export function beginModelCatalogSnapshot(
   client: ModelCatalogClient,
   scope?: ModelsListParams,
-  startedAt = Date.now(),
+  startedAt = -Infinity,
 ) {
   const { promise, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(resolve, 1000);
@@ -192,14 +192,18 @@ export function anchorModelListings(read: ModelCatalogRead, result: ModelCatalog
   if (!result.models.some((row) => row.listingValidForMs !== undefined)) {
     return result;
   }
+  const now = Date.now();
+  const elapsed = performance.now() - read.startedAt;
   return {
     ...result,
-    models: result.models.map((model) => {
+    models: result.models.flatMap((model) => {
       if (model.listingValidForMs === undefined) {
-        return model;
+        return [model];
       }
       const { listingValidForMs, ...row } = model;
-      return { ...row, listingValidUntil: read.startedAt + listingValidForMs };
+      return elapsed >= 0 && listingValidForMs > elapsed
+        ? [{ ...row, listingValidUntil: now + (listingValidForMs - elapsed) }]
+        : [];
     }),
   };
 }
