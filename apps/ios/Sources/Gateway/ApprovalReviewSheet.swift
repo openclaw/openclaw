@@ -224,7 +224,7 @@ struct ApprovalReviewSheet: View {
     private func decisions(_ item: NodeAppModel.ExecApprovalInboxItem) -> some View {
         let decisions = self.prompt.reviewDecisions
         return VStack(spacing: 8) {
-            if self.isSelected, let error = self.appModel.pendingExecApprovalPromptErrorText {
+            if self.isSelected, let error = self.appModel.pendingExecApprovalFailureText {
                 Text(verbatim: error).font(OpenClawType.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

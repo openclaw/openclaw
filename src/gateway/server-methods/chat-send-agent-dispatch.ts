@@ -35,7 +35,7 @@ import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
+import { waitUnlessAborted } from "../../sessions/session-controller.lifecycle-observation.js";
 import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -45,6 +45,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
+import { producerCompletionByOperation } from "../../sessions/session-controller.storage.js";
 import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
@@ -291,7 +292,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
         key: sessionKey,
       })?.entry ?? waitingEntry);
   runWithoutSessionActorStorage(() => {
-    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry()?.queuePausedAt)) {
+    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry())) {
       admission.sourceRef.input.paused = true;
     }
   });
@@ -351,6 +352,11 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
       return await gatewayWorkAdmission.run(async () => {
+        if (admission.pendingInputBarrier) {
+          await waitUnlessAborted(admission.pendingInputBarrier, activeRunAbort.controller.signal);
+          admission.assertWorkAdmissionCurrent();
+          admission.sourceRef.adapter.authority?.assertCurrent?.();
+        }
         admissionWait?.finish();
         phase?.mark("replyContext");
         if (replyContextFieldsPromise) {
@@ -539,10 +545,15 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
             if (activeRunAbort.markExecutionStarted()) {
               admission.armOperatorRunCancellation();
               const source = activeRunAbort.entry;
-              const producer =
-                source && resolveActiveReplyRunOwnerForSignal(source.input.abortSignal)?.producer;
-              if (source && producer) {
-                armAbortedPartialFallback({ context, runId: clientRunId, entry: source, producer });
+              const operation = source.input.claim?.operation;
+              const completed = operation && producerCompletionByOperation.get(operation);
+              if (completed) {
+                armAbortedPartialFallback({
+                  context,
+                  runId: clientRunId,
+                  entry: source,
+                  producer: { abortSignal: operation.abortSignal, completed },
+                });
               }
             }
             agentRunStarted = true;

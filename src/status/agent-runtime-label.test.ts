@@ -1,6 +1,6 @@
 import type { SessionAcpMeta } from "@openclaw/acp-core/types";
 import { expect, it } from "vitest";
-import { resolveAgentRuntimeLabel } from "./agent-runtime-label.js";
+import { formatAgentRuntimeName, resolveAgentRuntimeLabel } from "./agent-runtime-label.js";
 
 type Args = Parameters<typeof resolveAgentRuntimeLabel>[0];
 const classifyCliProvider = (id: string) => ["claude-cli", "google-gemini-cli"].includes(id);
@@ -60,3 +60,22 @@ it.each<[Args, string]>([
 ])("labels %j as %s", (args, expected) => {
   expect(resolveAgentRuntimeLabel({ classifyCliProvider, ...args })).toBe(expected);
 });
+
+it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+  "ignores inherited runtime labels for %s",
+  (id) => {
+    expect(formatAgentRuntimeName(id)).toBe(id);
+    expect(
+      resolveAgentRuntimeLabel({ resolvedHarness: id, classifyCliProvider: () => false }),
+    ).toBe(id);
+    expect(
+      resolveAgentRuntimeLabel({ fallbackProvider: id, classifyCliProvider: () => true }),
+    ).toBe(`${id} (cli)`);
+    expect(
+      resolveAgentRuntimeLabel({
+        sessionEntry: { agentHarnessId: id },
+        classifyCliProvider: () => false,
+      }),
+    ).toBe(`OpenClaw Default (previous runtime: ${id.toLowerCase()})`);
+  },
+);

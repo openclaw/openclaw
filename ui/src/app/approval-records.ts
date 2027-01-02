@@ -38,7 +38,10 @@ export const APPROVAL_OUTCOME_LABELS = {
   gone: "execApproval.gone",
 } satisfies Record<Exclude<ApprovalSnapshot["status"], "pending"> | "gone", string>;
 
-export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS | "pending";
+export type ApprovalOutcome = {
+  status: keyof typeof APPROVAL_OUTCOME_LABELS | "pending";
+  decision?: unknown;
+};
 
 function isApprovalStatus(status: unknown): status is ApprovalSnapshot["status"] {
   return (
@@ -71,10 +74,10 @@ export async function readApprovalOutcome(
 ): Promise<ApprovalOutcome> {
   try {
     const result = await client.request("approval.get", { id }, { timeoutMs });
-    return readRecordedApproval(result, id).status;
+    return readRecordedApproval(result, id);
   } catch (error) {
     if (isStaleApprovalResolutionError(error)) {
-      return "gone";
+      return { status: "gone" };
     }
     throw error;
   }
@@ -97,7 +100,7 @@ export async function resolveApprovalRequest(
       throw new Error("The Gateway returned an invalid approval record");
     }
     approvalTiming?.finish("ok");
-    return recorded.decision === decision ? null : recorded.status;
+    return recorded.decision === decision ? null : recorded;
   } catch (err) {
     const outcome = classifyControlUiErrorOutcome(err);
     if (outcome) {

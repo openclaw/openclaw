@@ -32,6 +32,8 @@ export function splitRatio(weights: number[], index: number, context: string): n
   return before / (before + after);
 }
 
+export const reservedPanes = new Set<{ id: string }>();
+
 function nextSplitId(entries: readonly { id: string }[], prefix: "c" | "p"): string {
   const max = entries.reduce(
     (current, entry) => Math.max(current, splitLayoutNumericSuffix(entry.id, prefix)),
@@ -76,7 +78,7 @@ export function insertPane(
   if (!location) {
     return layout;
   }
-  const newPaneId = nextSplitId(panesOf(layout), "p");
+  const newPaneId = nextSplitId([...panesOf(layout), ...reservedPanes], "p");
   const horizontal = edge === "left" || edge === "right";
   const weights = [...(horizontal ? layout.columnWeights : location.column.paneWeights)];
   const columns = [...layout.columns];

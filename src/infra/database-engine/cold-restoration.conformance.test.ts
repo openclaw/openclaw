@@ -1,5 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -29,7 +30,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     () => {
       useMixedAgentPair("sqlite", engine);
 
-      it("restores and appends without a host compatibility connection, preserving the old rows and generation", async () => {
+      async function archived(id = "cold-custody") {
         expect(isMainThread).toBe(true);
         const reply = {
           ...makeAgentAssistantMessage({
@@ -41,8 +42,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
           const database = openOpenClawAgentDatabase({ agentId: "main" });
           const scope = {
             agentId: "main",
-            sessionKey: "agent:main:cold-custody",
-            sessionId: "cold-custody-window",
+            sessionKey: `agent:main:${id}`,
+            sessionId: `${id}-window`,
             storePath: database.path,
           };
           const options = { agentId: scope.agentId, path: database.path };
@@ -94,6 +95,23 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path);
         expect(getOpenClawAgentDatabaseIfOpen(fixture.options)).toBeUndefined();
 
+        return { fixture, reply };
+      }
+
+      it("branches an archived transcript and reopens the selected history", async () => {
+        const { fixture } = await archived("cold-branch");
+        const manager = await SessionManager.openAsync(fixture.scope);
+        const branch = await manager.createBranchedSession("original");
+        expect(branch).toBe(manager.getSessionId());
+        expect(branch).not.toBe(fixture.scope.sessionId);
+        const reopened = await SessionManager.openAsync(manager.getSessionTarget()!);
+        expect(reopened.getHeader()?.parentSession).toBe(fixture.scope.sessionId);
+        expect(reopened.getLeafId()).toBe("original");
+        expect(reopened.getBranch()).toEqual(manager.getBranch());
+      });
+
+      it("restores and appends without a host compatibility connection, preserving the old rows and generation", async () => {
+        const { fixture, reply } = await archived();
         let restorationPublications = 0;
         const unsubscribe = sessionChanges.subscribe((change) => {
           if ("all" in change) {

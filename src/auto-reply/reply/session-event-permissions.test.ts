@@ -3,18 +3,27 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
+import { expect, it, type TestContext, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
+import {
+  readAdmittedRunOperatorAuthority,
+  readRunExecutionGrant,
+} from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   replaceSessionEntry,
   loadSessionEntry,
@@ -26,8 +35,20 @@ import { SessionEntryLifecycleUpsertConflictError } from "../../config/sessions/
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { restartHandlers } from "../../gateway/server-methods/restart.js";
+import { sessionReader } from "../../gateway/server-methods/sessions-keyed-read.test-support.js";
+import {
+  identifiedClient,
+  listSessions,
+  profileSessionEntry,
+  requestContext,
+} from "../../gateway/server-methods/sessions-read-cache.test-support.js";
+import {
+  abortContext,
+  stopSession,
+} from "../../gateway/server-methods/sessions.abort-lifecycle.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
 import { createGatewayHookDispatcher } from "../../gateway/server/hooks.js";
+import { rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import * as restartCoordinator from "../../infra/restart-coordinator.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -37,10 +58,21 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { registerSessionStateWatch } from "../../sessions/session-state-events.js";
+import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
+import {
+  contextParams,
+  createRuntimeBuilder,
+} from "../../plugins/registry-runtime.channel-ingress.test-support.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  recordSessionHumanDirectMessage,
+  registerSessionStateWatch,
+} from "../../sessions/session-state-events.js";
 import { readCursor } from "../../sessions/session-state-events.test-support.js";
+import { enqueueSessionStateNotice } from "../../sessions/session-state-notices.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as routedReplies from "./route-reply.js";
 import * as handoff from "./session-event-handoff.js";
@@ -93,7 +125,7 @@ async function enqueueGuardedCliWatchdog(params: {
   const { prepareCliRunContext } = await import("../../agents/cli-runner/prepare.js");
   const { runPreparedCliAgent } = await import("../../agents/cli-runner.js");
   const processSupervisor = await import("../../process/supervisor/index.js");
-  const { resolveSessionFilePathCore, resolveSessionFilePathOptions, resolveSessionStorePathCore } =
+  const { resolveSessionFilePathCore, resolveSessionFilePathOptions } =
     await import("../../config/sessions/paths.js");
   const sessionTarget = {
     agentId: "main",
@@ -557,6 +589,411 @@ it.for([
   },
 );
 
+function noticeGateway(config: OpenClawConfig) {
+  const context = requestContext(config);
+  Object.assign(context, abortContext(), { getRuntimeConfig: () => config });
+  context.resolveGatewayContext = () => context;
+  context.broadcastToConnIds = vi.fn();
+  return context;
+}
+
+const watcher = { agentId: "main", sessionKey: "agent:main:notice-watcher" };
+const watched = "agent:main:watched";
+
+async function flushNotices(signal: AbortSignal, produce: () => unknown, pending?: () => unknown) {
+  const captureTarget = handoff.captureSessionEventTargetForHost;
+  using capture = vi
+    .spyOn(handoff, "captureSessionEventTargetForHost")
+    .mockImplementationOnce((...args) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      return captureTarget(...args);
+    });
+  const enqueued = createDeferred<EventReceipt>();
+  using observer = observeEnqueue("session_state", enqueued.resolve);
+  const captures = () =>
+    capture.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : []));
+  try {
+    await produce();
+    expect(capture).toHaveBeenCalled();
+    await Promise.all(captures());
+    signal.throwIfAborted();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(observer).not.toHaveBeenCalled();
+    await pending?.();
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
+    return await withinTest(enqueued.promise, signal);
+  } finally {
+    await Promise.allSettled(captures());
+    vi.useRealTimers();
+  }
+}
+
+function produceNotice(config: OpenClawConfig, targetSessionKey = watched) {
+  enqueueSessionStateNotice({
+    watcherSessionKey: watcher.sessionKey,
+    watcherStorePath: resolveSessionStorePathCore(config.session?.store, {
+      agentId: watcher.agentId,
+    }),
+    targetSessionKey,
+    lastSeenSequence: 1,
+  });
+}
+
+async function withWatcher(
+  policy: OpenClawConfig,
+  onTestFinished: TestContext["onTestFinished"],
+  run: (config: OpenClawConfig, profileId: string) => Promise<void>,
+) {
+  const work = withOpenClawTestState(
+    { label: "notice-watcher", env: { OPENCLAW_TEST_FAST: "0" }, prepareProfileCatalog: true },
+    async (state) => {
+      const config = await configureEventState(state, {
+        ...policy,
+        tools: {
+          allow: ["read", "dashboard", "gateway", "sessions_create", "sessions_send"],
+          codeMode: false,
+          toolSearch: false,
+        },
+      });
+      const profileId = ensureProfileForEmail("watcher@example.test").id;
+      const endedAt = Date.now() - 10_000;
+      await replaceSessionEntry(watcher, {
+        ...profileSessionEntry("notice-watcher", endedAt, profileId),
+        endedAt,
+        status: "failed",
+        permissionMode: "full",
+      });
+      try {
+        await run(config, profileId);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    },
+  );
+  onTestFinished(async () => {
+    await Promise.allSettled([work]);
+  });
+  await work;
+}
+
+function silentNoticeReply() {
+  const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "NO_REPLY" });
+  return { payloads: [], meta: { durationMs: 1, terminalReply } };
+}
+
+async function checkNoticeAuthority(
+  params: RunEmbeddedAgentParams,
+  context: ReturnType<typeof noticeGateway>,
+) {
+  const { admittedRunContext, tools, close } = await openEventToolHost(params, "notice admission", {
+    includeOpenClawTools: true,
+  });
+  try {
+    expect.soft(readAdmittedRunOperatorAuthority(admittedRunContext)).toBeUndefined();
+    expect.soft(params.senderIsOwner).toBe(false);
+    expect
+      .soft(tools.map((tool) => tool.name).toSorted())
+      .toEqual(["dashboard", "gateway", "read", "sessions_create", "sessions_send", "skills_read"]);
+    const tool = (name: string) =>
+      expectDefined(
+        tools.find((t) => t.name === name),
+        name,
+      );
+    for (const name of ["sessions_create", "sessions_send"]) {
+      expect.soft(tool(name).parameters).toHaveProperty("properties.user");
+      expect.soft(tool(name).description).not.toContain("as the owner");
+    }
+    await expect
+      .soft(tool("dashboard").execute("show", { action: "focus_tab", tabId: "main" }))
+      .rejects.toThrow("dashboard command unavailable outside gateway runtime");
+    expect.soft(context.broadcastToConnIds).not.toHaveBeenCalled();
+    using dispatch = vi
+      .spyOn(inProcessGateway, "callInProcessGatewayTool")
+      .mockRejectedValue(new Error("unexpected dispatch"));
+    await expect
+      .soft(tool("gateway").execute("owner-only", { action: "restart" }))
+      .resolves.toMatchObject({ details: { gated: true } });
+    expect.soft(dispatch).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
+}
+
+const scenarios = [
+  "failed",
+  "retired",
+  "two owners",
+  "same target",
+  "late owners",
+  "stop",
+  "followup",
+  "acknowledged",
+] as const;
+
+it.for(scenarios)("watch notice visibility: %s", async (scenario, { signal, onTestFinished }) => {
+  await withWatcher(rolePolicyConfig(), onTestFinished, async (config, profileId) => {
+    const key = watcher.sessionKey;
+    const client = identifiedClient(profileId);
+    const owner = noticeGateway(config);
+    const other = noticeGateway(config);
+    const sameTarget = scenario === "same target";
+    const lateOwners = scenario === "late owners";
+    const recordsChanges = sameTarget || lateOwners || scenario === "acknowledged";
+    const second =
+      scenario === "two owners" || sameTarget || lateOwners ? noticeGateway(config) : undefined;
+    let turn = 0;
+    const check = async (running: boolean) => {
+      if (running) {
+        turn++;
+      }
+      for (const context of second ? [owner, second, other] : [owner, other]) {
+        const { sessions } = await listSessions({
+          context,
+          client,
+          request: { agentId: "main" },
+        });
+        const expected =
+          running && context !== other
+            ? { key, hasActiveRun: true, status: "running" }
+            : {
+                key,
+                hasActiveRun: false,
+                activeRunIds: [],
+                status: expect.not.stringMatching(/^running$/u),
+              };
+        const role = context === owner ? "first" : context === other ? "other" : "second";
+        const phase = running ? "turn " + turn : "idle";
+        expect
+          .soft(
+            sessions.find((row) => row.key === key),
+            role + " list " + phase,
+          )
+          .toMatchObject(expected);
+        expect
+          .soft(await sessionReader(context, client, key)(), role + " describe " + phase)
+          .toMatchObject({ session: expected });
+      }
+    };
+    const started = createDeferred<AbortSignal>();
+    const release = createDeferred();
+    const active = vi.fn(() => check(true));
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      if (second) {
+        await checkNoticeAuthority(params, second);
+      } else {
+        await startEmbeddedTurn(params, "watch turn");
+      }
+      if (params.prompt.includes("First admitted work")) {
+        started.resolve(expectDefined(params.abortSignal, "first signal"));
+        await release.promise;
+        return { payloads: [{ text: "Observed" }], meta: { durationMs: 1 } };
+      }
+      await active();
+      if (scenario === "failed") {
+        throw new Error("notice inference failed");
+      }
+      if (scenario === "stop") {
+        const abort = expectDefined(params.abortSignal, "notice signal");
+        started.resolve(abort);
+        abort.addEventListener("abort", () => release.resolve(), { once: true });
+        await release.promise;
+      }
+      return silentNoticeReply();
+    });
+    let first: EventReceipt | undefined;
+    const pending: EventReceipt[] = [];
+    const waitForStart = (receipt: EventReceipt) =>
+      withinTest(
+        awaitGateBeforeSettlement(started.promise, receipt.settled, "turn settled before start"),
+        signal,
+      );
+    try {
+      if (scenario === "followup" || lateOwners) {
+        first = handoff.enqueueSessionEventForHost("First admitted work", {
+          ...watcher,
+          source: "task",
+          deliver: false,
+          abortSignal: signal,
+        });
+        pending.push(first);
+        await waitForStart(first);
+      }
+      if (recordsChanges) {
+        expect(
+          await registerSessionStateWatch({ watcherSessionKey: key, targetSessionKey: watched }),
+        ).toBe(true);
+      }
+      let retire: (() => void) | undefined;
+      let resolver = owner.resolveGatewayContext;
+      if (scenario === "retired") {
+        const channel = createRuntimeBuilder({
+          origin: "bundled",
+          gatewayContextResolver: resolver,
+        });
+        const ingress = await channel.resolveIngress("person-a");
+        const ctx = channel.buildContext(contextParams({ ingress }));
+        const scoped = expectDefined(
+          readChannelContextGatewayContextResolver(ctx),
+          "channel resolver",
+        );
+        resolver = scoped;
+        expect(scoped()).toBe(owner);
+        retire = () => {
+          markPluginRegistryRetired(channel.registryBuilder.registry);
+          expect(scoped()).toBeUndefined();
+        };
+      }
+      let firstSequence: number | undefined;
+      const recordChange = () =>
+        recordSessionHumanDirectMessage({
+          sessionKey: watched,
+          agentId: "main",
+          actor: { actorType: "human" },
+        });
+      const produce = async () => {
+        if (lateOwners) {
+          firstSequence = expectDefined(await recordChange(), "initial change").sequence;
+          return;
+        }
+        await withPluginRuntimeGatewayContextResolver(resolver, async () => {
+          if (recordsChanges) {
+            firstSequence = (await recordWatchEvents(watched, "watched")).frozen.sequence;
+          } else {
+            produceNotice(config);
+          }
+        });
+        if (second) {
+          await withPluginRuntimeGatewayContextResolver(second.resolveGatewayContext, async () => {
+            if (sameTarget) {
+              await recordWatchEvents(watched, "watched");
+            } else {
+              produceNotice(config, "agent:main:second");
+            }
+          });
+        }
+      };
+      const receipt = await flushNotices(signal, produce, () => {
+        retire?.();
+        return check(false);
+      });
+      pending.push(receipt);
+      if (first) {
+        await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      }
+      if (lateOwners) {
+        for (const gateway of [owner, expectDefined(second, "second gateway")]) {
+          const change = await withPluginRuntimeGatewayContextResolver(
+            gateway.resolveGatewayContext,
+            recordChange,
+          );
+          expect(change).toBeDefined();
+        }
+        expect(active).not.toHaveBeenCalled();
+        expect(peekSystemEventEntries(key)).toMatchObject([{ id: receipt.id }]);
+      }
+      const completePrecedingTurn = async () => {
+        if (first) {
+          expect(active).not.toHaveBeenCalled();
+          release.resolve();
+          const preceding = await first.settled;
+          expect(preceding, preceding.error).toMatchObject({ status: "completed" });
+        }
+        return receipt.settled;
+      };
+      const followup = recordsChanges
+        ? await flushNotices(signal, completePrecedingTurn, () => check(false))
+        : undefined;
+      if (followup) {
+        pending.push(followup);
+      }
+      if (!first) {
+        await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      } else if (!followup) {
+        await completePrecedingTurn();
+      }
+      if (scenario === "stop") {
+        const abort = await waitForStart(receipt);
+        const stop = async (context: typeof owner) => {
+          const respond = vi.fn();
+          const admin = { connect: { scopes: ["operator.admin"] } };
+          await stopSession(key, respond, context, {}, admin);
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+          return respond.mock.calls[0]?.[1];
+        };
+        await stop(other);
+        expect(abort.aborted).toBe(false);
+        await check(true);
+        expect.soft(await stop(owner)).toMatchObject({ status: "aborted" });
+        expect.soft(abort.aborted).toBe(true);
+        release.resolve();
+      }
+      const result = await withinTest(receipt.settled, signal);
+      expect(result, result.error).toMatchObject({
+        status: scenario === "failed" ? "failed" : scenario === "stop" ? "cancelled" : "completed",
+        executionStarted: true,
+      });
+      if (followup) {
+        await expect(followup.settled).resolves.toMatchObject({
+          status: "completed",
+          executionStarted: true,
+        });
+        expect(runEmbeddedAgentMock.mock.calls.at(-1)?.[0].prompt).toContain(
+          `changesSince ${firstSequence}`,
+        );
+      }
+      if (lateOwners) {
+        expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
+      }
+      expect(active).toHaveResolvedTimes(followup ? 2 : 1);
+      await check(false);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(pending.map((notice) => notice.settled));
+    }
+  });
+});
+
+it.for(["owner rights", "restricted"] as const)(
+  "watch notice authority: %s",
+  async (kind, { signal, onTestFinished }) => {
+    const policy: OpenClawConfig = {
+      gateway: {
+        roles: {
+          default: "operator",
+          definitions: {
+            operator: {
+              agents: kind === "restricted" ? ["other"] : "*",
+              sessions: { others: "write" },
+              scopes: ["operator.admin", "operator.read", "operator.write"],
+            },
+          },
+        },
+      },
+    };
+    await withWatcher(policy, onTestFinished, async (config) => {
+      const context = noticeGateway(config);
+      if (kind === "owner rights") {
+        context.startupRequiredAgentId = "main";
+        context.isSessionOrchestrator = (id) => id === "main";
+      }
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        await checkNoticeAuthority(params, context);
+        return silentNoticeReply();
+      });
+      const receipt = await flushNotices(signal, () =>
+        withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+          produceNotice(config),
+        ),
+      );
+      const result = await withinTest(receipt.settled, signal);
+      expect(result, result.error).toMatchObject({ status: "completed", executionStarted: true });
+      expect(runEmbeddedAgentMock).toHaveResolvedTimes(1);
+    });
+  },
+);
+
 it.for([
   { watchCount: 1, cancellation: "none" },
   { watchCount: 2, cancellation: "none" },
@@ -569,9 +1006,16 @@ it.for([
     await withOpenClawTestState(
       { label: "session-event-notice-adoption", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        await configureEventState(state, {
+        const config = await configureEventState(state, {
           messages: { queue: { cap: watchCount, drop: "new" } },
         });
+        const record = (key: string, id: string) => {
+          const gateway = requestContext(config);
+          gateway.resolveGatewayContext = () => gateway;
+          return withPluginRuntimeGatewayContextResolver(gateway.resolveGatewayContext, () =>
+            recordWatchEvents(key, id),
+          );
+        };
         const scope = { agentId: "main", sessionKey: "agent:main:notice-watcher" };
         await replaceSessionEntry(scope, {
           sessionId: "notice-watcher",
@@ -644,7 +1088,7 @@ it.for([
           await expect(first.accepted).resolves.toEqual({ ok: true });
           await withinTest(firstStarted.promise, signal);
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          const observed = [await recordWatchEvents(child, "notice-child")];
+          const observed = [await record(child, "notice-child")];
           const assertCursor = (notice: (typeof observed)[number], consumed = false) => {
             expect(
               readCursor(
@@ -661,7 +1105,7 @@ it.for([
           if (watchCount === 2) {
             await withinTest(firstNoticeCaptured.promise, signal);
             await updateSessionEntry(scope, () => ({ permissionMode: "read-only" }));
-            observed.push(await recordWatchEvents(sibling, "notice-sibling"));
+            observed.push(await record(sibling, "notice-sibling"));
           }
           await withinTest(captured.promise, signal);
           await updateSessionEntry(scope, () => ({ permissionMode: "full" }));

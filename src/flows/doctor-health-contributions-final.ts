@@ -333,6 +333,16 @@ export function resolveFinalDoctorHealthContributions(params: {
         run: (ctx) => runBundledHealthFindingNote(ctx, "skill-workshop/tool-policy"),
       },
     ),
+    createDoctorHealthContribution("doctor:crabbox-paid-spare", "Crabbox paid spare", {
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      updateWork: { kind: "inspection", scope: "agent" },
+      async run(ctx) {
+        if (!ctx.prompter.shouldRepair) {
+          await runBundledHealthFindingNote(ctx, "crabbox/paid-spare");
+        }
+      },
+    }),
     createDoctorHealthContribution("doctor:systemd-linger", "systemd linger", {
       healthChecks: {
         description: "Disabled systemd user lingering is reported as a finding.",

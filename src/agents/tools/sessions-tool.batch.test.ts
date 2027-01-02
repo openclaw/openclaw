@@ -15,6 +15,7 @@ import type {
   RespondFn,
 } from "../../gateway/server-methods/types.js";
 import { gatewayConnect } from "../../gateway/server/client-fixtures.test-support.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsTool } from "./sessions-tool.js";
@@ -58,6 +59,7 @@ function createStoredSessionTool(config: OpenClawConfig = {}) {
     getSessionEventSubscriberConnIds: () => new Set(),
     broadcastToConnIds: vi.fn(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
   } as unknown as GatewayRequestContext;
   const callGateway: AgentToolGatewayRequestCaller = async <T>(
     request: Parameters<AgentToolGatewayRequestCaller>[0],

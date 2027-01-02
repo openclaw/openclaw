@@ -632,3 +632,35 @@ it("refreshes the canonical roster without merging an ownerless raw-global snaps
   );
   expect(sessions.state.result?.sessions).toEqual([researchRow]);
 });
+
+it("refreshes once when automation bindings become available, even with a change queued", async () => {
+  const key = "agent:main:scheduled";
+  let ready = false;
+  const result = () => sessionRow(key, 1, { hasAutomation: ready });
+  const fixture = harness(() => sessionsResult([result()], 1));
+  const query = { search: "scheduled" };
+  cleanup.push(fixture.sessions.subscribeList(query, () => {}));
+  await fixture.refresh();
+  await fixture.sessions.refreshList({ ...query, force: true });
+  fixture.request.mockClear();
+  fixture.change({ reason: "patch", key });
+  await fixture.afterTick(0, 100);
+  ready = true;
+  fixture.change({ reason: "cron-bindings-loaded" });
+  fixture.change({ reason: "cron-bindings-loaded" });
+  await fixture.afterTick(2, 10);
+  fixture.rows([result()]);
+  expect(fixture.sessions.listSnapshot(query).result?.sessions).toEqual([result()]);
+  await fixture.afterTick(2);
+});
+
+it("waits for a hidden page to become visible before reloading automation bindings", async () => {
+  const page = installPageLifecycle();
+  const fixture = harness(() => sessionsResult([], 1));
+  await fixture.refresh();
+  page.setVisibility("hidden");
+  fixture.change({ reason: "cron-bindings-loaded" });
+  await fixture.afterTick(1);
+  page.setVisibility("visible");
+  await fixture.afterTick(2, 10);
+});
