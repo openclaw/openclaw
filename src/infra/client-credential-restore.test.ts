@@ -66,6 +66,67 @@ function createIdentity(env: NodeJS.ProcessEnv, timestamp: number) {
 }
 
 describe("whole-archive credential relocation", () => {
+  it.each(["drive", "UNC", "absolute", "mismatch"])("restores archived paths %s", async (kind) => {
+    await withOpenClawTestState(
+      { layout: "split", scenario: "external-service", label: "credential-paths" },
+      async (state) => {
+        const sourcePath = kind === "UNC" ? "\\\\server\\share\\state" : "C:\\User Data\\.openclaw";
+        const original = path.win32.join(sourcePath, "state", "openclaw.sqlite");
+        const archiveRoot = "backup";
+        const archivePath = buildBackupArchivePath(archiveRoot, sourcePath);
+        const targetPath = state.path("target");
+        const env = { ...state.env, OPENCLAW_STATE_DIR: path.join(targetPath, archivePath) };
+        const sharedPath = path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
+        fs.mkdirSync(path.dirname(sharedPath), { recursive: true, mode: 0o700 });
+        createIdentity(env, 23);
+        {
+          using shared = openNodeSqliteDatabase(sharedPath);
+          runSqliteImmediateTransactionSync(shared, () => {
+            executeCanonicalStateSchema(shared, { includeVersionLazyAdditiveTables: true });
+            writeCurrentStateSchemaMetadata(shared, 23);
+            bindFreshClientCredentialStore(shared, { path: sharedPath, env });
+          });
+        }
+        if (kind === "absolute") {
+          using local = openMigrationCredentials(env);
+          const { receipt } = readClientCredentialReceipt(local.database)!;
+          receipt.sharedFile!.path = original;
+          receipt.source!.identity = `${original}:23`;
+          local.database
+            .prepare("UPDATE client_credential_migration SET source_store = ?")
+            .run(JSON.stringify(receipt));
+        }
+        const manifest: BackupManifest = {
+          schemaVersion: 1,
+          createdAt: "2026-10-16T00:00:00.000Z",
+          archiveRoot,
+          runtimeVersion: "test",
+          platform: "win32",
+          nodeVersion: process.version,
+          assets: [{ kind: "state", sourcePath, archivePath }],
+          sqliteSnapshots: [{ role: "global", sourcePath: original }],
+          paths:
+            kind === "UNC"
+              ? undefined
+              : {
+                  stateDir: sourcePath,
+                  sharedDatabaseSourcePath: kind === "mismatch" ? original + ".other" : original,
+                },
+        };
+        const prepare = () => prepareRestoredClientCredentials({ manifest, targetPath });
+        if (kind === "mismatch") {
+          expect(prepare).toThrow("do not match the captured shared database");
+          return;
+        }
+        prepare()!();
+        using local = openMigrationCredentials(env);
+        const { receipt } = readClientCredentialReceipt(local.database)!;
+        expect(receipt.sharedFile).toEqual(readClientCredentialFileIdentity(sharedPath));
+        expect(receipt.source?.identity).toBe(`${fs.realpathSync.native(sharedPath)}:23`);
+      },
+    );
+  });
+
   it("preserves interrupted completion through rehearsal until the copied owner recovers", async () => {
     await withOpenClawTestState(
       { layout: "split", scenario: "external-service", label: "credential-rehearsal" },
