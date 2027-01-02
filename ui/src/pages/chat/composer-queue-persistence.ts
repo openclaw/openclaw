@@ -188,7 +188,11 @@ export function admitStoredChatComposerQueueItemResult(
     if (queue.length >= MAX_STORED_QUEUE_ITEMS) {
       return "full";
     }
-    writeStoredComposerSession(store, storeSessionKey, session, [...queue, serialized]);
+    const insertAt = replaces
+      ? storedQueue.findIndex((entry) => entry.id === replaces.id)
+      : queue.length;
+    queue.splice(insertAt, 0, serialized);
+    writeStoredComposerSession(store, storeSessionKey, session, queue);
     if (captured.inlineFailureRunIds?.length) {
       addInlineOutboxFailureRuns(store, storeSessionKey, captured.inlineFailureRunIds);
     }
