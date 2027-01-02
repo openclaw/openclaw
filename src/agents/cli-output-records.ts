@@ -10,6 +10,7 @@ import type {
   CliToolUseStartDelta,
   CliUsage,
 } from "./cli-output-contracts.js";
+import { boundCliStreamIds } from "./cli-output-tool-tracker.js";
 import { normalizeUsage, type NormalizedUsage, type UsageLike } from "./usage.js";
 
 export function isCliTokenCount(value: unknown): boolean {
@@ -257,7 +258,7 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
   return usage.cacheTelemetry ? { ...cliUsage, cacheTelemetry: usage.cacheTelemetry } : cliUsage;
 }
 
-export function createClaudeTaskResultFilter() {
+export function createClaudeTaskResultFilter(budget?: { readonly exhausted: boolean }) {
   const parentTools = new Set<string>();
   type Task = { runId?: string; current: boolean; foreground: boolean };
   const started = new Map<string, Task>();
@@ -387,6 +388,11 @@ export function createClaudeTaskResultFilter() {
           parentTools.add(block.id.trim());
         }
       }
+    }
+    if (budget?.exhausted) {
+      boundCliStreamIds(parentTools);
+      boundCliStreamIds(started);
+      boundCliStreamIds(pending);
     }
     return accepted;
   };
@@ -784,6 +790,9 @@ export function parseClaudeCliStreamingDelta(
   if (!supportsCliJsonlToolEvents(params)) {
     return null;
   }
+  if (isClaudeSubagentRecord(params.parsed)) {
+    return null;
+  }
   if (params.parsed.type === "stream_event" && isRecord(params.parsed.event)) {
     const event = params.parsed.event;
     if (event.type !== "content_block_delta" || !isRecord(event.delta)) {
@@ -797,7 +806,6 @@ export function parseClaudeCliStreamingDelta(
   if (
     !isClaudeStreamJsonDialect(params) ||
     params.parsed.type !== "assistant" ||
-    isClaudeSubagentRecord(params.parsed) ||
     !isRecord(params.parsed.message) ||
     params.parsed.message.stop_reason !== null
   ) {

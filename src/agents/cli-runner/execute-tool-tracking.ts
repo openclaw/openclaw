@@ -18,10 +18,7 @@ import type {
 import { classifyMessagingToolResult } from "../embedded-agent-message-tool-result.js";
 import { extractMessagingToolSourceReplyPayload } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
-import type {
-  MessagingToolSend,
-  MessagingToolSourceReplyPayload,
-} from "../embedded-agent-messaging.types.js";
+import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
 import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
@@ -42,15 +39,17 @@ import {
 } from "./delivery-evidence.js";
 import * as Deadline from "./execute-ask-user-deadline.js";
 import { matchesCliLoopbackCall } from "./execute-ask-user-deadline.js";
+import { MAX_UNFINISHED_TOOL_CALLS } from "./execute-event-retention.js";
+import { createPendingMessagingCalls } from "./execute-messaging-evidence.js";
 import {
   appendUniqueCliMessagingEvidence,
-  recordCliMessagingTarget,
-  CLI_MESSAGING_EVIDENCE_MAX_CALLS,
+  buildMessagingToolSendEvidenceKey,
   extractCliMessagingContent,
   extractCliMessagingTarget,
   isPreparedCliInternalSourceReply,
   projectVisibleCliMessagingEvidence,
 } from "./execute-messaging.js";
+import { createSettledMessagingEvidence } from "./execute-settled-evidence.js";
 import {
   type CliTerminalSourceReply,
   createCliTurnInterruptRequest,
@@ -101,10 +100,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let inFlightUnclassifiedMcpRequests = 0;
   let inFlightMessagingToolCalls = 0;
   const inFlightPreparedMessagingCalls = new Set<McpLoopbackToolCallStart>();
-  const pendingMessagingCalls = new Map<
-    string,
-    { toolName: string; args: Record<string, unknown>; target?: MessagingToolSend }
-  >();
+  const pendingMessagingCalls = createPendingMessagingCalls();
   const cliLoopbackCalls: CliLoopbackCall[] = [];
   const activeCliTools = new Map<string, ActiveCliTool>();
   let cliLoopbackCorrelationOverflowed = false;
@@ -112,10 +108,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools,
     () => cliLoopbackCorrelationOverflowed,
   );
-  const messagingToolSentTexts = new Set<string>();
-  const messagingToolSentMediaUrls = new Set<string>();
-  const messagingToolSentTargets = new Map<string, MessagingToolSend>();
-  const messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
+  const settledMessagingEvidence = createSettledMessagingEvidence();
   const toolMediaUrls = new Set<string>();
   let toolAudioAsVoice = false;
   let toolTrustedLocalMedia = false;
@@ -274,9 +267,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     if (isMessagingSend) {
       if (content.text && !progress) {
-        appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
+        settledMessagingEvidence.appendTexts([content.text]);
       }
-      appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
+      settledMessagingEvidence.appendMediaUrls(content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
       didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply && !progress;
@@ -285,21 +278,16 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ? sourceReplyPayload
         : extractMessagingToolSourceReplyPayload(params.result);
       if (payload) {
-        if (messagingToolSourceReplyPayloads.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
-          messagingToolSourceReplyPayloads.shift();
-        }
-        messagingToolSourceReplyPayloads.push({
-          ...payload,
-          ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-        });
+        settledMessagingEvidence.pushSourceReplyPayload(payload, sourceReplyFinal);
       }
     }
     if (confirmedTarget) {
-      recordCliMessagingTarget(messagingToolSentTargets, {
+      const target = {
         ...confirmedTarget,
         ...content,
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-      });
+      };
+      settledMessagingEvidence.admitTarget(buildMessagingToolSendEvidenceKey(target), target);
     }
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {
@@ -483,10 +471,21 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       },
     });
   };
+  const dropRetainedToolArgs = (toolCallId: string) => {
+    pendingMessagingCalls.reduce(toolCallId);
+    const activeTool = activeCliTools.get(toolCallId);
+    if (!activeTool) {
+      return;
+    }
+    activeTool.args = {};
+    activeTool.loopbackAmbiguous = true;
+  };
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
     terminalSourceReply = undefined;
     latestStartedTool = event.toolCallId;
-    if (event.kind !== "server_tool_use") {
+    const trackable =
+      activeCliTools.has(event.toolCallId) || activeCliTools.size < MAX_UNFINISHED_TOOL_CALLS;
+    if (event.kind !== "server_tool_use" && trackable) {
       const activeTool: ActiveCliTool = {
         toolName: event.name,
         args: event.args,
@@ -524,18 +523,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     ) {
       return;
     }
-    if (pendingMessagingCalls.size >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
-      const oldestToolCallId = pendingMessagingCalls.keys().next().value;
-      if (oldestToolCallId !== undefined) {
-        pendingMessagingCalls.delete(oldestToolCallId);
-        didSendViaMessagingTool = true;
-      }
-    }
-    pendingMessagingCalls.set(event.toolCallId, {
+    const admitted = pendingMessagingCalls.admit(event.toolCallId, {
       toolName,
       args: event.args,
       target: extractCliMessagingTarget(context, toolName, event.args),
     });
+    if (admitted.evicted) {
+      didSendViaMessagingTool = true;
+    }
   };
   const handleCliToolResult = (event: CliToolResultDelta) => {
     const activeTool = activeCliTools.get(event.toolCallId);
@@ -550,9 +545,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     activeCliTools.delete(event.toolCallId);
     retireCliLoopbackCorrelation(activeTool);
-    const pending = pendingMessagingCalls.get(event.toolCallId);
+    const pending = pendingMessagingCalls.release(event.toolCallId);
     if (pending) {
-      pendingMessagingCalls.delete(event.toolCallId);
       commitMessagingToolResult({
         ...pending,
         result: event.result,
@@ -586,9 +580,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   }) => {
     try {
       if (!gatewayCaptureKey && pendingMessagingCalls.size > 0) {
-        const calls = Array.from(pendingMessagingCalls.values());
+        const calls = pendingMessagingCalls.values();
         const internalStates = await Promise.all(
-          calls.map((call) => isPreparedCliInternalSourceReply(context, call)),
+          calls.map((call) =>
+            call.argsReduced
+              ? Promise.resolve(false)
+              : isPreparedCliInternalSourceReply(context, call),
+          ),
         );
         if (internalStates.some((internal) => !internal)) {
           didSendViaMessagingTool = true;
@@ -654,14 +652,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
 
   const evidence = () => ({
     ...projectVisibleCliMessagingEvidence(
-      messagingToolSentTargets.values(),
-      messagingToolSentTexts,
+      settledMessagingEvidence.targets(),
+      settledMessagingEvidence.texts(),
       didDeliverSourceReplyViaMessageTool,
     ),
     didSendViaMessagingTool,
     sourceReplyDelivered,
-    messagingToolSentMediaUrls: [...messagingToolSentMediaUrls],
-    messagingToolSourceReplyPayloads,
+    messagingToolSentMediaUrls: settledMessagingEvidence.mediaUrls(),
+    messagingToolSourceReplyPayloads: settledMessagingEvidence.sourceReplyPayloads(),
     toolMediaUrls: [...toolMediaUrls],
     toolAudioAsVoice,
     toolTrustedLocalMedia,
@@ -695,6 +693,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
     handleCliToolUseStart,
     handleCliToolResult,
+    dropRetainedToolArgs,
     resolveCliLoopbackTerminalOutcome,
     resolveCliLoopbackCall(toolCallId: string): Deadline.CliLoopbackCall | undefined {
       const activeTool = activeCliTools.get(toolCallId);
@@ -705,7 +704,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     finalizeCapture,
     withExecutionEvidence(output: CliOutput): CliOutput {
       const current = evidence();
-      current.messagingToolSourceReplyPayloads = current.messagingToolSourceReplyPayloads.slice();
       return {
         ...output,
         ...(shouldSuppressAssistantOutput()

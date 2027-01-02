@@ -185,8 +185,48 @@ describe("CLI stream-json output limit", () => {
     },
   );
 
-  it("ends a plugin-owned turn at the output limit and keeps its first-turn native session", async () => {
-    const context = buildClaudeStreamJsonRunContext("run-limit-plugin");
+  it("leaves a supervised CLI running past a spent turn budget and delivers its result", async () => {
+    const waiting = createDeferred();
+    const exited = createDeferred();
+    const exit = createSuccessfulProcessExit();
+    const managedRun = createManagedRun(exit);
+    managedRun.wait.mockImplementation(async () => {
+      waiting.resolve();
+      await exited.promise;
+      return exit;
+    });
+    let spawnInput: SupervisorSpawnInput | undefined;
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      spawnInput = input;
+      return managedRun;
+    });
+    const padding = {
+      type: "system",
+      subtype: "fixture_padding",
+      padding: "x".repeat(1024 * 1024),
+    };
+    const paddingLine = `${JSON.stringify(padding)}\n`;
+
+    const run = runPreparedCliAgent(buildClaudeStreamJsonRunContext("run-budget-supervised"));
+    await waiting.promise;
+    for (let sent = 0; sent * paddingLine.length <= maxTurnRawChars; sent += 1) {
+      spawnInput?.onStdout?.(paddingLine);
+    }
+    expect(managedRun.cancel).not.toHaveBeenCalled();
+    spawnInput?.onStdout?.(
+      `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done" })}\n`,
+    );
+    exited.resolve();
+
+    await expect(run).resolves.toMatchObject({ payloads: [{ text: "done" }] });
+    expect(managedRun.cancel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { outcome: "recovers the finished turn", finishes: true },
+    { outcome: "fails a turn that never finishes", finishes: false },
+  ])("keeps a plugin-owned turn running past a spent budget and $outcome", async ({ finishes }) => {
+    const context = buildClaudeStreamJsonRunContext(`run-limit-plugin-${finishes}`);
     context.params.persistStoppedFirstCliSession = vi.fn();
     vi.spyOn(cliTranscript, "claudeCliSessionTranscriptHasContent").mockResolvedValue(true);
     const record = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1024 * 1024) };
@@ -194,6 +234,7 @@ describe("CLI stream-json output limit", () => {
     let yielded = 0;
     let closed = false;
     let aborted = false;
+    let abortedWhileStreaming: boolean | undefined;
     context.preparedBackend.backend.command = process.execPath;
     context.executionTarget = {
       kind: "plugin",
@@ -207,26 +248,50 @@ describe("CLI stream-json output limit", () => {
             yielded += 1;
             yield record;
           }
-          yield { type: "result", subtype: "success", is_error: false, result: "done" };
+          abortedWhileStreaming = aborted;
+          if (finishes) {
+            yield { type: "result", subtype: "success", is_error: false, result: "done" };
+          }
         } finally {
           closed = true;
         }
       },
     };
 
-    const failure = await runPreparedCliAgent(context).catch((error: unknown) => error);
-    expect(failure).toMatchObject({
-      name: "FailoverError",
-      reason: "format",
-      message: `CLI JSONL output exceeded ${maxTurnRawChars} characters; refusing to parse output.`,
-    });
-    expect(hasModelFallbackStop(failure)).toBe(false);
-    expect(context.params.persistStoppedFirstCliSession).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: "native-first-turn" }),
-    );
-    expect(yielded).toBe(Math.floor(maxTurnRawChars / recordChars) + 1);
-    expect(aborted).toBe(true);
+    const run = runPreparedCliAgent(context);
+    if (finishes) {
+      await expect(run).resolves.toMatchObject({ payloads: [{ text: "done" }] });
+    } else {
+      const failure = await run.catch((error: unknown) => error);
+      expect(hasModelFallbackStop(failure)).toBe(false);
+      expect(failure).toMatchObject({
+        name: "FailoverError",
+        reason: "format",
+        message: expect.stringContaining(`CLI JSONL output exceeded ${maxTurnRawChars} characters`),
+      });
+      expect(context.params.persistStoppedFirstCliSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "native-first-turn" }),
+      );
+    }
+    expect(Math.floor(maxTurnRawChars / recordChars) + 1).toBeLessThan(yielded);
+    expect(yielded).toBe(12);
+    expect(abortedWhileStreaming).toBe(false);
     expect(closed).toBe(true);
+  });
+
+  it("preserves an internal transport cancellation after the cumulative budget is spent", async () => {
+    const context = buildClaudeStreamJsonRunContext("run-budget-internal-abort");
+    context.preparedBackend.backend.command = process.execPath;
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        for (let i = 0; i < 12; i += 1) {
+          yield { type: "system", subtype: "fixture_padding", padding: "x".repeat(1 << 20) };
+        }
+        throw new DOMException("transport cancelled", "AbortError");
+      },
+    };
+    await expect(runPreparedCliAgent(context)).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("accepts a large image echo only from the Anthropic Claude CLI transport", async () => {
@@ -294,7 +359,7 @@ describe("CLI stream-json output limit", () => {
 
     const failure = await runPreparedCliAgent(context).catch((error: unknown) => error);
     expect(failure).toMatchObject({
-      message: expect.stringContaining("CLI JSONL output exceeded"),
+      message: expect.stringContaining(`CLI JSONL output exceeded ${maxTurnRawChars} characters`),
     });
     expect(hasModelFallbackStop(failure)).toBe(true);
   });

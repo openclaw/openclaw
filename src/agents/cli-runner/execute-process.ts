@@ -6,6 +6,7 @@ import {
 } from "../../auto-reply/reply/session-event-handoff.js";
 import { matchesCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import { shouldLogVerbose } from "../../globals.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -429,7 +430,7 @@ export async function executeCliProcess(params: {
     if (captured && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, captured, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
-    if (streamingParser?.getErrorText()) {
+    if (streamingParser?.getUnrecoverableErrorText()) {
       stopForParserRefusal?.();
     }
   };
@@ -548,7 +549,7 @@ export async function executeCliProcess(params: {
             params.onPromptSubmitted?.();
           }
           consumeStdout(chunk);
-          const errorText = streamingParser?.getErrorText();
+          const errorText = streamingParser?.getUnrecoverableErrorText();
           if (errorText) {
             throw refuseStream(errorText, streamingParser?.getOutput());
           }
@@ -629,6 +630,18 @@ export async function executeCliProcess(params: {
             }
           : {}),
       }).catch((error: unknown) => {
+        const budgetError = streamingParser?.getErrorText();
+        if (
+          budgetError &&
+          !streamingParser?.getUnrecoverableErrorText() &&
+          !runParams.abortSignal?.aborted &&
+          !isAbortError(error) &&
+          !terminalInterruption
+        ) {
+          const refusal = refuseStream(budgetError, streamingParser?.getOutput());
+          refusal.cause = error;
+          throw refusal;
+        }
         if (runParams.abortSignal?.aborted || params.events.hasObservedCliActivity()) {
           throw error;
         }
@@ -751,7 +764,7 @@ export async function executeCliProcess(params: {
           stopRequested = true;
           managedRun.cancel("manual-cancel");
         };
-        if (streamingParser?.getErrorText()) {
+        if (streamingParser?.getUnrecoverableErrorText()) {
           stopForParserRefusal();
         }
         const detachReplyBackend = attachCliReplyBackend(runParams, stopForParserRefusal);
@@ -786,6 +799,13 @@ export async function executeCliProcess(params: {
   const streamingParserErrorText = streamingParser?.getErrorText();
   if (streamingParserErrorText) {
     throw refuseStream(streamingParserErrorText, streamingParser?.getOutput());
+  }
+  const streamingParserTruncationText =
+    params.outputMode === "jsonl" ? (streamingParser?.getOutputTruncationText() ?? null) : null;
+  if (streamingParserTruncationText) {
+    cliBackendLog.warn(
+      `cli stream truncated: provider=${context.backendResolved.id} ${streamingParserTruncationText}`,
+    );
   }
   if (
     nodeRunTruncated &&

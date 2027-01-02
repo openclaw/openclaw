@@ -20,6 +20,7 @@ import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-med
 import {
   filterMessagingToolMediaDuplicates,
   hasEnabledDeliveryOperation,
+  matchesSentTextDigest,
   omitRewrittenSentMedia,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
@@ -496,7 +497,11 @@ export async function deliverAgentCommandResult(
       }
       const effectiveCandidateText =
         formatBtwTextForExternalDelivery(candidate) ?? candidate.text ?? "";
-      if (!exactRouteSentTexts.has(effectiveCandidateText.trim())) {
+      if (
+        !effectiveCandidateText.trim() ||
+        (!exactRouteSentTexts.has(effectiveCandidateText.trim()) &&
+          !matchesSentTextDigest(effectiveCandidateText, decision.routeSentTextDigests))
+      ) {
         return [candidate];
       }
       const withoutDuplicateText = copyReplyPayloadMetadata(candidate, {

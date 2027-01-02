@@ -268,7 +268,15 @@ Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@fil
 
 There is no `codex-cli` backend. OpenAI Codex runs use the Codex app-server harness through `openai/*`.
 
-A Claude turn stops if its output exceeds 8 MiB of retained content or 20,000 large frames.
+After 8 MiB of retained content or 20,000 large frames, OpenClaw stops assembling Claude
+streaming output but keeps watching for the terminal result and reporting tool, subagent,
+and compaction progress. If the result arrives, OpenClaw delivers it and logs a truncation
+warning. Without a result, the turn fails with the output-limit error. The per-line limit
+still stops the turn.
+
+Forwarded subagent messages that OpenClaw discards cost a fixed allowance. Child stream
+events still count against the 8 MiB budget but stay out of the parent reply. The frame
+limit counts only lines with more than 1 KiB of uncharged content.
 
 <a id="inputs-and-outputs" />
 
@@ -367,7 +375,7 @@ A skill can also set `CLAUDE_CONFIG_DIR` through `skills.entries.<skill>.env`. T
 | Wrong model name      | Update the plugin's `modelAliases` mapping.                                                                                    |
 | No session continuity | Check the plugin's `sessionArgs` and `sessionMode`.                                                                            |
 | Images ignored        | Check the plugin's `imageArg` and the CLI's file-path support.                                                                 |
-| Output-limit error    | The turn stops, but the Claude session is kept and the next turn can resume it.                                                |
+| Output-limit error    | The next turn can resume the Claude session. Check the logs for a missing result or an oversized line.                         |
 | Claude Code fails     | Check the run error or `openclaw logs` for the redacted stderr. Warm-process stderr can include earlier turns.                 |
 | Cleanup error         | A new session waits for the previous one to close. If it repeats, check `openclaw logs` and the backend's remaining processes. |
 | No live text          | Some backends buffer output until exit. Structured output depends on the CLI's own JSON format.                                |

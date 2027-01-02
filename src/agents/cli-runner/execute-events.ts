@@ -41,6 +41,14 @@ import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
+import {
+  evictOldestEntries,
+  MAX_RETAINED_TOOL_ARG_CHARS,
+  MAX_TRACKED_TOOL_NAMES,
+  MAX_TRACKED_TOOL_SUMMARIES,
+  MAX_UNFINISHED_TOOL_CALLS,
+  measureToolArgChars,
+} from "./execute-event-retention.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
@@ -108,15 +116,34 @@ export function createCliEventHandlers(params: {
   let commentaryCounter = 0;
   let assistantVisibleText = "";
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
+  let toolCallCount = 0;
+  let toolFailureCount = 0;
   const toolArgsByCallId = new Map<
     string,
     {
       args: Record<string, unknown>;
+      argChars: number;
       kind: CliToolUseStartDelta["kind"];
       tracked: boolean;
       startedAt: number;
     }
   >();
+  let retainedToolArgChars = 0;
+  const releaseStartArgs = (toolCallId: string) => {
+    const retained = toolArgsByCallId.get(toolCallId);
+    if (!retained) {
+      return undefined;
+    }
+    retainedToolArgChars -= retained.argChars;
+    toolArgsByCallId.delete(toolCallId);
+    return retained;
+  };
+  const evictStartArgs = (toolCallId: string) => {
+    const evicted = releaseStartArgs(toolCallId);
+    if (evicted?.tracked && evicted.argChars > 0) {
+      params.toolTracking.dropRetainedToolArgs(toolCallId);
+    }
+  };
   const emitToolEvent = (
     data: Parameters<typeof projectAgentToolActivity>[0] & {
       result?: unknown;
@@ -154,21 +181,47 @@ export function createCliEventHandlers(params: {
   const recordToolSummary = (event: { toolCallId: string; name: string }, failed: boolean) => {
     let current = toolSummaryById.get(event.toolCallId);
     if (current) {
-      current.failed ||= failed;
+      if (failed && !current.failed) {
+        current.failed = true;
+        toolFailureCount += 1;
+      }
     } else {
       current = { failed };
       toolSummaryById.set(event.toolCallId, current);
+      toolCallCount += 1;
+      if (failed) {
+        toolFailureCount += 1;
+      }
+      evictOldestEntries(toolSummaryById, MAX_TRACKED_TOOL_SUMMARIES);
     }
     if (event.name) {
       toolSummaryNames.add(event.name);
+      evictOldestEntries(toolSummaryNames, MAX_TRACKED_TOOL_NAMES);
     }
     return current;
   };
   const getToolSummary = (): ToolSummaryTrace => ({
-    calls: toolSummaryById.size,
+    calls: toolCallCount,
     tools: [...toolSummaryNames],
-    failures: Array.from(toolSummaryById.values()).filter((entry) => entry.failed).length,
+    failures: toolFailureCount,
   });
+  const rememberStartArgs = (event: CliToolUseStartDelta, tracked: boolean): boolean => {
+    releaseStartArgs(event.toolCallId);
+    const argChars = measureToolArgChars(event.args);
+    const retainArgs = retainedToolArgChars + argChars <= MAX_RETAINED_TOOL_ARG_CHARS;
+    toolArgsByCallId.set(event.toolCallId, {
+      args: retainArgs ? event.args : {},
+      argChars: retainArgs ? argChars : 0,
+      kind: event.kind,
+      tracked,
+      startedAt: Date.now(),
+    });
+    if (retainArgs) {
+      retainedToolArgChars += argChars;
+    }
+    evictOldestEntries(toolArgsByCallId, MAX_UNFINISHED_TOOL_CALLS, evictStartArgs);
+    return retainArgs;
+  };
   const emitToolUseStart = (
     event: CliToolUseStartDelta,
     tracked: boolean,
@@ -181,12 +234,7 @@ export function createCliEventHandlers(params: {
       deadlineAtMs,
     });
     observedCliActivity = true;
-    toolArgsByCallId.set(event.toolCallId, {
-      args: event.args,
-      kind: event.kind,
-      tracked,
-      startedAt: Date.now(),
-    });
+    const retainedArgs = rememberStartArgs(event, tracked);
     recordToolSummary(event, false);
     recordCliTrajectoryEvent(context.trajectoryRecorder, "tool.call", {
       toolCallId: event.toolCallId,
@@ -196,6 +244,9 @@ export function createCliEventHandlers(params: {
     signalExecutionPhase("tool_execution_started");
     if (tracked) {
       params.toolTracking.handleCliToolUseStart(event);
+      if (!retainedArgs) {
+        params.toolTracking.dropRetainedToolArgs(event.toolCallId);
+      }
     }
     if (emitLiveEvents) {
       emitToolEvent({
@@ -274,8 +325,7 @@ export function createCliEventHandlers(params: {
       ...(loopbackCall?.mcpConnect ? { mcpConnect: loopbackCall.mcpConnect } : {}),
     };
     const executedArgs = tracked ? params.toolTracking.handleCliToolResult(event) : undefined;
-    const startedCall = toolArgsByCallId.get(event.toolCallId);
-    toolArgsByCallId.delete(event.toolCallId);
+    const startedCall = releaseStartArgs(event.toolCallId);
     const nativeSkill =
       event.name === "Skill" && firstTerminal && !event.isError
         ? readNativeSkillCommand(startedCall?.args)
@@ -393,11 +443,16 @@ export function createCliEventHandlers(params: {
   };
   const emitParsedToolUseStart = (event: CliToolUseStartDelta) => {
     const startedAt = Date.now();
-    activeParsedTools.set(event.toolCallId, {
-      startedAt,
-      toolName: event.name,
-      kind: event.kind,
-    });
+    if (
+      activeParsedTools.has(event.toolCallId) ||
+      activeParsedTools.size < MAX_UNFINISHED_TOOL_CALLS
+    ) {
+      activeParsedTools.set(event.toolCallId, {
+        startedAt,
+        toolName: event.name,
+        kind: event.kind,
+      });
+    }
     const diagnosticEvent = {
       type: "tool.execution.started",
       runId: runParams.runId,

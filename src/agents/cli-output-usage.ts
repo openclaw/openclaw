@@ -11,6 +11,7 @@ import {
   measureCliUsage,
   readCliUsageMeasurement,
 } from "./cli-output-records.js";
+import { boundCliStreamIds } from "./cli-output-tool-tracker.js";
 import {
   createUsageAccumulator,
   mergeUsageIntoAccumulator,
@@ -128,6 +129,7 @@ export function createCliUsageObserver(
     CliJsonlStreamingParserOptions,
     "backend" | "providerId" | "onUsage" | "onContextTokens"
   >,
+  budget?: { readonly exhausted: boolean },
 ) {
   const claude = isClaudeStreamJsonDialect(params);
   const gemini = isGeminiStreamJsonDialect(params);
@@ -346,6 +348,9 @@ export function createCliUsageObserver(
     const key = delta ? streamId : id;
     const call = calls.get(key) ?? { final: false };
     calls.set(key, call);
+    if (budget?.exhausted && boundCliStreamIds(calls)) {
+      missingClosedUsage = true;
+    }
     const patch = delta ? evt.usage : isRecord(message) ? message.usage : undefined;
     if (isRecord(patch) && (delta || !call.refinedByDelta)) {
       const rawPatch: UsageLike = patch;

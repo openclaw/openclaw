@@ -43,24 +43,29 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number)
     type: "assistant",
     message: { id: "final-message", content: [{ type: "text", text: "completed" }] },
   });
+  const errorBeforeResult = parser.getErrorText();
   push({ type: "result", subtype: "success", result: "completed" });
   parser.finish();
-  return { parser, progress };
+  return { parser, progress, errorBeforeResult };
 }
 
 describe("Claude subagent output budget", () => {
   it("keeps the parent reply after subagent traffic far beyond the raw limit", () => {
-    const { parser, progress } = runTurn(AGENT_CALL, 300, 40 * 1024);
+    const { parser, progress, errorBeforeResult } = runTurn(AGENT_CALL, 300, 40 * 1024);
+    expect(errorBeforeResult).toBeNull();
     expect(parser.getErrorText()).toBeNull();
+    expect(parser.getOutputTruncationText()).toBeNull();
     expect(parser.getOutput()?.text).toBe("completed");
     expect(progress.length).toBe(300);
     expect(new Set(progress)).toEqual(new Set([AGENT_CALL]));
   });
 
   it("still bounds the same volume in the parent conversation", () => {
-    const { parser } = runTurn(null, 300, 40 * 1024);
-    expect(parser.getErrorText()).toMatch(/exceeded 8388608 characters/);
-    expect(parser.getOutput()?.text).toBe("");
+    const { parser, errorBeforeResult } = runTurn(null, 300, 40 * 1024);
+    expect(errorBeforeResult).toMatch(/exceeded 8388608 characters/);
+    expect(parser.getErrorText()).toBeNull();
+    expect(parser.getOutputTruncationText()).toMatch(/exceeded 8388608 characters/);
+    expect(parser.getOutput()?.text).toBe("completed");
   });
 
   it("charges retained child-attributed text deltas against the parent budget", () => {
@@ -83,7 +88,14 @@ describe("Claude subagent output budget", () => {
   });
 
   it("still bounds a subagent flood by its fixed per-record charge", () => {
-    const { parser } = runTurn(AGENT_CALL, Math.floor((8 * 1024 * 1024) / 65) + 1, 1);
-    expect(parser.getErrorText()).toMatch(/exceeded 8388608 characters/);
+    const { parser, errorBeforeResult } = runTurn(
+      AGENT_CALL,
+      Math.floor((8 * 1024 * 1024) / 65) + 1,
+      1,
+    );
+    expect(errorBeforeResult).toMatch(/exceeded 8388608 characters/);
+    expect(parser.getErrorText()).toBeNull();
+    expect(parser.getOutputTruncationText()).toMatch(/exceeded 8388608 characters/);
+    expect(parser.getOutput()?.text).toBe("completed");
   });
 });

@@ -61,7 +61,7 @@ const parseJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
     : null;
 };
 
-function contextFor(runId: string, noOutputMs = NO_OUTPUT_MS) {
+function contextFor(runId: string, noOutputMs = NO_OUTPUT_MS, pastBudget = false) {
   const context = buildPreparedCliRunContext({
     runId,
     sessionId: runId,
@@ -73,6 +73,7 @@ function contextFor(runId: string, noOutputMs = NO_OUTPUT_MS) {
     backend: {
       command: process.execPath,
       sessionMode: "none",
+      ...(pastBudget ? { jsonlDialect: "claude-stream-json" as const } : {}),
       reliability: { watchdog: { fresh: { minMs: noOutputMs, maxMs: noOutputMs } } },
     },
   });
@@ -102,6 +103,7 @@ const snapshot = (context: ReturnType<typeof contextFor>) =>
 function startCompaction(
   context: ReturnType<typeof contextFor>,
   phase: "success" | "failed" | "stuck" | "tool" = "stuck",
+  pastBudget = false,
 ) {
   const started = createDeferred<number>();
   const advance = createDeferred();
@@ -110,6 +112,11 @@ function startCompaction(
   context.executionTarget = {
     kind: "plugin",
     async *execute(execution) {
+      if (pastBudget) {
+        const filler = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1 << 22) };
+        yield filler;
+        yield filler;
+      }
       yield START;
       if (phase === "tool") {
         yield TOOL;
@@ -155,34 +162,48 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it.each(["success", "failed"] as const)("releases compaction liveness after %s", async (phase) => {
-  const context = contextFor(`compaction-${phase}`, phase === "success" ? NO_OUTPUT_MS : 1_000);
-  const recover = phase === "success" ? diagnostics(context) : undefined;
-  const { run, started, advance, advanced, finish } = startCompaction(context, phase);
-  const startedAt = await started.promise;
-  if (phase === "failed") {
+it.each(["success", "failed", "success past budget"] as const)(
+  "releases compaction liveness after %s",
+  async (scenario) => {
+    const pastBudget = scenario === "success past budget";
+    const phase = scenario === "failed" ? "failed" : "success";
+    const context = contextFor(
+      `compaction-${scenario}`,
+      phase === "success" ? NO_OUTPUT_MS : 1_000,
+      pastBudget,
+    );
+    const recover = phase === "success" ? diagnostics(context) : undefined;
+    const { run, started, advance, advanced, finish, settled } = startCompaction(
+      context,
+      phase,
+      pastBudget,
+    );
+    const startedAt = await started.promise;
+    if (phase === "failed") {
+      advance.resolve();
+      await advanced.promise;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(run).rejects.toThrow("produced no output");
+      return;
+    }
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(settled).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    expect(snapshot(context)).toMatchObject({
+      activeBackendLivenessDeadlineAtMs: startedAt + WORK_GRACE_MS,
+      lastProgressAgeMs: 240_000,
+    });
     advance.resolve();
-    await advanced.promise;
-    await vi.advanceTimersByTimeAsync(2_000);
-    await expect(run).rejects.toThrow("produced no output");
-    return;
-  }
-  await vi.advanceTimersByTimeAsync(240_000);
-  expect(recover).not.toHaveBeenCalled();
-  expect(snapshot(context)).toMatchObject({
-    activeBackendLivenessDeadlineAtMs: startedAt + WORK_GRACE_MS,
-    lastProgressAgeMs: 240_000,
-  });
-  advance.resolve();
-  const clearedAt = await advanced.promise;
-  expect(snapshot(context)).toMatchObject({
-    activeBackendLivenessDeadlineAtMs: clearedAt + NO_OUTPUT_MS,
-  });
-  finish.resolve();
-  await expect(run).resolves.toMatchObject({ text: RESULT.result });
-  await waitForDiagnosticEventsDrained();
-  expect(snapshot(context).activeBackendLivenessDeadlineAtMs).toBeUndefined();
-});
+    const clearedAt = await advanced.promise;
+    expect(snapshot(context)).toMatchObject({
+      activeBackendLivenessDeadlineAtMs: clearedAt + NO_OUTPUT_MS,
+    });
+    finish.resolve();
+    await expect(run).resolves.toMatchObject({ text: RESULT.result });
+    await waitForDiagnosticEventsDrained();
+    expect(snapshot(context).activeBackendLivenessDeadlineAtMs).toBeUndefined();
+  },
+);
 
 it("requests controller-owned recovery when compaction never ends", async () => {
   vi.useRealTimers();
