@@ -104,7 +104,8 @@ struct NativeNotificationSettingsRow: View {
                     Label("Notification Options", systemImage: "ellipsis.circle")
                         .font(SettingsType.label)
                         .labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(minWidth: 44, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                 }
                 .disabled(self.actionTask != nil)
                 .accessibilityIdentifier("NativeSettings.Notifications.Options")
