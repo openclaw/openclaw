@@ -1487,7 +1487,7 @@ parse_args() {
                 shift
                 ;;
             --install-method|--method|--version|--git-dir|--dir|--runtime|--bun-path)
-                if [[ $# -lt 2 || "${2:-}" == --* ]]; then
+                if [[ $# -lt 2 || "${2:-}" == --* || "${2:-}" == -h ]]; then
                     ui_error "Missing value for $1"
                     return 2
                 fi

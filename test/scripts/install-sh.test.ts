@@ -348,10 +348,11 @@ describe("install.sh", () => {
   it.each([
     ["--bogus", "Unknown option: --bogus"],
     ["--version --no-onboard", "Missing value for --version"],
+    ["--version -h", "Missing value for --version"],
   ])("rejects invalid installer arguments: %s", (args, message) => {
-    const result = runInstallShell(`${strictInstaller}
-      parse_args ${args}
-    `);
+    const result = runInstallShell(
+      `OPENCLAW_INSTALL_SH_NO_RUN=0 bash "${SCRIPT_PATH}" --dry-run --no-prompt ${args}`,
+    );
     expect(result.status).toBe(2);
     expect(result.stdout + result.stderr).toContain(message);
   });
