@@ -240,10 +240,16 @@ Gateway rechecks the owner and chat before each consult. A reset, access
 loss, or restart stops further requester consults. These calls cannot resume
 after a restart or rollback. Ordinary calls keep their usual recovery behavior.
 
-On restart, the Gateway asks the original carrier to end interrupted requester
-calls and checks for a terminal status. A hangup request alone does not release
-the slot. If the carrier cannot find the call or its status is unknown, restore
-the original provider and account. The next dial or restart retries recovery.
+On restart, the Gateway checks the provider and a saved fingerprint of the
+Twilio Account SID or Plivo Auth ID before it queries or ends an interrupted
+requester call. Rotating the auth token does not change that fingerprint.
+If the account differs or cannot be verified (including Telnyx and records
+without a fingerprint), the Gateway leaves the call pending. It does not
+contact the carrier for recovery or accept late events to settle the call.
+Restore the original account and restart, or verify the call manually.
+
+A hangup request alone does not release the slot. If the original carrier
+cannot confirm termination, the next dial or restart retries recovery.
 The latest unsettled snapshot stays within the 1,000-record history limit.
 
 Run `openclaw voicecall status --json` against the running Gateway. The

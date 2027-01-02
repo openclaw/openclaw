@@ -292,7 +292,7 @@ it("restores an ordinary active call but not a live requester grant", async () =
   await store.persist("ordinary", "prov-ordinary", { metadata: { requesterSessionKey } });
   await store.persist("pinned", "prov-pinned", {
     sessionKey: "agent:main:phone",
-    metadata: { requesterSessionKey, requesterConsult: true },
+    metadata: { requesterSessionKey, requesterConsult: true, recoveryAccount: "fixture-account" },
   });
   const saved = await store.read("pinned");
   expect(saved?.metadata?.requesterConsult).toBe(true);
@@ -313,7 +313,9 @@ it("restores an ordinary active call but not a live requester grant", async () =
 
 it("keeps interrupted requester cleanup retryable without blocking ordinary calls", async () => {
   const store = await createDelayedStore({ initialize: false });
-  await store.persist("stuck", "prov-stuck", { metadata: { requesterConsult: true } });
+  await store.persist("stuck", "prov-stuck", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
   await store.persist("ordinary", "prov-ordinary");
   store.config.maxConcurrentCalls = 2;
   const pending = createDeferred<void>();
@@ -356,7 +358,11 @@ it("releases only the matching leg and never grants callback admission retroacti
   });
   await store.persist("held", "prov-held", {
     agentId: "support",
-    metadata: { requesterConsult: true, requesterSessionKey: "agent:support:desk" },
+    metadata: {
+      requesterConsult: true,
+      recoveryAccount: "fixture-account",
+      requesterSessionKey: "agent:support:desk",
+    },
   });
   vi.spyOn(store.provider, "hangupCall").mockRejectedValue(new Error("unavailable"));
   await store.initialize();
@@ -395,7 +401,7 @@ it("keeps committed requester snapshots usable when pruning fails before and aft
   await store.persist("pending", "unused", {
     providerCallId: undefined,
     state: "initiated",
-    metadata: { requesterConsult: true },
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
   });
   vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
     status: "unknown",
@@ -430,7 +436,9 @@ it("keeps committed requester snapshots usable when pruning fails before and aft
 
 it("publishes a committed requester outcome once even if history pruning fails", async () => {
   const store = await createDelayedStore({ initialize: false });
-  await store.persist("held", "leg", { metadata: { requesterConsult: true } });
+  await store.persist("held", "leg", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
   vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
     status: "unknown",
     isTerminal: false,
@@ -459,7 +467,9 @@ it("preserves the confirmed carrier result while cleanup is in flight", async ()
   const store = await createDelayedStore({ initialize: false });
   const updates = vi.fn();
   store.manager.onCallUpdated = updates;
-  await store.persist("race", "carrier-race", { metadata: { requesterConsult: true } });
+  await store.persist("race", "carrier-race", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
   const gate = createDeferred<void>();
   const entered = createDeferred<void>();
   vi.spyOn(store.provider, "hangupCall").mockImplementationOnce(async () => {
@@ -485,35 +495,49 @@ it("preserves the confirmed carrier result while cleanup is in flight", async ()
   expect(updates).toHaveBeenCalledOnce();
   expect(await store.read("race")).toMatchObject({ state: "completed", endedAt: timestamp });
 });
-it("keeps a different carrier's requester leg pending even on a matching event", async () => {
-  const store = await createDelayedStore({
-    initialize: false,
-    provider: new FakeProvider("telnyx"),
-  });
-  await store.persist("held", "sid", { provider: "twilio", metadata: { requesterConsult: true } });
-  const lookup = vi.spyOn(store.provider, "getCallStatus");
-  await store.initialize();
-  await store.manager.processEvent({
-    type: "call.ended",
-    callId: "held",
-    providerCallId: "sid",
-    id: "foreign",
-    reason: "completed",
-    timestamp: Date.now(),
-  });
-  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
-  expect(await store.manager.confirmEnded("held")).toBe(false);
-  expect(lookup).not.toHaveBeenCalled();
-  expect(store.provider.hangupCalls).toHaveLength(0);
-  expect((await store.read("held"))?.endedAt).toBeUndefined();
-});
+it.each([
+  { provider: "twilio", recoveryAccount: "fixture-account" },
+  { provider: "plivo", recoveryAccount: "different-account" },
+  { provider: "plivo", recoveryAccount: undefined },
+])(
+  "keeps a requester leg pending without a matching carrier account: %o",
+  async ({ provider, recoveryAccount }) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "sid", {
+      provider,
+      metadata: { requesterConsult: true, recoveryAccount },
+    });
+    const lookup = vi.spyOn(store.provider, "getCallStatus");
+    await store.initialize();
+    await store.manager.processEvent({
+      type: "call.ended",
+      callId: "held",
+      providerCallId: "sid",
+      id: "foreign",
+      reason: "completed",
+      timestamp: Date.now(),
+    });
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+    expect(await store.manager.confirmEnded("held")).toBe(false);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(store.provider.hangupCalls).toHaveLength(0);
+    expect((await store.read("held"))?.endedAt).toBeUndefined();
+    expect(store.manager.getPendingRecoveries()).toEqual([
+      { provider, callId: "held", providerCallId: "sid" },
+    ]);
+    expect(await store.manager.confirmEnded("held", "sid")).toBe(true);
+    expect(store.manager.getPendingRecoveries()).toEqual([]);
+  },
+);
 it.each([
   { status: "not-found", isTerminal: true },
   { status: "error", isTerminal: false, isUnknown: true },
 ])("holds an interrupted leg on $status until the original account confirms it", async (status) => {
   const store = await createDelayedStore({ initialize: false });
   store.provider.getCallStatusResult = status;
-  await store.persist("held", "missing", { metadata: { requesterConsult: true } });
+  await store.persist("held", "missing", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
   await store.initialize();
   await nextEventLoopTurn();
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
@@ -529,7 +553,9 @@ it.each([
   { status: "in-progress", isTerminal: false },
 ])("keeps a slot on $status after hangup until verified for the exact leg", async (status) => {
   const store = await createDelayedStore({ initialize: false });
-  await store.persist("held", "leg", { metadata: { requesterConsult: true } });
+  await store.persist("held", "leg", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
   vi.spyOn(store.provider, "getCallStatus")
     .mockResolvedValueOnce(store.provider.getCallStatusResult)
     .mockResolvedValue(status);
@@ -553,7 +579,9 @@ it.each(["busy", "no-answer", "failed"])(
   "publishes %s when the carrier confirms a different outcome after hangup",
   async (status) => {
     const store = await createDelayedStore({ initialize: false });
-    await store.persist("held", "leg", { metadata: { requesterConsult: true } });
+    await store.persist("held", "leg", {
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
     const updates = vi.fn();
     store.manager.onCallUpdated = updates;
     vi.spyOn(store.provider, "getCallStatus")
@@ -572,7 +600,9 @@ it.each(["busy", "no-answer", "failed"])(
 
 it("reconciles a transient status failure on the next dial", async () => {
   const store = await createDelayedStore({ initialize: false });
-  await store.persist("stale-leg", "provider-stale", { metadata: { requesterConsult: true } });
+  await store.persist("stale-leg", "provider-stale", {
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+  });
   confirmHangups(store.provider).mockRejectedValueOnce(new Error("unavailable"));
   await store.initialize();
   await nextEventLoopTurn();
@@ -588,7 +618,7 @@ it("holds an unbound dial past local deadlines until an operator confirms it end
     providerCallId: undefined,
     startedAt: Date.now() - store.config.ringTimeoutMs - store.config.maxDurationSeconds * 1000 - 1,
     state: "initiated",
-    metadata: { requesterConsult: true },
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
   });
   await store.initialize();
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
@@ -605,7 +635,7 @@ it("holds an unbound recovered call until carrier correlation and keeps the carr
   const store = await createDelayedStore({ initialize: false });
   await store.persist("unknown", "unused", {
     providerCallId: undefined,
-    metadata: { requesterConsult: true },
+    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
   });
   store.provider.getCallStatusResult = { status: "completed", isTerminal: true };
   await store.initialize();

@@ -16,7 +16,7 @@ import {
   callbacksAdmitted,
   findRecentOutboundCallback,
 } from "./callbacks.js";
-import type { CallManagerContext } from "./context.js";
+import { matchesRecoveryAccount, type CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
 import { updateCall } from "./mutations.js";
@@ -235,7 +235,7 @@ async function processEventInQueue(
           !TerminalStates.has(retained.state) &&
           held &&
           (!held.providerCallId || held.providerCallId === providerCallId) &&
-          retained.provider === ctx.provider?.name &&
+          matchesRecoveryAccount(ctx.provider, retained) &&
           providerCallId &&
           (providerCallId === retained.providerCallId ||
             (!retained.providerCallId &&

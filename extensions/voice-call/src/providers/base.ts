@@ -20,6 +20,7 @@ export class CallNeedsHangupError extends Error {}
 
 export interface VoiceCallProvider {
   readonly name: ProviderName;
+  readonly recoveryAccount?: string;
 
   setPublicUrl?(url: string): void;
 

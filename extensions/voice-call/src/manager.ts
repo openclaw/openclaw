@@ -4,7 +4,12 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
-import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./manager/context.js";
+import {
+  matchesRecoveryAccount,
+  type CallEndResult,
+  type CallManagerContext,
+  type StreamSessionIssuer,
+} from "./manager/context.js";
 import {
   isCallAdmitted,
   processEvent as processManagerEvent,
@@ -332,12 +337,6 @@ export class CallManager {
     for (const call of persisted.activeCalls.values()) {
       if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
         this.pendingCallAdmissions.set(call.callId, call);
-        if (provider.name !== call.provider) {
-          console.warn(
-            `[voice-call] Interrupted call pending; restore ${call.provider} to reconcile it.`,
-          );
-          continue;
-        }
         this.trackCallWork(this.settleInterruptedRequester(provider, call));
       }
     }
@@ -348,6 +347,12 @@ export class CallManager {
 
   private async settleInterruptedRequester(provider: VoiceCallProvider, call: CallRecord) {
     const { callId } = call;
+    if (!matchesRecoveryAccount(provider, call)) {
+      console.warn(
+        `[voice-call] Interrupted call ${callId} pending. Restore the original carrier account or verify the leg before using voicecall.confirmEnded.`,
+      );
+      return;
+    }
     try {
       const providerCallId = call.providerCallId;
       if (!providerCallId) {

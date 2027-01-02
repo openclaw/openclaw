@@ -37,6 +37,7 @@ import type {
 } from "./types.js";
 
 export class FakeProvider implements VoiceCallProvider {
+  readonly recoveryAccount = "fixture-account";
   readonly name: "plivo" | "twilio" | "telnyx";
   twilioStreamConnectEnabled = true;
   readonly playTtsCalls: PlayTtsInput[] = [];

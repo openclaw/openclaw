@@ -13,6 +13,17 @@ type TranscriptWaiter = {
   turnToken?: string;
 };
 
+export function matchesRecoveryAccount(
+  provider: VoiceCallProvider | null,
+  call: CallRecord,
+): boolean {
+  return (
+    provider?.name === call.provider &&
+    Boolean(provider.recoveryAccount) &&
+    provider.recoveryAccount === call.metadata?.recoveryAccount
+  );
+}
+
 export type CallManagerContext = {
   activeCalls: Map<CallId, CallRecord>;
   providerCallIdMap: Map<string, CallId>;

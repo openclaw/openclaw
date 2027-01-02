@@ -167,7 +167,9 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
-      ...(opts.requesterConsult ? { requesterConsult: true } : {}),
+      ...(opts.requesterConsult
+        ? { requesterConsult: true, recoveryAccount: ctx.provider.recoveryAccount }
+        : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
       ...(opts.senderIsOwner === false ||
       (placingCall && readCallOwnerCeiling(placingCall) === false)

@@ -36,6 +36,7 @@ type PendingListen = { language?: string };
 
 export class PlivoProvider implements VoiceCallProvider {
   readonly name = "plivo" as const;
+  readonly recoveryAccount: string;
 
   private readonly authToken: string;
   private readonly options: PlivoProviderOptions;
@@ -85,6 +86,7 @@ export class PlivoProvider implements VoiceCallProvider {
     assertVoiceCallProviderSetting(config.authId, "Plivo Auth ID is required");
     assertVoiceCallProviderSetting(config.authToken, "Plivo Auth Token is required");
 
+    this.recoveryAccount = crypto.createHash("sha256").update(config.authId).digest("hex");
     this.authToken = config.authToken;
     this.options = options;
     this.api = createCarrierApi(
