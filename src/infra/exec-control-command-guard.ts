@@ -9,6 +9,7 @@ import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
+  windowsShellInspectionSource,
 } from "./command-explainer/extract.js";
 import {
   CommandExplanationParseTimeoutError,
@@ -28,6 +29,7 @@ type UnsafeExecControlShellCommandKind =
 
 type ExecControlShellCommandContext = {
   platform?: string | null;
+  shellArgv?: readonly string[];
 };
 
 function isExecApprovalShellCommand(raw: string): boolean {
@@ -103,14 +105,17 @@ export async function detectUnsafeExecControlShellCommand(
   context: ExecControlShellCommandContext = {},
 ): Promise<UnsafeExecControlShellCommandKind | null> {
   const windows = normalizeLowercaseStringOrEmpty(context.platform).startsWith("win");
-  const inspectionCommand = windows ? command.replaceAll("\r\n", "\n") : command;
-  const rawCommand =
-    !windows && inspectionCommand.includes("<<")
-      ? inspectionCommand
-      : trimShellBoundaryWhitespace(inspectionCommand);
+  const rawCommand = windows
+    ? windowsShellInspectionSource(command)
+    : command.includes("<<")
+      ? command
+      : trimShellBoundaryWhitespace(command);
   let explanation: CommandExplanation;
   try {
-    explanation = await explainShellCommand(rawCommand, { posixSource: !windows });
+    explanation = await explainShellCommand(rawCommand, {
+      posixSource: !windows,
+      shellArgv: context.shellArgv,
+    });
   } catch (error) {
     if (
       error instanceof CommandExplanationWorkLimitError ||

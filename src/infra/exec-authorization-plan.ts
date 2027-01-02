@@ -2,8 +2,12 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
-import { explainShellCommand } from "./command-explainer/extract.js";
+import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import {
+  explainShellCommand,
+  windowsBashPatternOffset,
+  windowsShellInspectionSource,
+} from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
   CommandOperator,
@@ -879,14 +883,34 @@ async function planFromExplanation(params: {
 export async function planShellAuthorization(
   params: PlanningContext & { command: string },
 ): Promise<ExecAuthorizationPlan> {
-  if (params.platform === "win32") {
-    return unanalyzablePlan({
-      dialect: "windows-cmd",
-      command: params.command,
-      reason: "non-POSIX shell command",
-    });
-  }
+  const windows = params.platform === "win32";
   try {
+    if (windows) {
+      const shell = normalizeExecutableToken(params.shellArgv?.[0] ?? "");
+      const direct = shell === "bash";
+      const source = direct ? params.command : windowsShellInspectionSource(params.command);
+      const inspection: ExecCommandSegment[] = [];
+      if (
+        (direct || POWERSHELL_NAMES.has(shell)) &&
+        windowsBashPatternOffset(source, direct) !== undefined
+      ) {
+        const explanation = await explainShellCommand(source, {
+          ...params,
+          posixSource: direct,
+        });
+        for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
+          if (step.functionInvoked !== false && detectInlineEvalArgv(step.argv)) {
+            inspection.push({ raw: step.text, argv: step.argv, resolution: null });
+          }
+        }
+      }
+      return unanalyzablePlan({
+        dialect: "windows-cmd",
+        command: params.command,
+        reason: "non-POSIX shell command",
+        inspection,
+      });
+    }
     const explanation = await explainShellCommand(params.command, params);
     return await planFromExplanation({
       command: params.command,
@@ -895,7 +919,7 @@ export async function planShellAuthorization(
     });
   } catch (error) {
     return unanalyzablePlan({
-      dialect: "posix-shell",
+      dialect: windows ? "windows-cmd" : "posix-shell",
       command: params.command,
       reason: error instanceof Error ? error.message : "unable to parse command",
       inspection: "incomplete",

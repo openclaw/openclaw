@@ -24,6 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePosixShellOptions,
+  trimShellBoundaryWhitespace,
 } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
@@ -347,13 +348,24 @@ function isZeroDescriptor(word: ArgumentNode, source: string, redirected: boolea
   return source[offset] === "<" || source[offset] === ">";
 }
 
-function decodePowerShellBashPattern(source: string, payload: CommandArgument) {
+export function windowsShellInspectionSource(command: string): string {
+  return trimShellBoundaryWhitespace(command.replaceAll("\r\n", "\n"));
+}
+
+export function windowsBashPatternOffset(source: string, direct: boolean): number | undefined {
+  const start = direct ? 0 : /^bash(?:\.exe)?[ \t]+-c[ \t]+(?=')/iu.exec(source)?.[0].length;
+  return start !== undefined && hasUnescapedDynamicPattern(source.slice(start), false)
+    ? start
+    : undefined;
+}
+
+function decodePowerShellBashLiteral(source: string, payload: CommandArgument, shell: string) {
+  const owner = normalizeExecutableToken(shell);
   const { node, text } = payload;
   if (
     node.type !== "concatenation" ||
     node.endIndex !== source.length ||
-    !/^bash(?:\.exe)?[ \t]+-c[ \t]+$/iu.test(source.slice(0, node.startIndex)) ||
-    !hasUnescapedDynamicPattern(text, false) ||
+    windowsBashPatternOffset(source, false) !== node.startIndex ||
     /[‘’‚‛]/u.test(text) ||
     node.children.some(
       (part) =>
@@ -367,7 +379,7 @@ function decodePowerShellBashPattern(source: string, payload: CommandArgument) {
   let value = "";
   for (let index = 1; index < text.length - 1; index++) {
     const ch = text[index];
-    if (ch === '"') {
+    if (owner !== "pwsh" && ch === '"') {
       continue;
     }
     offsets.push(index);
@@ -456,7 +468,7 @@ function argvFromCommand(
       payload &&
       !node.hasError
     ) {
-      const native = decodePowerShellBashPattern(source, payload);
+      const native = decodePowerShellBashLiteral(source, payload, state.shellArgv[0] ?? "");
       if (native) {
         parsed.argv[2] = native.value;
         payload.value = native.value;

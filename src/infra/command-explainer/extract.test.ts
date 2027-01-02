@@ -586,15 +586,24 @@ printf "%s" '\''part*'\'''`;
     );
   });
 
-  it("maps Git Bash arguments back to the submitted PowerShell literal", async () => {
+  it.each([
+    ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "$0 $@"],
+    ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", '$0 "$@"'],
+  ])("maps Git Bash arguments back to the literal sent through %s", async (shell, payload) => {
     const prefix = "echo one | cat | head\ncat - <<EOF && printf suffix\n";
     const tail = "bash +c -- ''$0 \"$@\"'' /usr/bin/printf ''[%s]\\n'' ''part*'' ''''";
     const source = "bash.exe -c '" + prefix + "\\\\\nordinary\nEOF\n" + tail + "'";
-    const result = await explainShellCommand(source, { posixSource: false });
+    const result = await explainShellCommand(source, {
+      posixSource: false,
+      shellArgv: [shell, "-Command"],
+    });
     expectCommand(result.topLevelCommands, [
       "bash.exe",
       "-c",
-      prefix + "\\\nordinary\nEOF\nbash +c -- '$0 $@' /usr/bin/printf '[%s]\\n' 'part*' ''",
+      prefix +
+        "\\\nordinary\nEOF\nbash +c -- '" +
+        payload +
+        "' /usr/bin/printf '[%s]\\n' 'part*' ''",
     ]);
     expect(result.nestedCommands.map((step) => step.argv)).toEqual([
       ["echo", "one"],
@@ -602,7 +611,7 @@ printf "%s" '\''part*'\'''`;
       ["head"],
       ["cat", "-"],
       ["printf", "suffix"],
-      ["bash", "+c", "--", "$0 $@", "/usr/bin/printf", "[%s]\\n", "part*", ""],
+      ["bash", "+c", "--", payload, "/usr/bin/printf", "[%s]\\n", "part*", ""],
     ]);
     const last = result.nestedCommands.at(-1)!;
     expect(source.slice(last.span.startIndex, last.span.endIndex)).toBe(tail);

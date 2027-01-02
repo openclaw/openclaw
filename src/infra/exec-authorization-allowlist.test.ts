@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -27,6 +28,57 @@ function evaluate(
     ...options,
   });
 }
+
+it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
+  "keeps inline code visible without granting a Windows Bash command through %s",
+  async (shell) => {
+    const direct = shell === "bash.exe";
+    const inspect = (script: string, padded = false) => {
+      const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+      return evaluate(
+        padded && !direct ? " \t" + command.replaceAll("\n", "\r\n") + " " : command,
+        {
+          platform: "win32",
+          shellArgv: direct ? [shell, "-c", script] : [shell, "-Command"],
+          allowlist: [{ pattern: "*" }],
+        },
+      );
+    };
+    const prefix = "printf 'part*'\n";
+    for (const middle of ["", "cat - <<EOF\n\\\\\nordinary\nEOF\n"]) {
+      const result = await inspect(prefix + middle + "node -e 'console.log(278)'", !middle);
+      expect(result).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+        allowlistMatches: [],
+      });
+      expect(
+        await resolveAllowAlwaysPersistenceDecision({
+          platform: "win32",
+          segments: result.segments,
+          authorizationPlan: result.authorizationPlan,
+        }),
+      ).toMatchObject({ kind: "one-shot" });
+      expect(detectInlineEvalInSegments(result.segments)?.argv).toEqual([
+        "node",
+        "-e",
+        "console.log(278)",
+      ]);
+    }
+    const nested = await inspect("bash -c 'node -p 278' 'part*'");
+    expect(nested.analysisOk).toBe(true);
+    expect(nested.segments).toHaveLength(1);
+    expect(nested.segments[0]?.argv[0]).toBe(direct ? "bash" : "bash.exe");
+    expect(detectInlineEvalInSegments(nested.segments)?.argv).toEqual(["node", "-p", "278"]);
+    for (const data of [
+      prefix + "node reviewed.cjs 'part*'",
+      prefix + "cat - <<'EOF'\n$(node -e 'console.log(278)')\nEOF",
+    ]) {
+      const result = await inspect(data);
+      expect(detectInlineEvalInSegments(result.segments)).toBeNull();
+    }
+  },
+);
 
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
   it("requires each dispatch rule with its own arguments, including for a safe bin", async () => {

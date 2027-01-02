@@ -98,8 +98,13 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
+export async function resolveGatewayShellArgv(): Promise<string[]> {
+  const { shell, args } = await getShellConfig();
+  return [shell, ...args];
+}
+
 export async function processGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams,
+  params: ProcessGatewayAllowlistParams & { shellArgv?: readonly string[] },
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -122,13 +127,12 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
-  const shell = process.platform === "win32" ? undefined : await getShellConfig();
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
-    shellArgv: shell && [shell.shell, ...shell.args],
+    shellArgv: params.shellArgv ?? (await resolveGatewayShellArgv()),
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,

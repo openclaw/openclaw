@@ -9,7 +9,7 @@ import {
   isInterpreterLikeAllowlistPattern,
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { sha256Hex } from "./crypto-digest.js";
 import {
   isDispatchWrapperExecutable,
@@ -1685,8 +1685,19 @@ async function evaluateShellPayload(
     const analysis = hasShellLineContinuation(params.command)
       ? undefined
       : await analyzeWindowsShellCommand(params);
-    if (!analysis?.ok) {
-      return { analysisOk: false, ...emptyExecAllowlistEvaluation(), segments: [] };
+    const plan = await planShellAuthorization({ ...params, platform: "win32" });
+    const inspection = plan.ok ? undefined : plan.inspection;
+    if (!analysis?.ok || inspection === "incomplete") {
+      return {
+        analysisOk: false,
+        ...emptyExecAllowlistEvaluation(),
+        segments: Array.isArray(inspection) ? inspection : [],
+        authorizationPlan: inspection?.length ? plan : undefined,
+      };
+    }
+    const segment = analysis.segments[0];
+    if (segment && inspection?.length) {
+      segment.nestedInlineEval = detectInlineEvalInSegments(inspection) ?? undefined;
     }
     return {
       analysisOk: true,
