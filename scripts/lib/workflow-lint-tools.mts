@@ -440,9 +440,16 @@ export function matchesVersion(...args: Parameters<typeof probeVersion>): boolea
   return probeVersion(...args) === true;
 }
 
+export function matchesCachedZizmor(platform: WheelPlatform, digest: string) {
+  return (
+    digest === wheels[platform].binary ||
+    (platform === "win_amd64" && digest === wheels.win32.binary)
+  );
+}
+
 export function probeCachedZizmor(file: string) {
   const platform = zizmorWheel();
-  if (platform && sha256(readFileSync(file)) !== wheels[platform].binary) {
+  if (platform && !matchesCachedZizmor(platform, sha256(readFileSync(file)))) {
     return false;
   }
   return probeVersion(file, `zizmor ${ZIZMOR_VERSION}`);
@@ -1171,7 +1178,7 @@ function privateZizmorFromPinnedBytes(file: string) {
     return undefined;
   }
   const bytes = readFileSync(file);
-  return sha256(bytes) === wheels[platform].binary ? privateZizmor(file, bytes) : undefined;
+  return matchesCachedZizmor(platform, sha256(bytes)) ? privateZizmor(file, bytes) : undefined;
 }
 
 function privateZizmor(file: string, bytes: Buffer) {

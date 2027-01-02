@@ -339,6 +339,8 @@ It prefers the environments from the v2026.12.26 workflow (`python3.14` for
 zizmor and `system` for actionlint), then tries other completed versions in
 descending natural order. On platforms with a pinned zizmor wheel, the
 checker verifies the cached executable's digest before probing its version.
+On Windows x64 it also accepts the pinned x86 executable from a 32-bit Python
+installation if the executable passes the same version check.
 
 To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
@@ -366,8 +368,8 @@ For custom hooks the runner reads a private, byte-for-byte copy of the checked
 It resolves aliases, stages, language versions and dependencies in configuration
 order. This includes local and third-party hooks selected by the same name.
 The checker passes the candidate workflow paths and the original `SKIP` value.
-It stops on a runner failure or on changes to a workflow, including an untracked
-file or the target of a link.
+It stops if the runner fails or if a hook adds, removes or edits a workflow.
+That includes untracked files and the targets of links.
 
 For customized hooks the checker tries `pre-commit`, an installed
 `python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
@@ -389,7 +391,8 @@ only the scanner executable can still require a download. If you run
 `pre-commit gc`, warm the store again before going offline. The runner can
 discard entries associated only with a temporary copy of the configuration.
 
-When you skip a scanner by ID or alias under prek, the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
+Under prek, you can skip a scanner by ID or alias, including a root selector
+such as `.:actionlint`. The checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
 which hooks match at the pre-commit stage. It keeps unrelated skips in `SKIP` and sets
 `PREK_QUIET=0` for that query so it can read the result even in quiet mode.
 The query reads manifests and resolves aliases and stages without running

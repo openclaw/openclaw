@@ -296,7 +296,10 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
   if (plan.kind === "configured") {
     const before = files.map(workflowDigest);
     runConfiguredHook(plan, files);
-    if (files.some((file, i) => workflowDigest(file) !== before[i])) {
+    if (
+      !isDeepStrictEqual(workflowInputs(), inputs) ||
+      files.some((file, i) => workflowDigest(file) !== before[i])
+    ) {
       throw new WorkflowFailure({
         message: `[check-workflows] ${tool} changed workflow files. Inspect the changes and rerun.`,
         status: 1,
@@ -522,8 +525,8 @@ function runConfiguredHook(
     }
     const skipped = new Set<string>();
     const remaining = [...prekSkips].filter((selector) => {
-      const id = selector.startsWith(":") ? selector.slice(1) : selector;
-      if (id === "." || (!selector.startsWith(":") && /[:/]/u.test(id)) || !selectors.has(id)) {
+      const id = selector.replace(/^(?:\.\/)*\.?:/u, "");
+      if (!selectors.has(id) || (id === selector && (id === "." || /[:/]/u.test(id)))) {
         return true;
       }
       skipped.add(id);

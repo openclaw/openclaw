@@ -22,6 +22,7 @@ import { parse, stringify } from "yaml";
 import {
   probeCachedPrek,
   probeCachedZizmor,
+  matchesCachedZizmor,
   resolveCachedHook,
   runCachedHook,
   goActionlint,
@@ -1118,6 +1119,9 @@ describe("check-workflows", () => {
     ["pre-commit", "actionlint", "run"],
     ["pre-commit", "lint:ci", "run"],
     ["prek", "actionlint", "list"],
+    ["prek", ".:actionlint", "list"],
+    ["prek", "./:actionlint", "list"],
+    ["prek", ".:lint:ci", "list"],
     ["prek", "\x1cactionlint", "run"],
     ["prek", "\u0085actionlint", "list"],
     ["prek", "\uFEFFactionlint", "run"],
@@ -1295,7 +1299,7 @@ describe("check-workflows", () => {
       ]);
       symlinkSync("../../other", path.join(workflowDir, "link.yml"));
       writeFileSync(path.join(temp, "other"), "original");
-      for (const workflow of ["a.yaml", "link.yml"]) {
+      for (const workflow of ["a.yaml", "link.yml", "new.yaml"]) {
         const result = spawnSync(testNodeExecPath, [scriptPath], {
           cwd: temp,
           encoding: "utf8",
@@ -3176,6 +3180,16 @@ describe("check-workflows", () => {
     expect(hasPrekPackage("linux", "x64", musl)).toBe(true);
     expect(hasPrekPackage("win32", "arm64")).toBe(true);
     expect(hasPrekPackage("darwin", "x64")).toBe(true);
+  });
+
+  it("accepts the pinned x86 pre-commit executable on Windows x64", () => {
+    const x86 = "053d4a86a733c088c24c2367ad2c5beeef31201feefd20ed87876b3f61cb467b";
+    const x64 = "1c7de768b09fe70d7099049f37ed6eaae1416499d1987ff8292209ae17e466a3";
+    expect(matchesCachedZizmor("win_amd64", x86)).toBe(true);
+    expect(matchesCachedZizmor("win_amd64", x64)).toBe(true);
+    expect(matchesCachedZizmor("win32", x64)).toBe(false);
+    expect(matchesCachedZizmor("win_amd64", "0".repeat(64))).toBe(false);
+    expect(matchesCachedZizmor("manylinux_2_28_x86_64", x86)).toBe(false);
   });
 
   it("selects a published wheel only when it supports the host ABI", () => {
