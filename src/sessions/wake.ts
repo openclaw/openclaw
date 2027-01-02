@@ -96,14 +96,14 @@ export type OwedWake = {
 type OwedWakeReceipt = {
   /** Takes the result back, for example because the agent already read it. */
   withdraw: () => boolean;
-  /** True once a turn has read the result; false if it was withheld or is left for a restart. */
-  settled: Promise<boolean>;
+  /** True once a turn has read the result, undefined if it was stopped, otherwise false. */
+  settled: Promise<boolean | undefined>;
 };
 
 /** One producer's claim on a waiting result. Folded results carry the claims of all their parts. */
 type Part = {
   withdrawn: boolean;
-  settled: Deferred<boolean>;
+  settled: Deferred<boolean | undefined>;
   onStartFailed?: () => void;
 };
 class TurnDeferredError extends Error {}
@@ -551,10 +551,10 @@ async function end(
       `result ${item.owed.id} was withheld (${cause}); process log has the output while a command is kept`,
     );
   }
-  finish(waiting, item, false);
+  finish(waiting, item, cause === "user-stop" ? undefined : false);
 }
 
-function finish(waiting: Waiting[], item: Waiting, read: boolean) {
+function finish(waiting: Waiting[], item: Waiting, read: boolean | undefined) {
   const index = waiting.indexOf(item);
   if (index !== -1) {
     waiting.splice(index, 1);

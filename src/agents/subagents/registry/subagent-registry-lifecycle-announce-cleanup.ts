@@ -3,7 +3,11 @@ import {
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
-import { resultsBeingRead, resultsReadSilently } from "./subagent-delivery-state.js";
+import {
+  resultsBeingRead,
+  resultsReadSilently,
+  resultsStopped,
+} from "./subagent-delivery-state.js";
 import {
   retireSupersededCleanupIfNeeded,
   beginSubagentCleanup,
@@ -17,6 +21,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
 } from "./subagent-registry-persistence.js";
+import { retireSubagentObligationsInContext } from "./subagent-registry-retire-obligations.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { requesterTurnEnd } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
@@ -144,7 +149,6 @@ export const startSubagentAnnounceCleanupFlow = (
     if ((owesResult() || entry.wakeOnDescendantSettle) && (await waitsForChildren())) {
       return;
     }
-    let stopped = false;
     if (owesResult()) {
       await params.deliverSubagentResult(
         entry,
@@ -158,18 +162,20 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       if (!resultsBeingRead.has(entry.runId)) {
-        stopped = await subagentStopsFinished(entry);
+        await subagentStopsFinished(entry);
       }
     }
     if (!(await isStillCurrent())) {
       return;
     }
-    if (stopped && owesResult()) {
-      await commit((draft) => {
-        draft.cleanupHandled = false;
+    if (owesResult() && resultsStopped.has(entry.runId)) {
+      await retireSubagentObligationsInContext(context, entry, assertCurrent, {
+        dropResult: true,
+        keepUndeliveredResult: true,
       });
-      return;
+      assertCurrent();
     }
+    resultsStopped.delete(entry.runId);
     resultsBeingRead.delete(entry.runId);
     const consumedPrivately = resultsReadSilently.delete(entry.runId);
     if (owesResult()) {

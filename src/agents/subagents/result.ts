@@ -43,6 +43,7 @@ import {
   isSubagentDeliveryClosed,
   resultsBeingRead,
   resultsReadSilently,
+  resultsStopped,
 } from "./registry/subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "./registry/subagent-registry-execution-cleanup.js";
@@ -202,7 +203,10 @@ export function wakeForResultOf(runId: string, wake: OwedWake) {
   const receipt = wakeForOwed(wake);
   const receipts = waitingResults.get(runId) ?? new Set();
   waitingResults.set(runId, receipts.add(receipt));
-  void receipt.settled.then(() => {
+  void receipt.settled.then((read) => {
+    if (read === undefined) {
+      resultsStopped.add(runId);
+    }
     receipts.delete(receipt);
     if (receipts.size === 0) {
       waitingResults.delete(runId);
