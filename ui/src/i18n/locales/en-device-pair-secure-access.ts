@@ -18,7 +18,7 @@ const enDevicePairSecureAccess = {
         lanUndo:
           "To undo, run {command}, restart OpenClaw, and remove devices you no longer want in Manage devices.",
         afterRestart:
-          "After the Dashboard reconnects, reopen Connect a device and choose Create setup code.",
+          "Once you’re reconnected, reopen Connect a device and choose Create setup code.",
         publicTitle: "Use a public HTTPS address",
         publicHint:
           "If you already run one, set gateway.publicOrigin to it, or set the device-pair plugin’s publicUrl.",
