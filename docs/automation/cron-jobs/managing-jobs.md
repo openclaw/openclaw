@@ -176,7 +176,7 @@ Before archiving, review linked jobs in the conversation's [**Details**](/web/co
 
 - One-time (`at`) answers are not suppressed just because the run starts more than three hours late, including after downtime. Scheduled runs still respect active hours.
 - Recurring announcements normally use a three-hour late-start limit, counted from the scheduled time or retry deadline. **Run now** counts from your request. Restart catch-up can still deliver recurring reports missed more than three hours ago. Set `cron.skipMissedJobs: true` to skip recurring slots missed while offline instead.
-- A manual run does not change the job's schedule. Running a paused future one-shot leaves it paused.
+- A manual run does not change the job's schedule. Running a paused future one-shot leaves it paused. If a one-shot is past its time and waiting for its owner's access, a successful **Run now** completes it.
 - After a timed one-shot fails with no retries left, fix the cause and run `openclaw automations enable <jobId>` for one fresh attempt. If only delivery failed, enabling runs the job again. Enabling a completed one-shot does not rerun it; use **Run now** or set a new time.
 - Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients using a `declarationKey` can do the same with explicit `enabled: true`.
 
