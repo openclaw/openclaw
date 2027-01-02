@@ -42,7 +42,11 @@ const fixture = reuseBaselineFixture((root) => {
 function createSignedContext() {
   const context = fixture();
   const { f, credit, requestArgs } = context;
-  const signed = signBaselineRequest(f, requestArgs);
+  const signed = signBaselineRequest(f, requestArgs, {
+    encoding: "ISO-8859-1",
+    authorDate: "1712222222 +0545",
+    committerDate: "1712333333 -0330",
+  });
   expect(signed.message).toBe(
     `fix: refresh the reviewed correction baseline\n\nBaseline-Refresh: ${signed.bindingOid}\n${credit}\n`,
   );
@@ -129,6 +133,7 @@ if (process.argv[1]?.endsWith('/gh')) {
       FIXTURE_WORKTREE: f.worktree,
     });
     f.writeLocal("prepare-push-result.env", receipt);
+    refuseRequest("invalid date", { GIT_AUTHOR_DATE: "not-a-date" });
     const changeArchive = f.local("change-archive.mjs");
     writeFileSync(
       changeArchive,

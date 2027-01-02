@@ -131,8 +131,8 @@ describe("createDebugProxyCaptureReader", () => {
   it.each([
     [
       "newer schema",
-      `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`,
-      `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
+      `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2};`,
+      `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`,
     ],
     ["missing capture table", "PRAGMA user_version = 3;", /no such table: capture_events/u],
   ] as const)("propagates %s errors", (_name, sql, error) => {

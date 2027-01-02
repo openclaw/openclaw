@@ -13,6 +13,7 @@ import {
   sessionDeliveryOrigin,
   sessionDeliveryRoute,
 } from "../../utils/delivery-context.read.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { FinalizedMsgContext } from "../templating.js";
 
@@ -138,4 +139,18 @@ export function resolveEffectiveReplyRoute(params: {
     ...(params.ctx.MessageThreadId !== undefined ? { threadId: params.ctx.MessageThreadId } : {}),
     ...(chatType ? { chatType } : {}),
   };
+}
+
+export function resolveReplyRecoveryRoute(
+  ctx: Pick<FinalizedMsgContext, "ExplicitDeliverRoute"> & { ReplyDeliveryTo?: string },
+  route: EffectiveReplyRoute,
+): DeliveryContext {
+  return ctx.ExplicitDeliverRoute === false && !route.inheritedExternalRoute
+    ? { channel: INTERNAL_MESSAGE_CHANNEL }
+    : {
+        channel: route.channel,
+        to: ctx.ReplyDeliveryTo ?? route.to,
+        accountId: route.accountId,
+        threadId: route.threadId,
+      };
 }

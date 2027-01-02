@@ -31,6 +31,7 @@ const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
       timestamp: 1,
     },
   },
+  { key: "agent:research:main", kind: "direct", isMain: true, unread: true },
 ];
 
 suite.define(() =>
@@ -50,6 +51,7 @@ suite.define(() =>
         await seedStorage(page, {
           [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
             sidebarAgentsMode: "roster",
+            railShortcuts: ["route:sessions", "route:systems"],
             navWidth: width,
             themeMode: mode,
           }),
@@ -127,6 +129,21 @@ suite.define(() =>
         expect(right(actions)).toBeLessThanOrEqual(right(header));
         expect(right(icon)).toBeLessThanOrEqual(actions.x);
         expect(Math.abs(center(icon) - center(header))).toBeLessThanOrEqual(1);
+
+        const window = sidebar.locator(".sidebar-agent-roster__window");
+        const height = await window.evaluate((element) => element.style.height);
+        expect(Number.parseFloat(height)).toBeGreaterThanOrEqual(
+          (await sidebar.locator('[data-agent-group="research"]').boundingBox())!.height,
+        );
+        await sidebar.locator('[data-sidebar-entry="route:systems"] a').click();
+        await waitForControlUiRoute(page, { routeId: "systems" });
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }),
+        );
+        expect(await window.evaluate((element) => element.style.height)).toBe(height);
       },
     ),
   ),

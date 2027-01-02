@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
+  OpenAIQuicksilverAudioClock,
   OpenAIQuicksilverPendingAudio,
   OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
 } from "./realtime-quicksilver-audio-buffer.js";
@@ -150,7 +151,27 @@ function useAudioTimers() {
 }
 
 describe("GPT-Live werift audio peer", () => {
-  it("retains the newest five seconds through delayed peer adoption and the RTP pump", async () => {
+  it.each([false, true])(
+    "stops the old catch-up tick after synchronous teardown (restart: %s)",
+    (restart) => {
+      vi.useFakeTimers();
+      const send = vi.fn().mockImplementationOnce(() => {
+        clock.stop();
+        if (restart) {
+          clock.start();
+        }
+      });
+      const clock = new OpenAIQuicksilverAudioClock(
+        send,
+        () => 21 * OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
+      );
+      clock.start();
+      clock.stop();
+      expect(send).toHaveBeenCalledTimes(restart ? 3 : 1);
+    },
+  );
+
+  it("retains the newest five seconds through peer adoption and drains them at twice real time", async () => {
     vi.useFakeTimers();
     const pending = Promise.withResolvers<OpenAIQuicksilverAudioPeer>();
     const createPeer = vi.fn(
@@ -196,7 +217,9 @@ describe("GPT-Live werift audio peer", () => {
       expect(testBridge.pendingAudio).toHaveLength(0);
       copy.mockRestore();
       testPeer.state.peer.connectionStateChange.execute("connected");
-      await vi.advanceTimersByTimeAsync(4_980);
+      await vi.advanceTimersByTimeAsync(2_660);
+      expect(testPeer.pendingAudio).not.toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(20);
       expect(testPeer.pendingAudio).toHaveLength(0);
       expect(
         frames.mock.results.flatMap((result) =>

@@ -241,12 +241,14 @@ export function buildSessionEventContext(params: {
     | "sourceTurnId"
     | "internalPluginId"
     | "sourceRunId"
+    | "sharedRuns"
     | "completedToolCall"
     | "mcpTask"
     | "scheduledAutomation"
     | "memoryImport"
     | "recoverScriptWake"
     | "recoverQueuedInput"
+    | "recoveredInputProvenance"
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
@@ -280,7 +282,7 @@ export function buildSessionEventContext(params: {
     CommandBody: "",
     RawBody: "",
     CommandAuthorized: false,
-    InputProvenance: {
+    InputProvenance: options.recoveredInputProvenance ?? {
       kind: "internal_system",
       sourceTool: automation ? CRON_EXECUTION_SOURCE_TOOL : options.source,
       ...(options.source === "plugin" && options.internalPluginId
@@ -296,7 +298,7 @@ export function buildSessionEventContext(params: {
             runId: createCronExecutionId(automation.job.id, automation.job.state.runningAtMs),
             sourceSessionKey: sessionKey,
           }
-        : options.sourceRunId
+        : options.sourceRunId && !options.sharedRuns
           ? { runId: options.sourceRunId }
           : {}),
     },

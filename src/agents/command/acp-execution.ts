@@ -7,7 +7,11 @@ import {
 } from "../../auto-reply/reply/acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
-import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+  recordAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -563,6 +567,10 @@ export async function runAcpAgentCommand(params: {
   });
   return recordAgentRunTerminalOutcome(
     deliveryResult,
-    classifyAgentRunTerminalOutcome(outcome) === "success" ? "completed" : "failed",
+    classifyAgentRunTerminalOutcome(outcome) === "success" &&
+      readAgentRunTerminalOutcome(deliveryResult) !== "failed"
+      ? "completed"
+      : "failed",
+    readAgentRunTerminalError(deliveryResult),
   );
 }

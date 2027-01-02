@@ -991,6 +991,7 @@ class NodeRuntimeAgentSelectionTest {
         gateway.await { refresh.isCompleted && history.isCompleted }
         assertTrue(history.await().orEmpty().contains("agent:agent-b:"))
         assertEquals("agent-b", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
+        assertEquals("agent:agent-b:main", runtime.chat.homeSessionKey())
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
         assertFalse(gateway.requests.any { it.params.toString().contains("agent:agent-a:") })
       } finally {
@@ -2057,7 +2058,7 @@ class NodeRuntimeAgentSelectionTest {
         }
         val catalogCreation =
           if (catalogId == null) {
-            runtime.startNewChat()
+            runtime.startNewChat(worktree = true)
             null
           } else {
             async { runtime.createSessionCatalogEntry(catalogId) }
@@ -2163,7 +2164,7 @@ class NodeRuntimeAgentSelectionTest {
 
       val catalogCreation =
         if (catalogId == null) {
-          runtime.startNewChat()
+          runtime.startNewChat(worktree = true)
           null
         } else {
           async { runtime.createSessionCatalogEntry(catalogId) }

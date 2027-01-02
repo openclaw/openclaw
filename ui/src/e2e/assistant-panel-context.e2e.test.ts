@@ -227,10 +227,9 @@ suite.define(() => {
       expect(first.workContext).toMatchObject({ sessionKey: workKey, title: "Parser work" });
 
       await submit("Then compare the tokenizer");
-      await openSession(reviewKey);
-      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      await finish(first, "Parser checked.");
       const queued = await sent(2);
+      await openSession(reviewKey);
+      await finish(first, "Parser checked.");
       expect(queued.message).toBe("Then compare the tokenizer");
       expect(queued.workContext).toMatchObject({ sessionKey: workKey, title: "Parser work" });
       await finish(queued, "Tokenizer compared.");

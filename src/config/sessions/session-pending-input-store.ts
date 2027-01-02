@@ -93,6 +93,7 @@ export async function preparePendingInputStore(
   assertCurrent();
   const options = {
     ...toDatabaseOptions(resolved),
+    admissionScope: { chatKeys: [resolved.sessionKey], sqlite: true as const },
     path: resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
   };
   if (
@@ -184,7 +185,10 @@ export async function preparePendingInputStore(
           guard(stage, facts as PendingInputCustodyGrant | undefined);
         },
         writeTransaction: (operationLabel, _owner, run) =>
-          runOpenClawAgentWriteTransaction(run, options, { operationLabel }),
+          runOpenClawAgentWriteTransaction(run, options, {
+            operationLabel,
+            postgresSessionKey: input.sessionKey,
+          }),
       },
       () => {},
     );

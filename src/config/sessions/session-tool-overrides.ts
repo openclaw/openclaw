@@ -54,6 +54,10 @@ export function sessionToolOverridesEqual(
   );
 }
 
+function readOwn<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 export function intersectSessionToolOverrides(
   retained: SessionToolOverrides | undefined,
   current: SessionToolOverrides | undefined,
@@ -61,9 +65,9 @@ export function intersectSessionToolOverrides(
   const intersectMap = (left: Record<string, boolean> = {}, right: Record<string, boolean> = {}) =>
     Object.fromEntries(
       [...new Set([...Object.keys(left), ...Object.keys(right)])].flatMap((key) =>
-        left[key] === false || right[key] === false
+        readOwn(left, key) === false || readOwn(right, key) === false
           ? [[key, false]]
-          : left[key] === true && right[key] === true
+          : readOwn(left, key) === true && readOwn(right, key) === true
             ? [[key, true]]
             : [],
       ),
@@ -78,7 +82,10 @@ export function intersectSessionToolOverrides(
     mcpToolsDeny: Object.fromEntries(
       [...deniedServers].map((server) => [
         server,
-        [...(retained?.mcpToolsDeny?.[server] ?? []), ...(current?.mcpToolsDeny?.[server] ?? [])],
+        [
+          ...(readOwn(retained?.mcpToolsDeny, server) ?? []),
+          ...(readOwn(current?.mcpToolsDeny, server) ?? []),
+        ],
       ]),
     ),
     webSearch: retained?.webSearch === false || current?.webSearch === false ? false : undefined,

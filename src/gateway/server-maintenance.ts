@@ -689,6 +689,10 @@ export function startGatewayMaintenanceTimers(params: {
       return;
     }
     mediaCleanupStarted = true;
+    scheduleMedia("chat-image-uploads", async () => {
+      const { pruneChatImageUploads } = await import("./chat-image-upload.js");
+      await pruneChatImageUploads();
+    });
     scheduleMedia("playback-cache", () =>
       prunePlaybackTranscodeCache().catch((err: unknown) => {
         params.logHealth.error(`playback transcode cache cleanup failed: ${formatError(err)}`);
