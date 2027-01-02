@@ -108,7 +108,13 @@ extension ChatSessionSidebarModel {
 
 extension OpenClawChatViewModel {
     func addressedChatName(for key: String) -> String? {
-        ChatSessionSidebarModel.addressedChatName(for: key, in: self.sessions)
+        if let sidebarData = self.sidebarData {
+            return sidebarData.addressedChatName(for: key, agentID: self.currentSessionSnapshot().deliveryAgentID)
+        }
+        _ = self.sessionDisplayNamesRevision
+        let name = ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
+        self.observedLegacyAddressedNames.record(name, for: key)
+        return name
     }
 }
 
@@ -139,22 +145,38 @@ struct ChatTranscriptPresentation {
             collapsesWork: Bool,
             streamingTextRunID: String?)
         {
-            self.history = HistorySource(
+            let history = HistorySource(
                 messages,
                 model: model,
                 includesTools: displayOptions.contains(.toolActivity),
                 searchActive: searchActive)
+            self.history = history
             let localRuns = model.liveLocalRunIDs
             let advertisedRuns = model.liveAdvertisedRunIDs
+            let activeRunIDs = Set(advertisedRuns).union(localRuns)
+            let liveWake: ChatLiveWake? = model.liveWake.flatMap { wake in
+                if activeRunIDs.contains(wake.runID) || streamingTextRunID == wake.runID {
+                    return wake
+                }
+                #if os(iOS)
+                if history.calls.contains(where: { $0.runID == wake.runID }) {
+                    return wake
+                }
+                #endif
+                guard let firstWakeMessage = messages.first(where: { $0.workRunID == wake.runID }) else { return nil }
+                return firstWakeMessage.resumesProjectedTurn &&
+                    firstWakeMessage.sourceMetadata?.continuation?.source != nil
+                    ? nil : wake
+            }
             self.state = PresentationState(
                 displayOptions: displayOptions,
                 collapsesWork: collapsesWork,
                 streamingTextRunID: streamingTextRunID,
                 runWorking: model.hasBlockingRunActivity || model.hasStreamingAssistantText,
-                activeRunIDs: Set(advertisedRuns).union(localRuns),
+                activeRunIDs: activeRunIDs,
                 narratedRunID: OpenClawChatViewModel.preferredLiveUsageRunID(
                     localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns),
-                liveWake: model.liveWake)
+                liveWake: liveWake)
         }
     }
 
@@ -552,6 +574,7 @@ extension ChatTranscriptPresentation.Inputs {
             rows = ChatTranscriptRow.collapseCompletedWork(
                 rows,
                 runWorking: state.runWorking,
+                isMessageVisible: isMessageVisible,
                 activeRunIDs: state.activeRunIDs,
                 searchActive: self.history.searchActive,
                 liveToolRunIDs: liveToolRunIDs,

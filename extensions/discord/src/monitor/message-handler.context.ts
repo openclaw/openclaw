@@ -141,15 +141,14 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderUsername = sender.isPluralKit
     ? (sender.tag ?? sender.name ?? author.username)
     : author.username;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
-    buildDiscordInboundAccessContext({
-      channelConfig,
-      guildInfo,
-      sender: { id: sender.id, name: sender.name, tag: sender.tag },
-      allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
-      isGuild: isGuildMessage,
-      channelTopic: channelInfo?.topic,
-    });
+  const { ownerAllowFrom, channelStructuredContext } = buildDiscordInboundAccessContext({
+    channelConfig,
+    guildInfo,
+    sender: { id: sender.id, name: sender.name, tag: sender.tag },
+    allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
+    isGuild: isGuildMessage,
+    channelTopic: channelInfo?.topic,
+  });
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
@@ -196,7 +195,7 @@ export async function buildDiscordMessageProcessContext(params: {
       ? routeSession
       : await getSessionEntryAsync(historySessionScope)
     : undefined;
-  const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
+  const isDispatchCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
   let capturedHistory: ReturnType<typeof channelHistory.capture> = [];
@@ -233,7 +232,7 @@ export async function buildDiscordMessageProcessContext(params: {
             : await recoverDiscordChannelHistory({
                 ctx,
                 sessionStartedAt: historySession?.sessionStartedAt,
-                isCurrent: isHistoryCurrent,
+                isCurrent: isDispatchCurrent,
                 mode: contextVisibilityMode,
                 isSenderAllowed: isSupplementalContextSenderAllowed,
                 historyEdits: params.historyEdits,
@@ -251,7 +250,7 @@ export async function buildDiscordMessageProcessContext(params: {
           .capture({ historyKey: messageChannelId, limit: historyLimit })
           .filter((recording) => selectedHistory.has(recording.entry));
       }
-      if (!isHistoryCurrent()) {
+      if (!isDispatchCurrent()) {
         return null;
       }
       combinedBody = buildHistoryContextFromEntries({
@@ -300,7 +299,7 @@ export async function buildDiscordMessageProcessContext(params: {
         parentType: threadParentType,
         resolveTimestampMs: parseDateStringTimestampMs,
       });
-      if (!isHistoryCurrent()) {
+      if (!isDispatchCurrent()) {
         return null;
       }
       if (starter?.text) {
@@ -349,7 +348,7 @@ export async function buildDiscordMessageProcessContext(params: {
     parentSessionKey,
     useSuffix: false,
   });
-  if (!isHistoryCurrent()) {
+  if (!isDispatchCurrent()) {
     return null;
   }
   const batchMessageIds =
@@ -359,6 +358,7 @@ export async function buildDiscordMessageProcessContext(params: {
     batchMessageIds !== undefined,
   );
   const replyPlan = await resolveDiscordAutoThreadReplyPlan({
+    isCurrent: isDispatchCurrent,
     client,
     message,
     messageChannelId,
@@ -369,7 +369,6 @@ export async function buildDiscordMessageProcessContext(params: {
     channelName: channelInfo?.name,
     channelDescription: channelInfo?.topic,
     baseText: baseText ?? "",
-    combinedBody,
     replyToMode: replyThreading?.implicitCurrentMessage === "deny" ? "off" : replyToMode,
     agentId: route.agentId,
     channel: route.channel,
@@ -378,7 +377,7 @@ export async function buildDiscordMessageProcessContext(params: {
     groupScope: route.groupScope,
     threadParentInheritanceEnabled,
   });
-  if (!isHistoryCurrent()) {
+  if (!isDispatchCurrent()) {
     return null;
   }
   const { replyTarget, autoThreadContext } = replyPlan;
@@ -433,7 +432,7 @@ export async function buildDiscordMessageProcessContext(params: {
       threadId: threadChannel?.id ?? autoThreadContext?.createdThreadId ?? undefined,
     },
   );
-  if (!isHistoryCurrent()) {
+  if (!isDispatchCurrent()) {
     return null;
   }
 
@@ -552,7 +551,6 @@ export async function buildDiscordMessageProcessContext(params: {
         label: threadLabel,
         senderAllowed: true,
       },
-      groupSystemPrompt: isGuildMessage ? groupSystemPrompt : undefined,
     },
     extra: {
       MessageSids: batchMessageIds,
@@ -573,7 +571,7 @@ export async function buildDiscordMessageProcessContext(params: {
       OwnerAllowFrom: ownerAllowFrom,
     },
   });
-  if (!isHistoryCurrent()) {
+  if (!isDispatchCurrent()) {
     return null;
   }
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;

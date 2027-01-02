@@ -8,7 +8,12 @@ import {
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
-import { isHostNoticePayload, isReplyPayloadTerminalContent } from "../reply-payload.js";
+import { owesJoinedChannelReply } from "../../sessions/reply-operation-steered-input.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+} from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { SettledAgentTurn } from "./agent-runner-execution.types.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -18,6 +23,7 @@ export function resolveAutomationReplyState(
   params: {
     opts?: InternalGetReplyOptions;
     terminalFailurePayload?: ReplyPayload;
+    replyOperation?: object;
   } = {},
 ) {
   const { opts, terminalFailurePayload = execution.terminalFailurePayload } = params;
@@ -36,10 +42,12 @@ export function resolveAutomationReplyState(
   if (successfulTerminal && pendingContinuation) {
     opts?.onReplyPending?.();
   }
-  const automationNoChange =
+  const quietAutomation =
     successfulTerminal &&
     !pendingContinuation &&
     execution.automation?.result?.outcome === "no_change";
+  const joinedAnswerOnly = quietAutomation && owesJoinedChannelReply(params.replyOperation);
+  const automationNoChange = quietAutomation && !joinedAnswerOnly;
   const reasoningPayloadsEnabled = execution.automation
     ? execution.automation.includeReasoning &&
       successfulTerminal &&
@@ -69,20 +77,30 @@ export function resolveAutomationReplyState(
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
   };
 }
 
-export function retainAutomationReasoningWithFinal(payloads: ReplyPayload[]): ReplyPayload[] {
-  return !payloads.some((payload) => payload.isError) &&
+export function retainAutomationReasoningWithFinal(
+  payloads: ReplyPayload[],
+  reasoningForJobOnly: boolean | undefined,
+  replyOperation: object | undefined,
+): ReplyPayload[] {
+  const hasFinal =
+    !payloads.some((payload) => payload.isError) &&
     payloads.some(
       (payload) =>
         isReplyPayloadTerminalContent(payload) &&
         !isHostNoticePayload(payload) &&
         hasOutboundReplyContent(payload),
-    )
-    ? payloads
-    : payloads.filter((payload) => payload.isReasoning !== true);
+    );
+  const beforeJoinOnly = reasoningForJobOnly && owesJoinedChannelReply(replyOperation);
+  return payloads.filter(
+    (payload) =>
+      payload.isReasoning !== true ||
+      (hasFinal && (!beforeJoinOnly || getReplyPayloadMetadata(payload)?.beforeFirstInput)),
+  );
 }
 
 /** Call only after route and content dedupe confirms an already delivered final. */

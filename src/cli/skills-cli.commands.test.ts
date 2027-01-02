@@ -19,6 +19,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -171,6 +172,38 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
+  it("shows how to retry an empty lint path in terminal and JSON output", async () => {
+    const message =
+      "Project directory must not be empty. Pass a directory or omit it to check the agent workspace.";
+    const argv = ["node", "openclaw", "skills", "lint", ""];
+    const error = await run(["lint", ""]).catch((err: unknown) => err);
+    expect(
+      formatCliFailureLines({ title: "The CLI command failed.", error, argv, env: {} }),
+    ).toEqual([message]);
+
+    const jsonError = await run(["lint", "", "--json"]).catch((err: unknown) => err);
+    expect(formatCliJsonFailure(jsonError, { argv: [...argv, "--json"], env: {} })).toEqual({
+      ok: false,
+      error: { type: "cli_error", message },
+    });
+  });
+
+  it("reports the lint input to correct instead of suggesting Doctor", async () => {
+    await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
+      const missing = path.join(workspace, "missing");
+      for (const [args, message] of [
+        [[missing], `Cannot find the execution workspace directory: ${JSON.stringify(missing)}`],
+        [["--agent", " "], "--agent must not be blank"],
+      ] as const) {
+        const argv = ["node", "openclaw", "skills", "lint", ...args];
+        const error = await run(["lint", ...args]).catch((err: unknown) => err);
+        expect
+          .soft(formatCliFailureLines({ title: "The CLI command failed.", error, argv, env: {} }))
+          .toEqual([message]);
+      }
+    });
+  });
+
   it("lints the selected agent’s skills across non-Git source directories", async () => {
     await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
       const extra = path.join(workspace, "installed");
@@ -794,5 +827,53 @@ describe("skills cli commands", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("Skill lookup failed");
     expect(errors[0]).not.toContain(secret);
+  });
+
+  const INVALID_SKILLS_STATUS_REPLY =
+    "Gateway skills.status reply did not include a valid skills report. Try again, or contact the Gateway admin if the problem persists.";
+  const malformedReplies = [
+    null,
+    undefined,
+    {},
+    [],
+    "report",
+    { ...mocks.report, skills: "stale" },
+    { ...mocks.report, workspaceDir: 42 },
+    { ...mocks.report, managedSkillsDir: null },
+    { ...mocks.report, skills: [null] },
+    { ...mocks.report, skills: [{ ...mocks.report.skills[0], missing: null }] },
+    { ...mocks.report, skills: [{ ...mocks.report.skills[0], install: "stale" }] },
+    { ...mocks.report, skills: [{ ...mocks.report.skills[0], eligible: "yes" }] },
+  ];
+  it.each([["list"], ["list", "--json"], ["check", "--json"], ["info", "calendar"]])(
+    "rejects malformed skills.status replies before rendering: %s",
+    async (...argv) => {
+      for (const reply of malformedReplies) {
+        mocks.gateway.mockReset();
+        mocks.gateway.mockResolvedValue(reply);
+        const error = await run(argv).catch((err: unknown) => err);
+        expect(error).toMatchObject({
+          name: "ExpectedCliError",
+          message: INVALID_SKILLS_STATUS_REPLY,
+          humanOutput: INVALID_SKILLS_STATUS_REPLY,
+          machineOutput: INVALID_SKILLS_STATUS_REPLY,
+        });
+        expect(stdout).toEqual([]);
+        expect(errors).toEqual([]);
+      }
+    },
+  );
+  it("preserves a valid empty skills.status report", async () => {
+    mocks.gateway.mockResolvedValue({
+      workspaceDir: "/tmp/workspace",
+      managedSkillsDir: "/tmp/workspace/skills",
+      skills: [],
+    });
+    await run(["list", "--json"]);
+    expect(JSON.parse(stdout.at(-1) ?? "{}")).toEqual({
+      workspaceDir: "/tmp/workspace",
+      managedSkillsDir: "/tmp/workspace/skills",
+      skills: [],
+    });
   });
 });

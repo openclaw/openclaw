@@ -8,8 +8,12 @@ import type { SandboxStateOwnerPath } from "./state-owner-path.js";
  */
 export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
-  materializedScopeKey?: string;
-  managedSsh?: Pick<SandboxBackendHandle, "runtimeId" | "configLabel">;
+  scopeKey: string;
+  materialized: boolean;
+  managedRemote?: Pick<
+    SandboxBackendHandle,
+    "id" | "runtimeId" | "configLabel" | "skillRuntimeTransport"
+  >;
   setupUse: () => void;
   qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
@@ -23,7 +27,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.assertCurrent();
   };
   assertCurrent();
-  if (!params.qualified.length) {
+  if (!params.qualified.length && !params.managedRemote?.skillRuntimeTransport?.retire) {
     return;
   }
   const { readRegistry, withSandboxRegistryEntryLock, assertSandboxRegistryRetirementCurrent } =
@@ -32,10 +36,9 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     await import("./container-lifecycle.js");
   const { hasOtherActiveContainerUsage } = await import("./container-usage.js");
   const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
-  const filter =
-    params.materializedScopeKey === undefined
-      ? { workspaceDir: params.workspaceDir }
-      : { scopeKey: params.materializedScopeKey };
+  const filter = params.materialized
+    ? { scopeKey: params.scopeKey }
+    : { workspaceDir: params.workspaceDir };
   const deferTransientRead = async (error: unknown) => {
     const { isTransientSqliteError } = await import("../../infra/unhandled-rejections.js");
     if (!isTransientSqliteError(error)) {
@@ -46,25 +49,25 @@ export async function retireUnusedSandboxSkillGenerations(params: {
   const readConsumers = async () => (await readRegistry(filter).catch(deferTransientRead))?.entries;
   const entries = await readConsumers();
   assertCurrent();
-  const ssh = params.managedSsh;
-  const registeredSsh =
-    ssh &&
+  const remote = params.managedRemote;
+  const registeredRemote =
+    remote &&
     entries?.find(
       (entry) =>
-        entry.backendId === "ssh" &&
-        entry.containerName === ssh.runtimeId &&
-        entry.sessionKey === params.materializedScopeKey &&
-        entry.image === ssh.configLabel,
+        entry.backendId === remote.id &&
+        entry.containerName === remote.runtimeId &&
+        entry.sessionKey === params.scopeKey &&
+        entry.image === remote.configLabel,
     );
   if (
     !entries?.length ||
-    (ssh && !registeredSsh) ||
+    (remote && !registeredRemote) ||
     entries.some(
       (entry) =>
         (entry.backendId &&
           entry.backendId !== "docker" &&
           entry.backendId !== "podman" &&
-          entry !== registeredSsh) ||
+          entry !== registeredRemote) ||
         hasOtherActiveContainerUsage(entry, params.setupUse),
     )
   ) {
@@ -92,6 +95,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     await retireWorkspaceSkillGenerations({
       registeredConsumers: entries.map((current) => current.containerName),
       qualified: params.qualified,
+      managedRemote: remote,
       targetWorkspaceDir: params.targetWorkspaceDir,
       signal: params.signal,
       stateOwnerPath: params.stateOwnerPath,

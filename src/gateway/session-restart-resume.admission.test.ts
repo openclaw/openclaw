@@ -238,6 +238,15 @@ it.each([
     },
   },
   {
+    name: "channel with the answered message",
+    route: { channel: "slack", to: "channel:D1", accountId: "default", replyToId: "1.1" },
+    expected: {
+      deliver: undefined,
+      restartReplyToId: "1.1",
+      deliveryContext: { channel: "slack", to: "channel:D1", accountId: "default" },
+    },
+  },
+  {
     name: "internal",
     route: { channel: "webchat" },
     expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
@@ -295,18 +304,80 @@ it.each([
       expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
       const options = resume.mock.calls[0]![1];
       expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
-      expect({ deliver: options.deliver, deliveryContext: options.deliveryContext }).toEqual(
-        expected,
-      );
+      expect({
+        deliver: options.deliver,
+        restartReplyToId: options.restartReplyToId,
+        deliveryContext: options.deliveryContext,
+      }).toEqual(expected);
     } finally {
       resume.mockRestore();
     }
   }),
 );
 
-it.each(["interrupted", "earlier"] as const)(
-  "resumes a crashed independent session beside an older registry row of its %s run",
-  (rowRun) =>
+it.each([
+  { chat: "group", visibleReplies: "message_tool", shown: false },
+  { chat: "group", visibleReplies: "automatic", shown: true },
+  { chat: "direct", visibleReplies: "message_tool", shown: true },
+] as const)(
+  "shows the resumed note in a $chat chat when group replies are $visibleReplies: $shown",
+  ({ chat, visibleReplies, shown }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = { ...restartConfig(), messages: { groupChat: { visibleReplies } } };
+      setRuntimeConfigSnapshot(cfg);
+      const group = chat === "group";
+      const target = {
+        agentId: "main",
+        sessionKey: group ? "agent:main:discord:channel:123" : "agent:main:main",
+      };
+      const route = { channel: "discord", to: group ? "channel:123" : "user:111" };
+      const entry = {
+        sessionId: "resume-progress",
+        updatedAt: 110,
+        startedAt: 110,
+        lifecycleRunId: "crashed-run",
+        chatType: group ? ("channel" as const) : ("direct" as const),
+      };
+      replaceSessionEntrySync(target, entry);
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          sourceRunId: "crashed-run",
+          admittedSource: recordedRestartSource,
+          route: { ...route, accountId: "default" },
+        },
+      });
+      const { resume } = spyOnResumeSources("resume-progress");
+      const startTyping = vi.fn();
+      const warn = vi.fn();
+      try {
+        const context = createContext([], () => cfg);
+        Object.assign(context, { lifecycleRuntime: { sendNotice: vi.fn(), startTyping } });
+        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+        const progress = resume.mock.calls[0]![1].restartProgress;
+        expect(Boolean(progress?.sendNotice)).toBe(shown);
+        expect(progress?.startTyping).toBe(startTyping);
+      } finally {
+        resume.mockRestore();
+      }
+    }),
+);
+
+it.each([
+  ["interrupted", "independent"],
+  ["earlier", "independent"],
+  ["interrupted", "handed-over"],
+  ["interrupted", "taken-back"],
+  ["interrupted", "own-child"],
+] as const)(
+  "resumes a crashed session beside the registry row of its %s run (%s)",
+  (rowRun, kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -319,9 +390,20 @@ it.each(["interrupted", "earlier"] as const)(
         updatedAt: 110,
         startedAt: 110,
         lifecycleRunId: runId,
-        createdVia: "spawn",
-        createdIndependently: true,
-        spawnedBy: "agent:main:dashboard:creator",
+        ...(kind === "independent"
+          ? {
+              createdVia: "spawn" as const,
+              createdIndependently: true as const,
+              spawnedBy: "agent:main:dashboard:creator",
+            }
+          : kind === "handed-over"
+            ? {
+                $sidebarParentKey: "agent:main:dashboard:creator",
+                $reportsToParent: "agent:main:dashboard:creator",
+              }
+            : kind === "own-child"
+              ? { createdVia: "spawn" as const, spawnedBy: "agent:main:dashboard:creator" }
+              : {}),
       });
       if (rowRun === "earlier") {
         replaceSessionEntrySync(worker, {
@@ -337,10 +419,27 @@ it.each(["interrupted", "earlier"] as const)(
           childAgentId: "main",
           childSessionIdentity: { sessionId: "independent" },
           requesterSessionKey: "agent:main:dashboard:creator",
+          ...(kind === "independent" || kind === "own-child"
+            ? {}
+            : { controllerSessionKey: worker.sessionKey }),
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
       );
+      if (kind !== "independent") {
+        subagentRuns.set(
+          "waiting-follow-up",
+          createSubagentRunRecord({
+            runId: "waiting-follow-up",
+            createdAt: Date.now() + 1_000,
+            childSessionKey: worker.sessionKey,
+            childAgentId: "main",
+            childSessionIdentity: { sessionId: "independent" },
+            requesterSessionKey: "agent:main:dashboard:creator",
+            requesterAgentId: "main",
+          }),
+        );
+      }
       const { resume, resumedSources } = spyOnResumeSources("older-registry-resume");
       const warn = vi.fn();
       try {
@@ -393,7 +492,7 @@ it.each(["interrupted", "earlier"] as const)(
           }),
         );
         const creatorRuns = [...subagentRuns.values()].filter(
-          (run) => run.childSessionKey === worker.sessionKey,
+          (run) => run.childSessionKey === worker.sessionKey && run.runId !== "waiting-follow-up",
         );
         expect(creatorRuns).toMatchObject([
           {
@@ -404,14 +503,153 @@ it.each(["interrupted", "earlier"] as const)(
       } finally {
         resume.mockRestore();
         subagentRuns.delete(rowRunId);
+        subagentRuns.delete("waiting-follow-up");
         subagentRuns.delete("resumed-run");
       }
     }),
 );
 
-it.each(["gateway", "channel-owner"] as const)(
-  "saves a %s sender's access when an approved opening message is committed by its recorder",
-  (kind) =>
+it("keeps the result owner of an interrupted task and of each message waiting behind it", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const worker = { agentId: "main", sessionKey: "agent:main:dashboard:handed-over" };
+    const supervisor = "agent:main:dashboard:supervisor";
+    replaceSessionEntrySync(worker, {
+      sessionId: "handed-over",
+      updatedAt: 110,
+      $sidebarParentKey: supervisor,
+      $reportsToParent: supervisor,
+    });
+    const waiting = ["working", "send-first", "send-second"];
+    for (const [index, runId] of waiting.entries()) {
+      subagentRuns.set(
+        runId,
+        createSubagentRunRecord({
+          runId,
+          createdAt: 100 + index,
+          childSessionKey: worker.sessionKey,
+          childAgentId: "main",
+          childSessionIdentity: { sessionId: "handed-over" },
+          controllerSessionKey: worker.sessionKey,
+          requesterSessionKey: supervisor,
+          requesterTurnRunId: `turn-${runId}`,
+          requesterAgentId: "main",
+          requesterOperatorSource: recordedRestartSource,
+        }),
+      );
+    }
+    const resume = async (interrupted: string, runId: string, sourceTool = "sessions_send") => {
+      const inputProvenance = {
+        kind: sourceTool === "restart" ? ("internal_system" as const) : ("inter_session" as const),
+        sourceTool,
+        sourceSessionKey: supervisor,
+        runId: interrupted,
+      };
+      await prepareReplySubagentContinuation(
+        {
+          followupRun: createTestFollowupRun({
+            ...worker,
+            config: cfg,
+            sessionId: "handed-over",
+            inputProvenance,
+          }),
+          sessionCtx: {
+            MessageSid: `${interrupted}:readmission-1`,
+            InputProvenance: inputProvenance,
+          },
+          sessionKey: worker.sessionKey,
+          getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
+        },
+        runId,
+        cfg,
+        prepareAgentRunAdmission({
+          cfg,
+          operationalRunInstance: createOperationalRunInstanceRef(runId),
+          facts: {
+            runId,
+            agentId: "main",
+            ingress: { kind: "system", boundary: "test", state: "present" },
+          },
+        }),
+      );
+    };
+    const owners = () =>
+      [...subagentRuns.values()]
+        .filter((run) => run.childSessionKey === worker.sessionKey)
+        .map((run) => `${run.requesterTurnRunId}: ${run.runId}`)
+        .toSorted();
+    try {
+      await resume("unknown", "rerun-unknown");
+      await resume("working", "rerun-working", "restart");
+      expect(owners()).toEqual([
+        "turn-send-first: send-first",
+        "turn-send-second: send-second",
+        "turn-working: rerun-working",
+      ]);
+      await resume("send-first", "rerun-first");
+      await resume("send-second", "rerun-second");
+      expect(owners()).toEqual([
+        "turn-send-first: rerun-first",
+        "turn-send-second: rerun-second",
+        "turn-working: rerun-working",
+      ]);
+    } finally {
+      for (const runId of [...waiting, "rerun-working", "rerun-first", "rerun-second"]) {
+        subagentRuns.delete(runId);
+      }
+    }
+  }));
+
+const answered = {
+  originatingChannel: "slack",
+  originatingReplyToMode: "first",
+  messageId: "1.1",
+  recoveryRoute: { channel: "slack", to: "channel:D1", accountId: "default" },
+} as const;
+
+it.each([
+  { kind: "gateway", chat: "web chat", source: {} },
+  { kind: "channel-owner", chat: "web chat", source: {} },
+  { kind: "channel-owner", chat: "a first-reply thread", source: answered, replyToId: "1.1" },
+  {
+    kind: "channel-owner",
+    chat: "a message quoting an older one",
+    source: { ...answered, originatingReplyToId: "0.9" },
+  },
+  {
+    kind: "channel-owner",
+    chat: "a channel without reply threads",
+    source: { ...answered, originatingReplyToMode: "off" },
+  },
+  {
+    kind: "channel-owner",
+    chat: "batched Discord messages",
+    source: {
+      ...answered,
+      originatingChannel: "discord",
+      originatingReplyToMode: "batched",
+      originatingReplyThreading: { implicitCurrentMessage: "allow" },
+      recoveryRoute: { channel: "discord", to: "user:1", accountId: "default" },
+    },
+    run: { messageProvider: "discord", inputProvenance: { kind: "external_user" } },
+  },
+  {
+    kind: "channel-owner",
+    chat: "a turn that already resumed once",
+    source: { ...answered, messageId: "synthetic-event" },
+    requester: { replyToId: "1.1" },
+    replyToId: "1.1",
+  },
+  {
+    kind: "channel-owner",
+    chat: "a resumed turn without a saved reply target",
+    source: { ...answered, messageId: "synthetic-event" },
+    requester: {},
+  },
+] as const)(
+  "saves a $kind sender's access and reply target when an approved opening message from $chat is committed by its recorder",
+  ({ kind, source, replyToId, requester, run }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -486,6 +724,14 @@ it.each(["gateway", "channel-owner"] as const)(
         followupRun.operatorAuthority = operatorAuthority;
         followupRun.originatingChannel = "webchat";
         followupRun.toolsAllow = ["read"];
+        Object.assign(followupRun, source);
+        Object.assign(followupRun.run, run);
+        if (requester) {
+          Object.assign(followupRun.run, {
+            inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+            internalEventExecution: { restartRequester: requester },
+          });
+        }
         await createReplyInputAdmission({
           ...target,
           followupRun,
@@ -503,6 +749,9 @@ it.each(["gateway", "channel-owner"] as const)(
             sourcePolicy: { toolsAllow: ["read"] },
           },
         });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart?.route).toEqual(
+          "recoveryRoute" in source ? { ...source.recoveryRoute, replyToId } : undefined,
+        );
       } finally {
         rpc.cleanup();
         resetGlobalHookRunner();
@@ -536,7 +785,7 @@ it("recovers an interrupted run after one transient discovery worker exit", () =
     });
     const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
     expect(report.ok && report.value?.content).toContain(
-      "The original requester's sign-in was not saved",
+      "the permissions it ran with were not saved",
     );
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
@@ -605,7 +854,7 @@ it("processes saved restart markers after the full inventory read queue drains",
       await withinTest(recovery, test.signal);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved",
+        "the permissions it ran with were not saved",
       );
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
       await holders;
@@ -662,7 +911,7 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted, because the permissions it ran with were not saved. Send your message again to run it with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -803,7 +1052,7 @@ it("records one refusal and ends a yielded run whose requester was not saved", (
       const transcript = await loadSessionTranscriptEvents(target);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        "the permissions it ran with were not saved",
       );
       await boot();
       expect(await loadSessionTranscriptEvents(target)).toEqual(transcript);
@@ -940,7 +1189,7 @@ it.for([true, false])(
       expect(await readNotice()).toMatchObject({
         ok: true,
         value: {
-          content: expect.stringContaining("The original requester's sign-in was not saved"),
+          content: expect.stringContaining("the permissions it ran with were not saved"),
           details: { runId: "restart-resume:interrupted" },
         },
       });
@@ -1077,7 +1326,7 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
         ["run-failed-before-reply"],
       );
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        "the permissions it ran with were not saved",
       );
       expect(loadExactSessionEntry(target("predecessor"))?.entry.lifecycleRunId).toBeUndefined();
       for (const name of ["older", "intermediate"]) {

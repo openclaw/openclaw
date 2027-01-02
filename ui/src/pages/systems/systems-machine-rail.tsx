@@ -7,8 +7,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import type { SystemsInventoryRow } from "./systems-data.ts";
 import { formatUptime, systemAbilities } from "./systems-fleet.ts";
-import { shortIdentifier } from "./systems-format.ts";
-import { systemPlatform } from "./systems-sidebar.tsx";
+import { shortIdentifier, systemPlatform } from "./systems-format.ts";
 import type { Systems } from "./systems-state.ts";
 import { systemFacts } from "./systems-telemetry.ts";
 

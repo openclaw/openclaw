@@ -157,6 +157,16 @@ describe("templates cli", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["inspect", ""],
+    ["add", "  ", "--dry-run"],
+    ["validate", ""],
+    ["dev", ".", "--workspace", ""],
+    ["add", ".", "--dry-run", "--workspace", "  "],
+  ])("rejects blank Template paths: %s %s", async (...args) => {
+    await expect(runCli(["templates", ...args, "--json"])).rejects.toThrow(/must not be blank/);
+  });
+
   it("does not announce an added agent when the workspace appears after planning", async () => {
     const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
     const { applyTemplateAddPlanStateless } = await vi.importActual<
@@ -206,6 +216,30 @@ describe("templates cli", () => {
       error: { code: "templates_labs_disabled" },
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+  });
+
+  it("keeps a partial Add result when deferred workspace setup fails", async () => {
+    const workspace = await import("../agents/workspace-preparation.js");
+    const seed = vi.spyOn(workspace, "seedDeferredWorkspaceDefaults");
+    onTestFinished(() => seed.mockRestore());
+    seed.mockRejectedValueOnce(new Error("disk full"));
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agentRetained: true,
+      agent: plan.agent,
+      error: { code: "bootstrap_failed", message: "Bootstrap failed." },
+    }));
+
+    expect(await add(["--json"])).toMatchObject({
+      status: "partial",
+      agentRetained: true,
+      agent: { finalId: expect.any(String) },
+      error: {
+        code: "bootstrap_failed",
+        message: expect.stringMatching(/Bootstrap failed.*disk full/),
+      },
+    });
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
   });
 
   it.each([true, false])("reports MCP config read failures (json=%s)", async (json) => {

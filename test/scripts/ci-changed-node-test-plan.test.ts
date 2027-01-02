@@ -230,6 +230,12 @@ it.each(["scripts/pr", "test/scripts/pr-workflow-successor.test-support.ts"])(
         const targets = [
           "test/scripts/pr-workflow-successor.test.ts",
           "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+          "test/scripts/pr-workflow-successor.incoming.test.ts",
+          "test/scripts/pr-workflow-successor.ready.test.ts",
+          "test/scripts/pr-workflow-successor.correction.test.ts",
+          "test/scripts/pr-workflow-successor.proof-authority.test.ts",
+          "test/scripts/pr-workflow-successor.proof-landing.test.ts",
+          "test/scripts/pr-workflow-successor.proof-recovery.test.ts",
         ];
         const rows = createChangedNodeTestShardsWithSmoke([file], {
           runnerBackend: "github",
@@ -702,6 +708,12 @@ describe("CI changed Node test plan", () => {
           "test/scripts/pr-current-workflow-recovery.test.ts",
           "test/scripts/pr-workflow-successor.test.ts",
           "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+          "test/scripts/pr-workflow-successor.incoming.test.ts",
+          "test/scripts/pr-workflow-successor.ready.test.ts",
+          "test/scripts/pr-workflow-successor.correction.test.ts",
+          "test/scripts/pr-workflow-successor.proof-authority.test.ts",
+          "test/scripts/pr-workflow-successor.proof-landing.test.ts",
+          "test/scripts/pr-workflow-successor.proof-recovery.test.ts",
         ],
       },
     ].flatMap((fixture) =>
@@ -1545,6 +1557,21 @@ describe("CI changed Node test plan", () => {
       );
     },
   );
+
+  it("retains workflow checks when only the hook pins change", () => {
+    const shards = createChangedNodeTestShardsWithSmoke([".pre-commit-config.yaml"], {
+      selectionMode: "aggressive",
+      includeReleaseOnlyRuntimeTests: false,
+      includePrExemptRuntimeTests: false,
+    });
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        "test/scripts/check-workflows.test.ts",
+        "test/scripts/ci-security-fast-workflow.test.ts",
+        "test/scripts/ci-workflow-guards.test.ts",
+      ]),
+    );
+  });
 
   it("retains every checkout fixture consumer in aggressive plans", () => {
     const shards = createChangedNodeTestShardsWithSmoke(

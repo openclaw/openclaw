@@ -61,6 +61,35 @@ it("hides a single unselected identity, which only repeats the header totals", (
   }
 });
 
+it("sorts retained groups by the current metric while a breakdown is suspended", () => {
+  const avery = group(human("a", "Avery"), 100, 1);
+  const jordan = group(human("b", "Jordan"), 60, 2);
+  const { container, update } = mountLiveCreators([avery, jordan]);
+  const order = () => texts(container, ".usage-creator-name > span:last-child");
+  const selection = { key: avery.key, rows: undefined, retry: vi.fn() };
+  update((props) => ({
+    ...props,
+    onToggleBreakdown: vi.fn(),
+    breakdown: { ...selection, status: "loading" },
+  }));
+  flush();
+  expect(order()).toEqual(["Avery", "Jordan"]);
+  update((props) => ({
+    ...props,
+    groups: [avery],
+    onToggleBreakdown: undefined,
+    breakdown: { ...selection, status: "suspended" },
+  }));
+  flush();
+  update((props) => ({ ...props, mode: "cost" }));
+  flush();
+  expect(order()).toEqual(["Jordan", "Avery"]);
+  expect(texts(container, ".usage-creator-primary")).toEqual(["$2.00", "$1.00"]);
+  update((props) => ({ ...props, mode: "tokens" }));
+  flush();
+  expect(order()).toEqual(["Avery", "Jordan"]);
+});
+
 it("retains creator tables, rows, focus and the expanded disclosure when the metric changes", () => {
   const { container, update } = mountLiveCreators(rankedCreators());
   const tables = [...container.querySelectorAll("table")];

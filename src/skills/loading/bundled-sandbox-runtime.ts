@@ -58,6 +58,7 @@ export type BundledSandboxSkillSource = {
 
 export async function collectBundledSandboxSkills(
   packageRoot: string,
+  released?: ReadonlyMap<string, { revisions: readonly string[]; helpers: readonly string[] }>,
 ): Promise<BundledSandboxSkillsManifest> {
   const skills: Record<string, BundledSandboxSkill> = {};
   for (const container of ["skills", "custodian-skills"]) {
@@ -90,10 +91,22 @@ export async function collectBundledSandboxSkills(
         throw new Error("A packaged sandbox helper must declare its skill name.");
       }
       const files = await readSkillBundleTree(skillPath, shouldSyncSkillPath, packagedTreeOptions);
-      skills[`${container}/${entry.name}`] = {
+      const origin = `${container}/${entry.name}`;
+      const record: BundledSandboxSkill = {
         name: frontmatter.name,
         revision: prepareSkillBundle(files).revision,
       };
+      const prior = origin === `skills/${record.name}` ? released?.get(origin) : undefined;
+      if (prior) {
+        record.predecessors = [...prior.revisions];
+        if (
+          prior.helpers.length &&
+          prior.helpers.every((name) => files.some((file) => file.path === name))
+        ) {
+          record.predecessors.push(record.revision);
+        }
+      }
+      skills[origin] = record;
     }
   }
   return { version: 1, nodeVersion: NODE_RUNTIME_VERSION, skills };

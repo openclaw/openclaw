@@ -6,6 +6,7 @@ import {
   createEmptyPluginRegistry,
   withPluginRuntimeRegistryScope,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import * as concurrency from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -38,6 +39,7 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
+import * as messageCache from "./message-cache.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
@@ -533,9 +535,6 @@ it("inherits named-account group access and composes exact-topic overrides on wi
     ["agent:topic-agent:telegram:group:-10042001:topic:88", "group request"],
     ["agent:main:telegram:group:-10042001:topic:99", "group request"],
   ]);
-  expect(harness.replySpy.mock.calls.at(-1)?.[0].GroupSystemPrompt).toBe(
-    "Group prompt\n\nTopic prompt",
-  );
   expect(harness.replySpy.mock.calls.at(-1)?.[1]?.skillFilter).toEqual([]);
 });
 
@@ -680,19 +679,15 @@ it.each([
   },
 );
 
-it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
-  "labels a first DM topic opened with %s but not an established session",
+it.each(["text", "voice", "photo", "literal caption", "untranscribed voice"] as const)(
+  "labels a DM topic opened with %s at the first meaningful turn and never relabels it",
   async (kind) => {
     const bounded = "a".repeat(499);
     const generated = vi
       .spyOn(replyRuntime, "generateConversationLabel")
       .mockResolvedValue("Invoice review");
-    const renamed = createDeferred<void>();
-    apiCalls.mockImplementation((method) => {
-      if (method === "editForumTopic") {
-        renamed.resolve();
-      }
-    });
+    const work = vi.spyOn(concurrency, "runInDetachedAsyncContext");
+    const settleLabels = () => Promise.all(work.mock.results.map((result) => result.value));
     const topicMessage = (text: string) => ({
       ...commandMessage(text),
       entities: [],
@@ -719,21 +714,41 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
           : {
               ...message,
               text: undefined,
-              ...(kind === "photo"
-                ? { photo }
+              ...(kind === "photo" || kind === "literal caption"
+                ? { photo, caption: kind === "literal caption" ? "<media:image>" : undefined }
                 : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
             };
       await handleMessage(bot, 2700, firstMessage);
-      expect(generated).toHaveBeenCalledTimes(1);
-      await renamed.promise;
-      expect(generated.mock.calls[0]?.[0].userMessage).toBe(
-        kind === "text"
-          ? bounded
-          : kind === "voice"
-            ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
-            : kind === "photo"
-              ? "<media:image>"
-              : "<media:audio>",
+      await settleLabels();
+      const sessionKey = harness.replySpy.mock.calls[0]?.[0].SessionKey;
+      assert(sessionKey, "Expected the first topic turn to reach the model");
+      const recordDelivery = () =>
+        upsertSessionEntry({
+          storePath: resolveStorePath(undefined, { agentId: "main" }),
+          sessionKey,
+          entry: { sessionId: "delivered-dm-topic", updatedAt: Date.now(), systemSent: true },
+        });
+      const needsContext = kind === "photo" || kind === "untranscribed voice";
+      if (needsContext) {
+        expect(generated).not.toHaveBeenCalled();
+        expect(apiPayloads("editForumTopic")).toEqual([]);
+        expect(apiPayloads("sendMessage")).toHaveLength(1);
+        await recordDelivery();
+        await handleMessage(bot, 2701, topicMessage("Review the January invoice"));
+        await settleLabels();
+        expect(harness.replySpy.mock.calls[1]?.[0].SessionKey).toBe(sessionKey);
+      }
+      expect(generated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage:
+            kind === "text"
+              ? bounded
+              : kind === "voice"
+                ? '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "Plan a hiking trip"'
+                : kind === "literal caption"
+                  ? "<media:image>"
+                  : "Review the January invoice",
+        }),
       );
       expect(apiPayloads("editForumTopic")).toEqual([
         expect.objectContaining({
@@ -742,17 +757,14 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
           name: "Invoice review",
         }),
       ]);
-      const sessionKey = harness.replySpy.mock.calls[0]?.[0].SessionKey;
-      assert(sessionKey, "Expected the first topic turn to reach the model");
-      await upsertSessionEntry({
-        storePath: resolveStorePath(undefined, { agentId: "main" }),
-        sessionKey,
-        entry: { sessionId: "delivered-dm-topic", updatedAt: Date.now(), systemSent: true },
-      });
-      await handleMessage(bot, 2701, topicMessage("Continue the same topic"));
+      await recordDelivery();
+      await handleMessage(bot, 2702, topicMessage("Continue the same topic"));
+      await settleLabels();
       expect(generated).toHaveBeenCalledTimes(1);
-      expect(apiPayloads("sendMessage")).toHaveLength(2);
+      expect(apiPayloads("editForumTopic")).toHaveLength(1);
+      expect(apiPayloads("sendMessage")).toHaveLength(needsContext ? 3 : 2);
     } finally {
+      work.mockRestore();
       generated.mockRestore();
     }
   },
@@ -1172,4 +1184,48 @@ it.each([
   const ctx = harness.replySpy.mock.calls[0]?.[0];
   expect(ctx?.media?.filter((media) => media.path)).toHaveLength(1);
   expect(typeof ctx?.ReplyChain?.[0]?.mediaPath).toBe(unique ? "undefined" : "string");
+});
+
+it("stops work in a group even when its history save fails", async () => {
+  const finished = createDeferred<undefined>();
+  const create = messageCache.createTelegramMessageCache;
+  const record = vi.fn(async () => {
+    throw new Error("database or disk is full");
+  });
+  const cache = vi
+    .spyOn(messageCache, "createTelegramMessageCache")
+    .mockImplementation((params) => ({ ...create(params), record }));
+  try {
+    const bot = await configuredBot({
+      ...openUnstreamed,
+      groupPolicy: "open",
+      groups: { "*": { requireMention: false } },
+    });
+    const started = createDeferred<AbortSignal | undefined>();
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      const signal = options?.abortSignal;
+      signal?.addEventListener("abort", () => finished.resolve(undefined), { once: true });
+      started.resolve(signal);
+      return await finished.promise;
+    });
+    record.mockResolvedValueOnce(undefined as never);
+    const working = bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      message: { ...groupCommand("/stop"), text: "work", entities: [] },
+    });
+    const signal = await started.promise;
+    expect(signal?.aborted).toBe(false);
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      message: groupCommand("/stop"),
+    });
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    await working;
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ msg: expect.objectContaining({ text: "/stop" }) }),
+    );
+  } finally {
+    finished.resolve(undefined);
+    cache.mockRestore();
+  }
 });

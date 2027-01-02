@@ -396,9 +396,11 @@ export function findSkillUsageMatch(params: {
     if (!read) {
       return undefined;
     }
-    const usage = params.ctx?.skillUsagePaths?.find(
-      (entry) => entry.skillName === read.name && entry.readPath === read.filePath,
-    );
+    const usage =
+      selected?.usage ??
+      params.ctx?.skillUsagePaths?.find(
+        (entry) => entry.skillName === read.name && entry.readPath === read.filePath,
+      );
     if (usage) {
       return {
         skillFile: usage.skillFile,

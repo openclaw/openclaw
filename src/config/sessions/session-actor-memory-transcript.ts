@@ -137,6 +137,9 @@ export function createSessionActorMemoryTranscript(options: {
       if (input.initialModel && !result.appended) {
         throw new Error("Initial thinking metadata was not persisted");
       }
+      if (input.idleSummary) {
+        state.hot.entry = mergeSessionEntry(requireEntry(), { idleSummary: input.idleSummary });
+      }
     }
     const value: SessionMetadataOperations["session.metadata.append"]["output"] = {
       snapshot: {

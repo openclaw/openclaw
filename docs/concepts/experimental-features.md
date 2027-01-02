@@ -22,12 +22,13 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 | OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
 | Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
 | Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
+| Skill Workshop decay    | `agents.defaults.experimental.skillWorkshopDecay`                       | Usage-calibrated archiving for `workshop-skills/`                                                                                 | [Cleanup](/tools/skill-workshop#skill-workshop-usage-decay)                                                |
 
 ## Control UI Labs
 
 **Settings → Labs** saves changes to Gateway config without a restart.
 
-Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
+Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, Skill Workshop usage decay, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
 - **Audio recordings** (off by default) replaces dictation with [mic clips](/web/control-ui/chat#send-a-recording) and lets agents use `read` to send accessible WAV or MP3 recordings by path to the selected audio-capable model. File drops and playback work either way.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.

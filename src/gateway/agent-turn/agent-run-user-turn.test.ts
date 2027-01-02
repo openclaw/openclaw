@@ -374,9 +374,10 @@ it.each([
 });
 
 it.each([
-  ["keeps", "sessions_send", false],
-  ["does not keep", "message with run: true", true],
-])("%s the sender's access with input from %s", async (_outcome, _tool, deliver) => {
+  ["keeps", "sessions_send", false, "agent:main:person"],
+  ["keeps", "sessions_send to an own child", false, "agent:main:subagent:child"],
+  ["does not keep", "message with run: true", true, "agent:main:person"],
+])("%s the sender's access with input from %s", async (_outcome, _tool, deliver, target) => {
   const source = {
     kind: "channel-owner",
     sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
@@ -385,7 +386,7 @@ it.each([
     .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
     .mockReturnValue(source);
   await prepareTurn(sessionEntry, {
-    resolvedSessionKey: "agent:main:person",
+    resolvedSessionKey: target,
     request: { message: "user input", idempotencyKey: "admitted-session-run", deliver },
     inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
   });
@@ -414,3 +415,49 @@ it.each([
     })?.deny,
   ).toEqual(denied);
 });
+
+it.each(["owner", "wrong profile", "no longer owner"])(
+  "binds queued owner sends to the original authority: %s",
+  async (kind) => {
+    const profileId = "relay-user";
+    const scopes = [kind === "no longer owner" ? "operator.write" : "operator.admin"];
+    const authority = createTestOperatorAuthority({
+      profileId,
+      scopes,
+      recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", { scopes }),
+    });
+    const route = {
+      agentId: "helper",
+      sessionKey: "agent:helper:main",
+      runtimePolicySessionKey: "agent:helper:policy",
+    };
+    await prepareTurn(sessionEntry, {
+      client: {
+        authenticatedUserProfile: gatewayProfile(profileId),
+        connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+        internal: {
+          syntheticClient: true,
+          operatorRunAuthority: authority,
+          pluginSubagentToolsAllow: ["read"],
+          agentToolCaller: {
+            ...route,
+            workerMessageOwner: kind === "wrong profile" ? "other" : profileId,
+            senderPermissionMode: "read-only",
+          },
+        },
+      },
+      admittedOperatorAuthority: authority,
+      inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+    });
+    const source = mocks.stageSessionPendingInput.mock.calls[0]![1].recoverySource;
+    expect(source).toMatchObject({
+      kind: kind === "owner" ? "gateway" : "unavailable",
+      ownerRelay: route,
+      permissionCeiling: "read-only",
+    });
+    if (kind === "owner") {
+      expect(source).toHaveProperty("agentRequest.idempotencyKey", "admitted-session-run");
+      expect(source).toHaveProperty("agentRequest.toolsAllow", ["read"]);
+    }
+  },
+);

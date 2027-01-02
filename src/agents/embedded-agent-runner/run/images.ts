@@ -27,6 +27,10 @@ import {
   type MediaFact,
 } from "../../../media/media-facts.js";
 import { resolveMediaReferenceLocalPath } from "../../../media/media-reference.js";
+import {
+  type MediaImageLayout,
+  readPersistedMediaImageLayout,
+} from "../../../media/prompt-image-input.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import { finalizeRuntimePromptImages } from "../../../media/runtime-prompt-image-provenance.js";
 import {
@@ -42,6 +46,7 @@ import {
   DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_IMAGE_MAX_DIMENSION_PX,
 } from "../../image-sanitization.js";
+import { resolveMediaFactLocalRef, type MediaFileRef } from "../../media-fact-local-ref.js";
 import { projectReadAudio } from "../../read-audio.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
@@ -61,16 +66,12 @@ import {
   audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
-  resolveMediaFactLocalRef,
-  type MediaFileRef,
   type MediaImageRef,
 } from "./images.media-refs.js";
 import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
 import {
   type ImageFactIndex,
-  type MediaImageLayout,
   readPersistedImageBlockFactIndexes,
-  readPersistedMediaImageLayout,
 } from "./prompt-image-metadata.js";
 
 export { hasHydratableMediaImages } from "./images.media-refs.js";

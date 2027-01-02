@@ -10,6 +10,7 @@ import {
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { resolveToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
@@ -37,6 +38,7 @@ import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { commandPreview, resolveToolRowVerb } from "./chat-tool-row-presentation.ts";
 import "../../../styles/chat/context-breakdown.css";
 
+registerEnglishCatalog(registerChatComposerContextEnglish);
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 type ContextPageDetails = Pick<
@@ -460,7 +462,8 @@ function ContextInspector(props: {
                   <span>{t("chat.composer.contextUsage.latestRun")}</span>
                   <Show when={usage().input !== null}>
                     <span>
-                      <b>{compact(usage().input!)}</b> {t("chat.sessionDetails.contextInputShort")}
+                      {t("chat.composer.contextUsage.runInputExcludingCache")}{" "}
+                      <b>{compact(usage().input!)}</b>
                     </span>
                   </Show>
                   <Show when={usage().input !== null && usage().output !== null}>
@@ -468,8 +471,8 @@ function ContextInspector(props: {
                   </Show>
                   <Show when={usage().output !== null}>
                     <span>
-                      <b>{compact(usage().output!)}</b>{" "}
-                      {t("chat.sessionDetails.contextOutputShort")}
+                      {t("chat.composer.contextUsage.outputShort")}{" "}
+                      <b>{compact(usage().output!)}</b>
                     </span>
                   </Show>
                 </div>

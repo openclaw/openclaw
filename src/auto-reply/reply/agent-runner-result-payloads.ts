@@ -169,8 +169,9 @@ export async function prepareReplyAgentPayloads(state: {
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
-  } = resolveAutomationReplyState(context.execution, { opts });
+  } = resolveAutomationReplyState(context.execution, { opts, replyOperation });
   const strandedFinal =
     successfulTerminal &&
     runResult.meta?.terminalReply?.disposition === "empty" &&
@@ -544,6 +545,7 @@ export async function prepareReplyAgentPayloads(state: {
     payloadArray,
     automationNoChange,
     quietFinal,
+    joinedAnswerOnly,
   );
   if (
     (quietFinal && sourcePayloads.length === 0) ||
@@ -563,7 +565,11 @@ export async function prepareReplyAgentPayloads(state: {
   ).filter(isPayloadLaneEnabled);
   let replyPayloads = await buildFinalPayloads(payloadCandidates);
   if (context.execution.automation) {
-    replyPayloads = retainAutomationReasoningWithFinal(replyPayloads);
+    replyPayloads = retainAutomationReasoningWithFinal(
+      replyPayloads,
+      followupRun.run.reasoningForJobOnly,
+      replyOperation,
+    );
   }
   if (sourceReplyDelivery !== "delivered" && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();

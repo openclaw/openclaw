@@ -13,6 +13,7 @@ import {
   releaseSessionPendingInputOwner,
   assertSessionPendingInputLifetimeCurrent,
 } from "./session-accessor.sqlite-pending-inputs.js";
+import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { commitMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
 import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.js";
@@ -252,6 +253,42 @@ describe("memory continuation adapters", () => {
       await store.release();
     }
   });
+
+  it.each(["stage", "append"])(
+    "rejects a different run before an Incognito recording %s",
+    async (operation) => {
+      const { binding } = await fixture();
+      await binding.actor.release();
+      const first = await appendTranscriptMessage(scope, {
+        message: userMessage("start", "start:user"),
+      });
+      assert(first);
+      await appendTranscriptMessage(scope, {
+        message: {
+          role: "assistant",
+          content: "reply",
+          timestamp: 2,
+          __openclaw: { runId: "turn" },
+        },
+      });
+      const send = (runId: string) => {
+        const options = {
+          message: userMessage("clip", "clip:user"),
+          recordingLeaf: { leaf: first.messageId, runId },
+        };
+        return operation === "append"
+          ? appendTranscriptMessage(scope, options)
+          : stageSessionPendingInput(scope, { ...options, runId: "clip", assertCurrent() {} });
+      };
+      await expect(send("other")).rejects.toThrow("active-leaf-changed");
+      const accepted = await send("turn");
+      assert(accepted);
+      if ("finish" in accepted) {
+        accepted.finish("interrupted", "failed");
+        await accepted.settled?.();
+      }
+    },
+  );
 
   it("acquires unbound input custody and retains it through collected receipt callbacks", async () => {
     const { owner, binding } = await fixture();

@@ -209,7 +209,7 @@ the other keys. Example with one missing key:
       "key": "agent:main:missing",
       "ok": false,
       "status": "not_found",
-      "error": "Session not found. Run openclaw sessions list --json to choose a valid key."
+      "error": "Session not found. Run openclaw sessions list --all-agents --limit all --status-only --json to choose a valid key."
     }
   ]
 }

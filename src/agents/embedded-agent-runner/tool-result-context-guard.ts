@@ -20,6 +20,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
+import { assembleContextEngine } from "../harness/context-engine-assembly.js";
 import { historyLengthBeforeUser } from "../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
@@ -379,10 +380,7 @@ export function installContextEngineLoopHook(params: {
         runtimeContext,
         budget,
       };
-      const assemble = () => {
-        signal?.throwIfAborted();
-        return contextEngine.assemble(assemblyInput);
-      };
+      const assemble = () => assembleContextEngine(contextEngine, assemblyInput, signal);
       const assembled = await runWithSessionTranscriptReadFence(params.retryAdmission, () =>
         contextEngine.info.id === "legacy"
           ? assemble()

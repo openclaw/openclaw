@@ -18,7 +18,11 @@ import {
   collectNestedErrorCandidates,
   settleWithCleanup,
 } from "../../infra/error-graph-internal.js";
-import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
+import {
+  capturePathRemovalGuard,
+  removalErrnoCode,
+  removePathWithinRoot,
+} from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { retryAsync } from "../../infra/retry.js";
@@ -30,6 +34,7 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
 } from "../library/bundle.js";
+import { SkillLibraryError } from "../skill-library-error.js";
 import { stageSandboxNode, verifyExistingSandboxNode } from "./sandbox-node-files.js";
 import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
@@ -37,8 +42,9 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
   parseSyncedSkillRuntime,
   planSkillRetirement,
-  skillRuntimeDestinations,
+  obsoleteSkillDestinations,
   type SyncedSkillGeneration,
+  type SyncedGuestCopy,
 } from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
@@ -82,6 +88,7 @@ export type SkillsSyncFilesystemOperation =
       target: SkillsSyncTarget;
       qualified: SyncedSkillGeneration[];
       registeredConsumers?: string[];
+      settledGuestCopies?: SyncedGuestCopy[];
     }
   | { operation: "remove"; target: SkillsSyncTarget; relativePath: string }
   | {
@@ -203,7 +210,7 @@ export async function runSkillsSyncFilesystem(
       if (!runtime) {
         break;
       }
-      const retirement = await planSkillRetirement(
+      const planned = await planSkillRetirement(
         request.target.directory,
         runtime,
         request.qualified,
@@ -223,20 +230,50 @@ export async function runSkillsSyncFilesystem(
         request.registeredConsumers,
       );
       assertMutationCurrent();
-      if (!retirement) {
+      const copies = runtime.guestCopies ?? [];
+      const recorded = copies.map((copy) =>
+        request.settledGuestCopies?.some((done) => isDeepStrictEqual(done, copy))
+          ? { ...copy, retired: true as const }
+          : copy,
+      );
+      const remaining = recorded.filter((copy) => !copy.retired);
+      if (!planned && remaining.length === copies.length) {
         break;
       }
-      const kept = new Set([
-        ...skillRuntimeDestinations(retirement),
-        ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
-      ]);
+      const retirement = planned ?? { ...runtime };
+      if (remaining.length) {
+        retirement.guestCopies = remaining;
+      } else {
+        delete retirement.guestCopies;
+      }
+      const obsolete = obsoleteSkillDestinations(runtime, retirement, manifest.destinations);
       const next = { ...manifest, runtime: retirement };
-      const obsolete = skillRuntimeDestinations(runtime);
+      let checkpoint = manifest;
+      if (recorded.some((copy, index) => copy !== copies[index])) {
+        checkpoint = { ...manifest, runtime: { ...runtime, guestCopies: recorded } };
+        await target.writeJson(MANIFEST, checkpoint, { trailingNewline: true, durable: true });
+        assertMutationCurrent();
+      }
       try {
         for (const destination of obsolete) {
-          if (!kept.has(destination)) {
+          const settled = recorded.find((copy) => copy.destination === destination);
+          if (!settled) {
             await removeSyncedSkillPath(target, destination, assertMutationCurrent);
+            continue;
           }
+          const folder = path.join(request.target.directory, destination);
+          const guard = capturePathRemovalGuard(folder);
+          if (!guard) {
+            continue;
+          }
+          if (!(await matchesSyncedSkillHost(folder, settled))) {
+            (retirement.guestCopies ??= []).push(settled);
+            continue;
+          }
+          await removeSyncedSkillPath(target, destination, () => {
+            assertMutationCurrent();
+            guard();
+          });
         }
         assertMutationCurrent();
         await target.writeJson(MANIFEST, next, { trailingNewline: true, durable: true });
@@ -252,7 +289,7 @@ export async function runSkillsSyncFilesystem(
           request.target.directory + path.sep + ".",
           request.target.identity,
         );
-        if (!isDeepStrictEqual(observed, manifest) && !isDeepStrictEqual(observed, next)) {
+        if (!isDeepStrictEqual(observed, checkpoint) && !isDeepStrictEqual(observed, next)) {
           throw error;
         }
         return { retirementDeferred: code };
@@ -426,6 +463,25 @@ async function ensureSyncedSkillsDirectory(
 function isBusyRemovalError(error: unknown): boolean {
   const code = removalErrnoCode(error);
   return code === "EBUSY" || code === "ENOTEMPTY";
+}
+
+async function matchesSyncedSkillHost(folder: string, copy: SyncedGuestCopy) {
+  if ((await readSyncedSkillHost(folder)) !== copy.host) {
+    return false;
+  }
+  try {
+    return prepareSkillBundle(await readSkillBundleTree(folder)).revision === copy.revision;
+  } catch (error) {
+    if (error instanceof SkillLibraryError && error.code === "INVALID_BUNDLE") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export async function readSyncedSkillHost(folder: string) {
+  const stat = await fsp.lstat(folder, { bigint: true }).catch(ignoreMissingPath);
+  return stat?.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : undefined;
 }
 
 async function removeSyncedSkillPath(

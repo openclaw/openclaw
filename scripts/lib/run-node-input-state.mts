@@ -53,6 +53,7 @@ export const runtimePostBuildWatchedPaths = [
   "scripts/lib/local-build-metadata-paths.mts",
   "scripts/npm-runner.mts",
   "scripts/package-sandbox-runtime.mts",
+  "scripts/prepare-skill-helpers.mjs",
   "scripts/runtime-postbuild-stamp.mts",
   "scripts/runtime-postbuild-shared.mjs",
   "scripts/runtime-postbuild.mjs",

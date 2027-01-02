@@ -611,6 +611,7 @@ final class NodeAppModel {
     @ObservationIgnored private(set) var controlUIAppearanceTask: Task<Void, Never>?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
+    @ObservationIgnored private var openedMessageID: String?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
     let toasts = OpenClawToastPresenter(assistiveTechnologyRunning: {
@@ -626,6 +627,7 @@ final class NodeAppModel {
     // that destination cannot replay a request that the prior view already handled.
     @ObservationIgnored private var consumedNewChatRequestID: Int = 0
     var dashboardNavigationRequestID: Int = 0
+    private(set) var archivedOpenChatCount = 0
     @ObservationIgnored private var consumedDashboardNavigationRequestID: Int = 0
     var gatewaySetupRequestID: Int = 0
     private(set) var pendingAgentDeepLinkPrompt: AgentDeepLinkPrompt?
@@ -911,6 +913,8 @@ final class NodeAppModel {
 
     private var shareDeliveryChannel: String?
     private var shareDeliveryTo: String?
+    private(set) var appleRegistrationFailure: AppleRegistrationFailure?
+    @ObservationIgnored private var completionRevocationRetry: Task<Void, Never>?
     private var apnsDeviceTokenHex: String?
     private var apnsLastRegisteredTokenHex: String?
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
@@ -941,6 +945,7 @@ final class NodeAppModel {
     @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
     var cachedSidebarOwner: IOSSidebarOwner?
     @ObservationIgnored var cachedSidebarCredentialBinding: String?
+    @ObservationIgnored var knownMediaBinding: (authority: UInt64, revision: UInt64, gatewayID: String, value: String)?
     private(set) var personalPinsOwner: IOSSidebarOwner?
     var personalSidebarPins = IOSSidebarPins() {
         didSet { self.personalPinsOwner = self.sidebarOwner }
@@ -1021,12 +1026,13 @@ final class NodeAppModel {
             return LocalFixtureChatTransport(fixture: fixture)
         }
         let connectionProvider = self.chatMediaConnection
-        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] in
+        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] fresh in
             guard let self, let cache = await self.prepareClientDatabases()?.mediaCache,
                   let gatewayID = self.chatTranscriptCacheGatewayID,
-                  let binding = self.sidebarCredentialBinding else { return nil }
+                  let binding = self.mediaCredentialBinding(for: gatewayID, fresh: fresh) else { return nil }
             return (cache, gatewayID, binding)
         }
+        let privateImages = incognito ? OpenClawChatImageMemory() : nil
         return IOSGatewayChatTransport(
             gateway: self.operatorSession,
             widgetGateway: self.nodeGateway,
@@ -1034,6 +1040,21 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             imageCacheProvider: incognito ? nil : imageCacheProvider,
+            imageScopeProvider: { [weak self] target in
+                guard let self, !self.isResettingClientDatabases,
+                      let memory = privateImages ?? self.clientDatabases?.mediaCache?.decodedImages,
+                      let gatewayID = self.chatTranscriptCacheGatewayID,
+                      let binding = self.mediaCredentialBinding(for: gatewayID) else { return nil }
+                return OpenClawChatImageScope(memory: memory) { id in
+                    OpenClawChatMediaCacheKey(
+                        gatewayID: gatewayID,
+                        credentialBinding: binding,
+                        sessionKey: target.sessionKey,
+                        agentID: target.agentID,
+                        artifactID: id,
+                        variant: .intermediate)
+                }
+            },
             sourceResourceLoader: IOSSourceResourceLoader(
                 gateway: self.operatorSession, connectionProvider: connectionProvider),
             subscriptions: self.chatMessageSubscriptions,
@@ -1292,7 +1313,9 @@ final class NodeAppModel {
     }
 
     func clearLocalMediaCache() async throws -> Int64 {
-        try await self.requireMediaCache().clear()
+        let cache = try await self.requireMediaCache()
+        self.chatPresentation.clearInfoMedia()
+        return try await cache.clear()
     }
 
     private func requireMediaCache() async throws -> OpenClawChatMediaCache {
@@ -1713,6 +1736,7 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        talkMode.chatOwner = self.chatPresentation
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
@@ -1876,11 +1900,16 @@ final class NodeAppModel {
             // Permission prompts and Settings changes return through activation.
             self.refreshMediaAuthorizationSnapshot()
             if let clientDatabases, !self.isResettingClientDatabases {
-                let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-                self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
                 let justImported = self.launchRestoredClientDatabases
                 self.launchRestoredClientDatabases = false
-                if !justImported || clientDatabases.hasUnreadLegacyDatabase {
+                let needsPendingRemovalRetry = !justImported || clientDatabases.hasUnfinishedGatewayRemovals
+                if needsPendingRemovalRetry || clientDatabases.hasUnreadLegacyDatabase {
+                    let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+                    if needsPendingRemovalRetry {
+                        self.resolvePendingChatOfflineRemovals(
+                            clientDatabases,
+                            registeredGatewayIDs: registeredGatewayIDs)
+                    }
                     clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
                 }
             } else {
@@ -3931,19 +3960,27 @@ extension NodeAppModel {
 
     /// `preview` is the list row that was tapped. The chat header shows its title until the
     /// opened chat loads its own copy of the row, instead of a placeholder.
-    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) {
+    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil, messageID: String? = nil) {
+        self.openedMessageID = messageID
+        self.chatPresentation.viewModel?.openedMessage = nil
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
         self.cancelCompletionLaunch()
         if let current = self.chatPresentation.viewModel,
-           focusChanged || current.sessionKey != self.chatSessionKey,
+           focusChanged || current.sessionKey != self.chatSessionKey || messageID != nil,
            self.chatSessionRoutingContract != nil
         {
             self.chatPresentation.sync(appModel: self)
         }
         self.openChatRequestID &+= 1
+    }
+
+    func handOpenedMessage(to viewModel: OpenClawChatViewModel) {
+        guard let messageID = self.openedMessageID else { return }
+        self.openedMessageID = nil
+        viewModel.openedMessage = (self.chatSessionKey, messageID)
     }
 
     /// The tapped row for this chat, when it came from the same Gateway.
@@ -3995,6 +4032,11 @@ extension NodeAppModel {
                 kind: .error,
                 action: .tryAgain { [weak self] in self?.requestLiveVoiceStart() }))
         }
+    }
+
+    func openChatWasArchived() {
+        guard self.chatPresentation.viewModel?.isAttachmentOwnerPinned != true else { return }
+        self.archivedOpenChatCount &+= 1
     }
 
     func requestNewChat() {
@@ -4484,6 +4526,8 @@ extension NodeAppModel {
         self.apnsLastRegisteredTokenHex = nil
         self.apnsLastRegisteredGatewayStableID = nil
         self.apnsRegistrationReceipt = nil
+        self.completionRevocationRetry?.cancel()
+        self.completionRevocationRetry = nil
         self.completionConfirmationPending = AgentFinishedNotification.preference != nil
         self.chatSessionRoutingRestoreTask = Task { [weak self] in
             guard !Task.isCancelled,
@@ -4785,16 +4829,9 @@ extension NodeAppModel {
             }
             var reconnectOptions = nodeOptions
             reconnectOptions.allowStoredDeviceAuth = true
-            let reconnectConfig = GatewayConnectConfig(
-                url: config.url,
-                stableID: config.stableID,
-                tls: config.tls,
-                token: config.token,
-                bootstrapToken: nil,
-                password: config.password,
-                nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization,
-                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
+            var reconnectConfig = config
+            reconnectConfig.bootstrapToken = nil
+            reconnectConfig.nodeOptions = reconnectOptions
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
@@ -5903,10 +5940,12 @@ extension NodeAppModel {
               let route = await self.operatorGateway.currentRoute(ifGatewayID: stableID)
         else { return }
         let basePath = await self.operatorGateway.currentControlUiBasePath(ifCurrentRoute: route)
+        let linkURL = await self.operatorGateway.currentControlUiLinkURL(ifCurrentRoute: route)
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
               await self.operatorGateway.currentRoute(ifGatewayID: stableID) == route
         else { return }
         self.activeGatewayConnectConfig?.controlUiBasePath = basePath
+        self.activeGatewayConnectConfig?.controlUiLinkURL = linkURL
     }
 }
 
@@ -7379,7 +7418,6 @@ extension NodeAppModel {
     func watchMessageJournal() async throws -> OpenClawWatchMessageJournal {
         var databaseOwner = self.clientDatabases
         do {
-            guard UIApplication.shared.isProtectedDataAvailable else { throw WatchMessagingError.admissionUnavailable }
             databaseOwner = await self.prepareClientDatabases()
             guard let databases = databaseOwner else { throw WatchMessagingError.admissionUnavailable }
             let journal = databases.watchMessages
@@ -8766,6 +8804,32 @@ extension NodeAppModel {
         self.pushWakeLogger.info("Notification registration retry done submitted=\(submitted, privacy: .public)")
     }
 
+    func receiveAppleRegistration(_ result: Result<Data, AppleRegistrationFailure>) {
+        switch result {
+        case let .success(token):
+            self.updateAPNsDeviceToken(token)
+        case let .failure(failure):
+            if failure == .temporary,
+               self.hasAPNsDeviceToken || self.appleRegistrationFailure == .unavailable { return }
+            self.appleRegistrationFailure = failure
+            if failure == .unavailable {
+                self.apnsDeviceTokenHex = nil
+                self.apnsLastRegisteredTokenHex = nil
+                UserDefaults.standard.removeObject(forKey: Self.apnsDeviceTokenUserDefaultsKey)
+            }
+        }
+    }
+
+    func beginAppleRegistration() {
+        if self.appleRegistrationFailure == .temporary { self.appleRegistrationFailure = nil }
+    }
+
+    func offerRegistrationRetryAfterDelay() async {
+        try? await Task.sleep(for: .seconds(15))
+        guard !Task.isCancelled, !self.hasAPNsDeviceToken, self.appleRegistrationFailure == nil else { return }
+        self.appleRegistrationFailure = .temporary
+    }
+
     func updateAPNsDeviceToken(_ tokenData: Data) {
         let tokenHex = tokenData.map { String(format: "%02x", $0) }.joined()
         guard !tokenHex.isEmpty else { return }
@@ -8776,6 +8840,7 @@ extension NodeAppModel {
         }
         #endif
         self.pushWakeLogger.info("APNs token received")
+        self.appleRegistrationFailure = nil
         self.apnsDeviceTokenHex = tokenHex
         UserDefaults.standard.set(tokenHex, forKey: Self.apnsDeviceTokenUserDefaultsKey)
         Task { [weak self] in
@@ -8806,15 +8871,38 @@ extension NodeAppModel {
         self.completionConfirmationPending = false
     }
 
+    private func retryPendingRevocation() {
+        guard self.completionConfirmationPending, self.gatewayConnected,
+              AgentFinishedNotification.preference == false, self.completionRevocationRetry == nil,
+              self.connection.operator.connectedInfo?.supportsAgentFinished != false else { return }
+        self.completionRevocationRetry = Task { [weak self] in
+            var delay = 2
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                guard self.completionConfirmationPending, self.gatewayConnected,
+                      AgentFinishedNotification.preference == false else { break }
+                await self.revokeCompletionAlerts(shouldContinue: { !Task.isCancelled })
+                delay = min(60, delay * 2)
+            }
+            if !Task.isCancelled { self?.completionRevocationRetry = nil }
+        }
+    }
+
     private func registerAPNsTokenIfNeeded(
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
         let preference = AgentFinishedNotification.preference
+        if preference != false {
+            self.completionRevocationRetry?.cancel()
+            self.completionRevocationRetry = nil
+        }
         if preference == false,
            !NotificationServingPreference.isEnabled() || self.apnsRegistrationReceipt?.agentFinished != false
         {
             await self.revokeCompletionAlerts(shouldContinue: shouldContinue)
+            self.retryPendingRevocation()
             guard shouldContinue(), NotificationServingPreference.isEnabled(),
                   AgentFinishedNotification.preference == false, !self.hasSubmittedNotificationRegistration
             else { return }

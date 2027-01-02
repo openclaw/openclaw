@@ -10,6 +10,7 @@ import {
 import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { resolveRuntimeSkillsPrompt } from "../../agents/embedded-agent-runner/skills-prompt.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { retainSandboxContainerUsage } from "../../agents/sandbox/container-usage.js";
 import * as persistent from "../../agents/sandbox/persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "../../agents/sandbox/registry-lifecycle.js";
@@ -20,8 +21,11 @@ import {
   withSandboxRegistryEntryLock,
 } from "../../agents/sandbox/registry.js";
 import { useSandboxRegistryState } from "../../agents/sandbox/registry.test-support.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import * as sandboxPaths from "../../agents/sandbox/shared.js";
 import { retireUnusedSandboxSkillGenerations } from "../../agents/sandbox/skill-runtime-retirement.js";
 import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
+import { ensureSandboxWorkspaceLayout } from "../../agents/sandbox/workspace-layout.js";
 import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -540,7 +544,7 @@ it.each(["cold", "document", "directory"] as const)(
       executable: "/bin/node",
     });
     expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
-    expect(probe).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenCalledTimes(3);
   },
 );
 
@@ -622,8 +626,1317 @@ it("preserves an unowned retirement until each registered guest qualifies its ow
   await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+function installedNodeProbe() {
+  return {
+    code: 0,
+    stdout: Buffer.from(
+      JSON.stringify({
+        platform: "linux",
+        supported: true,
+        family: "node",
+        executable: "/usr/bin/node",
+      }),
+    ),
+    stderr: Buffer.alloc(0),
+  };
+}
+
+function prepareUpgrade(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  workspaceAccess: "ro" | "none" | "rw",
+  id = "fixture-mirror",
+) {
+  const rawSessionKey = "agent:main:upgrade";
+  const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  const backend = { ...guest("existing"), id, runShellCommand };
+  const config: OpenClawConfig = {
+    ...f.config,
+    tools: { exec: { pathPrepend: ["/sandbox/bin"] } },
+    agents: {
+      defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess } },
+    },
+  };
+  const selected = {
+    rawSessionKey,
+    cfg: resolveSandboxConfigForAgent(config, "main"),
+    runtime: resolvePreparedSandboxRuntimeStatus({
+      cfg: config,
+      sessionKey: rawSessionKey,
+      preparedSessionEntry: null,
+    }),
+  };
+  vi.spyOn(sandboxPaths, "resolveSandboxWorkspaceLayoutPaths").mockReturnValue({
+    scopeKey: "upgrade",
+    agentWorkspaceDir: f.workspace,
+    sandboxWorkspaceDir: f.target,
+    workspaceDir: workspaceAccess === "rw" ? f.workspace : f.target,
+    skillsWorkspaceDir: f.target,
+    workspaceSource: workspaceAccess === "rw" ? "agent" : "sandbox",
+  });
+  const prepare = (lifetime?: DisposableStack) =>
+    ensureSandboxWorkspaceLayout(
+      { config, workspaceDir: f.workspace, deferRuntimeAdmission: true },
+      selected,
+      undefined,
+      lifetime,
+    );
+  vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(f.packageRoot, "skills"));
+  return { backend, prepare, runShellCommand };
+}
+
+it.each(
+  (["rw", "ro", "none"] as const).flatMap((workspaceAccess) =>
+    ["ssh", "fixture-mirror"].map((id) => ({ id, workspaceAccess })),
+  ),
+)(
+  "seeds an approved packaged helper before the first $id $workspaceAccess upload",
+  async ({ id, workspaceAccess }) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    await fs.appendFile(
+      path.join(f.skill, "SKILL.md"),
+      "With Python alone use python3 helper.py.\n",
+    );
+    const helper = 'print("working legacy")\n';
+    await fs.writeFile(path.join(f.skill, "helper.py"), helper);
+    const revision = await f.publish();
+    const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess, id);
+    const complete = async () => (await prepare()).completeSkillRuntime!(backend);
+    try {
+      const unapproved = await complete();
+      expect(unapproved.skillUsagePaths?.some((row) => row.skillName === "demo")).toBe(false);
+      expect(unapproved.skillsPending).toContain("demo");
+      const manifestPath = path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      manifest.skills["skills/demo"].predecessors = [revision];
+      await fs.writeFile(manifestPath, JSON.stringify(manifest));
+      const seeded = await complete();
+      const readPath = path.join(f.target, "skills", "demo", "SKILL.md");
+      const script = path.join(path.dirname(readPath), "helper.py");
+      expect(seeded.skillUsagePaths).toContainEqual(
+        expect.objectContaining({ readPath, sourceRevision: revision }),
+      );
+      expect(seeded.skillsPending).toBeUndefined();
+      expect(await fs.readFile(script, "utf8")).toBe(helper);
+      expect(await fs.readFile(readPath, "utf8")).toContain("python3 helper.py");
+      expect((await prepare()).skillUsagePaths).toEqual(seeded.skillUsagePaths);
+      const state = path.join(f.target, "skills", ".openclaw-sync.json");
+      const original = await fs.stat(script, { bigint: true });
+      await fs.unlink(state);
+      expect((await complete()).skillUsagePaths).toEqual(seeded.skillUsagePaths);
+      expect((await fs.stat(script, { bigint: true })).ino).toBe(original.ino);
+      await fs.unlink(state);
+      await fs.chmod(script, 0o600);
+      await fs.writeFile(script, "# user changes\n");
+      const modified = await complete();
+      expect(modified.skillsPending).toContain("demo");
+      expect(modified.skillUsagePaths?.some((row) => row.skillName === "demo")).toBe(false);
+      expect(await fs.readFile(script, "utf8")).toBe("# user changes\n");
+      expect(runShellCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it.each(
+  (["rw", "ro", "none"] as const).flatMap((workspaceAccess) =>
+    [true, false].map((approved) => ({ workspaceAccess, approved })),
+  ),
+)(
+  "protects a $workspaceAccess workspace across a backend plugin upgrade (approved predecessor: $approved)",
+  async ({ workspaceAccess, approved }) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    const { helper, readPath, revision } = await seedReleased(f);
+    if (!approved) {
+      await fs.appendFile(helper, "# locally changed\n");
+    }
+    const original = await fs.readFile(helper);
+    await writeSkillFixture(
+      path.join(f.workspace, "skills", "ordinary"),
+      "ordinary",
+      "Plain helper",
+    );
+    const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess);
+    try {
+      const layout = await prepare();
+      expect(await fs.readFile(helper)).toEqual(original);
+      const legacy = await layout.completeSkillRuntime!(backend);
+      expect(legacy.skillUsagePaths?.some((row) => row.skillName === "ordinary")).toBe(true);
+      const choice = legacy.skillUsagePaths?.find((row) => row.skillName === "demo");
+      if (approved) {
+        expect(choice).toMatchObject({ readPath, sourceRevision: revision });
+        expect(legacy.skillsPending).toBeUndefined();
+      } else {
+        expect(choice).toBeUndefined();
+        expect(legacy.skillsPending).toContain("Update the sandbox backend plugin");
+      }
+      const runCommand = vi
+        .fn<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["runCommand"]>()
+        .mockResolvedValue(installedNodeProbe());
+      const next = await prepare();
+      const upgraded = await next.completeSkillRuntime!({
+        ...backend,
+        skillRuntimeTransport: { prepare: vi.fn(async () => {}), runCommand },
+      });
+      expect(runCommand.mock.calls[0]?.[1]).toContain("/sandbox/bin");
+      const current = upgraded.skillUsagePaths?.find((row) => row.skillName === "demo");
+      expect(current?.sourceRevision).toBe(f.revision);
+      expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+      expect(await fs.readFile(helper)).toEqual(original);
+      expect(runShellCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+async function packagedModelUsage() {
+  const f = await createFixture("model-usage");
+  f.admission.mockRestore();
+  await fs.unlink(path.join(f.skill, "helper.mjs"));
+  await fs.cp(path.resolve(import.meta.dirname, "../../../skills/model-usage"), f.skill, {
+    recursive: true,
+  });
+  const released = new Map([
+    ["skills/model-usage", { revisions: [], helpers: ["scripts/model_usage.py"] }],
+  ]);
+  const manifest = await collectBundledSandboxSkills(f.packageRoot, released);
+  const record = manifest.skills["skills/model-usage"]!;
+  expect(record.predecessors).toContain(record.revision);
+  await fs.writeFile(
+    path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+    JSON.stringify(manifest),
+  );
+  bumpSkillsSnapshotVersion({ workspaceDir: f.workspace });
+  const bin = await fixture.createDir("bin");
+  await fs.writeFile(path.join(bin, "codexbar"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+  return { f, record };
+}
+
+it.skipIf(process.platform === "win32").each([
+  ["docker", "ro", true],
+  ["podman", "none", false],
+  ["openshell", "rw", false],
+  ["openshell", "none", true],
+  ["ssh", "rw", true],
+  ["ssh", "ro", false],
+  ["ssh", "none", false],
+] as const)(
+  "keeps the packaged Python report in the first ordinary %s %s turn (retry %s)",
+  async (id, workspaceAccess, retry) => {
+    const { f, record } = await packagedModelUsage();
+    const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess, id);
+    let available = !retry;
+    const publish = vi
+      .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+      .mockResolvedValue("verified");
+    const mounted = id === "docker" || id === "podman";
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ script, stdin }) => {
+      const ready = available && String(stdin ?? script).includes("for name in python3 python");
+      return {
+        code: ready ? 0 : 3,
+        stdout: Buffer.from(ready ? "ready" : ""),
+        stderr: Buffer.alloc(0),
+      };
+    });
+    const start = vi
+      .fn<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["prepare"]>()
+      .mockResolvedValue(undefined);
+    if (mounted) {
+      runtimeAdmission.bindSandboxSkillRuntimeOwner(backend, { runRuntimeProbe: runCommand });
+    }
+    const complete = async () =>
+      (await prepare()).completeSkillRuntime!(
+        mounted
+          ? backend
+          : {
+              ...backend,
+              skillRuntimeTransport: { prepare: start, runCommand, publish },
+            },
+      );
+    const render = (selected: Awaited<ReturnType<typeof complete>>) =>
+      resolveRuntimeSkillsPrompt({
+        sandbox: {
+          ...createAgentToolsSandboxContext({
+            workspaceDir: f.workspace,
+            skillsWorkspaceDir: f.target,
+            workspaceAccess,
+            containerWorkdir: "/workspace",
+          }),
+          ...selected,
+          backendId: id,
+        },
+        skillsAnchorWorkspace: f.workspace,
+        config: f.config,
+        agentId: "main",
+      });
+    try {
+      if (id === "openshell" && workspaceAccess === "rw") {
+        const legacy = await (await prepare()).completeSkillRuntime!(backend);
+        const { prompt } = await render(legacy);
+        expect(prompt).toContain("/workspace/.openclaw/sandbox-skills/skills/model-usage/SKILL.md");
+        expect(legacy.skillsPending).toBeUndefined();
+        expect(runShellCommand).not.toHaveBeenCalled();
+        await expect(
+          fs.access(path.join(f.workspace, "skills", "model-usage")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      if (retry) {
+        const missing = await complete();
+        expect(missing.skillsPending).toContain("model-usage");
+        expect(publish).not.toHaveBeenCalled();
+        expect(missing.skillUsagePaths?.some((row) => row.skillName === "model-usage")).toBe(false);
+        available = true;
+        start.mockClear();
+        runCommand.mockClear();
+      }
+      const selected = await complete();
+      expect(selected.skillsPending).toBeUndefined();
+      expect(selected.skillsSelectionBound).toBe(true);
+      const usage = selected.skillUsagePaths?.find((row) => row.skillName === "model-usage");
+      expect(usage?.sourceRevision).toBe(record.revision);
+      const folder = path.dirname(usage!.readPath);
+      const { destination, files, signal } = mounted
+        ? {
+            destination: path.basename(folder),
+            files: prepareSkillBundle(await readSkillBundleTree(folder)).files,
+            signal: runCommand.mock.calls[0]![0].signal,
+          }
+        : publish.mock.calls[0]![0];
+      expect(usage?.readPath).toBe(path.join(f.target, "skills", destination, "SKILL.md"));
+      expect(files.some((file) => file.path === "scripts/model_usage.py")).toBe(true);
+      const guide = files.find((file) => file.path === "SKILL.md")!;
+      expect(Buffer.from(guide.bytes).toString()).toContain(
+        'python3 -I -B "{baseDir}/scripts/model_usage.py"',
+      );
+      expect(runCommand.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(start).toHaveBeenCalledTimes(mounted ? 0 : 2);
+      if (mounted) {
+        expect(publish).not.toHaveBeenCalled();
+        await expect(
+          fs.access(path.join(f.workspace, "skills", "model-usage")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(start.mock.calls.every(([value]) => value === signal)).toBe(true);
+      expect(runCommand.mock.calls.every(([options]) => options.signal === signal)).toBe(true);
+      const prompt = await render(selected);
+      expect(prompt.prompt).toContain("/workspace/");
+      expect(prompt.prompt).toContain("/skills/" + destination + "/SKILL.md");
+      expect(prompt.prompt).not.toContain(f.packageRoot);
+      expect((await prepare()).skillUsagePaths).toEqual(selected.skillUsagePaths);
+      expect(runShellCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it("shares a single interpreter deadline after the initial workspace copy", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const { revision } = await seedReleased(f);
+  const caller = new AbortController();
+  const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget");
+  const prepare = vi.fn(async (_signal?: AbortSignal) => {});
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) =>
+    String(stdin).includes("for name in python3 python")
+      ? { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) }
+      : { code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) },
+  );
+  f.selection.backend = {
+    ...guest("managed-guest"),
+    id: "ssh",
+    skillRuntimeTransport: { initialWorkspaceCopy: true, prepare, runCommand },
+  };
+  const options = f.syncOptions();
+  const [working] = await syncWorkspaceSkills({
+    ...options,
+    readOnlyTarget: false,
+    sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
+  });
+  expect(working?.sourceRevision).toBe(revision);
+  expect(prepare).toHaveBeenCalledWith(caller.signal);
+  expect(prepare).toHaveBeenCalledBefore(budget);
+  expect(budget).toHaveBeenCalledExactlyOnceWith(caller.signal);
+  expect(runCommand).toHaveBeenCalledTimes(2);
+  const probe = runCommand.mock.calls[0]![0].signal;
+  expect(probe).toBeInstanceOf(AbortSignal);
+  expect(probe).not.toBe(caller.signal);
+  expect(runCommand.mock.calls[1]![0].signal).toBe(probe);
+});
+
+it.each(
+  ["python", "node"].flatMap((previous) =>
+    ["storage", "deadline", "cancel", "edited"].map((failure) => ({ previous, failure })),
+  ),
+)(
+  "protects the verified $previous selection during a guest upgrade ($failure)",
+  async ({ previous, failure }) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    if (previous === "python") {
+      await seedReleased(f);
+    }
+    let hasNode = previous === "node";
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+      if (String(stdin).includes("for name in python3 python")) {
+        return { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) };
+      }
+      return hasNode
+        ? installedNodeProbe()
+        : { code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const publish = vi
+      .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+      .mockResolvedValue("verified");
+    const backend = {
+      ...guest("managed-guest"),
+      id: "managed",
+      skillRuntimeTransport: { prepare: vi.fn(async () => {}), runCommand, publish },
+    };
+    const caller = new AbortController();
+    const sync = () => {
+      const options = f.syncOptions();
+      return syncWorkspaceSkills({
+        ...options,
+        readOnlyTarget: false,
+        sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
+      });
+    };
+    f.selection.backend = backend;
+    const [working] = await sync();
+    const accepted = publish.mock.calls[0]![0];
+    expect(working?.readPath).toBe(path.join(f.target, "skills", accepted.destination, "SKILL.md"));
+    let nextRevision = f.revision;
+    if (previous === "node") {
+      await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("upgrade");\n');
+      nextRevision = await f.publish();
+    }
+    hasNode = true;
+    const deadline = new AbortController();
+    const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget").mockReturnValueOnce({
+      signal: AbortSignal.any([caller.signal, deadline.signal]),
+      timeoutMs: 30_000,
+    });
+    publish.mockImplementation(async ({ destination, signal }) => {
+      signal.throwIfAborted();
+      if (destination === accepted.destination) {
+        return failure === "edited" ? "occupied" : "verified";
+      }
+      if (failure === "storage") {
+        throw new Error("guest storage full");
+      }
+      if (failure === "cancel") {
+        caller.abort(new Error("session ended"));
+      } else {
+        deadline.abort(new DOMException("admission expired", "TimeoutError"));
+      }
+      signal.throwIfAborted();
+      throw new Error("unexpected replacement budget");
+    });
+    if (failure === "cancel") {
+      await expect(sync()).rejects.toThrow("session ended");
+    } else {
+      expect(await sync()).toEqual(failure === "edited" ? [] : [working]);
+    }
+    expect(budget).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(3);
+    expect(publish.mock.calls[1]![0].files).toEqual(accepted.files);
+    const rejected = publish.mock.calls[2]![0];
+    expect(rejected.destination).not.toBe(accepted.destination);
+    expect(rejected.signal).toBe(publish.mock.calls[1]![0].signal);
+    expect(rejected.signal.aborted).toBe(failure !== "storage");
+    const state = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    if (failure === "edited") {
+      expect(state.runtime.selections).toMatchObject([{ destination: null }]);
+      expect(f.pending).toHaveBeenCalled();
+      return;
+    }
+    expect(state.runtime.selections).toMatchObject([{ destination: accepted.destination }]);
+    expect(JSON.stringify(state.runtime)).not.toContain(rejected.destination);
+    if (failure === "cancel") {
+      return;
+    }
+    if (failure === "storage") {
+      expect(await f.qualify()).toEqual([]);
+    }
+    f.selection.backend = undefined;
+    expect(await sync()).toEqual([working]);
+    expect(f.pending).not.toHaveBeenCalled();
+
+    publish.mockResolvedValue("verified");
+    f.selection.backend = backend;
+    const [upgraded] = await sync();
+    expect(upgraded?.sourceRevision).toBe(nextRevision);
+    expect(upgraded?.readPath).not.toBe(working?.readPath);
+    expect(publish.mock.calls.at(-1)![0].destination).toBe(rejected.destination);
+  },
+);
+it.each(
+  ["mounted", "remote"].flatMap((target) =>
+    ["python", "node", "released"].flatMap((selected) =>
+      (selected === "released"
+        ? ["discovery", "verification"]
+        : ["discovery", "verification", "cancel"]
+      ).map((phase) => ({ target, selected, phase })),
+    ),
+  ),
+)(
+  "checks the selected $selected report before $target discovery ($phase)",
+  async ({ target, selected, phase }) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    const released = selected === "node" ? undefined : await seedReleased(f);
+    const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+    const firstUpgrade = selected === "released";
+    const startup = firstUpgrade ? await f.sync() : undefined;
+    if (startup) {
+      expect(startup).toMatchObject([
+        { readPath: released!.readPath, sourceRevision: released!.revision },
+      ]);
+      const initial = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      expect(initial.destinations).toEqual({ '["demo","demo"]': "demo" });
+      expect(initial.runtime?.selections ?? []).toEqual([]);
+    }
+    const remote = target === "remote";
+    const backend = guest();
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const publish = vi
+      .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+      .mockResolvedValue("verified");
+    const probes: string[] = [];
+    let testing = false;
+    const probe = vi.fn<SandboxBackendHandle["runShellCommand"]>(
+      async ({ script, stdin, signal }) => {
+        const input = String(stdin ?? script);
+        const python = input.includes("for name in python3 python");
+        const discovery = input.includes("for name in node bun");
+        if (testing) {
+          probes.push(python ? "python" : discovery ? "search" : "node");
+          if (phase === "cancel" && discovery) {
+            caller.abort(new Error("user stopped sync"));
+          } else if (
+            (phase === "verification" && !discovery) ||
+            (phase === "discovery" && discovery)
+          ) {
+            deadline.abort(new DOMException("admission expired", "TimeoutError"));
+          }
+          signal?.throwIfAborted();
+        }
+        if (python) {
+          return { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) };
+        }
+        return selected === "node"
+          ? installedNodeProbe()
+          : { code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      },
+    );
+    if (remote) {
+      f.selection.backend = {
+        ...backend,
+        id: "openshell",
+        skillRuntimeTransport: { prepare: async () => {}, runCommand: probe, publish },
+      };
+    } else {
+      runtimeAdmission.bindSandboxSkillRuntimeOwner(backend, { runRuntimeProbe: probe });
+      f.selection.backend = backend;
+    }
+    const sync = () => {
+      const options = f.syncOptions();
+      return syncWorkspaceSkills({
+        ...options,
+        readOnlyTarget: !remote,
+        sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
+      });
+    };
+    const live = f.selection.backend;
+    const [working] = startup ?? (await sync());
+    expect(working).toBeDefined();
+    publish.mockClear();
+    testing = true;
+    const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget").mockReturnValueOnce({
+      signal: AbortSignal.any([caller.signal, deadline.signal]),
+      timeoutMs: 30_000,
+    });
+    if (phase === "cancel") {
+      await expect(sync()).rejects.toThrow("user stopped sync");
+    } else {
+      expect(await sync()).toEqual(phase === "verification" ? [] : [working]);
+    }
+    expect(budget).toHaveBeenCalledTimes(1);
+    const runtime = released ? "python" : "node";
+    expect(probes).toEqual(phase === "verification" ? [runtime] : [runtime, "search"]);
+    expect(publish).toHaveBeenCalledTimes(remote && phase !== "verification" ? 1 : 0);
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    const destination = path.basename(path.dirname(working!.readPath));
+    expect(manifest.runtime.selections).toMatchObject([
+      { destination: phase === "verification" ? null : destination },
+    ]);
+    if (phase !== "cancel") {
+      f.selection.backend = undefined;
+      expect(await sync()).toEqual(phase === "verification" ? [] : [working]);
+    }
+    if (phase === "verification" && firstUpgrade) {
+      f.selection.backend = live;
+      probes.length = 0;
+      await sync();
+      expect(probes[0]).toBe("search");
+    }
+  },
+);
+
+type PublishSkill = NonNullable<
+  NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]
+>;
+
+type VerifySkill = NonNullable<
+  NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["verify"]
+>;
+
+function pythonOnlyRemote(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  publish: PublishSkill,
+  verify?: VerifySkill,
+) {
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+    const available = String(stdin).includes("for name in python3 python");
+    return {
+      code: available ? 0 : 3,
+      stdout: Buffer.from(available ? "ready" : ""),
+      stderr: Buffer.alloc(0),
+    };
+  });
+  f.selection.backend = {
+    ...guest("managed-guest"),
+    id: "openshell",
+    skillRuntimeTransport: { prepare: async () => {}, runCommand, publish, verify },
+  };
+  return () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+}
+
+it.each(["verified", "occupied", "changed", "expired"])(
+  "rechecks a released report without uploading twice on the first turn (%s)",
+  async (outcome) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    const released = await seedReleased(f);
+    const initial = await f.sync();
+    expect(initial).toMatchObject([
+      { readPath: released.readPath, sourceRevision: released.revision },
+    ]);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime?.selections ?? []).toEqual([]);
+    const deadline = new AbortController();
+    const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget").mockReturnValueOnce({
+      signal: deadline.signal,
+      timeoutMs: 30_000,
+    });
+    const publish = vi.fn<PublishSkill>(async () => {
+      if (outcome === "changed") {
+        await fs.appendFile(released.helper, "# changed\n");
+      } else if (outcome === "expired") {
+        deadline.abort(new DOMException("admission expired", "TimeoutError"));
+      }
+      throw new Error("confirmation lost");
+    });
+    const verify = vi.fn<VerifySkill>().mockResolvedValue(outcome !== "occupied");
+    const sync = pythonOnlyRemote(f, publish, verify);
+    f.pending.mockClear();
+    const expected = outcome === "verified" ? initial : [];
+    expect(await sync()).toEqual(expected);
+    expect(budget).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledOnce();
+    if (outcome === "changed" || outcome === "expired") {
+      expect(verify).not.toHaveBeenCalled();
+    } else {
+      expect(verify).toHaveBeenCalledOnce();
+      expect(verify.mock.calls[0]![0]).toEqual(publish.mock.calls[0]![0]);
+    }
+    expect(f.pending).toHaveBeenCalledTimes(outcome === "verified" ? 0 : 1);
+    f.selection.backend = undefined;
+    expect(await sync()).toEqual(expected);
+  },
+);
+
+it("rechecks a selected remote report after losing its initial confirmation", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const released = await seedReleased(f);
+  const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
+  const sync = pythonOnlyRemote(f, publish);
+  const initial = await sync();
+  expect(initial).toMatchObject([
+    { sourceRevision: released.revision, readPath: released.readPath },
+  ]);
+
+  publish.mockClear().mockRejectedValueOnce(new Error("confirmation lost"));
+  f.pending.mockClear();
+  expect(await sync()).toEqual(initial);
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(publish.mock.calls[1]![0]).toEqual(publish.mock.calls[0]![0]);
+  expect(f.pending).not.toHaveBeenCalled();
+
+  publish.mockClear().mockRejectedValue(new Error("guest unavailable"));
+  expect(await sync()).toEqual([]);
+  expect(publish).toHaveBeenCalledTimes(2);
+  expect(f.pending).toHaveBeenCalled();
+});
+
+it("relocates a released Python report after interrupted guest uploads without reclaiming occupied paths", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const released = await seedReleased(f);
+  const preserved = new Map<string, string>();
+  let restored = false;
+  const publish = vi.fn<PublishSkill>(async ({ destination }) => {
+    if (preserved.has(destination)) {
+      return "occupied";
+    }
+    if (!restored) {
+      preserved.set(destination, "partial");
+      throw new Error("upload interrupted after directory creation");
+    }
+    return "verified";
+  });
+  const sync = pythonOnlyRemote(f, publish);
+  expect(await sync()).toEqual([]);
+  expect(publish).toHaveBeenCalledTimes(1);
+  const first = publish.mock.calls[0]![0];
+  expect(await sync()).toEqual([]);
+  expect(preserved.size).toBe(2);
+  restored = true;
+  f.pending.mockClear();
+  const [usage] = await sync();
+  const last = publish.mock.calls.at(-1)![0];
+  expect(last.files).toEqual(first.files);
+  expect(last.files.map((file) => file.path)).toContain("helper.py");
+  expect(preserved.has(last.destination)).toBe(false);
+  expect(usage).toMatchObject({
+    readPath: path.join(f.target, "skills", last.destination, "SKILL.md"),
+    sourceRevision: released.revision,
+  });
+  expect(await fs.readFile(usage!.readPath)).toEqual(await fs.readFile(released.readPath));
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await sync()).toEqual([usage]);
+  expect(publish.mock.calls.at(-1)![0].destination).toBe(last.destination);
+  f.selection.backend = undefined;
+  expect(await sync()).toEqual([usage]);
+  expect([...preserved.values()]).toEqual(["partial", "partial"]);
+});
+
+it("keeps a released remote helper until the guest can run the replacement", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const { helper, revision, readPath } = await seedReleased(f);
+  const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  const prepare = vi.fn(async () => {});
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  const publish = vi
+    .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+    .mockResolvedValue("verified");
+  const backend = {
+    ...guest("managed-guest"),
+    id: "managed",
+    runShellCommand,
+    skillRuntimeTransport: { prepare, runCommand, publish },
+  };
+  const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+  await sync();
+  expect(f.bound).toHaveBeenCalledWith("qualify");
+  await fs.access(helper);
+  f.selection.backend = backend;
+  runCommand.mockImplementation(async ({ script, stdin }) => {
+    expect(script).toBe("exec /bin/sh -s");
+    expect(stdin).toContain("imagePath=$PATH");
+    const legacy = String(stdin).includes("for name in python3 python");
+    return {
+      code: legacy ? 0 : 3,
+      stdout: Buffer.from(legacy ? "ready" : ""),
+      stderr: Buffer.alloc(0),
+    };
+  });
+  f.pending.mockClear();
+  expect(await sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledBefore(runCommand);
+  expect(runShellCommand).not.toHaveBeenCalled();
+  expect(publish.mock.calls[0]?.[0].destination).toBe(path.basename(path.dirname(readPath)));
+  expect(publish.mock.calls[0]?.[0].files.map((file) => file.path)).toContain("helper.py");
+  runCommand.mockResolvedValue(installedNodeProbe());
+  publish
+    .mockRejectedValueOnce(new Error("remote destination has other files"))
+    .mockRejectedValueOnce(new Error("lost plugin checkpoint"));
+  for (const attempt of ["conflicting destination", "lost plugin checkpoint"]) {
+    expect(await sync(), attempt).toEqual([]);
+    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("remote workspace"), "demo");
+    expect(await fs.readFile(helper, "utf8")).toBeTruthy();
+    f.pending.mockClear();
+  }
+  const [current] = await sync();
+  expect(current?.sourceRevision).toBe(f.revision);
+  const delivered = publish.mock.calls.at(-1)![0];
+  expect(delivered.destination).toBe(path.basename(path.dirname(current!.readPath)));
+  expect(delivered.destination).toBe(publish.mock.calls[1]![0].destination);
+  expect(delivered.files.find((file) => file.path === "SKILL.md")?.bytes).toEqual(
+    await fs.readFile(current!.readPath),
+  );
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+  publish.mockResolvedValueOnce("occupied");
+  const [recovered] = await sync();
+  expect(recovered?.readPath).not.toBe(current!.readPath);
+  expect(recovered?.sourceRevision).toBe(current!.sourceRevision);
+  expect(publish.mock.calls.at(-2)![0].destination).toBe(delivered.destination);
+  const relocated = publish.mock.calls.at(-1)![0];
+  expect(relocated.destination.startsWith(delivered.destination + "-")).toBe(true);
+  expect(relocated.destination.slice(delivered.destination.length + 1)).toMatch(/^[a-f0-9-]{36}$/u);
+  expect(recovered!.readPath).toBe(
+    path.join(f.target, "skills", relocated.destination, "SKILL.md"),
+  );
+  expect(relocated.files).toEqual(delivered.files);
+  expect(await fs.readFile(current!.readPath)).toEqual(await fs.readFile(recovered!.readPath));
+  expect(await sync()).toMatchObject([{ readPath: recovered!.readPath }]);
+  expect(f.pending).not.toHaveBeenCalled();
+  await fs.access(helper);
+  expect(runShellCommand).not.toHaveBeenCalled();
+});
+
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
+
+  it.skipIf(process.platform === "win32").each([
+    ["node", "disable", "ro"],
+    ["node", "allowlist", "none"],
+    ["node", "rollback", "ro"],
+    ["python", "rollback", "none"],
+    ["python", "disable", "none"],
+    ["python", "allowlist", "ro"],
+    ["python", "upgrade", "none"],
+    ["relocated", "upgrade", "ro"],
+    ["existing", "disable", "ro"],
+  ] as const)(
+    "retires a direct %s guest copy on %s with %s access",
+    async (initial, change, access) => {
+      try {
+        const { f } = await packagedModelUsage();
+        const { backend, prepare } = prepareUpgrade(f, access, "openshell");
+        const receipt = "e".repeat(64) + "-" + "f".repeat(64);
+        const published = new Map<string, string>();
+        const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
+        if (initial === "relocated") {
+          publish.mockResolvedValueOnce("occupied");
+        }
+        if (initial !== "existing") {
+          publish.mockImplementationOnce(async ({ destination, checkpoint }) => {
+            await checkpoint!();
+            published.set(destination, receipt);
+            return "verified" as const;
+          });
+        }
+        const retire = vi
+          .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"]>>()
+          .mockRejectedValueOnce(new Error("disconnected before removal"))
+          .mockImplementation(async ({ destination }) => {
+            published.delete(destination);
+          });
+        let node = initial === "node";
+        const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+          if (node) {
+            return installedNodeProbe();
+          }
+          const python = String(stdin).includes("for name in python3 python");
+          return {
+            code: python ? 0 : 3,
+            stdout: Buffer.from(python ? "ready" : ""),
+            stderr: Buffer.alloc(0),
+          };
+        });
+        await updateRegistry({
+          containerName: backend.runtimeId,
+          backendId: backend.id,
+          sessionKey: "upgrade",
+          workspaceDir: f.target,
+          image: "managed",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+        });
+        vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+        const turn = async (publicationScope = "original") => {
+          using lifetime = new DisposableStack();
+          const setup = lifetime.adopt(retainSandboxContainerUsage("upgrade"), (release) =>
+            release(),
+          );
+          const layout = await prepare(lifetime);
+          const result = layout.completeSkillRuntime
+            ? await layout.completeSkillRuntime(
+                {
+                  ...backend,
+                  configLabel: "managed",
+                  skillRuntimeTransport: {
+                    prepare: async () => {},
+                    runCommand,
+                    publish,
+                    listPublished: async () =>
+                      publicationScope === "original" ? new Map(published) : new Map(),
+                    retire,
+                    publicationScope,
+                  },
+                },
+                setup,
+              )
+            : layout;
+          return result.skillUsagePaths?.find((row) => row.skillName === "model-usage");
+        };
+        const previous = await turn();
+        const original = publish.mock.calls.at(-1)![0];
+        expect(previous?.readPath).toBe(
+          path.join(f.target, "skills", original.destination, "SKILL.md"),
+        );
+        expect(await fs.readFile(previous!.readPath, "utf8")).toContain(
+          node ? "'/usr/bin/node'" : "python3 -I -B",
+        );
+        if (initial === "relocated") {
+          expect(original.destination).not.toBe(publish.mock.calls[0]![0].destination);
+        }
+        publish.mockClear();
+        if (change === "rollback") {
+          const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+          const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+          expect(manifest.runtime.guestCopies[0]).not.toHaveProperty("receipt");
+          delete manifest.runtime;
+          manifest.destinations = {};
+          await fs.rm(path.dirname(previous!.readPath), { recursive: true });
+          await fs.writeFile(manifestPath, JSON.stringify(manifest));
+        }
+        if (change === "upgrade") {
+          node = true;
+          const current = await turn();
+          expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+          expect(current!.readPath).not.toBe(previous!.readPath);
+        } else {
+          if (change === "disable" || (change === "rollback" && node)) {
+            f.config.skills!.entries = { "model-usage": { enabled: false } };
+          } else {
+            f.config.skills!.allowBundled = ["elsewhere"];
+          }
+          expect(await turn("other gateway")).toBeUndefined();
+          expect(publish).not.toHaveBeenCalled();
+        }
+        expect(retire).not.toHaveBeenCalled();
+        if (initial !== "existing") {
+          const check = async () => {
+            const current = await turn();
+            if (change === "upgrade") {
+              expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+            } else {
+              expect(current).toBeUndefined();
+              expect(publish).not.toHaveBeenCalled();
+            }
+          };
+          await check();
+          expect(retire).toHaveBeenCalledOnce();
+          if (change !== "rollback") {
+            await fs.access(previous!.readPath);
+          }
+          await check();
+          expect(retire).toHaveBeenCalledTimes(2);
+          for (const [call] of retire.mock.calls) {
+            expect(call).toMatchObject({ destination: original.destination, receipt });
+            expect(call).not.toHaveProperty("files");
+          }
+          await check();
+          expect(retire).toHaveBeenCalledTimes(2);
+        }
+        await expect(fs.access(previous!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each(["edited", "missing", "disconnected", "swapped", "changed", "lost-reply"] as const)(
+    "retires independent guest copies around a deferred %s copy",
+    async (fault) => {
+      const f = await createFixture();
+      const receipts = new Map<string, string>();
+      const retired: string[] = [];
+      let blocked: string | undefined;
+      const backend: SandboxBackendHandle = {
+        ...guest("guest-copies"),
+        skillRuntimeTransport: {
+          publicationScope: "gateway",
+          prepare: async () => {},
+          runCommand: vi.fn(),
+          listPublished: async () => new Map(receipts),
+          publish: async ({ destination, checkpoint }) => {
+            if (receipts.has(destination)) {
+              return "verified";
+            }
+            await checkpoint!();
+            const created = "a".repeat(64) + "-" + String(receipts.size).repeat(64);
+            receipts.set(destination, created);
+            return "verified";
+          },
+          retire: async ({ destination, receipt }) => {
+            if (destination === blocked) {
+              throw new Error("disconnected");
+            }
+            expect(receipt).toBe(receipts.get(destination));
+            if (destination === middle) {
+              if (fault === "swapped") {
+                await fs.rename(path.dirname(file), saved);
+                await fs.cp(saved, path.dirname(file), { recursive: true });
+              } else if (fault === "changed") {
+                await fs.rm(file);
+                await fs.writeFile(file, "operator edit", { flag: "wx", mode });
+              }
+            }
+            receipts.delete(destination);
+            retired.push(destination);
+          },
+        },
+      };
+      f.selection.backend = backend;
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        container: backend.runtimeId,
+        family: "node",
+        executable: "/bin/node",
+      });
+      for (const revision of [1, 2, 3]) {
+        await fs.writeFile(path.join(f.skill, "helper.mjs"), `console.log(${revision});\n`);
+        await f.publish();
+        expect(await f.sync()).toHaveLength(1);
+      }
+      expect(receipts.size).toBe(3);
+      const [first, middle, last] = [...receipts.keys()];
+      const root = path.join(f.target, "skills");
+      const file = path.join(root, middle!, "SKILL.md");
+      const saved = path.join(f.target, "original");
+      const inFlight = fault === "swapped" || fault === "changed";
+      const bytes = await fs.readFile(file);
+      const mode = (await fs.stat(file)).mode & 0o777;
+      f.config.skills!.entries = { demo: { enabled: false } };
+      expect(await f.sync()).toEqual([]);
+      if (fault === "disconnected" || fault === "lost-reply") {
+        blocked = middle;
+      } else if (!inFlight) {
+        await fs.rm(file);
+        if (fault === "edited") {
+          await fs.writeFile(file, "operator edit", { flag: "wx", mode });
+        }
+      }
+      const cleanup = (publicationScope: string) =>
+        retireWorkspaceSkillGenerations({
+          qualified: [],
+          targetWorkspaceDir: f.target,
+          managedRemote: {
+            ...backend,
+            skillRuntimeTransport: { ...backend.skillRuntimeTransport!, publicationScope },
+          },
+          assertCurrent: () => {},
+          retire: async (run) => run(() => {}),
+        });
+      await cleanup("");
+      expect(retired).toEqual([]);
+      await cleanup("gateway");
+      const order = blocked ? [first, last, middle] : [first, middle, last];
+      expect(retired).toEqual(blocked ? [first, last] : order);
+      if (fault === "lost-reply") {
+        blocked = undefined;
+        await fs.rename(path.dirname(file), saved);
+        await fs.cp(saved, path.dirname(file), { recursive: true });
+        await cleanup("gateway");
+        expect(retired).toEqual(order);
+      }
+      const manifest = JSON.parse(
+        await fs.readFile(path.join(root, ".openclaw-sync.json"), "utf8"),
+      );
+      expect(manifest.runtime.guestCopies).toEqual([
+        expect.objectContaining({ destination: middle, ...(blocked ? {} : { retired: true }) }),
+      ]);
+      expect(manifest.runtime.guestCopies[0]).not.toHaveProperty("receipt");
+      expect([...receipts.keys()]).toEqual(blocked ? [middle] : []);
+      await fs.access(path.dirname(file));
+      for (const completed of [first, last]) {
+        await expect(fs.access(path.join(root, completed!))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
+      if (inFlight) {
+        await cleanup("gateway");
+        expect(retired).toEqual(order);
+      }
+      if (fault === "swapped" || fault === "lost-reply") {
+        expect(await fs.readFile(file)).toEqual(bytes);
+        await fs.rm(path.dirname(file), { recursive: true });
+        await fs.rename(saved, path.dirname(file));
+      }
+      if (fault === "edited" || fault === "changed") {
+        expect(await fs.readFile(file, "utf8")).toBe("operator edit");
+        await fs.rm(file);
+      }
+      if (fault !== "disconnected" && fault !== "swapped" && fault !== "lost-reply") {
+        await fs.writeFile(file, bytes, { flag: "wx", mode });
+      }
+      blocked = undefined;
+      await cleanup("gateway");
+      await cleanup("gateway");
+      expect(retired).toEqual(order);
+      await expect(fs.access(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.each(["before", "after"])(
+    "recovers an unacknowledged guest publication lost %s activation",
+    async (when) => {
+      const f = await createFixture();
+      const receipt = "e".repeat(64) + "-" + "f".repeat(64);
+      const fresh = "a".repeat(64) + "-" + "b".repeat(64);
+      const published = new Map<string, string>();
+      const publish = vi
+        .fn<PublishSkill>()
+        .mockImplementation(async (request) => {
+          if (when === "after") {
+            return "verified" as const;
+          }
+          await request.checkpoint!();
+          published.set(request.destination, fresh);
+          return "verified" as const;
+        })
+        .mockImplementationOnce(async (request) => {
+          await request.checkpoint!();
+          published.set(request.destination, receipt);
+          throw new Error(`lost ${when} guest activation`);
+        });
+      const retire = vi.fn(async ({ destination }: { destination: string }) => {
+        published.delete(destination);
+      });
+      const managedRemote = {
+        ...guest("guest-activation"),
+        skillRuntimeTransport: {
+          publicationScope: "gateway",
+          prepare: async () => {},
+          runCommand: vi.fn(),
+          publish,
+          listPublished: async () => new Map(published),
+          retire,
+        },
+      };
+      f.selection.backend = managedRemote;
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        container: managedRemote.runtimeId,
+        family: "node",
+        executable: "/bin/node",
+      });
+      expect(await f.sync()).toEqual([]);
+      const { destination } = publish.mock.calls[0]![0];
+      const manifest = JSON.parse(
+        await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+      );
+      expect(manifest.runtime?.guestCopies).toEqual([expect.objectContaining({ destination })]);
+      expect(manifest.runtime.guestCopies[0]).not.toHaveProperty("receipt");
+      expect(published.get(destination)).toBe(receipt);
+      const folder = path.join(f.target, "skills", destination);
+      const saved = path.join(f.target, "original");
+      if (when === "before") {
+        await fs.rename(folder, saved);
+        await fs.cp(saved, folder, { recursive: true });
+      }
+      expect(await f.sync()).toHaveLength(1);
+      expect(publish.mock.calls.at(-1)![0].destination).toBe(destination);
+      expect(published.get(destination)).toBe(when === "before" ? fresh : receipt);
+      f.config.skills!.entries = { demo: { enabled: false } };
+      expect(await f.sync()).toEqual([]);
+      const cleanup = () =>
+        retireWorkspaceSkillGenerations({
+          qualified: [],
+          targetWorkspaceDir: f.target,
+          managedRemote,
+          assertCurrent: () => {},
+          retire: async (run) => run(() => {}),
+        });
+      await cleanup();
+      if (when === "before") {
+        await fs.access(folder);
+        await fs.rm(folder, { recursive: true });
+        await fs.rename(saved, folder);
+        await cleanup();
+      }
+      expect(retire).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ destination, receipt: when === "before" ? fresh : receipt }),
+      );
+      await expect(fs.access(folder)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("refuses unscoped publication and checkpoints the host before selection", async () => {
+    const f = await createFixture();
+    const publish = vi.fn<PublishSkill>().mockImplementation(async ({ checkpoint }) => {
+      await checkpoint!();
+      return "verified" as const;
+    });
+    const transport = {
+      publicationScope: "  ",
+      prepare: async () => {},
+      runCommand: vi.fn(),
+      publish,
+      listPublished: vi.fn(async () => new Map<string, string>()),
+      retire: vi.fn(),
+    };
+    f.selection.backend = { ...guest("guest-retry"), skillRuntimeTransport: transport };
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      container: "guest-retry",
+      family: "node",
+      executable: "/bin/node",
+    });
+    expect(await f.sync()).toEqual([]);
+    expect(publish).not.toHaveBeenCalled();
+    transport.publicationScope = "gateway";
+    const filesystem = refresh.syncSkillsFilesystem;
+    const spy = vi.spyOn(refresh, "syncSkillsFilesystem").mockImplementation(async (...args) => {
+      const [request] = args;
+      if (
+        request.operation === "manifest" &&
+        (request.manifest as { skillsVersion: number }).skillsVersion !== -1 &&
+        publish.mock.calls.length
+      ) {
+        throw new Error("interrupted final selection");
+      }
+      return filesystem(...args);
+    });
+    await expect(f.sync()).rejects.toThrow("interrupted final selection");
+    spy.mockRestore();
+    expect(publish).toHaveBeenCalledOnce();
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.skillsVersion).toBe(-1);
+    expect(manifest.runtime.guestCopies).toEqual([
+      expect.objectContaining({ destination: publish.mock.calls[0]![0].destination }),
+    ]);
+  });
+
+  it.each([true, false])(
+    "defers guest cleanup until the last reader exits (created here: %s)",
+    async (owned) => {
+      const f = await createFixture();
+      const scopeKey = "guest-upgrade";
+      const runtimeId = "remote-helper";
+      const receipt = "c".repeat(64) + "-" + "d".repeat(64);
+      const published = new Map<string, string>();
+      const publish = vi.fn<PublishSkill>().mockResolvedValue("verified");
+      if (owned) {
+        publish.mockImplementationOnce(async ({ destination, checkpoint }) => {
+          await checkpoint!();
+          published.set(destination, receipt);
+          return "verified" as const;
+        });
+      }
+      const retireGuest = vi
+        .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["retire"]>>()
+        .mockRejectedValueOnce(new Error("guest disconnected"))
+        .mockImplementation(async ({ destination }) => {
+          published.delete(destination);
+        });
+      const backend = {
+        ...guest(runtimeId),
+        id: "managed",
+        configLabel: "fixture",
+        skillRuntimeTransport: {
+          publicationScope: "gateway",
+          prepare: vi.fn(async () => {}),
+          runCommand: vi.fn(),
+          publish,
+          listPublished: async () => new Map(published),
+          retire: retireGuest,
+        },
+      };
+      f.selection.backend = backend;
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        container: runtimeId,
+        family: "node",
+        executable: "/bin/node",
+      });
+      await updateRegistry({
+        containerName: runtimeId,
+        backendId: backend.id,
+        sessionKey: scopeKey,
+        workspaceDir: f.target,
+        image: backend.configLabel,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+      });
+      vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+      using use = await acquireSandboxRuntimeUse({ workspaceDir: f.target, scopeKey });
+      using lifetime = new DisposableStack();
+      const setupUse = lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) =>
+        release(),
+      );
+      const retire = async () => {
+        const qualified = await f.qualify();
+        expect(qualified).toHaveLength(1);
+        await retireUnusedSandboxSkillGenerations({
+          workspaceDir: f.target,
+          targetWorkspaceDir: f.target,
+          scopeKey,
+          materialized: false,
+          managedRemote: backend,
+          qualified,
+          setupUse,
+          assertCurrent: () => {},
+          retire: async (run) => {
+            await use.retireUnused(run);
+          },
+        });
+      };
+      const [prior] = await f.sync();
+      const original = publish.mock.calls[0]![0];
+      expect(await f.sync()).toEqual([prior]);
+      await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("new");\n');
+      await f.publish();
+      const [current] = await f.sync();
+      expect(current!.readPath).not.toBe(prior!.readPath);
+      const release = retainSandboxContainerUsage(scopeKey);
+      try {
+        await retire();
+        expect(retireGuest).not.toHaveBeenCalled();
+        await fs.access(prior!.readPath);
+      } finally {
+        release();
+      }
+      if (owned) {
+        await retire();
+        expect(retireGuest).toHaveBeenCalledOnce();
+        await fs.access(prior!.readPath);
+      }
+      await retire();
+      if (owned) {
+        expect(retireGuest).toHaveBeenCalledTimes(2);
+        expect(retireGuest.mock.calls[1]![0]).toMatchObject({
+          destination: original.destination,
+          receipt,
+        });
+        expect(retireGuest.mock.calls[1]![0]).not.toHaveProperty("files");
+      } else {
+        expect(retireGuest).not.toHaveBeenCalled();
+      }
+      await expect(fs.access(prior!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await fs.access(current!.readPath);
+      expect(await f.qualify()).toEqual([]);
+    },
+  );
 
   it.for([
     "upgrade",
@@ -684,7 +1997,8 @@ describe("registered guests upgrading a released workspace", () => {
         await retireUnusedSandboxSkillGenerations({
           workspaceDir,
           targetWorkspaceDir: f.target,
-          materializedScopeKey: materialized ? scopeKey : undefined,
+          scopeKey,
+          materialized,
           qualified,
           setupUse,
           assertCurrent: () => {},
@@ -838,7 +2152,7 @@ it.each(["upgrade", "revoke", "both-first"] as const)(
       expect(await f.sync([])).toEqual([]);
       expect(f.bound).toHaveBeenCalledExactlyOnceWith("bind");
       expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
-      expect(probe).toHaveBeenCalledTimes(2);
+      expect(probe).toHaveBeenCalledTimes(3);
       f.selection.backend = backend;
       probe.mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
       expect(await f.sync()).toEqual([]);
@@ -1082,7 +2396,7 @@ it.each(["node", "bun"] as const)(
     });
     const [usage] = await f.sync();
     expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
-      `run JavaScript helpers with \`/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill '/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
+      `run JavaScript helpers with \`/bin/sh -c 'unset NODE_OPTIONS NODE_PATH && exec "$@"' openclaw-skill '/opt/custom runtime/bin/${family}'${family === "bun" ? " --config=/dev/null --no-env-file --no-install" : ""}\``,
     );
     expect(usage!.sourceRevision).toBe(sourceRevision);
   },
@@ -1100,7 +2414,7 @@ it("defers an older Bun projection until it can publish the corrected invocation
   const [published] = await f.sync();
   const directory = path.dirname(published!.readPath);
   const oldInstructions = (await fs.readFile(published!.readPath, "utf8")).replace(
-    "'/usr/bin/bun' --no-env-file --no-install",
+    "'/usr/bin/bun' --config=/dev/null --no-env-file --no-install",
     "'/usr/bin/bun' --no-install",
   );
   const mode = (await fs.stat(published!.readPath)).mode & 0o777;
@@ -1126,7 +2440,9 @@ it("defers an older Bun projection until it can publish the corrected invocation
   expect(f.admission).not.toHaveBeenCalled();
   await f.publish();
   const [corrected] = await f.sync();
-  expect(await fs.readFile(corrected!.readPath, "utf8")).toContain(" --no-env-file --no-install");
+  expect(await fs.readFile(corrected!.readPath, "utf8")).toContain(
+    " --config=/dev/null --no-env-file --no-install",
+  );
   expect(await fs.readFile(path.join(oldDirectory, "SKILL.md"), "utf8")).toBe(oldInstructions);
 });
 

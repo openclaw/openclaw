@@ -16,6 +16,7 @@ import {
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
+import { buildSandboxEnv } from "../bash-tools.shared.js";
 import type {
   SandboxBackendHandle,
   SandboxBackendCommandParams,
@@ -26,6 +27,12 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import type { SandboxMountPlan } from "./mount-plan.js";
 import { compareSandboxMountPlan } from "./mount-plan.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
+import {
+  buildRemoteCommand,
+  buildRemoteWorkdirValidationCommand,
+  remoteExecEnvironment,
+  shellEscape,
+} from "./remote-shell-command.js";
 
 type ContainerSkillRuntimeOwner = {
   engine: SandboxContainerEngine;
@@ -34,7 +41,7 @@ type ContainerSkillRuntimeOwner = {
   mountPlan: SandboxMountPlan;
   containerOnlyMounts: readonly string[];
   runRuntimeProbe: (
-    input: SandboxBackendCommandParams & { pathPrepend?: string[] },
+    input: SandboxBackendCommandParams & { pathPrepend?: string[]; executable?: string },
   ) => Promise<SandboxBackendCommandResult>;
   assertCurrent: () => void;
 };
@@ -57,20 +64,66 @@ export function bindSandboxSkillRuntimeOwner(
   runtimeOwners.set(backend, owner);
 }
 
+function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeOwner | undefined {
+  const transport = backend.skillRuntimeTransport;
+  if (!transport) {
+    return undefined;
+  }
+  return {
+    prepareRuntime: transport.prepare,
+    runRuntimeProbe: ({ script, args, pathPrepend, executable, ...probeOptions }) => {
+      const workdir = backend.workdir;
+      const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
+      const env = buildSandboxEnv({
+        containerWorkdir: workdir,
+        sandboxEnv: backend.env,
+        pathPrepend,
+      });
+      return transport.runCommand(
+        {
+          ...probeOptions,
+          script: "exec /bin/sh -s",
+          stdin: [
+            "imagePath=$PATH",
+            ...remoteExecEnvironment(env),
+            `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
+            buildRemoteCommand(["set", "--", ...(args ?? [])]),
+            script,
+            "",
+          ].join("\n"),
+        },
+        [...(env.PATH ?? "").split(":"), ...(executable ? [executable] : [])],
+      );
+    },
+  };
+}
+
 async function prepareRuntimeOwner(
   backend: SandboxBackendHandle,
   parent?: AbortSignal,
   pathPrepend?: string[],
-): Promise<SandboxSkillRuntimeOwner | undefined> {
-  const owner = runtimeOwners.get(backend);
-  if (owner && "prepareRuntime" in owner) {
-    await owner.prepareRuntime?.(parent);
-    parent?.throwIfAborted();
+  getBudget: () => SkillRuntimeBudget = () => createSkillRuntimeBudget(parent),
+): Promise<{ owner: SandboxSkillRuntimeOwner; budget: SkillRuntimeBudget } | undefined> {
+  parent?.throwIfAborted();
+  const owner = runtimeOwners.get(backend) ?? remoteRuntimeOwner(backend);
+  if (!owner) {
+    return undefined;
   }
-  if (!owner || !pathPrepend?.length) {
-    return owner;
+  const probeBudget = backend.skillRuntimeTransport?.initialWorkspaceCopy ? undefined : getBudget();
+  if ("prepareRuntime" in owner) {
+    const signal = probeBudget?.signal ?? parent;
+    signal?.throwIfAborted();
+    await owner.prepareRuntime?.(signal);
+    signal?.throwIfAborted();
   }
-  return { ...owner, runRuntimeProbe: (input) => owner.runRuntimeProbe({ ...input, pathPrepend }) };
+  const budget = probeBudget ?? getBudget();
+  budget.signal.throwIfAborted();
+  return {
+    budget,
+    owner: pathPrepend?.length
+      ? { ...owner, runRuntimeProbe: (input) => owner.runRuntimeProbe({ ...input, pathPrepend }) }
+      : owner,
+  };
 }
 
 export type SandboxSkillRuntimeAdmission =
@@ -92,7 +145,7 @@ export type SandboxSkillRuntimeAdmission =
   | { kind: "pending"; reason: string };
 
 const MINIMUM_BUN_VERSION = "1.3.3";
-const INSTALLED_RUNTIME = `Node or Bun ${MINIMUM_BUN_VERSION} or later`;
+const INSTALLED_RUNTIME = `a patched Node (24.24.0+ or 26.15.1+) or Bun ${MINIMUM_BUN_VERSION} or later`;
 const RUNTIME_PENDING = `Resume a sandboxed turn to qualify bundled helpers. If the runtime is incompatible, provide ${INSTALLED_RUNTIME} in the image.`;
 
 export type SkillRuntimeBudget = { signal: AbortSignal; timeoutMs: number };
@@ -123,7 +176,11 @@ async function probeInstalledRuntime(
     "const [executable,expectedFamily]=process.argv.slice(-2)",
     'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
     `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
-    'const supported=family===expectedFamily&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+    'const [major,minor,patch]=process.versions.node.split(".").map(Number)',
+    "const affectedLts=major===26&&(minor<15||(minor===15&&patch<1))",
+    "const affectedAlpha=/^27\\.0\\.0-alpha\\.0\\.[0-3]\\./u.test(process.versions.node)",
+    'const jsonReady=family==="bun"||!(affectedLts||affectedAlpha)',
+    'const supported=family===expectedFamily&&jsonReady&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
     "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable}));if(!supported)process.exitCode=3;",
   ].join(";");
   const probeInstalled = `probe() {
@@ -157,6 +214,7 @@ async function probeInstalledRuntime(
 done
 exit 3`
     }`,
+    ...(!("engine" in owner) && requiredRuntime ? { executable: requiredRuntime.executable } : {}),
     args: requiredRuntime ? [requiredRuntime.executable, requiredRuntime.family] : undefined,
     allowFailure: true,
     signal,
@@ -206,13 +264,16 @@ export async function canRunReleasedSkill(
   backend: SandboxBackendHandle,
   parent?: AbortSignal,
   pathPrepend?: string[],
+  getBudget?: () => SkillRuntimeBudget,
 ): Promise<boolean> {
-  parent?.throwIfAborted();
-  const owner = await prepareRuntimeOwner(backend, parent, pathPrepend);
-  if (!owner) {
+  const prepared = await prepareRuntimeOwner(backend, parent, pathPrepend, getBudget);
+  if (!prepared) {
     return false;
   }
-  const { signal } = createSkillRuntimeBudget(parent);
+  const {
+    owner,
+    budget: { signal },
+  } = prepared;
   const image = "engine" in owner ? await inspectRuntimeImage(owner, signal) : undefined;
   const result = await owner.runRuntimeProbe({
     script: `for name in python3 python; do
@@ -272,6 +333,7 @@ export async function admitSandboxSkillRuntime(params: {
   guestSkillsDir: string;
   rootIdentity: string;
   signal?: AbortSignal;
+  getBudget?: () => SkillRuntimeBudget;
   requireFresh?: boolean;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
   stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
@@ -283,11 +345,13 @@ export async function admitSandboxSkillRuntime(params: {
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
   params.signal?.throwIfAborted();
-  const owner = backend && (await prepareRuntimeOwner(backend, params.signal, params.pathPrepend));
-  if (!backend || !owner) {
+  const prepared =
+    backend &&
+    (await prepareRuntimeOwner(backend, params.signal, params.pathPrepend, params.getBudget));
+  if (!backend || !prepared) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
-  const budget = createSkillRuntimeBudget(params.signal);
+  const { owner, budget } = prepared;
   const { signal } = budget;
   if (!("engine" in owner)) {
     const installed = await probeInstalledRuntime(owner, signal, params.requiredRuntime);
@@ -295,7 +359,7 @@ export async function admitSandboxSkillRuntime(params: {
       ? { kind: "installed", container: backend.runtimeId, ...installed }
       : {
           kind: "pending",
-          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive SSH commands, then resume a sandboxed turn.`,
+          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive ${backend.id === "ssh" ? "SSH" : backend.id} commands, then resume a sandboxed turn.`,
         };
   }
   owner.assertCurrent();

@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSandboxPath } from "../../agents/sandbox-paths.js";
+import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import {
   admitSandboxSkillRuntime,
   canRunReleasedSkill,
@@ -29,17 +30,14 @@ import {
 } from "../../shared/sandbox-node-runtime.js";
 import { resolveUserPath } from "../../utils.js";
 import { isSessionSkillEnabled } from "../discovery/agent-filter.js";
+import { isSkillPromptVisible } from "../discovery/skill-index.js";
 import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
 import {
   prepareSkillLibrarySelection,
   readSelectedSkillLibraryFiles,
 } from "../library/selection.js";
-import {
-  bumpSkillsSnapshotVersion,
-  getSkillsSnapshotVersion,
-  getSkillsResourceVersion,
-} from "../runtime/refresh-state.js";
-import { syncSkillsFilesystem } from "../runtime/refresh.js";
+import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/refresh-state.js";
+import { invalidateSyncedSkillSources, syncSkillsFilesystem } from "../runtime/refresh.js";
 import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "../runtime/snapshot-config-fingerprint.js";
 import { resolveSkillKey } from "../skill-key.js";
@@ -66,16 +64,19 @@ import {
 import {
   generationSlot,
   isSkillRuntimeDestination,
+  obsoleteSkillDestinations,
   parseSyncedSkillRuntime,
+  planSkillRetirement,
   projectSandboxSkillFiles,
   readSyncedSkillGeneration,
   skillRetirementCandidates,
   skillRuntimeDestinations,
   type SyncedSkillGeneration,
+  type SyncedGuestCopy,
   type SyncedSkillRuntime,
 } from "./workspace-skill-runtime-generation.js";
 import { resolveCustodianSkillAgentId } from "./workspace-skill-sources.js";
-import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
+import { readSyncedSkillHost, SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 
 const skillsLogger = createSubsystemLogger("skills");
 const skillsSyncTails = new Map<string, Promise<void>>();
@@ -123,9 +124,19 @@ function readSyncedSkillKey(selection: { identity: string; skillName: string }) 
   return parsed?.skillName === selection.skillName ? parsed.skillKey : undefined;
 }
 
+type GuestPublisher = Pick<SandboxBackendHandle, "id" | "runtimeId" | "skillRuntimeTransport">;
+
+function guestCopyOwner(backend: GuestPublisher | undefined) {
+  const scope = backend?.skillRuntimeTransport?.publicationScope;
+  return backend && scope?.trim()
+    ? sha256Hex(JSON.stringify([backend.id, backend.runtimeId, scope]))
+    : undefined;
+}
+
 export async function retireWorkspaceSkillGenerations(params: {
   qualified: SyncedSkillGeneration[];
   registeredConsumers?: string[];
+  managedRemote?: GuestPublisher;
   targetWorkspaceDir: string;
   signal?: AbortSignal;
   stateOwnerPath?: SandboxStateOwnerPath;
@@ -162,12 +173,96 @@ export async function retireWorkspaceSkillGenerations(params: {
         if (!prepared || !("target" in prepared)) {
           throw new Error("Sandbox generation retirement has no current directory.");
         }
+        const registeredConsumers = params.registeredConsumers?.map((name) => sha256Hex(name));
+        const manifest = parseSyncedSkillsManifest(prepared.manifest);
+        const runtime = manifest?.runtime ?? { generations: [] };
+        const settledGuestCopies: SyncedGuestCopy[] = [];
+        const remote = params.managedRemote;
+        const transport = remote?.skillRuntimeTransport;
+        const retireGuest = transport?.retire;
+        const owner = guestCopyOwner(remote);
+        if (manifest && retireGuest && transport?.listPublished && owner) {
+          const copies = runtime.guestCopies?.filter((copy) => copy.owner === owner) ?? [];
+          let published: ReadonlyMap<string, string>;
+          const defer = (error: unknown) => {
+            assertCurrent();
+            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+              throw error;
+            }
+            skillsLogger.warn("Deferred old guest skill cleanup until the next idle turn", {
+              error,
+            });
+          };
+          let obsolete: Set<string>;
+          try {
+            published = await transport.listPublished();
+            assertCurrent();
+            if (!copies.length && !published.size && !params.qualified.length) {
+              return;
+            }
+            const next = await planSkillRetirement(
+              directory,
+              runtime,
+              params.qualified,
+              async (arch) => {
+                const node = await syncSkillsFilesystem(
+                  { operation: "verify-node", target: prepared.target, arch },
+                  assertCurrent,
+                  phase,
+                  params.stateOwnerPath,
+                );
+                return Boolean(node && "executable" in node);
+              },
+              registeredConsumers,
+            );
+            assertCurrent();
+            obsolete = obsoleteSkillDestinations(
+              { ...runtime, guestCopies: copies },
+              { ...(next ?? runtime), guestCopies: undefined },
+              manifest.destinations,
+              published.keys(),
+            );
+          } catch (error) {
+            defer(error);
+            return;
+          }
+          const guards = new Map(
+            copies.filter((copy) => !copy.retired).map((copy) => [copy.destination, copy]),
+          );
+          let deferred = false;
+          for (const destination of new Set([...published.keys(), ...guards.keys()])) {
+            if (!isSkillRuntimeDestination(destination) || !obsolete.has(destination)) {
+              continue;
+            }
+            try {
+              assertCurrent();
+              const receipt = published.get(destination);
+              if (receipt !== undefined) {
+                const { signal } = createSkillRuntimeBudget(params.signal);
+                await retireGuest({ destination, receipt, signal });
+                assertCurrent();
+                signal.throwIfAborted();
+              }
+              const guard = guards.get(destination);
+              if (guard) {
+                settledGuestCopies.push(guard);
+              }
+            } catch (error) {
+              defer(error);
+              deferred = true;
+            }
+          }
+          if (deferred && !settledGuestCopies.length && !copies.some((copy) => copy.retired)) {
+            return;
+          }
+        }
         const result = await syncSkillsFilesystem(
           {
             operation: "retire-generations",
             target: prepared.target,
             qualified: params.qualified,
-            registeredConsumers: params.registeredConsumers?.map((name) => sha256Hex(name)),
+            registeredConsumers,
+            ...(settledGuestCopies.length ? { settledGuestCopies } : {}),
           },
           assertCurrent,
           phase,
@@ -337,9 +432,11 @@ export async function syncWorkspaceSkills(params: {
   stateOwnerPath?: SandboxStateOwnerPath;
   sandboxRuntime?: Omit<
     Parameters<typeof admitSandboxSkillRuntime>[0],
-    "stage" | "rootIdentity" | "requireFresh"
+    "stage" | "rootIdentity" | "requireFresh" | "budget"
   > & {
     contextKey: string;
+    seedReleased?: boolean;
+    onStarting?: (skillName: string) => void;
     onPending: (reason: string, skillName: string) => void;
     onSelection: (mode: "bind" | "qualify") => void;
     onQualified?: (qualified: SyncedSkillGeneration[]) => void;
@@ -475,6 +572,7 @@ export async function syncWorkspaceSkills(params: {
       ? (manifest?.runtime?.legacyRetirements ?? []).filter(globallyAllowed)
       : [];
     const sandboxRuntime = params.sandboxRuntime;
+    const guestCopies = sandboxRuntime ? [...(manifest?.runtime?.guestCopies ?? [])] : [];
     const selections = new Map(
       sandboxRuntime
         ? manifest?.runtime?.selections
@@ -504,16 +602,21 @@ export async function syncWorkspaceSkills(params: {
       return !selection || selection.destination === destination;
     };
     const runtimeState = (committed: SyncedSkillGeneration[]): SyncedSkillRuntime | undefined =>
-      committed.length || legacyRetirements.length || selections.size
+      committed.length || legacyRetirements.length || selections.size || guestCopies.length
         ? {
             generations: committed,
+            ...(guestCopies.length ? { guestCopies } : {}),
             ...(selections.size ? { selections: [...selections.values()] } : {}),
             ...(legacyRetirements.length ? { legacyRetirements } : {}),
           }
         : undefined;
     const knownRuntimeDestinations = skillRuntimeDestinations(runtimeState(generations));
+    const pendingGuestCleanup = guestCopies.some(
+      (copy) => !knownRuntimeDestinations.has(copy.destination),
+    );
+    const publishedGuestDestinations = new Set(guestCopies.map((copy) => copy.destination));
     if (params.sandboxRuntime && manifest?.runtime) {
-      params.sandboxRuntime.onSelection("bind");
+      params.sandboxRuntime.onSelection(pendingGuestCleanup ? "qualify" : "bind");
       const revokedDestinations = skillRuntimeDestinations(manifest.runtime);
       for (const destination of knownRuntimeDestinations) {
         revokedDestinations.delete(destination);
@@ -523,7 +626,9 @@ export async function syncWorkspaceSkills(params: {
         selections.size !== (manifest.runtime.selections?.length ?? 0)
       ) {
         for (const relativePath of revokedDestinations) {
-          await filesystem({ operation: "remove", target, relativePath });
+          if (!publishedGuestDestinations.has(relativePath)) {
+            await filesystem({ operation: "remove", target, relativePath });
+          }
         }
         manifest = {
           ...manifest,
@@ -538,7 +643,7 @@ export async function syncWorkspaceSkills(params: {
         await filesystem({ operation: "manifest", target, manifest, durable: true });
         syncedSkillsUsageCache.delete(targetSkillsDir);
         cachedUsage = undefined;
-        bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
+        invalidateSyncedSkillSources(targetDir);
       }
     }
     const discovery = params.sandboxRuntime
@@ -666,6 +771,8 @@ export async function syncWorkspaceSkills(params: {
     entries.push(...libraryEntries);
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
+    const resolveDestination = (filePath: string) =>
+      resolveSandboxPath({ filePath, cwd: targetSkillsDir, root: targetSkillsDir });
     const plans: Array<{
       destinationPath?: string;
       entry: SkillEntry;
@@ -687,11 +794,7 @@ export async function syncWorkspaceSkills(params: {
         if (!base || base === "." || base === "..") {
           throw new Error("invalid source directory name");
         }
-        destinationPath = resolveSandboxPath({
-          filePath: base,
-          cwd: targetSkillsDir,
-          root: targetSkillsDir,
-        }).resolved;
+        destinationPath = resolveDestination(base).resolved;
       } catch (error) {
         const message = error instanceof Error ? error.message : JSON.stringify(error);
         skillsLogger.warn(`Failed to resolve safe destination for ${entry.skill.name}: ${message}`);
@@ -702,6 +805,7 @@ export async function syncWorkspaceSkills(params: {
 
     const preservedRuntime = new Set([
       ...knownRuntimeDestinations,
+      ...publishedGuestDestinations,
       ...preservedLegacyDestinations.values(),
     ]);
     const committedGenerations = [...generations];
@@ -752,10 +856,14 @@ export async function syncWorkspaceSkills(params: {
             (row) => row.contextKey === sandboxRuntime.contextKey,
           )
         : [];
+    let sharedBudget: SkillRuntimeBudget | undefined;
+    const admissionBudget = () =>
+      (sharedBudget ??= createSkillRuntimeBudget(sandboxRuntime?.signal));
     const admit = (requiredRuntime?: SandboxSkillRuntimeInvocation) =>
       sandboxRuntime &&
       admitSandboxSkillRuntime({
         ...sandboxRuntime,
+        getBudget: admissionBudget,
         requireFresh: replacements.length > 0,
         rootIdentity: sha256Hex(
           JSON.stringify([
@@ -786,73 +894,164 @@ export async function syncWorkspaceSkills(params: {
               }
             : undefined,
       }).catch(admissionFailure);
+    const entryIdentity = async (name: string) => {
+      assertCurrent?.();
+      const stat = await fsp
+        .lstat(path.join(targetSkillsDir, name), { bigint: true })
+        .catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENAMETOOLONG")) {
+            throw error;
+          }
+          return undefined;
+        });
+      assertCurrent?.();
+      return stat ? `${stat.dev}:${stat.ino}` : undefined;
+    };
+    const writeGeneration = async (
+      destination: string,
+      files: Awaited<ReturnType<typeof readSkillBundleTree>>,
+      revision: string,
+    ) => {
+      const publication = await filesystem({
+        operation: "generation",
+        target,
+        destination,
+        files,
+        revision,
+      });
+      assertCurrent?.();
+      if (!publication || !("generation" in publication)) {
+        throw new Error("Sandbox skill publication returned no result.");
+      }
+      return publication.generation;
+    };
     const verifiedOffline = new Set<LinuxNodeRuntimeArch>();
     let releasedRuntimeReady: boolean | undefined;
-    const retainPredecessor = async (
-      plan: (typeof plans)[number],
+    const canUseReleased = async () => {
+      if (!sandboxRuntime?.backend) {
+        return false;
+      }
+      releasedRuntimeReady ??= await canRunReleasedSkill(
+        sandboxRuntime.backend,
+        sandboxRuntime.signal,
+        sandboxRuntime.pathPrepend,
+        admissionBudget,
+      ).catch((error: unknown) => {
+        admissionFailure(error);
+        return false;
+      });
+      assertCurrent?.();
+      sandboxRuntime.signal?.throwIfAborted();
+      return releasedRuntimeReady;
+    };
+    type RuntimeChoice = { usage: SkillUsagePath; generation?: SyncedSkillGeneration };
+    type Plan = (typeof plans)[number];
+    const select = (plan: Plan, { usage, generation }: RuntimeChoice) => {
+      plan.destinationPath = path.dirname(usage.readPath);
+      retainedUsage.set(plan.identity, usage);
+      if (generation) {
+        selectedRuntime.set(plan.identity, generation);
+      } else {
+        selectedRuntime.delete(plan.identity);
+      }
+    };
+    const resolvePredecessor = async (
+      plan: Plan,
       source: BundledSandboxSkillSource,
-    ) => {
+      rejected?: ReadonlySet<string>,
+    ): Promise<RuntimeChoice | undefined> => {
       if (
         !sandboxRuntime ||
         !source.predecessors?.length ||
         !globallyAllowed({ identity: plan.identity, skillName: plan.entry.skill.name })
       ) {
-        return false;
+        return undefined;
       }
-      const destination = preservedLegacyDestinations.get(plan.identity);
-      if (!destination || !canReport(plan.identity, destination)) {
-        return false;
+      const prior = preservedLegacyDestinations.get(plan.identity);
+      let destination = prior;
+      const slot = generationSlot({
+        contextKey: sandboxRuntime.contextKey,
+        identity: plan.identity,
+      });
+      const live = sandboxRuntime.backend;
+      if (
+        !destination &&
+        (live || !params.readOnlyTarget) &&
+        plan.destinationPath &&
+        source.kind === "ready" &&
+        source.predecessors.includes(source.revision) &&
+        !manifest?.destinations[plan.identity] &&
+        (!selections.has(slot) || (live && selections.get(slot)?.destination === null)) &&
+        !committedGenerations.some((row) => row.identity === plan.identity)
+      ) {
+        const name = path.basename(plan.destinationPath);
+        if (!isSkillRuntimeDestination(name)) {
+          return undefined;
+        }
+        preservedRuntime.add(name);
+        if (live ? !(await canUseReleased()) : !sandboxRuntime.seedReleased) {
+          return undefined;
+        }
+        if (!(await entryIdentity(name))) {
+          const written = await writeGeneration(
+            plan.destinationPath,
+            source.files,
+            source.revision,
+          );
+          if (!written.ok) {
+            return undefined;
+          }
+        }
+        destination = name;
+      }
+      if (!destination || rejected?.has(destination) || !canReport(plan.identity, destination)) {
+        return undefined;
       }
       const folder = path.join(targetSkillsDir, destination);
       let revision: string;
       try {
         if (!(await fsp.lstat(folder)).isDirectory()) {
-          return false;
+          return undefined;
         }
         revision = prepareSkillBundle(await readSkillBundleTree(folder)).revision;
       } catch {
-        return false;
+        return undefined;
       } finally {
         assertCurrent?.();
         sandboxRuntime.signal?.throwIfAborted();
       }
       if (!source.predecessors.includes(revision)) {
-        return false;
+        return undefined;
       }
-      if (sandboxRuntime.backend) {
-        releasedRuntimeReady ??= await canRunReleasedSkill(
-          sandboxRuntime.backend,
-          sandboxRuntime.signal,
-          sandboxRuntime.pathPrepend,
-        ).catch((error: unknown) => {
-          admissionFailure(error);
-          return false;
-        });
-        assertCurrent?.();
-        sandboxRuntime.signal?.throwIfAborted();
-        if (!releasedRuntimeReady) {
-          return false;
+      if (!prior) {
+        if (source.kind !== "ready" || revision !== source.revision) {
+          return undefined;
         }
+        preservedLegacyDestinations.set(plan.identity, destination);
+        runtimeSelectionChanged = true;
       }
-      plan.destinationPath = folder;
-      selectedRuntime.delete(plan.identity);
-      retainedUsage.set(plan.identity, {
-        skillName: plan.entry.skill.name,
-        skillFile: plan.entry.skill.filePath,
-        sourceFilePath: plan.entry.skill.filePath,
-        readPath: path.join(folder, "SKILL.md"),
-        skillSource: "bundled",
-        sourceArtifact: source.relativePath,
-        sourceRevision: revision,
-      });
-      return true;
+      if (prior && sandboxRuntime.backend && !(await canUseReleased())) {
+        return undefined;
+      }
+      return {
+        usage: {
+          skillName: plan.entry.skill.name,
+          skillFile: plan.entry.skill.filePath,
+          sourceFilePath: plan.entry.skill.filePath,
+          readPath: path.join(folder, "SKILL.md"),
+          skillSource: "bundled",
+          sourceArtifact: source.relativePath,
+          sourceRevision: revision,
+        },
+      };
     };
-    const retainGeneration = async (
-      plan: (typeof plans)[number],
+    const resolveGeneration = async (
+      plan: Plan,
       source: BundledSandboxSkillSource,
-    ) => {
+      rejected?: ReadonlySet<string>,
+    ): Promise<RuntimeChoice | undefined> => {
       if (!sandboxRuntime || source.retentionUnavailable) {
-        return false;
+        return undefined;
       }
       const previous =
         source.retained ??
@@ -862,8 +1061,12 @@ export async function syncWorkspaceSkills(params: {
             generation.origin === source.relativePath &&
             generation.contextKey === sandboxRuntime.contextKey,
         );
-      if (!previous || !canReport(plan.identity, previous.destination)) {
-        return false;
+      if (
+        !previous ||
+        rejected?.has(previous.destination) ||
+        !canReport(plan.identity, previous.destination)
+      ) {
+        return undefined;
       }
       const usage = await readSyncedSkillGeneration(
         targetSkillsDir,
@@ -872,13 +1075,13 @@ export async function syncWorkspaceSkills(params: {
       );
       assertCurrent?.();
       if (!usage) {
-        return false;
+        return undefined;
       }
       if (sandboxRuntime.backend) {
         const retained = await admit(previous.runtime);
         assertCurrent?.();
         if (!retained || retained.kind === "pending") {
-          return false;
+          return undefined;
         }
       } else if (previous.runtime.kind === "bundled") {
         const arch = (["x64", "arm64"] as const).find(
@@ -887,30 +1090,180 @@ export async function syncWorkspaceSkills(params: {
             previous.runtime.executable,
         );
         if (!arch) {
-          return false;
+          return undefined;
         }
         if (!verifiedOffline.has(arch)) {
-          const verified = await verifyExisting(
-            arch,
-            createSkillRuntimeBudget(sandboxRuntime.signal),
-          ).catch(admissionFailure);
+          const verified = await verifyExisting(arch, admissionBudget()).catch(admissionFailure);
           assertCurrent?.();
           if (!("executable" in verified) || verified.executable !== sandboxNodeExecutable(arch)) {
-            return false;
+            return undefined;
           }
           verifiedOffline.add(arch);
         }
       }
-      plan.destinationPath = path.join(targetSkillsDir, previous.destination);
-      retainedUsage.set(plan.identity, usage);
-      selectedRuntime.set(plan.identity, previous);
+      return { usage, generation: { ...previous } };
+    };
+    let checkpoint: SyncedSkillsManifest = manifest ?? {
+      destinations: {},
+      skillRootsFingerprint,
+      skillsVersion: -1,
+      sourceVersion: -1,
+    };
+    const writeCheckpoint = async (next: SyncedSkillsManifest) => {
+      await filesystem({ operation: "manifest", target, durable: true, manifest: next });
+      assertCurrent?.();
+      checkpoint = next;
+    };
+    const publisher = sandboxRuntime?.backend;
+    const transport = publisher?.skillRuntimeTransport;
+    const publishSelection = transport?.publish;
+    const owner = guestCopyOwner(publisher);
+    const deliver =
+      publisher &&
+      publishSelection &&
+      (async ({ usage, generation }: RuntimeChoice, verifyOnly = false) => {
+        const folder = path.dirname(usage.readPath);
+        const expected = generation?.revision ?? usage.sourceRevision;
+        try {
+          const destination = path.basename(folder);
+          const originalHost =
+            owner && !verifyOnly
+              ? (guestCopies.find(
+                  (copy) => copy.destination === destination && copy.revision === expected,
+                )?.host ?? (await readSyncedSkillHost(folder)))
+              : undefined;
+          const files = await readSkillBundleTree(folder);
+          const bundle = prepareSkillBundle(files);
+          assertCurrent?.();
+          if (bundle.revision !== expected) {
+            throw new Error(
+              "Sandbox skill files do not match the selected revision. Sync the skills and retry.",
+            );
+          }
+          const { signal } = admissionBudget();
+          signal.throwIfAborted();
+          const request = { destination, files: bundle.files, signal };
+          const matches = (row: SyncedGuestCopy) =>
+            row.owner === owner && row.destination === destination;
+          const recordCopy = async () => {
+            assertCurrent?.();
+            if (!owner || !originalHost) {
+              throw new Error("Skill publication requires a scoped host checkpoint.");
+            }
+            const copy = { owner, destination, revision: bundle.revision, host: originalHost };
+            const previous = guestCopies.findIndex(matches);
+            if (previous < 0) {
+              guestCopies.push(copy);
+            } else {
+              guestCopies[previous] = copy;
+            }
+            await writeCheckpoint({
+              ...checkpoint,
+              runtime: { generations: [], ...checkpoint.runtime, guestCopies: [...guestCopies] },
+            });
+          };
+          const result =
+            verifyOnly || (transport?.retire && (!owner || !transport.listPublished))
+              ? (await transport?.verify?.(request)) === true
+                ? "verified"
+                : "failed"
+              : await publishSelection({ ...request, checkpoint: owner ? recordCopy : undefined });
+          assertCurrent?.();
+          signal.throwIfAborted();
+          if (result === "failed") {
+            return result;
+          }
+          if (result === "occupied") {
+            return { files, revision: bundle.revision };
+          }
+          if (result !== "verified") {
+            throw new Error("The sandbox did not confirm skill delivery.");
+          }
+          return result;
+        } catch (error) {
+          assertCurrent?.();
+          sandboxRuntime?.signal?.throwIfAborted();
+          if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+            throw error;
+          }
+          skillsLogger.warn("Remote sandbox skill publication failed", {
+            skill: usage.skillName,
+            error,
+          });
+          return "failed" as const;
+        }
+      });
+    const deliveriesByPathAndRevision = new Map<
+      string,
+      Awaited<ReturnType<NonNullable<typeof deliver>>>
+    >();
+    const publish =
+      deliver &&
+      (async (choice: RuntimeChoice, phase: "publish" | "confirm" | "upgrade" = "publish") => {
+        const { usage, generation } = choice;
+        const key = JSON.stringify([usage.readPath, generation?.revision ?? usage.sourceRevision]);
+        let result = deliveriesByPathAndRevision.get(key);
+        if (!result) {
+          result = await deliver(choice);
+          if (
+            phase === "upgrade" &&
+            result === "failed" &&
+            transport?.verify &&
+            !sharedBudget?.signal.aborted
+          ) {
+            result = await deliver(choice, true);
+          }
+          if (phase !== "confirm" || result !== "failed") {
+            deliveriesByPathAndRevision.set(key, result);
+          }
+        }
+        return result;
+      });
+    const verifiedIncumbents = new Map<string, RuntimeChoice>();
+    const retainAvailable = async (
+      plan: Plan,
+      source: BundledSandboxSkillSource,
+      rejected?: ReadonlySet<string>,
+    ) => {
+      const choice =
+        verifiedIncumbents.get(plan.identity) ??
+        (sharedBudget?.signal.aborted
+          ? undefined
+          : ((await resolveGeneration(plan, source, rejected)) ??
+            (await resolvePredecessor(plan, source, rejected))));
+      if (!choice) {
+        return false;
+      }
+      select(plan, choice);
       return true;
     };
-    const retainAvailable = async (
-      plan: (typeof plans)[number],
-      source: BundledSandboxSkillSource,
-    ) => (await retainGeneration(plan, source)) || retainPredecessor(plan, source);
     if (sandboxRuntime && runtimeSources.size > 0) {
+      if (sandboxRuntime.backend && packagedSource) {
+        for (const plan of plans) {
+          const { identity } = plan;
+          const source = runtimeSources.get(plan.entry);
+          const slot = generationSlot({ contextKey: sandboxRuntime.contextKey, identity });
+          const selection = selections.get(slot);
+          const predecessor = preservedLegacyDestinations.get(identity);
+          const initialDestination =
+            manifest?.destinations[identity] === predecessor ? predecessor : undefined;
+          const destination = selection ? selection.destination : initialDestination;
+          if (!source || !destination || !plan.destinationPath) {
+            continue;
+          }
+          const choice =
+            predecessor === destination
+              ? await resolvePredecessor(plan, source)
+              : await resolveGeneration(plan, source);
+          if (
+            choice &&
+            path.basename(path.dirname(choice.usage.readPath)) === destination &&
+            (!publish || (await publish(choice, selection ? "confirm" : "upgrade")) === "verified")
+          ) {
+            verifiedIncumbents.set(identity, choice);
+          }
+        }
+      }
       const admission = packagedSource ? await admit() : undefined;
       assertCurrent?.();
       for (const plan of plans) {
@@ -945,6 +1298,13 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
+          if (
+            source.kind === "ready" &&
+            !sandboxRuntime.backend &&
+            isSkillPromptVisible(plan.entry)
+          ) {
+            sandboxRuntime.onStarting?.(plan.entry.skill.name);
+          }
           if (!(await retainAvailable(plan, source))) {
             plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
@@ -1002,19 +1362,6 @@ export async function syncWorkspaceSkills(params: {
 
     const destinationKey = (name: string) => (prepared.caseSensitive ? name : name.toLowerCase());
     const usedDirNames = new Set([SANDBOX_NODE_DIRECTORY, ...preservedRuntime].map(destinationKey));
-    const entryIdentity = async (name: string) => {
-      assertCurrent?.();
-      const stat = await fsp
-        .lstat(path.join(targetSkillsDir, name), { bigint: true })
-        .catch((error: unknown) => {
-          if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENAMETOOLONG")) {
-            throw error;
-          }
-          return undefined;
-        });
-      assertCurrent?.();
-      return stat ? `${stat.dev}:${stat.ino}` : undefined;
-    };
     const usedEntries = new Set<string>();
     const reserveEntry = async (name: string) => {
       if (!prepared.caseSensitive) {
@@ -1035,13 +1382,20 @@ export async function syncWorkspaceSkills(params: {
       return identity !== undefined && (fresh || usedEntries.has(identity));
     };
     const allocateDestination = async (base: string, fresh = false) => {
+      if (fresh && !isSkillRuntimeDestination(base)) {
+        throw new Error("Invalid sandbox skill generation name.");
+      }
       let name = base;
       for (let index = 2; await destinationUsed(name, fresh); index += 1) {
         name = `${base}-${index}`;
       }
+      const destination = resolveDestination(`./${name}`);
+      if (path.basename(destination.relative) !== name) {
+        throw new Error("Expected a single sandbox skill directory.");
+      }
       usedDirNames.add(destinationKey(name));
       await reserveEntry(name);
-      return name;
+      return destination;
     };
     const ordinaryPlans = plans.filter(
       (plan): plan is typeof plan & { destinationPath: string } =>
@@ -1070,8 +1424,8 @@ export async function syncWorkspaceSkills(params: {
       if (priorOrdinaryPlans.has(plan)) {
         continue;
       }
-      const name = await allocateDestination(path.basename(plan.destinationPath));
-      plan.destinationPath = path.join(targetSkillsDir, name);
+      const next = await allocateDestination(path.basename(plan.destinationPath));
+      plan.destinationPath = next.resolved;
     }
     const hasNonAsciiDestination = plans.some(
       (plan) =>
@@ -1178,30 +1532,24 @@ export async function syncWorkspaceSkills(params: {
     }
 
     if (params.sandboxRuntime) {
-      await filesystem({
-        operation: "manifest",
-        target,
-        durable: true,
-        manifest: {
-          ...(runtimeState(committedGenerations)
-            ? { runtime: runtimeState(committedGenerations) }
-            : {}),
-          destinations: Object.fromEntries([
-            ...[...priorOrdinaryPlans].map((plan) => [
-              plan.identity,
-              path.basename(plan.destinationPath),
-            ]),
-            ...preservedLegacyDestinations,
-            ...plans
-              .filter((plan) => pendingRuntimePlans.has(plan.identity) && plan.destinationPath)
-              .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
+      await writeCheckpoint({
+        ...(runtimeState(committedGenerations)
+          ? { runtime: runtimeState(committedGenerations) }
+          : {}),
+        destinations: Object.fromEntries([
+          ...[...priorOrdinaryPlans].map((plan) => [
+            plan.identity,
+            path.basename(plan.destinationPath),
           ]),
-          skillRootsFingerprint,
-          skillsVersion: -1,
-          sourceVersion: -1,
-        },
+          ...preservedLegacyDestinations,
+          ...plans
+            .filter((plan) => pendingRuntimePlans.has(plan.identity) && plan.destinationPath)
+            .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
+        ]),
+        skillRootsFingerprint,
+        skillsVersion: -1,
+        sourceVersion: -1,
       });
-      assertCurrent?.();
     }
 
     let copyFailed = false;
@@ -1339,34 +1687,29 @@ export async function syncWorkspaceSkills(params: {
         if (!existing) {
           const copy = runtimeCopies.get(plan.identity)!;
           if (await entryIdentity(generation.destination)) {
-            generation.destination = await allocateDestination(copy.base, true);
-            plan.destinationPath = path.join(targetSkillsDir, generation.destination);
+            const next = await allocateDestination(copy.base, true);
+            generation.destination = next.relative;
+            plan.destinationPath = next.resolved;
           }
-          const publication = await filesystem({
-            operation: "generation",
-            target,
-            destination: plan.destinationPath,
-            files: copy.files,
-            revision: generation.revision,
-          });
-          assertCurrent?.();
-          if (!publication || !("generation" in publication)) {
-            throw new Error("Sandbox skill publication returned no result.");
-          }
-          if (!publication.generation.ok) {
+          const written = await writeGeneration(
+            plan.destinationPath,
+            copy.files,
+            generation.revision,
+          );
+          if (!written.ok) {
             if (
-              publication.generation.error !== "content-mismatch" &&
+              written.error !== "content-mismatch" &&
               (await retainAvailable(plan, runtimeSource))
             ) {
               skillsLogger.warn("Keeping the verified sandbox skill after publication failed", {
                 skill: entry.skill.name,
-                reason: publication.generation.error,
+                reason: written.error,
               });
               continue;
             }
             runtimePending.set(
               entry.skill.name,
-              publication.generation.error === "write-failed"
+              written.error === "write-failed"
                 ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
                 : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
             );
@@ -1443,7 +1786,80 @@ export async function syncWorkspaceSkills(params: {
       assertCurrent?.();
       survivingPlans.push({ destinationPath, entry });
     }
-    if (params.sandboxRuntime) {
+    if (sandboxRuntime) {
+      if (publish) {
+        for (const plan of plans) {
+          const { identity, entry } = plan;
+          const usage = retainedUsage.get(identity);
+          const source = runtimeSources.get(entry);
+          if (!usage || !source || verifiedIncumbents.get(identity)?.usage === usage) {
+            continue;
+          }
+          const destination = path.basename(path.dirname(usage.readPath));
+          const rejected = new Set([destination]);
+          const generation = selectedRuntime.get(identity);
+          const result = await publish({ usage, generation });
+          if (result === "verified") {
+            continue;
+          }
+          if (typeof result === "object") {
+            try {
+              admissionBudget().signal.throwIfAborted();
+              const relocationSuffix = `-${randomUUID()}`;
+              const base = (runtimeCopies.get(identity)?.base ?? destination).slice(
+                0,
+                255 - relocationSuffix.length,
+              );
+              const { relative, resolved: nextPath } = await allocateDestination(
+                base + relocationSuffix,
+                true,
+              );
+              const written = await writeGeneration(nextPath, result.files, result.revision);
+              if (!written.ok) {
+                throw new Error("Could not allocate a fresh sandbox skill generation.");
+              }
+              const fresh = generation && { ...generation, destination: relative };
+              const next = fresh
+                ? await readSyncedSkillGeneration(targetSkillsDir, fresh, plan.entry.skill.filePath)
+                : { ...usage, readPath: path.join(nextPath, "SKILL.md") };
+              assertCurrent?.();
+              admissionBudget().signal.throwIfAborted();
+              if (!next) {
+                throw new Error("Could not verify the new sandbox skill generation.");
+              }
+              rejected.add(relative);
+              const relocated = { usage: next, generation: fresh };
+              if ((await publish(relocated)) === "verified") {
+                select(plan, relocated);
+                runtimeSelectionChanged = true;
+                continue;
+              }
+            } catch (error) {
+              admissionFailure(error);
+            }
+          }
+          if (await retainAvailable(plan, source, rejected)) {
+            const previous = retainedUsage.get(identity)!;
+            if (
+              verifiedIncumbents.get(identity)?.usage === previous ||
+              (!admissionBudget().signal.aborted &&
+                (await publish({ usage: previous, generation: selectedRuntime.get(identity) })) ===
+                  "verified")
+            ) {
+              pendingRuntimePlans.add(identity);
+              continue;
+            }
+          }
+          retainedUsage.delete(identity);
+          selectedRuntime.delete(identity);
+          plan.destinationPath = undefined;
+          runtimePending.set(
+            usage.skillName,
+            "Could not verify the selected skill in the remote workspace. Check storage, permissions and existing skill contents before retrying.",
+          );
+        }
+        assertCurrent?.();
+      }
       for (const { entry, identity, destinationPath } of plans) {
         if (runtimeSources.has(entry)) {
           recordSelection(
@@ -1506,7 +1922,7 @@ export async function syncWorkspaceSkills(params: {
       }
     }
     if (params.sandboxRuntime && runtimeSelectionChanged) {
-      bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
+      invalidateSyncedSkillSources(targetDir);
     }
     if (
       !copyFailed ||
@@ -1570,12 +1986,13 @@ export async function syncWorkspaceSkills(params: {
         durable: Boolean(params.sandboxRuntime),
       });
       assertCurrent?.();
-      if (replacements.length) {
-        sandboxRuntime?.onQualified?.(
-          replacements.filter(
-            (row) => selectedRuntime.get(row.identity)?.destination === row.destination,
-          ),
-        );
+      const qualified = replacements.filter(
+        (row) =>
+          retainedUsage.has(row.identity) &&
+          selectedRuntime.get(row.identity)?.destination === row.destination,
+      );
+      if (qualified.length || pendingGuestCleanup) {
+        sandboxRuntime?.onQualified?.(qualified);
       }
       const canCacheUsage = params.readOnlyTarget
         ? ordinaryPlans.every((plan) => trees[plan.identity]) &&

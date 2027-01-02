@@ -560,6 +560,15 @@ describe("sending a recalled prompt over a reply draft", () => {
     "/model status",
     "/goal status",
     "/goal clear",
+    "/loop status",
+    "/loop STATUS",
+    "/loop help",
+    "/loop HeLp",
+    "/acp doctor",
+    "/acp DoCtOr",
+    "/acp doctor unexpected",
+    "/acp sessions",
+    "/acp install",
   ])("sends only %s and keeps the reply and paste on the restored draft", async (command) => {
     const host = await recallAndSend(command, {
       "chat.send": (params: unknown) => ({
@@ -634,6 +643,16 @@ describe("sending a recalled prompt over a reply draft", () => {
     ["/goal start Review the budget", "/goal start Review the budget\n\nBudget notes"],
     ["/goal edit Review the budget", "/goal edit Review the budget\n\nBudget notes"],
     ["/goal pause", "/goal pause\n\nBudget notes"],
+    ["/loop", "/loop\n\nBudget notes"],
+    ["/loop 10m Review the budget", "/loop 10m Review the budget\n\nBudget notes"],
+    ["/loop status of the budget", "/loop status of the budget\n\nBudget notes"],
+    ["/loop help\n  Review the budget", "/loop help\n  Review the budget\n\nBudget notes"],
+    ["/loop stop", "/loop stop\n\nBudget notes"],
+    [
+      "/acp steer Review the budget\n  Keep the details",
+      "/acp steer Review the budget\n  Keep the details\n\nBudget notes",
+    ],
+    ["/acp set instructions", "/acp set instructions\n\nBudget notes"],
   ])("sends the paste with a recalled %s command", async (command, expected) => {
     const host = makeChatHost({
       ...draft,

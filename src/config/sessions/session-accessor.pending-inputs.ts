@@ -85,7 +85,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import type { RecordingLeaf, TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
@@ -285,7 +285,7 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
@@ -897,7 +897,8 @@ async function stagePreparedPendingInput(
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??
-              (options.recoverySource && options.recoverySource.kind !== "unavailable"
+              (options.recoverySource &&
+              (options.recoverySource.kind !== "unavailable" || options.recoverySource.ownerRelay)
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },

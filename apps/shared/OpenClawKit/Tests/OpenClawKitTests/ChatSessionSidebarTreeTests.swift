@@ -123,6 +123,23 @@ struct ChatSessionSidebarTreeTests {
         #expect(tree.first?.children.map(\.id) == (linked ? ["agent:main:chat-child"] : []))
     }
 
+    @Test func `a chat moved to the top level leaves its parent`() {
+        let root = OpenClawChatSessionEntry(key: "agent:main:chat-root")
+        var moved = OpenClawChatSessionEntry(key: "agent:main:chat-moved")
+        moved.parentSessionKey = root.key
+        moved.sidebarRoot = true
+        let tree = ChatSessionSidebarModel.sidebarTree(
+            roots: [root],
+            rows: [root, moved],
+            home: (keys: [], excluded: false),
+            selectedKey: root.key,
+            lineageRootKey: nil,
+            membership: [:],
+            options: .init())
+        #expect(Set(tree.map(\.id)) == [root.key, moved.key])
+        #expect(tree.flatMap(\.children).map(\.id).isEmpty)
+    }
+
     private func rows(_ json: String) throws -> [OpenClawChatSessionEntry] {
         try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data("[\(json)]".utf8))
     }

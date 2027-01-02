@@ -198,7 +198,7 @@ internal fun SidebarSessionRow(
   session: ChatSessionEntry,
   selected: Boolean,
   onClick: () -> Unit,
-  onOpenActions: () -> Unit,
+  onOpenActions: (() -> Unit)?,
   request: SidebarAttention? = null,
   needsDecision: Boolean = request != null,
   depth: Int = 0,

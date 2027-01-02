@@ -1799,6 +1799,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.chatSessionPreview(for: "agent:main:release-notes") == nil)
     }
 
+    @Test @MainActor func `a message opened from search reaches its chat once and is dropped by the next chat`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let appModel = NodeAppModel()
+        defer { appModel.chatPresentation.viewModel?.detachTransport() }
+        appModel.openChat(sessionKey: "agent:main:garden", messageID: "m7")
+        appModel.chatPresentation.sync(appModel: appModel)
+        let chat = try #require(appModel.chatPresentation.viewModel)
+        #expect(chat.openedMessage?.messageID == "m7")
+
+        chat.openedMessage = nil
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(chat.openedMessage == nil)
+
+        appModel.openChat(sessionKey: "agent:main:garden", messageID: "m7")
+        appModel.openChat(sessionKey: "agent:main:pricing")
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(appModel.chatPresentation.viewModel?.openedMessageID == nil)
+    }
+
     @Test @MainActor func `opening nil chat session clears explicit chat focus`() {
         let appModel = NodeAppModel()
         appModel.gatewayDefaultAgentId = "main"
@@ -9763,6 +9783,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel.updateAPNsDeviceToken(Data(repeating: 0xAB, count: 32))
         #expect(appModel.hasAPNsDeviceToken)
         #expect(state() == .notReady)
+
+        let (_, restored) = makeNotificationModel(status: .authorized)
+        restored.receiveAppleRegistration(.failure(.temporary))
+        #expect(restored.hasAPNsDeviceToken)
+        #expect(restored.appleRegistrationFailure == nil)
+        #expect(UserDefaults.standard.string(forKey: key) == String(repeating: "ab", count: 32))
+        restored.receiveAppleRegistration(.failure(.unavailable))
+        #expect(!restored.hasAPNsDeviceToken)
+        #expect(UserDefaults.standard.object(forKey: key) == nil)
     }
 
     @Test @MainActor func `chat push without speech returns unavailable when notifications off`() async throws {

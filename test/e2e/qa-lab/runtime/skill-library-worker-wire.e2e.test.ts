@@ -496,6 +496,9 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         action: "remove",
       });
       expect((await turn(bob, remoteKey, "after-removal")).reference).toBe("ALICE-RESOURCE-2\n");
+      expect(
+        provider.observations.get("after-removal")!.catalogs[0]!.map((skill) => skill.name),
+      ).not.toContain(extra.entry.name);
       expect((await turn(alice, localKey, "local-after-removal")).reference).toBe(
         "ALICE-RESOURCE-1\n",
       );

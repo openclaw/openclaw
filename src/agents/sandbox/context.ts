@@ -299,7 +299,8 @@ async function resolveSandboxContextWithAuthority(
           const setupUse =
             cfg.backend === "docker" ||
             cfg.backend === "podman" ||
-            (cfg.backend === "ssh" && cfg.workspaceAccess === "rw")
+            (cfg.backend === "ssh" && cfg.workspaceAccess === "rw") ||
+            layout.completeSkillRuntime
               ? lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) => release())
               : undefined;
 
@@ -447,7 +448,7 @@ async function resolveSandboxContextWithAuthority(
               createSandboxFsBridge({ sandbox: prepared });
             return Object.assign(prepared, { fsBridge });
           };
-          const start = async (preparation?: SandboxContext["fsPreparation"]) => {
+          const start = async (planned?: SandboxContext) => {
             const rechecked = await localWorkspace?.reuseChecked();
             if (rechecked) {
               await layout.ensureSkillMounts();
@@ -460,7 +461,7 @@ async function resolveSandboxContextWithAuthority(
 
             if (layout.completeSkillRuntime) {
               ({ skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } =
-                await layout.completeSkillRuntime(backend, setupUse));
+                await layout.completeSkillRuntime(backend, setupUse, planned?.skillUsagePaths));
               ownedParams.assertCurrent?.();
             }
 
@@ -517,7 +518,7 @@ async function resolveSandboxContextWithAuthority(
             const sandboxContext = await buildContext(
               backend,
               browser ?? undefined,
-              rechecked ? undefined : preparation,
+              rechecked ? undefined : planned?.fsPreparation,
             );
             if (localWorkspace) {
               localWorkspace.assertCurrent();
@@ -540,7 +541,6 @@ async function resolveSandboxContextWithAuthority(
           if (
             !startInBackground ||
             localWorkspace?.unsaved ||
-            layout.completeSkillRuntime ||
             resolvedCfg.browser.enabled ||
             // A setup command may outlast a short reply, whose end would discard the new container.
             executionCfg.docker.setupCommand?.trim() ||
@@ -558,7 +558,7 @@ async function resolveSandboxContextWithAuthority(
             buildExecSpec: unavailableBeforeStart,
             runShellCommand: unavailableBeforeStart,
           });
-          const started = start(planned.fsPreparation).catch((error: unknown) => {
+          const started = start(planned).catch((error: unknown) => {
             ownedParams.assertCurrent();
             const failure = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
               ? error
@@ -567,7 +567,7 @@ async function resolveSandboxContextWithAuthority(
             throw failure;
           });
           const starting = createStartingSandboxContext(
-            planned,
+            { ...planned, startingSkills: layout.startingSkills },
             started,
             localWorkspace?.leftUnsaved,
           );

@@ -918,7 +918,7 @@ describe("stored initial-turn outbox guards", () => {
       const outbox = expectDefined(listStoredChatOutboxes(host)[0], "stored placement outbox");
       const item = expectDefined(outbox.queue[0], "stored queued input");
       expect(outbox.sessionKey).toBe(first.toLowerCase());
-      expect(finishChatDeliveryAdmission(host, item, "durable")).toBe("pending");
+      expect(finishChatDeliveryAdmission(host, item)).toBe("pending");
       Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
       expect(startup.hasPendingStoredTurn(second)).toBe(false);
       startup.dispose();

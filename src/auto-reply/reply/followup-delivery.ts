@@ -213,10 +213,12 @@ export async function resolveFollowupDeliveryDecision(params: {
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
   } = resolveAutomationReplyState(execution.outcome, {
     opts,
     terminalFailurePayload: accounting.terminalFailurePayload,
+    replyOperation: turn.operation,
   });
   const directBlockDeliveries = execution.outcome.directBlockDeliveries;
   const sourceReplyDelivery = resolveSourceReplyDelivery(
@@ -271,6 +273,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     accounting.payloadArray,
     automationNoChange,
     authoredSilence,
+    joinedAnswerOnly,
   );
   if (quietFinal && sourcePayloads.length === 0) {
     return suppress("silent");
@@ -417,7 +420,11 @@ export async function resolveFollowupDeliveryDecision(params: {
     }
   }
   if (execution.outcome.automation) {
-    payloads = retainAutomationReasoningWithFinal(payloads);
+    payloads = retainAutomationReasoningWithFinal(
+      payloads,
+      turn.queued.run.reasoningForJobOnly,
+      turn.operation,
+    );
   }
   return payloads.length > 0
     ? { kind: "deliver" as const, payloads, resolved: runtimeResolved }

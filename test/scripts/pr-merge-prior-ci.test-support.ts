@@ -154,10 +154,28 @@ const securityStatuses=()=>{
   if(config.fault==="foreign-publisher") combined.creator={id:999,login:"another-bot",type:"Bot"};
   if(config.fault==="stale-status") combined.created_at=combined.updated_at="2026-09-19T00:00:30Z";
   if(config.fault==="status-drift"&&config.statusReads>1) combined.id=804;
-  return statuses;
+  if(config.fault==="guard-actor") statuses.at(-1).creator={...common.creator,id:42};
+  return statuses.map(status=>({...status,node_id:"SC_"+status.id}));
 };
 const securityResponse=()=>{
   if(!s.priorCi.security.enabled||args[0]!=="api") return false;
+  if(args.includes("graphql")&&args.some(arg=>arg.includes("query RequiredStatus"))) {
+    const fault=s.priorCi.security.fault;
+    const node={__typename:"StatusContext",id:"SC_805",context:"openclaw/schema-floor-review",state:"SUCCESS",
+      isRequired:true,creator:{__typename:"Bot",login:"github-actions",databaseId:41898282},
+      commit:{oid:s.pr.headRefOid,repository:{databaseId:s.repoAuthority.id,nameWithOwner:s.repo.nameWithOwner,pullRequest:{headRefOid:s.pr.headRefOid}}}};
+    if(!args.includes("id="+node.id)||!args.includes("pr=123")) throw new Error("unexpected status query");
+    if(fault==="status-not-required") node.isRequired=false;
+    if(fault==="status-node") node.id="SC_804";
+    if(fault==="status-creator") node.creator.databaseId=15368;
+    if(fault==="status-repository") node.commit.repository.databaseId++;
+    if(fault==="status-head") node.commit.oid=s.priorCi.head;
+    if(fault==="status-pr") node.commit.repository.pullRequest.headRefOid=s.priorCi.head;
+    if(fault==="status-context") node.context="other";
+    if(fault==="status-state") node.state="FAILURE";
+    out({data:{node}});
+    return true;
+  }
   const endpoint=args.find(arg=>arg.startsWith("repos/fixture/repo/")||arg.startsWith("orgs/fixture/teams/openclaw-secops/memberships/"));
   if(!endpoint) return false;
   const config=s.priorCi.security;
@@ -177,6 +195,8 @@ const securityResponse=()=>{
     reply(config.fault==="missing-guard"?statuses:[...statuses,earlier]);
   } else if(endpoint.includes("/status?")) {
     const statuses=[...securityStatuses().map(({creator,...status})=>status),...nativeChecks().filter(check=>check.kind==="status").map((check,index)=>({id:900+index,context:check.name,state:check.state}))];
+    if(config.fault==="wrong-status-id") statuses.at(-1).id=806;
+    if(config.fault==="duplicate-status") statuses.push({...statuses.at(-1),id:806});
     const state=statuses.some(status=>["failure","error"].includes(status.state))?"failure":statuses.some(status=>status.state==="pending")?"pending":"success";
     reply({total_count:statuses.length,sha:s.pr.headRefOid,state,statuses});
   } else if(endpoint.startsWith("repos/fixture/repo/actions/runs/901")&&endpoint.includes("/jobs?")) {

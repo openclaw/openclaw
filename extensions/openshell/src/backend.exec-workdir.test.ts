@@ -6,10 +6,12 @@ import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { SandboxBackendHandle } from "openclaw/plugin-sdk/sandbox";
+import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { type SandboxBackendHandle, shellEscape } from "openclaw/plugin-sdk/sandbox";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
 import type { TempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenShellSkillsWorkspacePublication } from "./backend.types.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
@@ -33,6 +35,45 @@ import {
   createOpenShellRuntimeEntryFixture,
   trustedOpenShellRuntimeOutput,
 } from "./openshell.test-support.js";
+import {
+  openShellGuestPublications,
+  type OpenShellGuestSkill,
+  type OpenShellGuestStoreProvider,
+} from "./skill-retirement.js";
+
+let guestState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
+let afterSave: ((receipt: string) => Promise<void>) | undefined;
+
+const getGuestStore: OpenShellGuestStoreProvider = (runtime) => {
+  const store = createPluginStateKeyedStoreV2ForTests<OpenShellGuestSkill>(
+    "openshell",
+    {
+      namespace: "skills-guest-" + runtime,
+      retention: "retained",
+      env: expectDefined(guestState, "guest state").env,
+    },
+    { assertCurrent() {} },
+  );
+  return {
+    entries: store.entries,
+    observe: store.observe,
+    clear: store.clear,
+    async compareAndApply(key, comparison, intent) {
+      const result = await store.compareAndApply(key, comparison, intent);
+      if (result.status === "applied" && intent.action === "set") {
+        await afterSave?.(intent.value.receipt);
+      }
+      return result;
+    },
+  };
+};
+
+async function publishedReceipt(
+  transport: NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>,
+  destination: string,
+) {
+  return expectDefined((await transport.listPublished!()).get(destination), "guest publication");
+}
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -169,8 +210,12 @@ async function createBackend(
     registeredRuntimeIds,
     ...config
   } = params;
+  if (config.mode === "remote" && workspaceAccess !== "rw") {
+    guestState ??= await createOpenClawTestState({ label: "openshell-remote-skills" });
+  }
   const factory = createFactory({
     config: {},
+    getGuestStore,
     pluginConfig: resolveOpenShellPluginConfig(config),
     ...(publicationStore === undefined ? {} : { getPublicationStore: () => publicationStore }),
   });
@@ -278,7 +323,7 @@ async function createAdoptedRemoteBackend(
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
     sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
   );
-  return await createBackend("agent:main", workspaceDir, {
+  return await createBackend("agent:adopted-" + expect.getState().currentTestName, workspaceDir, {
     skillsWorkspaceDir,
     mode: "remote",
     ...(publicationStore === undefined ? {} : { publicationStore }),
@@ -322,6 +367,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  await guestState?.cleanup();
+  guestState = undefined;
+  afterSave = undefined;
   createdBackends.splice(0).forEach((backend) => backend.discardPreparedWorkdir?.("/sandbox"));
   vi.unstubAllEnvs();
   await Promise.all(tempWorkspaces.splice(0).map((workspace) => workspace.cleanup()));
@@ -754,6 +802,1061 @@ it.each(["same handle", "another handle"])(
   },
 );
 
+it.skipIf(process.platform === "win32").each(["mirror", "remote"] as const)(
+  "qualifies %s skills without publishing a workspace first",
+  async (mode) => {
+    const skillsWorkspaceDir = await createWorkspace("runtime-skills");
+    const workspaceDir = await createWorkspace("runtime-workspace");
+    await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "old" });
+    await writeFiles(workspaceDir, { "seed.txt": "seed" });
+    const backend = await createBackend("agent:probe-" + mode, workspaceDir, {
+      mode,
+      skillsWorkspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    expect(transport).toBeDefined();
+    const guest = await createWorkspace("probe-guest");
+    const lastGood = ".openclaw/sandbox-skills/skills/demo/SKILL.md";
+    await writeFiles(guest, { [lastGood]: "keep me" });
+    sdkMocks.remoteRoot = guest;
+    sdkMocks.remoteAgentRoot = await createWorkspace("probe-agent");
+    resetOpenShellBackendMocks();
+    await transport.prepare();
+    const reply = await transport.runCommand({ script: "exec /bin/sh -s", stdin: "printf ready" });
+    expect(reply.stdout.toString()).toBe("ready");
+    expect(seedUploadCalls()).toHaveLength(0);
+    expect(await fs.readFile(path.join(guest, lastGood), "utf8")).toBe("keep me");
+    expect(sshCalls("exec /bin/sh -s")).toHaveLength(1);
+    const stagedHelpers: string[] = [];
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+      const source = args.at(-2);
+      if (args[1] === "upload" && source && path.basename(source) === "skills") {
+        expect(args.at(-1)).toBe("/sandbox/.openclaw/sandbox-skills/");
+        stagedHelpers.push(await fs.readFile(path.join(source, "demo", "helper.mjs"), "utf8"));
+      }
+      return cliResult();
+    });
+    await writeFiles(skillsWorkspaceDir, { "skills/demo/helper.mjs": "current" });
+    await withExec(backend, () => {
+      expect(stagedHelpers).toEqual(["current"]);
+      expectRuntimeLookups(backend);
+    });
+  },
+);
+
+async function connectProbeGuest() {
+  const guest = await createWorkspace("probe-guest");
+  sdkMocks.remoteRoot = guest;
+  sdkMocks.remoteAgentRoot = await createWorkspace("probe-agent");
+  resetOpenShellBackendMocks();
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "upload") {
+      const source = args.at(-2)!;
+      const remote = path.posix.normalize(args.at(-1)!);
+      expect(remote).toMatch(/^\/sandbox\//);
+      const target = path.join(guest, remote.slice("/sandbox/".length), path.basename(source));
+      await fs.cp(source, target, { recursive: true });
+    }
+    if (args[1] === "download") {
+      expect(args.at(-2)).toBe("/sandbox");
+      await fs.cp(guest, args.at(-1)!, { recursive: true });
+    }
+    return cliResult();
+  });
+  return guest;
+}
+
+it.skipIf(process.platform === "win32").each([
+  { workspaceAccess: "rw", prior: "stale", current: "", lookup: "/sandbox/bin" },
+  { workspaceAccess: "ro", prior: "", current: "added", lookup: "bin" },
+  { workspaceAccess: "none", prior: "old", current: "new", lookup: "/sandbox/bin/node" },
+] as const)(
+  "qualifies the $workspaceAccess mirror using the next exec contents at $lookup",
+  async ({ workspaceAccess, prior, current, lookup }) => {
+    const workspaceDir = await createWorkspace();
+    const guest = await connectProbeGuest();
+    if (prior) {
+      await writeFiles(guest, { "bin/node": prior });
+    }
+    if (current) {
+      await writeFiles(workspaceDir, { "bin/node": current });
+    }
+    const backend = await createBackend("agent:mirror-probe-" + workspaceAccess, workspaceDir, {
+      mode: "mirror",
+      workspaceAccess,
+      skillsWorkspaceDir: workspaceAccess === "rw" ? await createWorkspace("skills") : workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    const reply = await transport.runCommand(
+      { script: 'if [ -f "$1/bin/node" ]; then cat "$1/bin/node"; else printf missing; fi' },
+      [lookup],
+    );
+    expect(reply.stdout.toString()).toBe(current || "missing");
+    await withExec(backend, async () => {
+      const file = path.join(guest, "bin", "node");
+      if (current) {
+        expect(await fs.readFile(file, "utf8")).toBe(current);
+      } else {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "node", alias: "directory", prior: "stale", current: "" },
+  { name: "node", alias: "executable", prior: "old", current: "new" },
+  { name: "node", alias: "absent", prior: "", current: "added" },
+  { name: "node", alias: "unrelated", prior: "image", current: "unused" },
+  ...["bun", "python3", "python"].flatMap((name) => [
+    { name, alias: "executable", prior: "", current: "added" },
+    { name, alias: "executable", prior: "stale", current: "" },
+  ]),
+] as const)(
+  "qualifies the $name $alias alias against the next mirror contents ($prior to $current)",
+  async ({ name, alias, prior, current }) => {
+    const workspaceDir = await createWorkspace();
+    const guest = await connectProbeGuest();
+    const outside = await createWorkspace("outside");
+    const target = alias === "unrelated" ? outside : guest;
+    const file = path.join("bin", name);
+    const program = (value: string) => "#!/bin/sh\nprintf " + value + "\n";
+    for (const [root, value] of [
+      [target, prior],
+      [workspaceDir, current],
+    ] as const) {
+      if (value) {
+        await writeFiles(root, { [file]: program(value) });
+        await fs.chmod(path.join(root, file), 0o755);
+      }
+    }
+    const lookup = path.join(outside, "project-bin");
+    if (alias === "executable") {
+      await fs.mkdir(lookup);
+      await fs.symlink(path.join(target, file), path.join(lookup, name));
+    } else {
+      await fs.symlink(path.join(target, "bin"), lookup);
+    }
+    const backend = await createBackend("agent:mirror-alias-" + alias, workspaceDir, {
+      mode: "mirror",
+      skillsWorkspaceDir: await createWorkspace("skills"),
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    const reply = await transport.runCommand(
+      {
+        script:
+          'exe=$(cat); PATH=${exe%/*}; if [ -x "$exe" ]; then "${exe##*/}"; else printf missing; fi',
+        stdin: path.join(lookup, name),
+      },
+      [lookup, "../outside"],
+    );
+    if (alias === "unrelated") {
+      expect(reply.stdout.toString()).toBe(prior);
+      expect(seedUploadCalls()).toHaveLength(0);
+    } else {
+      expect(reply.stdout.toString()).toBe(current || "missing");
+      await withExec(backend, async () => {
+        const executable = path.join(lookup, name);
+        if (current) {
+          expect(await fs.readFile(executable, "utf8")).toBe(program(current));
+        } else {
+          await expect(fs.stat(executable)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      });
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "decides whether to seed before a probe creates the nested workdir (empty: %s)",
+  async (empty) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "seed.txt": "seed" });
+    const guest = await connectProbeGuest();
+    await fs.mkdir(path.join(guest, "agent"));
+    if (!empty) {
+      await writeFiles(guest, { "agent/owned.txt": "operator" });
+    }
+    const backend = await createBackend("agent:nested-probe-" + String(empty), workspaceDir, {
+      mode: "remote",
+      skillsWorkspaceDir: await createWorkspace("skills"),
+      remoteWorkspaceDir: "/sandbox/agent/project",
+      remoteAgentWorkspaceDir: "/sandbox/agent",
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    const reply = await transport.runCommand({ script: 'test -d "$1" && printf ready' });
+    expect(reply.stdout.toString()).toBe("ready");
+    await withExec(backend, async () => {
+      const seed = path.join(guest, "agent/project/seed.txt");
+      const seeds = seedUploadCalls().filter(
+        ([params]) => path.basename(params.args.at(-2)) === "seed.txt",
+      );
+      expect(seeds).toHaveLength(empty ? 1 : 0);
+      if (empty) {
+        expect(await fs.readFile(seed, "utf8")).toBe("seed");
+      } else {
+        await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(guest, "agent/owned.txt"), "utf8")).toBe("operator");
+      }
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  { workspaceAccess: "ro", existing: false },
+  { workspaceAccess: "none", existing: true },
+] as const)(
+  "preserves guest deletions after a $workspaceAccess probe (existing: $existing)",
+  async ({ workspaceAccess, existing }) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "seed.txt": "original" });
+    const guest = await connectProbeGuest();
+    if (existing) {
+      await writeFiles(guest, { "seed.txt": "operator" });
+    }
+    const create = () =>
+      createBackend("agent:probe-deletion-" + workspaceAccess, workspaceDir, {
+        mode: "remote",
+        workspaceAccess,
+        skillsWorkspaceDir: workspaceDir,
+      });
+    const backend = await create();
+    const transport = backend.skillRuntimeTransport!;
+    const probe = () => transport.runCommand({ script: 'test -d "$1" && printf ready' });
+    await transport.prepare();
+    await probe();
+    const seed = path.join(guest, "seed.txt");
+    expect(await fs.readFile(seed, "utf8")).toBe(existing ? "operator" : "original");
+    await fs.unlink(seed);
+    await probe();
+    await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    await withExec(backend, async () => {
+      await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+    expect(
+      seedUploadCalls().filter(([p]) => path.basename(p.args.at(-2)) === "seed.txt"),
+    ).toHaveLength(existing ? 0 : 1);
+    const next = await create();
+    await next.skillRuntimeTransport!.runCommand({ script: 'test -d "$1"' });
+    await withExec(next);
+    await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    const cleared = vi.fn(async (runtime: string) => getGuestStore(runtime).clear());
+    const manager = createManager({
+      pluginConfig: resolveOpenShellPluginConfig({ mode: "remote" }),
+      clearGuestStore: cleared,
+    });
+    await manager.removeRuntime({
+      entry: createOpenShellRuntimeEntryFixture(next.runtimeId),
+      config: {},
+    });
+    expect(cleared).toHaveBeenCalledExactlyOnceWith(JSON.parse(transport.publicationScope!)[0]);
+    await withExec(await create());
+    expect(await fs.readFile(seed, "utf8")).toBe("original");
+  },
+);
+
+it("leaves unmanaged workspaces alone when selecting a runtime", async () => {
+  const backend = await createBackend("agent:unmanaged", await createWorkspace(), {
+    workspaceAccess: "rw",
+  });
+  expect(backend.skillRuntimeTransport).toBeUndefined();
+  expectNoRemoteWork();
+});
+
+const remoteSkillFile = (relativePath: string, contents: string, executable = false) => {
+  const bytes = Buffer.from(contents);
+  return {
+    path: relativePath,
+    bytes,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    executable,
+  };
+};
+
+it("keeps a replacement when an earlier publisher tries to clear a saved guest record", async () => {
+  guestState = await createOpenClawTestState({ label: "openshell-guest-conflict" });
+  const open = (root = "/sandbox") =>
+    openShellGuestPublications(getGuestStore("a".repeat(64)), root);
+  const record = {
+    receipt: "a".repeat(64) + "-" + "b".repeat(64),
+    files: [{ path: "SKILL.md", sizeBytes: 8, sha256: "c".repeat(64), executable: false }],
+  };
+  await (await open().observe("helper")).replace(record);
+  const delayed = await open().observe("helper");
+  expect(delayed.value).toEqual(record);
+  expect((await open("/another-workspace").list()).size).toBe(0);
+  const replacement = { ...record, receipt: "d".repeat(64) + "-" + "e".repeat(64) };
+  await (await open().observe("helper")).replace(replacement);
+  await expect(delayed.replace(undefined)).rejects.toThrow(/Another publisher/);
+  expect((await open().list()).get("helper")).toBe(replacement.receipt);
+});
+
+async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
+  const signal = new AbortController().signal;
+  const workspaceDir = await createWorkspace();
+  const guest = await connectProbeGuest();
+  await writeFiles(guest, { "skills/ordinary/keep": "operator" });
+  const open = async (scope = "agent:remote-retire-" + workspaceAccess) => {
+    const backend = await createBackend(scope, workspaceDir, {
+      mode: "remote",
+      workspaceAccess,
+      skillsWorkspaceDir: workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    await transport.runCommand({ script: "true" });
+    return { backend, transport };
+  };
+  const first = await open();
+  const second = await open();
+  const files = [
+    remoteSkillFile("SKILL.md", "approved"),
+    remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
+  ];
+  const publish = async (destination: string) => {
+    const request = { destination, signal, files, checkpoint: async () => {} };
+    await expect(first.transport.publish!(request)).resolves.toBe("verified");
+    const receipt = await publishedReceipt(second.transport, destination);
+    expect(receipt.split("-")).toEqual(Array(6).fill(expect.stringMatching(/^[a-f0-9]{64}$/u)));
+    expect(await second.transport.publish!(request)).toBe("verified");
+    return { ...request, receipt };
+  };
+  return { open, first, second, files, guest, publish, root: path.join(guest, "skills") };
+}
+
+it.runIf(process.platform === "linux").each(["complete", "partial", "before chmod"] as const)(
+  "resumes a staging interruption with a %s script before publishing the entrypoint",
+  async (state) => {
+    const { first, second, files, root } = await remoteRetirementFixture("ro");
+    const request = {
+      destination: "interrupted-scripts",
+      files: [...files, remoteSkillFile("scripts/second", "second", true)],
+      signal: new AbortController().signal,
+    };
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    let knownReceipt = "";
+    afterSave = async (receipt) => {
+      knownReceipt = receipt;
+      sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin:
+            (state === "complete"
+              ? 'chmod() { command chmod "$@" || exit 1; exit 42; }\n'
+              : "chmod() { exit 42; }\n") + String(params.stdin),
+        }),
+      );
+    };
+    await expect(
+      first.transport.publish!({ ...request, checkpoint: async () => {} }),
+    ).rejects.toThrow(/stage/);
+    afterSave = undefined;
+    expect(await publishedReceipt(second.transport, request.destination)).toBe(knownReceipt);
+    const staged = path.join(root, ".publishing-" + knownReceipt.split("-")[0]);
+    expect(await fs.readdir(path.join(staged, "scripts"))).toHaveLength(1);
+    await expect(fs.access(path.join(staged, "SKILL.md"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const script = path.join(staged, "scripts", "second");
+    if (state === "partial") {
+      await fs.truncate(script, 3);
+    }
+    await expect(
+      second.transport.publish!({ ...request, checkpoint: async () => {} }),
+    ).resolves.toBe("verified");
+    if (state === "complete") {
+      await expect(fs.access(staged)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.readFile(script, "utf8")).toBe(state === "partial" ? "sec" : "second");
+      await expect(fs.access(path.join(staged, "SKILL.md"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+    await second.transport.retire!({
+      ...request,
+      receipt: await publishedReceipt(second.transport, request.destination),
+    });
+    expect((await fs.readdir(root)).toSorted()).toEqual(
+      state === "complete" ? ["ordinary"] : [path.basename(staged), "ordinary"],
+    );
+  },
+);
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "recovers an unacknowledged %s publication without claiming a replacement",
+  async (access) => {
+    const signal = new AbortController().signal;
+    const { first, second, files, root } = await remoteRetirementFixture(access);
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    const noCheckpoint = { destination: "unsaved", files, signal };
+    await expect(first.transport.publish!(noCheckpoint)).rejects.toThrow(/checkpoint/);
+    await expect(
+      first.transport.publish!({
+        ...noCheckpoint,
+        checkpoint: async () => {
+          throw new Error("host checkpoint failed");
+        },
+      }),
+    ).rejects.toThrow("host checkpoint failed");
+    expect(await fs.readdir(root)).toEqual(["ordinary"]);
+    for (const destination of ["dropped", "aborted", "repeat", "edited", "substituted"]) {
+      const request = { destination, files, signal };
+      let reservation = "";
+      afterSave = async (receipt) => {
+        expect(receipt.split("-")).toHaveLength(2);
+        reservation = receipt;
+        sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
+          if (destination !== "aborted") {
+            await ssh(params);
+          }
+          throw new Error("lost staging reply");
+        });
+      };
+      await expect(
+        first.transport.publish!({ ...request, checkpoint: async () => {} }),
+      ).rejects.toThrow(/could not stage/);
+      afterSave = undefined;
+      expect(await publishedReceipt(second.transport, destination)).toBe(reservation);
+      await expect(fs.lstat(path.join(root, destination))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const staged = path.join(root, ".publishing-" + reservation.split("-")[0]);
+      if (destination === "aborted") {
+        expect(await fs.readdir(staged)).toEqual([]);
+      } else {
+        expect(await fs.readFile(path.join(staged, "SKILL.md"), "utf8")).toBe("approved");
+      }
+      if (destination === "repeat") {
+        await expect(
+          second.transport.publish!({ ...request, checkpoint: async () => {} }),
+        ).resolves.toBe("verified");
+        await second.transport.retire!({
+          ...request,
+          receipt: await publishedReceipt(second.transport, destination),
+        });
+      } else {
+        const cleanup = () => second.transport.retire!({ ...request, receipt: reservation });
+        if (destination === "edited") {
+          const file = path.join(staged, "SKILL.md");
+          await fs.writeFile(file, "operator");
+          await expect(cleanup()).rejects.toThrow(/changed during cleanup/);
+          expect(await fs.readFile(file, "utf8")).toBe("operator");
+          await fs.writeFile(file, "approved");
+        }
+        if (destination === "substituted") {
+          await fs.rename(staged, staged + "-old");
+          await fs.cp(staged + "-old", staged, { recursive: true });
+          await expect(cleanup()).rejects.toThrow(/changed during cleanup/);
+          await fs.access(path.join(staged, "SKILL.md"));
+          await fs.rm(staged, { recursive: true });
+          await fs.rename(staged + "-old", staged);
+        }
+        await cleanup();
+      }
+      await expect(fs.lstat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const destination of ["lost", "before", "replaced", "occupied", "retry", "dangling"]) {
+      const target = path.join(root, destination);
+      const request = { destination, files, signal };
+      let pending = "";
+      afterSave = async (receipt) => {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+        if (receipt.split("-").length === 2) {
+          return;
+        }
+        pending = receipt;
+        if (destination === "dangling") {
+          await fs.symlink("missing", target);
+          return;
+        }
+        if (destination === "occupied") {
+          await fs.mkdir(target);
+          return;
+        }
+        sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
+          if (destination !== "before" && destination !== "retry") {
+            await ssh(params);
+          }
+          throw new Error("SSH disconnected");
+        });
+      };
+      const publication = first.transport.publish!({
+        ...request,
+        checkpoint: async () => {},
+      }).finally(() => {
+        afterSave = undefined;
+      });
+      if (destination === "dangling") {
+        await expect(publication).resolves.toBe("occupied");
+        expect(await fs.readlink(target)).toBe("missing");
+        await fs.unlink(target);
+        continue;
+      }
+      if (destination === "occupied") {
+        await expect(publication).resolves.toBe("occupied");
+        expect(await fs.readdir(target)).toEqual([]);
+        continue;
+      }
+      await expect(publication).rejects.toThrow("SSH disconnected");
+      expect(pending).not.toBe("");
+      expect(await publishedReceipt(second.transport, destination)).toBe(pending);
+      const again = { ...request, checkpoint: async () => {} };
+      if (destination === "retry") {
+        await expect(second.transport.publish!(again)).resolves.toBe("verified");
+        await second.transport.retire!({
+          ...request,
+          receipt: await publishedReceipt(second.transport, destination),
+        });
+        continue;
+      }
+      if (destination === "before") {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        await expect(second.transport.publish!(again)).resolves.toBe("verified");
+        if (destination === "replaced") {
+          await fs.rename(target, target + "-saved");
+          await fs.cp(target + "-saved", target, { recursive: true });
+        }
+      }
+      await second.transport.retire!({ ...request, receipt: pending });
+      if (destination === "replaced") {
+        expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("approved");
+      } else {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+    expect((await fs.readdir(root)).toSorted()).toEqual([
+      "occupied",
+      "ordinary",
+      "replaced",
+      "replaced-saved",
+    ]);
+  },
+);
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "resumes an interrupted %s retirement without touching a new occupant",
+  async (workspaceAccess) => {
+    const { open, second, publish, root } = await remoteRetirementFixture(workspaceAccess);
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    const interrupt = async (destination: string, step: "mv" | "rm" | "rmdir" = "mv") => {
+      const request = await publish(destination);
+      const before = new Set(await fs.readdir(root));
+      sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin: `${step}() { command ${step} "$@" || exit 1; exit 42; }\n` + String(params.stdin),
+        }),
+      );
+      await expect(second.transport.retire!(request)).rejects.toThrow();
+      const held = (await fs.readdir(root)).filter((name) => !before.has(name));
+      expect(held).toEqual([expect.stringMatching(/^\.retiring-[a-f0-9-]+$/u)]);
+      await expect(fs.stat(path.join(root, destination))).rejects.toMatchObject({ code: "ENOENT" });
+      return { request, held: path.join(root, held[0]!) };
+    };
+    const { request, held } = await interrupt("prior");
+    const recreated = await publish(request.destination);
+    const retry = (await open()).transport.retire!;
+    await retry(request);
+    await expect(fs.stat(held)).rejects.toMatchObject({ code: "ENOENT" });
+    await retry(request);
+    const current = path.join(root, request.destination, "SKILL.md");
+    expect(await fs.readFile(current, "utf8")).toBe("approved");
+    expect(recreated.receipt).not.toBe(request.receipt);
+
+    for (const step of ["rm", "rmdir"] as const) {
+      const pending = await interrupt("after-" + step, step);
+      await expect(fs.stat(path.join(pending.held, "SKILL.md"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      if (step === "rm") {
+        await fs.access(path.join(pending.held, "scripts/demo's command"));
+      } else {
+        expect(await fs.readdir(pending.held)).toEqual([]);
+      }
+      await fs.mkdir(path.join(root, pending.request.destination));
+      const occupant = path.join(root, pending.request.destination, "operator");
+      await fs.writeFile(occupant, "keep");
+      await (
+        await open()
+      ).transport.retire!(pending.request);
+      await expect(fs.stat(pending.held)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(occupant, "utf8")).toBe("keep");
+    }
+    for (const change of ["edit", "replace", "extra", "mode", "directory-mtime"]) {
+      const pending = await interrupt("after-file-" + change, "rm");
+      const command = path.join(pending.held, "scripts/demo's command");
+      const added = path.join(pending.held, "operator");
+      if (change === "edit") {
+        await fs.writeFile(command, "operator");
+      } else if (change === "replace") {
+        await fs.rename(command, pending.held + "-original");
+        await fs.copyFile(pending.held + "-original", command);
+      } else if (change === "mode") {
+        await fs.chmod(path.dirname(command), 0o755);
+      } else if (change === "directory-mtime") {
+        await fs.utimes(path.dirname(command), 1, 1);
+      } else {
+        await fs.writeFile(added, "keep");
+      }
+      await expect(retry(pending.request)).rejects.toThrow(
+        "/skills/" + path.basename(pending.held),
+      );
+      expect(await fs.readFile(command, "utf8")).toBe(
+        change === "edit" ? "operator" : "#!/bin/sh\nprintf working",
+      );
+      if (change === "extra") {
+        expect(await fs.readFile(added, "utf8")).toBe("keep");
+      }
+    }
+
+    for (const change of ["edit", "replace", "symlink", "partial"]) {
+      const pending = await interrupt(change);
+      const entry = path.join(pending.held, "SKILL.md");
+      if (change === "edit") {
+        await fs.writeFile(entry, "operator");
+      } else if (change === "partial") {
+        await fs.unlink(entry);
+      } else {
+        const original = pending.held + "-original";
+        await fs.rename(pending.held, original);
+        if (change === "symlink") {
+          await fs.symlink(original, pending.held);
+        } else {
+          await fs.cp(original, pending.held, { recursive: true });
+        }
+      }
+      await expect(retry(pending.request)).rejects.toThrow(
+        "/skills/" + path.basename(pending.held),
+      );
+      if (change !== "partial") {
+        expect(await fs.readFile(entry, "utf8")).toBe(change === "edit" ? "operator" : "approved");
+      }
+      await fs.access(path.join(pending.held, "scripts/demo's command"));
+    }
+  },
+);
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "retires only the unchanged helper created by this remote %s workspace",
+  async (workspaceAccess) => {
+    const { open, first, second, files, guest, publish, root } =
+      await remoteRetirementFixture(workspaceAccess);
+    const previous = await publish("old");
+    const current = await publish("current");
+    const old = path.join(root, previous.destination);
+    const entry = path.join(old, "SKILL.md");
+    await withExec(first.backend, async () => {
+      expect(await fs.readFile(entry, "utf8")).toBe("approved");
+      expect(await fs.readFile(path.join(root, current.destination, "SKILL.md"), "utf8")).toBe(
+        "approved",
+      );
+    });
+    await expect(
+      second.transport.retire!({ ...previous, signal: AbortSignal.abort() }),
+    ).rejects.toThrow();
+    const other = await open("agent:other-runtime-" + workspaceAccess);
+    await other.transport.retire!(previous);
+    await second.transport.retire!({ ...previous, receipt: current.receipt });
+    expect(await fs.readFile(entry, "utf8")).toBe("approved");
+    await second.transport.retire!(previous);
+    await expect(fs.stat(old)).rejects.toMatchObject({ code: "ENOENT" });
+    await second.transport.retire!(previous);
+    expect((await fs.readdir(root)).toSorted()).toEqual(["current", "ordinary"]);
+
+    const replaced = await publish("swapped");
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) => {
+      const script = String(params.stdin);
+      const enter = 'cd "$1"';
+      const last = script.lastIndexOf(enter);
+      expect(last).toBeGreaterThan(0);
+      const swap = [
+        "enter_replacement() {",
+        '  mv "$1" ../original',
+        '  cp -R ../original "$1"',
+        '  printf operator > "$1/SKILL.md"',
+        '  cd "$1"',
+        "}",
+        "",
+      ].join("\n");
+      return ssh({
+        ...params,
+        stdin:
+          swap +
+          script.slice(0, last) +
+          'enter_replacement "$1"' +
+          script.slice(last + enter.length),
+      });
+    });
+    await second.transport.retire!(replaced);
+    expect(await fs.readFile(path.join(root, "swapped/SKILL.md"), "utf8")).toBe("operator");
+    expect(await fs.readFile(path.join(guest, "original/SKILL.md"), "utf8")).toBe("approved");
+
+    for (const stage of ["remove", "move", "recreate"]) {
+      const racing = await publish(stage);
+      const edit = [
+        'public="$2/$1"',
+        "edit() {",
+        '  mkdir -p "$public"',
+        '  printf operator > "$public/SKILL.md"',
+        "}",
+        stage === "remove"
+          ? 'rm() { edit; command rm "$@"; }'
+          : `mv() { edit; command mv "$@"; ${stage === "recreate" ? 'mkdir "$public";' : ""} }`,
+        "",
+      ].join("\n");
+      sdkMocks.runSshSandboxCommand
+        .mockImplementationOnce(ssh)
+        .mockImplementationOnce((params) => ssh({ ...params, stdin: edit + String(params.stdin) }));
+      const directory = path.join(root, stage);
+      if (stage === "remove") {
+        await second.transport.retire!(racing);
+        expect(await fs.readFile(path.join(directory, "SKILL.md"), "utf8")).toBe("operator");
+        expect(await fs.readdir(directory)).toEqual(["SKILL.md"]);
+        expect((await fs.readdir(root)).filter((name) => name.startsWith("."))).toEqual([]);
+        continue;
+      }
+      const before = new Set(await fs.readdir(root));
+      const error = await second.transport.retire!(racing).catch((cause: unknown) => cause);
+      const retained = (await fs.readdir(root)).filter((name) => !before.has(name));
+      expect(retained).toEqual([expect.stringMatching(/^\.retiring-[a-f0-9-]+$/u)]);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("/skills/" + retained[0]);
+      expect(await fs.readFile(path.join(root, retained[0]!, "SKILL.md"), "utf8")).toBe("operator");
+      await fs.access(path.join(root, retained[0]!, files[1]!.path));
+      if (stage === "recreate") {
+        expect(await fs.readdir(directory)).toEqual([]);
+      } else {
+        await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+
+    for (const mutation of ["edited", "extra", "empty-dir", "mode", "replaced"]) {
+      const copy = await publish(mutation);
+      const target = path.join(root, mutation);
+      const doc = path.join(target, "SKILL.md");
+      if (mutation === "edited") {
+        await fs.writeFile(doc, "modified");
+      } else if (mutation === "extra") {
+        await fs.writeFile(path.join(target, "other"), "notes");
+      } else if (mutation === "empty-dir") {
+        await fs.mkdir(path.join(target, "scripts", "other"));
+      } else if (mutation === "mode") {
+        await fs.chmod(doc, 0o644);
+      } else {
+        const moved = path.join(guest, "saved");
+        await fs.rename(target, moved);
+        await fs.cp(moved, target, { recursive: true });
+      }
+      await second.transport.retire!(copy);
+      expect(await fs.readFile(doc, "utf8")).toBe(mutation === "edited" ? "modified" : "approved");
+      await fs.access(path.join(target, files[1]!.path));
+    }
+    expect(await fs.readFile(path.join(root, "ordinary", "keep"), "utf8")).toBe("operator");
+  },
+);
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "delivers only the selected helper after seeding a %s remote workspace",
+  async (workspaceAccess) => {
+    const signal = new AbortController().signal;
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "seed.txt": "original", "bin/runner": "workspace" });
+    const guest = await connectProbeGuest();
+    const create = () =>
+      createBackend("agent:remote-publish-" + workspaceAccess, workspaceDir, {
+        mode: "remote",
+        workspaceAccess,
+        skillsWorkspaceDir: workspaceDir,
+      });
+    const first = await create();
+    const second = await create();
+    const f = first.skillRuntimeTransport!;
+    const g = second.skillRuntimeTransport!;
+    for (const transport of [f, g]) {
+      await transport.prepare();
+      expect(
+        (await transport.runCommand({ script: 'cat "$1/bin/runner"' }, ["bin"])).stdout.toString(),
+      ).toBe("workspace");
+    }
+    await writeFiles(guest, { "seed.txt": "guest edits", "skills/ordinary/file": "keep" });
+    await writeFiles(workspaceDir, { "unrelated.txt": "not part of selection" });
+    const request = {
+      destination: "demo-v1",
+      checkpoint: async () => {},
+      signal,
+      files: [
+        remoteSkillFile("SKILL.md", "approved"),
+        remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
+      ],
+    };
+    const dir = path.join(guest, "skills", "demo-v1");
+    await expect(g.verify!(request)).resolves.toBe(false);
+    await expect(fs.lstat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    await Promise.all([f.publish!(request), g.publish!(request)]);
+    await expect(g.verify!(request)).resolves.toBe(true);
+    await withExec(first, async () => {
+      expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("approved");
+      expect(execFileSync(path.join(dir, "scripts/demo's command"), { encoding: "utf8" })).toBe(
+        "working",
+      );
+      expect(await fs.readFile(path.join(guest, "skills/ordinary/file"), "utf8")).toBe("keep");
+      expect(await fs.readFile(path.join(guest, "seed.txt"), "utf8")).toBe("guest edits");
+      await expect(fs.stat(path.join(guest, "unrelated.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+    expect(
+      seedUploadCalls().filter(([p]) => path.basename(p.args.at(-2)) === "seed.txt"),
+    ).toHaveLength(1);
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    for (const winner of ["identical", "changed", "linked", "empty"]) {
+      const destination = "concurrent-" + winner;
+      const target = path.join(guest, "skills", destination);
+      sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
+        const missing = await ssh(params);
+        expect(missing.stdout.toString()).toBe("missing");
+        if (winner === "linked") {
+          await fs.symlink(dir, target);
+        } else if (winner === "empty") {
+          await fs.mkdir(target);
+        } else {
+          await fs.cp(dir, target, { recursive: true });
+          if (winner === "changed") {
+            await fs.writeFile(path.join(target, "SKILL.md"), "guest copy");
+          }
+        }
+        return missing;
+      });
+      const result = g.publish!({ ...request, destination });
+      await expect(result).resolves.toBe(winner === "identical" ? "verified" : "occupied");
+      expect((await fs.lstat(target)).isSymbolicLink()).toBe(winner === "linked");
+      if (winner === "empty") {
+        expect(await fs.readdir(target)).toEqual([]);
+        continue;
+      }
+      expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe(
+        winner === "changed" ? "guest copy" : "approved",
+      );
+    }
+    const interrupted = { ...request, destination: "interrupted" };
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin:
+            'mkdir() { test "$1" != ./scripts && command mkdir "$@"; }\n' + String(params.stdin),
+        }),
+      );
+    await expect(g.publish!(interrupted)).rejects.toThrow();
+    await expect(
+      fs.lstat(path.join(guest, "skills", interrupted.destination, "SKILL.md")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(g.verify!(interrupted)).resolves.toBe(false);
+    const unpublished = (await fs.readdir(path.join(guest, "skills"))).filter((name) =>
+      name.startsWith(".publishing-"),
+    );
+    expect(unpublished).toHaveLength(1);
+    const partial = path.join(guest, "skills", unpublished[0]!);
+    expect(await fs.readdir(partial)).toEqual([]);
+    await expect(g.publish!(interrupted)).resolves.toBe("verified");
+    await expect(fs.lstat(partial)).rejects.toMatchObject({ code: "ENOENT" });
+    const replaced = { ...request, destination: "replaced" };
+    const replaceAfterEntering = (name: string) =>
+      [
+        "cd() {",
+        '  command cd "$@" || return 1',
+        `  if test -d ../detached-${name}; then return 0; fi`,
+        `  mv "../\${2:-$1}" ../detached-${name}`,
+        `  mkdir ../${name}`,
+        "}",
+        "",
+      ].join("\n");
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
+        }),
+      );
+    await expect(g.publish!(replaced)).rejects.toThrow(/could not stage/);
+    expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
+    expect(await fs.readdir(path.join(guest, "skills", "detached-replaced"))).toEqual([]);
+    const verifying = { ...request, destination: "verifying" };
+    await fs.cp(dir, path.join(guest, "skills/verifying"), { recursive: true });
+    sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
+      ssh({ ...params, stdin: replaceAfterEntering(verifying.destination) + String(params.stdin) }),
+    );
+    await expect(g.publish!(verifying)).resolves.toBe("occupied");
+    expect(await fs.readdir(path.join(guest, "skills/verifying"))).toEqual([]);
+    expect(await fs.readFile(path.join(guest, "skills/detached-verifying/SKILL.md"), "utf8")).toBe(
+      "approved",
+    );
+    await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
+    await expect(g.verify!(request)).resolves.toBe(false);
+    await expect(g.publish!(request)).resolves.toBe("occupied");
+    expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
+    await expect(
+      f.publish!({ ...request, destination: "demo-v2", signal: AbortSignal.abort() }),
+    ).rejects.toThrow();
+    await expect(
+      f.publish!({
+        ...request,
+        destination: "demo-v3",
+        files: [{ ...request.files[0]!, sha256: "0".repeat(64) }],
+      }),
+    ).rejects.toThrow();
+    expect((await fs.readdir(path.join(guest, "skills"))).toSorted()).toEqual([
+      "concurrent-changed",
+      "concurrent-empty",
+      "concurrent-identical",
+      "concurrent-linked",
+      "demo-v1",
+      "detached-replaced",
+      "detached-verifying",
+      "interrupted",
+      "ordinary",
+      "replaced",
+      "verifying",
+    ]);
+
+    const binary = {
+      ...request,
+      destination: "asset",
+      files: [...request.files, remoteSkillFile("icon", "\x00\x01'\\\xff")],
+    };
+    await expect(g.publish!(binary)).resolves.toBe("verified");
+    expect(await fs.readFile(path.join(guest, "skills/asset/icon"))).toEqual(
+      binary.files.at(-1)!.bytes,
+    );
+    const replaceSkills = [
+      "cd() {",
+      '  command cd "$@" || return 1',
+      "  mv ../../skills ../../saved",
+      "  mkdir ../../skills",
+      "}",
+      "",
+    ].join("\n");
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({ ...params, stdin: replaceSkills + String(params.stdin) }),
+      );
+    await expect(g.publish!({ ...request, destination: "renamed-root" })).rejects.toThrow();
+    expect(await fs.readdir(path.join(guest, "skills"))).toEqual([]);
+    const saved = path.join(guest, "saved");
+    const abandoned = (await fs.readdir(saved)).filter((name) => name.startsWith(".publishing-"));
+    expect(abandoned).toHaveLength(1);
+    expect(await fs.readdir(path.join(saved, abandoned[0]!))).toEqual([]);
+    await expect(fs.lstat(path.join(saved, "renamed-root"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const tools = await createWorkspace("minimal-image");
+    for (const utility of ["mkdir", "find", "stat", "chmod", "wc", "mv", "rm", "rmdir"]) {
+      const command = execFileSync("sh", ["-c", 'command -v "$1"', "lookup", utility], {
+        encoding: "utf8",
+      }).trim();
+      await fs.symlink(command, path.join(tools, utility));
+    }
+    sdkMocks.runSshSandboxCommand.mockImplementation((params) =>
+      ssh({ ...params, stdin: "PATH=" + shellEscape(tools) + "\n" + String(params.stdin) }),
+    );
+    const minimal = {
+      ...request,
+      destination: "minimal",
+      files: [
+        ...request.files,
+        remoteSkillFile("empty", ""),
+        remoteSkillFile("sample", "one\\two\n\nthree's $PATH\n\n"),
+      ],
+    };
+    await expect(g.publish!(minimal)).resolves.toBe("verified");
+    const owned = await publishedReceipt(g, minimal.destination);
+    await expect(g.publish!(minimal)).resolves.toBe("verified");
+    await expect(g.verify!(minimal)).resolves.toBe(true);
+    const sample = path.join(guest, "skills/minimal/sample");
+    expect(await fs.readFile(sample, "utf8")).toBe("one\\two\n\nthree's $PATH\n\n");
+    await fs.writeFile(sample, "one\\two\n\nother's $PATH\n\n");
+    await expect(g.verify!(minimal)).resolves.toBe(false);
+    await expect(g.publish!(minimal)).resolves.toBe("occupied");
+    await f.retire!({ destination: minimal.destination, signal, receipt: owned });
+    expect(await fs.readFile(sample, "utf8")).toContain("other's");
+    const clean = { ...minimal, destination: "minimal-clean" };
+    await expect(g.publish!(clean)).resolves.toBe("verified");
+    await f.retire!({
+      destination: clean.destination,
+      signal,
+      receipt: await publishedReceipt(f, clean.destination),
+    });
+    expect((await g.listPublished!()).has(clean.destination)).toBe(false);
+    await expect(fs.lstat(path.join(guest, "skills", clean.destination))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    await fs.unlink(path.join(tools, "stat"));
+    await fs.writeFile(path.join(tools, "stat"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const unowned = { ...minimal, destination: "no-formatted-stat" };
+    const published = path.join(guest, "skills", unowned.destination);
+    await expect(g.publish!(unowned)).rejects.toThrow();
+    await expect(fs.lstat(published)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.writeFile(sample, "one\\two\n\nthree's $PATH\n\n");
+    await fs.cp(path.dirname(sample), published, { recursive: true });
+    await expect(g.publish!(unowned)).resolves.toBe("verified");
+    expect(await fs.readFile(path.join(published, "SKILL.md"), "utf8")).toBe("approved");
+    await fs.appendFile(path.join(published, "SKILL.md"), "\0");
+    await expect(g.publish!(unowned)).resolves.toBe("occupied");
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "does not follow a populated guest's skills link or reset its workspace",
+  async ({ signal }) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "unrelated.txt": "host" });
+    const guest = await connectProbeGuest();
+    const elsewhere = await createWorkspace("unrelated");
+    await fs.symlink(elsewhere, path.join(guest, "skills"), "dir");
+    const backend = await createBackend("agent:remote-link", workspaceDir, {
+      mode: "remote",
+      workspaceAccess: "none",
+      skillsWorkspaceDir: workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    await transport.runCommand({ script: "true" });
+    const bytes = Buffer.from("private");
+    await expect(
+      transport.publish!({
+        destination: "demo",
+        signal,
+        files: [
+          {
+            path: "SKILL.md",
+            bytes,
+            executable: false,
+            sha256: createHash("sha256").update(bytes).digest("hex"),
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+    expect(seedUploadCalls()).toHaveLength(0);
+    expect(await fs.readdir(elsewhere)).toEqual([]);
+    expect((await fs.lstat(path.join(guest, "skills"))).isSymbolicLink()).toBe(true);
+  },
+);
+
 it("refreshes materialized skills once per handle, not between remote operations", async () => {
   const skillsWorkspaceDir = await createWorkspace("remote-skills");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
@@ -780,6 +1883,110 @@ it("keeps publication metadata off the remote-mode initialization path", async (
   expect(publicationStore.lookupAttempts).toBe(0);
   expect(publicationStore.registerAttempts).toBe(0);
   expect(publicationStore.deleteAttempts).toBe(0);
+});
+
+it.each(["creator", "another handle"])(
+  "seeds a new prepopulated remote sandbox once when the %s executes first",
+  async (first) => {
+    const workspaceDir = await createWorkspace("image-workspace");
+    await writeFiles(workspaceDir, { "seed.txt": "seed" });
+    const skillsWorkspaceDir = await createWorkspace("image-skills");
+    const make = () =>
+      createBackend("agent:image-" + first, workspaceDir, { mode: "remote", skillsWorkspaceDir });
+    const creator = await make();
+    const other = await make();
+    cliMocks.runOpenShellCli.mockResolvedValueOnce(cliResult("", "sandbox not found", 1));
+    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
+      sshResult(String(remoteCommand).includes("ls -A") ? "1\n" : ""),
+    );
+    await creator.skillRuntimeTransport!.prepare();
+    expect(seedUploadCalls()).toHaveLength(0);
+    const seeds = () =>
+      seedUploadCalls().filter(([{ args }]) => args.at(-2)?.endsWith("/seed.txt"));
+    await withExec(first === "creator" ? creator : other);
+    expect(seeds()).toHaveLength(1);
+    await withExec(first === "creator" ? other : creator);
+    expect(seeds()).toHaveLength(1);
+  },
+);
+
+it("expires a waiting runtime check without disturbing an active mirror command", async () => {
+  const workspace = await createWorkspace("busy-runtime");
+  const skillsWorkspaceDir = await createWorkspace("busy-skills");
+  const make = () =>
+    createBackend("agent:busy-runtime", workspace, { mode: "mirror", skillsWorkspaceDir });
+  const first = await make();
+  const next = await make();
+  const transport = next.skillRuntimeTransport!;
+  await withExec(first, async () => {
+    const before = cliActions();
+    const uploads = seedUploadCalls().length;
+    const signal = AbortSignal.timeout(25);
+    await expect(transport.prepare(signal)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(cliActions()).toEqual(before);
+    expect(seedUploadCalls()).toHaveLength(uploads);
+  });
+  const calls = cliCalls("get").length;
+  await transport.prepare();
+  expect(cliCalls("get")).toHaveLength(calls + 1);
+});
+
+it("cancels admission while the existing sandbox operation keeps its workspace lease", async () => {
+  const dir = await createWorkspace("cancel-runtime");
+  const skillsWorkspaceDir = await createWorkspace("cancel-skills");
+  const make = async () =>
+    (await createBackend("agent:cancel-runtime", dir, { mode: "remote", skillsWorkspaceDir }))
+      .skillRuntimeTransport!;
+  const active = await make();
+  const waiting = await make();
+  const started = createDeferred<void>();
+  const finish = createDeferred<void>();
+  cliMocks.runOpenShellCli.mockImplementationOnce(async () => {
+    started.resolve();
+    await finish.promise;
+    return cliResult();
+  });
+  const controller = new AbortController();
+  const cancellation = new Error("admission cancelled");
+  const settled = active.prepare(controller.signal).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  await started.promise;
+  const next = waiting.prepare();
+  try {
+    controller.abort(cancellation);
+    expect(await Promise.race([settled, setImmediate()])).toBe(cancellation);
+    expect(cliCalls("get")).toHaveLength(1);
+  } finally {
+    finish.resolve();
+    await Promise.all([settled, next]);
+  }
+  expect(cliCalls("get")).toHaveLength(2);
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
+it("rechecks the remote workspace when another handle seeds it after a runtime probe", async () => {
+  const skillsWorkspaceDir = await createWorkspace("concurrent-skills");
+  const probing = await createAdoptedRemoteBackend("0\n", skillsWorkspaceDir);
+  const publishing = await createAdoptedRemoteBackend("0\n");
+  let seeded = false;
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
+    sshResult(String(remoteCommand).includes("ls -A") ? (seeded ? "1\n" : "0\n") : ""),
+  );
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "upload" && args.at(-2)?.endsWith("/seed.txt")) {
+      seeded = true;
+    }
+    return cliResult();
+  });
+  await probing.skillRuntimeTransport!.prepare();
+  await withExec(publishing);
+  expect(seeded).toBe(true);
+  await withExec(probing);
+  expect(seedUploadCalls().filter(([{ args }]) => args.at(-2)?.endsWith("/seed.txt"))).toHaveLength(
+    1,
+  );
 });
 
 it("serializes initial seed publication across handles without serializing later commands", async () => {

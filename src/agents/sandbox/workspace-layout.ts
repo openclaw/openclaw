@@ -61,9 +61,11 @@ export async function ensureSandboxWorkspaceLayout(
   skillUsagePaths?: SkillUsagePath[];
   skillsSelectionBound?: boolean;
   skillsPending?: string;
+  startingSkills?: readonly string[];
   completeSkillRuntime?: (
     backend: SandboxBackendHandle,
     setupUse?: () => void,
+    advertised?: readonly SkillUsagePath[],
   ) => Promise<SandboxSkillDelivery>;
   workspaceDir: string;
 }> {
@@ -93,7 +95,8 @@ export async function ensureSandboxWorkspaceLayout(
     }
     assertCurrent?.();
   }
-  if (cfg.workspaceAccess !== "rw") {
+  const writableSkills = cfg.workspaceAccess === "rw";
+  if (!writableSkills) {
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,
@@ -105,12 +108,11 @@ export async function ensureSandboxWorkspaceLayout(
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);
   }
   assertCurrent?.();
-  const targetWorkspaceDir =
-    cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
+  const targetWorkspaceDir = writableSkills ? skillsWorkspaceDir : sandboxWorkspaceDir;
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
-  const managedSshSkills = cfg.backend === "ssh" && cfg.workspaceAccess === "rw";
+  const managedSshSkills = writableSkills && cfg.backend === "ssh";
   const contextKey = sha256Hex(
     JSON.stringify([
       scopeKey,
@@ -126,14 +128,20 @@ export async function ensureSandboxWorkspaceLayout(
       workdir: cfg.docker.workdir,
       workspaceAccess: cfg.workspaceAccess,
     }) ?? cfg.docker.workdir,
-    ...(cfg.workspaceAccess === "rw" ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
+    ...(writableSkills ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
     "skills",
   );
+  const startingSkills = new Set<string>();
   let runtimeRequired = false;
-  async function syncSandboxSkillsToWorkspace(
-    backend?: SandboxBackendHandle,
-    onQualified?: (qualified: SyncedSkillGeneration[]) => void,
-  ): Promise<SandboxSkillDelivery> {
+  async function syncSandboxSkillsToWorkspace({
+    backend,
+    onQualified,
+    seedReleased,
+  }: {
+    backend?: SandboxBackendHandle;
+    onQualified?: (qualified: SyncedSkillGeneration[]) => void;
+    seedReleased?: boolean;
+  } = {}): Promise<SandboxSkillDelivery> {
     using syncPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.skills");
     let skillsSelectionBound = false;
     const pending = new Map<string, string>();
@@ -183,25 +191,31 @@ export async function ensureSandboxWorkspaceLayout(
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
-        ...(containerSkills || managedSshSkills
-          ? {
-              sandboxRuntime: {
-                backend,
-                pathPrepend,
-                guestSkillsDir,
-                contextKey,
-                signal: params.abortSignal,
-                onQualified,
-                onPending: (reason: string, skillName: string) => {
-                  pending.set(skillName, reason);
-                },
-                onSelection: (mode) => {
-                  skillsSelectionBound = true;
-                  runtimeRequired ||= mode === "qualify";
-                },
-              },
-            }
-          : {}),
+        sandboxRuntime: {
+          backend,
+          pathPrepend,
+          guestSkillsDir,
+          contextKey,
+          seedReleased,
+          signal: params.abortSignal,
+          onQualified,
+          onStarting:
+            containerSkills && params.deferRuntimeAdmission && !backend
+              ? (name) => startingSkills.add(name)
+              : undefined,
+          onPending: (reason: string, skillName: string) => {
+            pending.set(
+              skillName,
+              !backend && startingSkills.has(skillName)
+                ? "Request this skill by name to wait for sandbox startup and check availability."
+                : reason,
+            );
+          },
+          onSelection: (mode) => {
+            skillsSelectionBound = true;
+            runtimeRequired ||= mode === "qualify";
+          },
+        },
       });
       assertCurrent?.();
       return {
@@ -211,7 +225,9 @@ export async function ensureSandboxWorkspaceLayout(
         ...(pending.size
           ? {
               skillsPending: [
-                "Unavailable sandbox skills (other selected skills remain usable):",
+                !backend && startingSkills.size
+                  ? "Sandbox skill status:"
+                  : "Unavailable sandbox skills (other selected skills remain usable):",
                 ...[...pending]
                   .slice(0, 8)
                   .map(
@@ -269,21 +285,56 @@ export async function ensureSandboxWorkspaceLayout(
     scopeKey,
     skillsWorkspaceDir,
     ...syncedSkills,
-    ...(params.deferRuntimeAdmission && runtimeRequired
+    ...(startingSkills.size ? { startingSkills: [...startingSkills] } : {}),
+    ...(params.deferRuntimeAdmission && (runtimeRequired || (!containerSkills && !writableSkills))
       ? {
-          completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
-            let qualified: SyncedSkillGeneration[] = [];
-            const result = await syncSandboxSkillsToWorkspace(backend, (current) => {
-              qualified = current;
-            });
+          completeSkillRuntime: async (
+            backend: SandboxBackendHandle,
+            setupUse?: () => void,
+            advertised?: readonly SkillUsagePath[],
+          ) => {
+            if (!containerSkills && !backend.skillRuntimeTransport) {
+              if (!syncedSkills.skillsPending) {
+                return syncedSkills;
+              }
+              const seeded = await syncSandboxSkillsToWorkspace({ seedReleased: true });
+              return seeded.skillsPending
+                ? {
+                    ...seeded,
+                    skillsPending: `Update the sandbox backend plugin to check bundled skill runtimes.\n${seeded.skillsPending}`,
+                  }
+                : seeded;
+            }
+            let qualified: SyncedSkillGeneration[] | undefined;
+            const result = runtimeRequired
+              ? await syncSandboxSkillsToWorkspace({
+                  backend,
+                  onQualified: (current) => {
+                    qualified = current;
+                  },
+                })
+              : syncedSkills;
             assertCurrent?.();
-            if (lifetime && setupUse && qualified.length) {
+            if (
+              !qualified &&
+              backend.skillRuntimeTransport?.listPublished &&
+              result.skillUsagePaths &&
+              !result.skillsPending
+            ) {
+              qualified = [];
+            }
+            if (lifetime && setupUse && qualified) {
+              const current = new Set(result.skillUsagePaths?.map((row) => row.readPath));
+              if (advertised?.some((row) => !current.has(row.readPath))) {
+                return result;
+              }
               const { retireUnusedSandboxSkillGenerations } =
                 await import("./skill-runtime-retirement.js");
               await retireUnusedSandboxSkillGenerations({
                 workspaceDir,
-                materializedScopeKey: cfg.workspaceAccess === "rw" ? scopeKey : undefined,
-                managedSsh: managedSshSkills ? backend : undefined,
+                scopeKey,
+                materialized: writableSkills,
+                managedRemote: containerSkills ? undefined : backend,
                 targetWorkspaceDir,
                 qualified,
                 setupUse,

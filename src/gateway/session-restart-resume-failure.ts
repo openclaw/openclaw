@@ -20,7 +20,11 @@ import {
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
 import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../utils/delivery-context.read.js";
+import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import { isChannelOwner } from "./operator-admission.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -113,7 +117,9 @@ export async function recordRestartResumeFailure(params: {
     noteContext?.restartLoopBreakerTripped && saved && selected.kind === "unavailable"
       ? "The Gateway crashed several times in a row, so OpenClaw did not resume this run. Send a new message to continue."
       : error instanceof OperatorRefusalError
-        ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
+        ? error.refusal === "requester-source-unavailable"
+          ? "OpenClaw did not resume this run after the Gateway restarted, because the permissions it ran with were not saved. Send your message again to run it with your current permissions."
+          : operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
         : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
   await recordGatewaySessionRunFailure({
     target: {
@@ -136,21 +142,47 @@ export async function recordRestartResumeFailure(params: {
   }
   const source = selected.kind === "unavailable" ? (saved?.admittedSource ?? selected) : selected;
   const own = parseSessionDeliveryRoute(target.sessionKey);
+  const prepared =
+    source.kind === "channel"
+      ? await prepareUserChannelIdentityAuthority({
+          authorizationId: source.snapshot.reference.id,
+          policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
+        }).catch(() => undefined)
+      : undefined;
+  const identity = prepared?.linked.identity;
+  const access =
+    identity &&
+    (await prepareChannelOperatorAuthority(cfg, { identity, prepared }).catch(() => undefined));
   const requester =
     source.kind === "channel"
-      ? (
-          await prepareUserChannelIdentityAuthority({
-            authorizationId: source.snapshot.reference.id,
-            policy: resolveUserChannelAuthorizationPolicy(cfg.gateway),
-          }).catch(() => undefined)
-        )?.linked.identity
+      ? access?.state === "linked"
+        ? identity
+        : undefined
       : source.kind === "channel-owner" && isChannelOwner(cfg, source.sender)
         ? source.sender
         : undefined;
   const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
   const sessionRoute = deliveryContextFromSession(entry);
+  const origin = sessionDeliveryOrigin(entry);
+  const directChannel =
+    origin?.chatType === "direct" &&
+    origin.nativeChannelId &&
+    origin.to?.replace(/user:[^:]+$/, `channel:${origin.nativeChannelId}`);
+  const isSavedDirectChannel =
+    directChannel &&
+    turnRoute?.channel &&
+    turnRoute.to &&
+    normalizeConversationPeerId(turnRoute.channel, turnRoute.to) ===
+      normalizeConversationPeerId(turnRoute.channel, directChannel);
   const routes = turnRoute
-    ? [turnRoute, turnRoute.to && turnRoute.channel === sessionRoute?.channel && sessionRoute]
+    ? [
+        turnRoute,
+        turnRoute.to &&
+          turnRoute.channel === sessionRoute?.channel && {
+            ...sessionRoute,
+            threadId: turnRoute.threadId,
+          },
+      ]
     : [sessionRoute];
   const destination = routes.find((route) => {
     if (!route || !route.channel || !route.to || !route.accountId) {
@@ -158,17 +190,27 @@ export async function recordRestartResumeFailure(params: {
     }
     const peerId = normalizeConversationPeerId(route.channel, route.to);
     const isOwnChat = own && own.peerId === normalizeSessionPeerId({ ...own, peerId });
+    const isRequester =
+      requester &&
+      (requester.senderId === peerId ||
+        (isSavedDirectChannel &&
+          origin?.to === route.to &&
+          route.to.endsWith(`:user:${requester.senderId}`)));
     const allowed =
       source.kind === "unavailable"
         ? isOwnChat && { channelId: own.channel, accountId: own.accountId ?? route.accountId }
-        : (isOwnChat || requester?.senderId === peerId) && requester;
+        : (isOwnChat || isRequester) && requester;
     return (
       allowed &&
       allowed.channelId === route.channel &&
       normalizeAccountId(allowed.accountId) === normalizeAccountId(route.accountId)
     );
   });
-  const { channel, to, accountId, threadId } = destination || {};
+  const { channel, to: allowedTo, accountId, threadId } = destination || {};
+  const to =
+    isSavedDirectChannel && turnRoute.channel === channel && origin?.to === allowedTo
+      ? turnRoute.to
+      : allowedTo;
   if (
     channel &&
     to &&

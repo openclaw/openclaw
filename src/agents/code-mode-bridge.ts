@@ -28,6 +28,7 @@ import {
   type CodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
+import { getDeferredSkillCatalog } from "./deferred-skill-catalog.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { participationAllowsTool } from "./participation-ceiling.js";
 import { isErrorFromAgentRunStop } from "./run-termination.js";
@@ -486,7 +487,9 @@ export async function runBridgeRequest(params: {
         if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
           throw new ToolInputError("skills.list offset must be a non-negative integer.");
         }
-        value = (params.ctx.codeModeSkills ?? [])
+        const skills = params.ctx.codeModeSkills ?? [];
+        const deferred = getDeferredSkillCatalog(skills);
+        value = (deferred ? await deferred(params.signal) : skills)
           .slice(offset, offset + 20)
           .map(({ name, description, location }) => ({
             name,
@@ -529,6 +532,12 @@ export async function runBridgeRequest(params: {
             message: refusal.reason,
           };
           break;
+        }
+        if (params.request.method === "skillsRead" && refusal?.kind === "blocked") {
+          const reason = truncateUtf16Safe(redactToolPayloadText(refusal.reason), 1_024).trim();
+          throw new Error(
+            `Installed skill request blocked: ${reason || "The skill read was denied by tool policy."}`,
+          );
         }
         if (!isRecord(result) || result.isError || !isRecord(result.details)) {
           const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;

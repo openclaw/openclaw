@@ -84,6 +84,7 @@ const historicalFixtureInputs = [
 
 export const vitestDeclaredInputs = [
   ["test/scripts/whisper-transcribe.test.ts", "skills/openai-whisper-api/scripts/transcribe.sh"],
+  ["test/scripts/tmux-find-sessions.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
   ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
@@ -102,8 +103,19 @@ export const vitestDeclaredInputs = [
   ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
+  ...[
+    ".github/actions/install-security-scanners.sh",
+    ".github/workflows/windows-testbox-probe.yml",
+    ".pre-commit-config.yaml",
+    "scripts/check-workflows.mts",
+    "scripts/lib/format-command-batches.mts",
+  ].map((input) => ["test/scripts/check-workflows.test.ts", input] as const),
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
   ["test/scripts/ci-git-prerequisites.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
+  [
+    "test/scripts/openshell-workflow.lifecycle.test.ts",
+    "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
+  ],
   ["test/scripts/ci-platform-checkout.test.ts", "scripts/ios-access-restart-proof.mjs"],
   ["test/scripts/ci-platform-checkout.test.ts", "scripts/lib/direct-run.mjs"],
   [
@@ -112,7 +124,12 @@ export const vitestDeclaredInputs = [
   ],
   ["test/scripts/ci-ratchet-base.test.ts", "scripts/ci-collect-checks.sh"],
   ["test/scripts/ci-ratchet-base.test.ts", "scripts/lib/shrink-ratchet.mts"],
-  ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
+  ...[
+    ".github/actions/install-security-scanners.sh",
+    ".pre-commit-config.yaml",
+    "scripts/detect-private-keys.mts",
+  ].map((input) => ["test/scripts/ci-security-fast-workflow.test.ts", input] as const),
+  ["test/scripts/ci-workflow-guards.test.ts", ".pre-commit-config.yaml"],
   ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
   ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],
   [
@@ -122,6 +139,9 @@ export const vitestDeclaredInputs = [
   ["test/scripts/ios-lifecycle-workflow.test.ts", "scripts/ios-access-restart-proof.mjs"],
   ["test/scripts/ios-lifecycle-workflow.test.ts", "test/scripts/fixtures/ios-access-restart.mjs"],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/scripts/model_usage.mjs"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/SKILL.md"],
+  ["test/scripts/model-usage.test.ts", "scripts/prepare-skill-helpers.mjs"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",
@@ -140,6 +160,17 @@ export const vitestDeclaredInputs = [
     "scripts/validate-release-publish-approval.mjs",
   ],
   ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
+  ...[
+    "scripts/perf/checkout-diff-index-measure.mjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/perf/fixture-random.mts",
+  ].map((input) => ["test/scripts/checkout-diff-index-measure.test.ts", input] as const),
+  ["test/scripts/transcript-facts-fixture.test.ts", "scripts/perf/fixture-random.mts"],
+  ...[
+    "scripts/perf/projection-write-cost/campaign.mjs",
+    "scripts/perf/projection-write-cost/wait-for-deletions.c",
+    "scripts/perf/sandbox-measure-samples.mts",
+  ].map((input) => ["test/scripts/projection-write-cost.test.ts", input] as const),
   ...[
     "scripts/perf/sandbox-container-burst-measure.mjs",
     "scripts/perf/sandbox-podman-measure.mjs",

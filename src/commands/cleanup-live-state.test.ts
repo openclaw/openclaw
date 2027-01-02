@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -81,6 +81,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -557,9 +558,16 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
-it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
-  "keeps managed terminal installations for retained cleanup scopes (%s)",
-  async (scope) => {
+it.for([
+  ["reset", true],
+  ["state-only uninstall", true],
+  ["full uninstall", true],
+  ["reset", false],
+  ["state-only uninstall", false],
+  ["full uninstall", false],
+] as const)(
+  "keeps managed installations for retained cleanup scopes (%s, terminal shim: %s)",
+  async ([scope, hasShim]) => {
     const state = await makeState();
     const windows = process.platform === "win32";
     const directory = windows ? "terminal-cli" : "bin";
@@ -568,7 +576,7 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
     await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
     const entry = await state.writeText(`${pkg}/dist/index.js`, "cli");
     const node = await state.writeText(`tools/Node^!/node${windows ? ".exe" : ""}`, "runtime");
-    const launcher = await state.writeText(`${directory}/${executable}`, "");
+    const launcher = state.statePath(`${directory}/${executable}`);
     const script = windows
       ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\nsetlocal DisableDelayedExpansion\r\n" +
         `${[node, entry].map((arg) => quoteCmdScriptArg(arg, { delayedExpansion: false })).join(" ")} %*\r\n`
@@ -576,14 +584,17 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
     const content = windows
       ? encodeWindowsLauncherScript({ format: "cmd", content: script })
       : Buffer.from(script);
-    await fs.writeFile(launcher, content);
+    if (hasShim) {
+      await state.writeText(`${directory}/${executable}`, "");
+      await fs.writeFile(launcher, content);
+    }
     const other = await state.writeText(`${directory}/unrelated`, "remove");
     const otherRuntime = await state.writeText("tools/Node^!/unrelated", "remove");
 
     await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
     const keepsTerminal = windows || (process.platform === "linux" && scope !== "full uninstall");
-    if (!keepsTerminal) {
+    if (!hasShim || !keepsTerminal) {
       for (const file of [launcher, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
@@ -777,6 +788,173 @@ it.skipIf(process.platform === "win32")(
     await runCleanup(true, quietRuntime());
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
     await fs.access(launcher);
+  },
+);
+
+it.runIf(process.platform === "linux").for([
+  ["state-only uninstall", true, true],
+  ["reset", true, true],
+  ["full uninstall", true, true],
+  ["state-only uninstall", false, true],
+  ["state-only uninstall", false, false],
+  ["malformed receipt", true, true],
+] as const)(
+  "retains the selected release without a terminal shim during %s (managed: %s, slot: %s)",
+  async ([scope, managed, validSlot]) => {
+    const state = await makeState();
+    const { writeLauncher } = await import("../update/launcher.js");
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    const entry = await state.writeText(
+      "git-install/releases/current/openclaw/dist/index.js",
+      "gateway",
+    );
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    if (!managed) {
+      await fs.writeFile(launcher, "unmanaged");
+    }
+    if (!validSlot) {
+      await fs.unlink(path.join(prefix, "openclaw"));
+      await fs.writeFile(path.join(prefix, "releases", ".trial"), "invalid");
+    }
+    const contents = await fs.readFile(launcher);
+    const other = await state.writeText("remove-state", "remove");
+    if (scope === "malformed receipt") {
+      const receipt = path.join(prefix, "releases", ".trial");
+      await fs.mkdir(receipt);
+      await expect(runCleanup(true, quietRuntime())).rejects.toThrow();
+      expect(await fs.readFile(other, "utf8")).toBe("remove");
+      await fs.rmdir(receipt);
+      await fs.writeFile(receipt, "{");
+    }
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
+
+    if (managed && scope !== "full uninstall") {
+      expect(await fs.readFile(launcher)).toEqual(contents);
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
+      expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+    } else {
+      await expect(fs.lstat(prefix)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of [state.configPath, other, path.join(prefix, "releases", ".trial")]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
+it
+  .runIf(process.platform === "linux")
+  .for(["first-attempt", "expired", "attempts", "restoring"] as const)(
+  "reaches the previous Gateway after state cleanup removes %s recovery data",
+  async (phase) => {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      scenario: "minimal",
+      applyEnv: true,
+    });
+    testStates.add(state);
+    const { writeLauncher, TRIAL_BUDGET_MS } = await import("../update/launcher.js");
+    const { createTrialPending, writeTrial } = await import("../update/store.js");
+    const { beginStateUpgradeRestore, publishStateUpgradeRestore } =
+      await import("../state/state-upgrade-restore.js");
+    const prefix = state.statePath("git-install");
+    const target = "releases/current/openclaw";
+    const entry = [
+      'console.log("retained gateway");',
+      'process.send({ type: "openclaw.usage-error", exitCode: 78 }, () => process.exit(78));',
+    ].join("\n");
+    for (const release of [target, "releases/previous/openclaw"]) {
+      await state.writeText("git-install/" + release + "/package.json", '{"name":"openclaw"}');
+      await state.writeText(
+        "git-install/" + release + "/dist/index.js",
+        release === target ? 'throw new Error("failed candidate");' : entry,
+      );
+    }
+    await fs.symlink(target, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    const pending = await createTrialPending(
+      {
+        runId: "cleanup-recovery",
+        target,
+        previous: "releases/previous/openclaw",
+        version: "1.0.0",
+      },
+      prefix,
+    );
+    const trial = {
+      ...pending,
+      phase: "trial" as const,
+      attempts: phase === "attempts" ? 2 : 1,
+      createdAt: phase === "expired" ? Date.now() - TRIAL_BUDGET_MS - 1 : Date.now(),
+    };
+    await writeTrial(trial, prefix);
+    const restore = await beginStateUpgradeRestore(state.env, trial);
+    if (!restore) {
+      throw new Error("Expected trial recovery capture");
+    }
+    await publishStateUpgradeRestore(restore, {
+      targets: [{ path: state.configPath, engine: "file" }],
+      config: {},
+    });
+    const published = await beginStateUpgradeRestore(state.env, trial);
+    const image = published?.existing?.files.find(
+      ({ live }) => live === state.configPath,
+    )?.preimage;
+    if (!image) {
+      throw new Error("Expected published config recovery image");
+    }
+    expect(await fs.readFile(image, "utf8")).toBe(await fs.readFile(state.configPath, "utf8"));
+    if (phase === "restoring") {
+      await writeTrial(
+        {
+          ...trial,
+          phase,
+          outcome: { status: "rolled-back", reason: "candidate stopped", at: Date.now() },
+        },
+        prefix,
+      );
+    }
+
+    if (phase === "restoring") {
+      const receipt = path.join(prefix, "releases", ".trial");
+      const before = await fs.readFile(receipt, "utf8");
+      const runtime = quietRuntime();
+      await withEnvAsync({ OPENCLAW_OAUTH_DIR: state.home }, async () => {
+        await expect(runCleanup(true, runtime)).rejects.toThrow();
+      });
+      expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
+      expect(await fs.readFile(receipt, "utf8")).toBe(before);
+    }
+
+    await uninstallCommand(quietRuntime(), {
+      state: true,
+      yes: true,
+      nonInteractive: true,
+      dryRun: true,
+    });
+    expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
+    expect(await fs.readFile(image, "utf8")).toBe(await fs.readFile(state.configPath, "utf8"));
+
+    await runCleanup(true, quietRuntime());
+
+    const started = spawnSync(resolveTestNodeExecPath(), [launcher, "gateway"], {
+      env: state.env,
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    expect(started.error).toBeUndefined();
+    expect(started.status, started.stderr).toBe(78);
+    expect(started.stdout).toContain("retained gateway");
+    const removed = [
+      state.configPath,
+      path.join(prefix, "releases", ".trial"),
+      restore.file,
+      image,
+    ];
+    for (const file of removed) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   },
 );
 

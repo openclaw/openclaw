@@ -104,9 +104,23 @@ it("keeps capability listing, the MiMo alias, and absent optional speech hooks",
   expect(provider.voices).toEqual(voices);
   expect(await provider.listVoices!({})).toEqual(voices.map((id) => ({ id, name: id })));
   expect(provider.resolveTalkConfig).toBeUndefined();
-  expect(provider.resolveTalkOverrides).toBeUndefined();
   expect(provider.streamSynthesize).toBeUndefined();
   expect(provider.synthesizeTelephony).toBeUndefined();
+});
+
+it("sends explicit voice and model choices instead of configured defaults", async () => {
+  mockAudioResponse();
+  await synthesize({
+    providerConfig: { apiKey: "sk-test", model: "mimo-v2.5-tts-voicedesign", voice: "Mia" },
+    providerOverrides: provider.resolveTalkOverrides?.({
+      talkProviderConfig: {},
+      params: { voiceId: " Dean ", modelId: " mimo-v2.5-tts " },
+    }),
+  });
+  expect(JSON.parse(requestInit()!.body as string)).toMatchObject({
+    model: "mimo-v2.5-tts",
+    audio: { format: "mp3", voice: "Dean" },
+  });
 });
 
 it.each([

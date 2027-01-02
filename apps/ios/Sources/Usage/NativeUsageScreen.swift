@@ -32,7 +32,7 @@ struct NativeUsageScreen: View {
     @State private var loadedPeriod: Period
     @State private var previous: NativeUsageReport.Totals?
     @State private var plans: NativeUsagePlans?
-    @State private var modelNames: [String: String]?
+    @State private var modelNames: [String: [OpenClawChatModelChoice]]?
     @State private var tab: Tab = .usage
     @State private var reportError: String?
     @State private var plansFailed = false

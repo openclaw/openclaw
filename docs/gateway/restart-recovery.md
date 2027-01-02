@@ -86,7 +86,8 @@ message ran. Work from before you first set a token also ends.
 - Stop, archive, and reset work as usual during a resumed turn.
 - If a session cannot resume, it shows a notice. Fix the reported error, then send a new message. Archived and deleted sessions are skipped.
 - Queued messages that cannot run end with `restart-unrecoverable` (sign-in not saved) or `revoked` (access removed).
-- A message one chat sent another with `sessions_send` and that was still waiting runs after the restart if both chats still exist and access permits. Otherwise it is dropped, even after the sender was told `accepted`. Messages to an agent's own sub-agents are always dropped. The agent that sent a dropped message gets one note naming the chat it was for. It reads the note on its next turn and can send the message again if it is still needed. The note is not shown in the chat and does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. If a restart leaves delivery uncertain, the sending agent gets a note to [check with the recipient before resending](/concepts/session-tool#read-the-result). A hard crash can leave no note. If the sending chat was reset or no longer exists, only the Gateway log records the outcome.
+- A plain-text message sent on your behalf by an authorized agent keeps your original sign-in and the sender’s tool limits. After restart, OpenClaw checks that the sending chat still exists and has not been reset, that the agent may still send on your behalf, and that you still have access. Unread messages keep their original IDs and order. A refusal leaves the text saved and adds a visible notice in the sending chat. Messages already read are not replayed. If delivery was uncertain, check what ran before resending.
+- A message one chat sent another with `sessions_send` and that was still waiting runs after the restart if both chats still exist and access permits. Otherwise it is dropped, even after the sender was told `accepted`. This includes messages to an agent's own sub-agents. The agent that sent a dropped message gets one note naming the chat it was for. It reads the note on its next turn and can send the message again if it is still needed. The note is not shown in the chat and does not start a turn. This includes an unread steer withdrawn during a clean restart in the built-in runtime, but not messages already read. If a restart leaves delivery uncertain, the sending agent gets a note to [check with the recipient before resending](/concepts/session-tool#read-the-result). A hard crash can leave no note. If the sending chat was reset or no longer exists, only the Gateway log records the outcome.
 
 ### Subagents
 
@@ -114,7 +115,7 @@ agent continues only if it was still running when the Gateway stopped. See
 - Scheduled runs and external harness work, which follow their own rules
 - Terminals and background processes
 - Live `sessions_send` exchanges between agents: a sender waiting for an answer stops waiting
-- Waiting `sessions_send` messages whose chats or access no longer exist, and those to an agent's own sub-agents. See [Automatic resume](#automatic-resume).
+- Waiting `sessions_send` messages whose chats or access no longer exist. See [Automatic resume](#automatic-resume).
 
 The conversation stays available. Send a new message to continue, and check anything the
 agent may already have done.

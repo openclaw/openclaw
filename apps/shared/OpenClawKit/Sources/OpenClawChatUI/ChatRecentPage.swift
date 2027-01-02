@@ -4,7 +4,7 @@ import OpenClawKit
 
 extension GatewayResponseError {
     public var deniesChatHistory: Bool {
-        guard self.method == "chat.history" else { return false }
+        guard self.method == "chat.history" || self.method == "artifacts.list" else { return false }
         if self.code == "FORBIDDEN" || self.code == "NOT_FOUND" { return true }
         return self.code == "INVALID_REQUEST" && self.message.hasPrefix("Session \"") &&
             self.message.hasSuffix("\" was not found.")
@@ -228,8 +228,8 @@ extension OpenClawChatSQLiteTranscriptCache {
     public func saveRecentPage(_ page: OpenClawChatRecentPage, history: OpenClawChatHistoryPayload) async {
         guard !Task.isCancelled, !self.isRetired, history.sessionKey == page.key, history.sessionId == page.sessionID,
               history.kind != "delta", history.kind != "reset", history.inFlightRun == nil,
-              let rows = history.messages else { return }
-        let messages = await OpenClawChatViewModel.decodeMessages(rows, activity: history.activity).filter {
+              history.messages != nil else { return }
+        let messages = await OpenClawChatViewModel.decodeMessages(from: history).filter {
             $0.role == "user" || $0.role == "assistant"
         }
         guard !messages.isEmpty || history.hasMore != true else { return }

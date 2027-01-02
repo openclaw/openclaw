@@ -7,11 +7,12 @@ struct ControlUIAppearanceTests {
     @Test func `decodes the theme selection and typeface preferences`() throws {
         let theme = Data(#"""
         {"current":{"id":"user/ocean","mode":"system","scope":"profile","overrides":{}},
-         "theme":{"id":"user/ocean"},"definition":{"name":"Ocean"}}
+         "theme":{"id":"user/ocean","name":"Ocean"},"definition":{"name":"Ocean"}}
         """#.utf8)
         let preferences = Data(#"{"status":"ok","entries":{"ui.fontUi":"geist","ui.fontChat":"lora"}}"#.utf8)
         let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
         #expect(selection.themeID == "user/ocean")
+        #expect(selection.themeName == "Ocean")
         #expect(selection.fontUI == "geist")
         #expect(selection.fontChat == "lora")
         let definition = try #require(selection.definition)
@@ -23,7 +24,18 @@ struct ControlUIAppearanceTests {
         let preferences = Data(#"{"status":"no_durable_identity"}"#.utf8)
         let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
         #expect(selection == ControlUIAppearanceSelection(themeID: "tide"))
-        #expect(selection.appearance.typography.uiBody == OpenClawTypeface.ibmPlexSans.face)
+        #expect(selection.appearance().typography.uiBody == OpenClawTypeface.ibmPlexSans.face)
+        #expect(selection.appearance(useThemeFonts: false).typography == .native)
+    }
+
+    @Test func `disabling theme fonts keeps colors and explicit font choices`() {
+        let selection = ControlUIAppearanceSelection(
+            themeID: "dash", accent: "#445566", fontUI: "theme", fontChat: "lora")
+        let appearance = selection.appearance(useThemeFonts: false)
+        #expect(appearance.palette == selection.appearance().palette)
+        #expect(appearance.typography.uiBody == .inter)
+        #expect(appearance.typography.uiDisplay == .redHatDisplay)
+        #expect(appearance.typography.chatBody == OpenClawTypeface.lora.face)
     }
 
     /// The Control UI's order: the person's accent, the Gateway's, then the theme's. Choosing a theme saves "theme".
@@ -61,5 +73,30 @@ struct ControlUIAppearanceTests {
     ])
     func `only theme and typeface preferences refresh the appearance`(key: String, affects: Bool) {
         #expect(ControlUIAppearanceSelection.affects(preferenceKey: key) == affects)
+    }
+
+    @MainActor @Test func `previewing another theme leaves the active appearance alone`() {
+        let choices = AppearanceChoices()
+        let current = choices.shown
+        let id = current.themeID == "dash" ? "phosphor" : "dash"
+        var theme = AppearanceChoices.Theme(id: id, name: id, isLoading: true)
+        #expect(choices.sample(for: theme) == nil)
+        theme.appearance = ControlUIAppearanceSelection(themeID: id).appearance()
+        theme.isLoading = false
+        #expect(choices.sample(for: theme)?.palette == OpenClawThemePalette.builtins[id])
+        #expect(choices.shown == current)
+    }
+
+    @MainActor @Test func `tapping the theme in use saves nothing`() {
+        let choices = AppearanceChoices()
+        let theme = AppearanceChoices.Change.theme(choices.selection.themeID)
+        choices.save(theme, to: NodeAppModel(audioAdmissionInitiallyAllowed: false))
+        #expect(choices.status(of: theme) == .selected)
+    }
+
+    @MainActor @Test func `another Gateway drops a choice still being saved`() {
+        ControlUIAppearance.shared.preview = ControlUIAppearanceSelection(themeID: "phosphor")
+        ControlUIAppearance.shared.prepare(for: "another-gateway")
+        #expect(ControlUIAppearance.shared.preview == nil)
     }
 }
