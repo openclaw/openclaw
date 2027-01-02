@@ -832,7 +832,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     await replaceSessionEntry({ sessionKey, storePath }, archivedEntry as SessionEntry);
     const persistedArchivedEntry = loadExactSessionEntry({ sessionKey, storePath })?.entry;
 
-    afterPersist.mockClear();
     const result = await runTestNativeSlashFastReply({
       ctx: buildNativeCommandCtx("/compact", {
         Provider: "telegram",
@@ -851,7 +850,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(getReplyPayloadMetadata(result.reply)?.deliverDespiteSourceReplySuppression).toBe(true);
     expect(handleCommandsMock).not.toHaveBeenCalled();
     expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).toEqual(persistedArchivedEntry);
-    expect(afterPersist).toHaveBeenCalledTimes(1);
   });
 
   it.each(["empty", "existing"])(
