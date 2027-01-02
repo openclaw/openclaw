@@ -165,9 +165,10 @@ const accountStore = storageTargetForComposer(state());
 const sharedStore = storageTargetForGateway(gatewayUrl);
 
 function expectStableRecovery() {
-  const result = readChatOutboxRecovery(state());
+  const host = { ...state(), sessionKey: key("archive") };
+  const result = readChatOutboxRecovery(host);
   const write = vi.spyOn(sessionStorage, "setItem");
-  expect(readChatOutboxRecovery(state())).toEqual(result);
+  expect(readChatOutboxRecovery(host)).toEqual(result);
   expect(write).not.toHaveBeenCalled();
   write.mockRestore();
   return result;
@@ -347,6 +348,15 @@ it.each([
   expect(result.blocked).toBe(true);
   expect(result.entries).toHaveLength(80);
   expect(result.entries[0]?.session).toEqual(archive.session);
+  const elsewhere = { ...state(), sessionKey: key("empty") };
+  const choices = readChatOutboxRecovery(elsewhere).entries;
+  expect(choices).toHaveLength(81);
+  expect(
+    choices.find((entry) => entry.session.draft === mixed.session.draft)?.session.queue,
+  ).toEqual([ordinary]);
+  expect(choices.find((entry) => entry.session.queue?.[0]?.id === row.id)?.session.queue).toEqual([
+    row,
+  ]);
   expect(sessionStorage.getItem(target.key)).toBe(original);
   const store = readStoredOutboxStore(sessionStorage, target);
   delete store.recovery["other-78"];
@@ -375,7 +385,39 @@ function rejectGrowth(target: typeof accountStore) {
   });
 }
 
+it("keeps one Restore in the original empty chat when a v4 split exceeds quota", () => {
+  const route = key("archive");
+  const item = { ...interrupt, sessionKey: route, routingSessionKey: route, agentId: "main" };
+  const archive = { ...mixed, session: { ...mixed.session, queue: [item, ordinary] } };
+  writeStoredOutboxStore(sessionStorage, accountStore, { ...base, recovery: { archive } });
+  const original = sessionStorage.getItem(accountStore.key);
+  const blocked = rejectGrowth(accountStore);
+  const read = (sessionKey: string) => readChatOutboxRecovery({ ...state(), sessionKey }).entries;
+  expect(read(route).map((entry) => entry.session)).toEqual([archive.session]);
+  expect(read(key("empty")).map((entry) => entry.session.queue)).toEqual([[item], [ordinary]]);
+  expect(blocked).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(accountStore.key)).toBe(original);
+});
+
+it("groups recovery only on the selected case-sensitive Interrupt route", () => {
+  const route = key("main:thread:$Ab");
+  const bucket = route.toLowerCase();
+  const row = { ...interrupt, sessionKey: bucket, routingSessionKey: route, agentId: "main" };
+  const sourceScopeKey = storedChatOutboxScopeKey({ sessionKey: bucket });
+  const archive = { ...mixed, sourceScopeKey, session: { ...mixed.session, queue: [row] } };
+  writeStoredOutboxStore(sessionStorage, accountStore, { ...base, recovery: { archive } });
+  const choices = (sessionKey: string) =>
+    readChatOutboxRecovery({ ...state(), sessionKey }).entries;
+  expect(choices(route)).toHaveLength(1);
+  expect(choices(bucket)).toMatchObject([
+    { session: { draft: mixed.session.draft, queue: [] } },
+    { session: { queue: [{ ...row, storageScope: protectedInterrupt.storageScope }] } },
+  ]);
+  expect(choices(route)).toHaveLength(1);
+});
+
 it("keeps the queue readable and holds an Interrupt until its v4 protection persists", () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(10);
   const pending = { ...interrupt, sendState: "waiting-idle" as const, sendAttempts: 0 };
   seedTab({ a: { queue: [pending, ordinary] }, b: { draft: "Other draft" } });
   const original = sessionStorage.getItem(accountStore.key);
@@ -383,9 +425,21 @@ it("keeps the queue readable and holds an Interrupt until its v4 protection pers
   expect(listStoredChatOutboxes(state())).toMatchObject([
     { queue: [{ ...pending, sendState: "held" }, ordinary] },
   ]);
+  const sidebar = createStoredChatOutboxReader();
+  const other = { ...state(), client: { recoveryScope: "other", recoveryScopeReady: true } };
+  for (let index = 0; index < 10; index++) {
+    expect(listStoredChatOutboxes(state())[0]?.queue[0]?.sendState).toBe("held");
+    expect(sidebar.read(state()).total).toBe(2);
+    expect(listStoredChatOutboxes(other)).toEqual([]);
+    expect(readChatOutboxRecovery(state()).blocked).toBe(true);
+  }
   expect(blocked).toHaveBeenCalledOnce();
   expect(sessionStorage.getItem(accountStore.key)).toBe(original);
+  clock.mockReturnValue(30_010);
+  expect(listStoredChatOutboxes(state())[0]?.queue[0]?.sendState).toBe("held");
+  expect(blocked).toHaveBeenCalledTimes(2);
   blocked.mockRestore();
+  clock.mockReturnValue(60_010);
   const saved = { ...pending, storageScope: protectedInterrupt.storageScope };
   expect(listStoredChatOutboxes(state())).toMatchObject([{ queue: [saved, ordinary] }]);
   const store = readStoredOutboxStore(sessionStorage, accountStore);
@@ -401,14 +455,17 @@ it.each([
   writeStoredOutboxStore(sessionStorage, peer, { ...base, recovery: { separate } });
   const bytes = () => [target, peer].map((store) => sessionStorage.getItem(store.key));
   const original = bytes();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(10);
   const blocked = rejectGrowth(target);
   const { entries } = readChatOutboxRecovery(state());
+  expect(readChatOutboxRecovery(state()).entries).toEqual(entries);
   expect(entries.map((entry) => entry.session)).toEqual(
     target === accountStore ? [mixed.session, separate.session] : [separate.session, mixed.session],
   );
   expect(blocked).toHaveBeenCalledOnce();
   expect(bytes()).toEqual(original);
   blocked.mockRestore();
+  clock.mockReturnValue(30_010);
   expect(expectStableRecovery().entries.flatMap((entry) => entry.session.queue ?? [])).toEqual([
     protectedInterrupt,
     ordinary,

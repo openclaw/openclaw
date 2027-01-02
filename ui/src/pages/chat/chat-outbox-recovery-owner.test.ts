@@ -184,6 +184,7 @@ const archiveScenarios = [
   "restore",
   "receipt",
   "changed version",
+  "other empty chat",
   "attachment-only",
   "late image",
   "stale snapshot",
@@ -218,6 +219,40 @@ it.each(archiveScenarios)(
       expectedLeafEntryId: "original-leaf",
     };
     const sourceScopeKey = "agent:main:main\u0000agent:main";
+    if (operation === "other empty chat") {
+      const { host, button, element, restored, request } = await mountRecovery(
+        "draft",
+        "agent:main:empty",
+        {
+          sourceVersion: 4,
+          sourceScopeKey,
+          session: { updatedAt: 3, draft: "Saved draft", queue: [interrupt] },
+        },
+      );
+      expect(element.querySelectorAll(".chat-outbox-recovery-row")).toHaveLength(2);
+      recoveryIo.confirm.mockResolvedValue(true);
+      button("restore").click();
+      await waitForSolid(() => expect(restored).toHaveBeenCalledOnce());
+      expect(recoveryIo.confirm.mock.calls[0]?.[0].details).toBe("Saved draft");
+      const saved = readStoredOutboxStore(sessionStorage, storageTargetForComposer(host));
+      expect(saved.sessions["agent:main:empty\u0000agent:main"]?.draft).toBe("Saved draft");
+      expect(readChatOutboxRecovery(host).entries).toMatchObject([
+        {
+          session: {
+            queue: [
+              {
+                id: interrupt.id,
+                routingSessionKey: interrupt.routingSessionKey,
+                sendRunId: interrupt.sendRunId,
+                sendState: "held",
+              },
+            ],
+          },
+        },
+      ]);
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
     if (operation === "opening drafts") {
       const opening = createDeferred<Awaited<ReturnType<typeof recoveryIo.prepare>>>();
       recoveryIo.prepare.mockReturnValue(opening.promise);

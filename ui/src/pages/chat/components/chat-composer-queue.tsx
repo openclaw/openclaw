@@ -40,7 +40,11 @@ import {
   describeChatQueueAttachmentLabels,
   isChatSendReconnecting,
 } from "../chat-send-presentation.ts";
-import { activeQueuedMessageEdit, type QueuedMessageEdit } from "../queued-message-edit.ts";
+import {
+  activeQueuedMessageEdit,
+  isBlankInterruptEdit,
+  type QueuedMessageEdit,
+} from "../queued-message-edit.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { matchesSendShortcut } from "./chat-composer-keydown.ts";
 import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
@@ -421,6 +425,7 @@ function bindQueueControls(
   edit: QueuedMessageEdit | null,
   blocked: boolean,
 ): ChatQueueControls {
+  const submitBlocked = blocked || (edit && isBlankInterruptEdit(edit));
   return {
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
@@ -437,7 +442,7 @@ function bindQueueControls(
       source: edit?.source,
       onEdit: blocked ? undefined : state.editQueuedChatMessage,
       onEditChange: blocked ? undefined : state.updateQueuedChatMessageEdit,
-      onEditSubmit: blocked
+      onEditSubmit: submitBlocked
         ? undefined
         : () => {
             if (edit && activeQueuedMessageEdit(state) === edit) {

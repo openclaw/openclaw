@@ -279,10 +279,13 @@ it("keeps an independent queue readable when a pending Interrupt split exceeds q
     }
     setItem(key, value);
   });
+  const clock = vi.spyOn(performance, "now").mockReturnValue(10);
   const result = listStoredChatOutboxesResult(host);
+  expect(listStoredChatOutboxesResult(host)).toEqual(result);
   expect(blocked).toHaveBeenCalledOnce();
   expect(sessionStorage.getItem(target.key)).toBe(raw);
   blocked.mockRestore();
+  clock.mockReturnValue(30_010);
   expect(result).toMatchObject({ status: "ready", outboxes: [{ sessionKey, queue: [ordinary] }] });
   listStoredChatOutboxes(host);
   const saved = readStoredOutboxStore(sessionStorage, target);

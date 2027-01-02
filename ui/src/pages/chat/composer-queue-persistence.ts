@@ -277,6 +277,15 @@ export function updateStoredChatComposerQueueItems(
           return !persisted;
         }
         const serializedNext = serializeQueueItemForScope(next, scope);
+        if (
+          persisted &&
+          serializedNext &&
+          isCapturedInterrupt(next) &&
+          next.storageScope === outboxStorageScope(state) &&
+          persisted.storageScope === outboxStorageScope(state, true)
+        ) {
+          serializedNext.storageScope = persisted.storageScope;
+        }
         return Boolean(
           persisted && serializedNext && queueItemsEqual(persisted, serializedNext, scope),
         );

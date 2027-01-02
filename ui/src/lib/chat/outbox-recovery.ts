@@ -1,12 +1,18 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
+import {
+  createUiConversationMatcher,
+  resolveStoredUiConversationIdentity,
+} from "../sessions/session-key.ts";
 import { compareChatQueueOrder, isCapturedInterrupt } from "./chat-queue-order.ts";
 import { outboxPayloadMatchesOwner, outboxStorageScope } from "./outbox-store-scope.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
+  isOutboxQuotaError,
   MAX_RECOVERY_ROWS,
   parseStoredChatOutboxScope,
+  planPendingComposerSessions,
+  readProjectedOutboxStore,
   readStoredOutboxStore,
   recoveryRoute,
   recoverySlotSuffix,
@@ -67,10 +73,7 @@ function routeChoices(entry: ChatOutboxRecoveryEntry): ChatOutboxRecoveryEntry[]
   if (hasStoredComposerDraftInput(entry.session) && !routes.has("")) {
     routes.set("", []);
   }
-  if (
-    routes.size < 2 ||
-    !queue.some((item) => item.routingSessionKey || item.sessionKey || item.agentId)
-  ) {
+  if (routes.size < 2) {
     return [entry];
   }
   const bare = { updatedAt, draftRevision };
@@ -86,28 +89,33 @@ function routeChoices(entry: ChatOutboxRecoveryEntry): ChatOutboxRecoveryEntry[]
   }));
 }
 
+type RecoveryHost = ChatComposerScope & { sessionKey?: string };
+
 function groupRecoveryEntries(
   entries: ChatOutboxRecoveryEntry[],
-  state: ChatComposerScope,
+  state: RecoveryHost,
   store: StoredComposerState,
   occupied?: ReadonlySet<string>,
 ): ChatOutboxRecoveryEntry[] {
-  const groups = Map.groupBy(entries.map(recoveryArchive), ({ entry, id, interrupt }) => {
+  const matches = createUiConversationMatcher(state, state.sessionKey);
+  const groups = Map.groupBy(entries.map(recoveryArchive), (row) => {
+    const { entry, id, interrupt } = row;
     const { session, sourceScopeKey } = entry;
     if (entry.sourceVersion !== 4) {
       return entry;
     }
     if (interrupt || session.queue?.some(isCapturedInterrupt)) {
       const { queue } = session;
-      if (
-        hasStoredComposerDraftInput(session) ||
-        !queue?.length ||
-        !queue.every(isCapturedInterrupt)
-      ) {
-        return entry;
-      }
       const source = parseStoredChatOutboxScope(sourceScopeKey);
-      if (!source) {
+      if (
+        !source ||
+        !queue?.length ||
+        !queue.every(
+          (item) =>
+            !isCapturedInterrupt(item) ||
+            matches(item.routingSessionKey ?? source.sessionKey, item.agentId ?? source.agentId),
+        )
+      ) {
         return entry;
       }
       const scope = resolveStoredUiConversationIdentity(
@@ -123,13 +131,19 @@ function groupRecoveryEntries(
       ) {
         return entry;
       }
+      if (hasStoredComposerDraftInput(session) || !queue.every(isCapturedInterrupt)) {
+        if (new Set(queue.filter(isCapturedInterrupt).map(recoveryRoute)).size === 1) {
+          row.entry = { ...entry, parts: [entry] };
+        }
+        return entry;
+      }
     }
     return JSON.stringify([id, sourceScopeKey, session.updatedAt]);
   });
   return [...groups.values()].flatMap((rows) => {
     const parts = rows.map((row) => row.entry);
     if (parts.length < 2) {
-      return parts;
+      return state.sessionKey ? routeChoices(parts[0]!) : parts;
     }
     const drafts = parts.filter((row) => hasStoredComposerDraftInput(row.session));
     const ordinary = rows.filter((row) => !row.interrupt);
@@ -317,20 +331,20 @@ function protectArchivedInterrupts(
     if (changed.has(store)) {
       writeStoredOutboxStore(storage, target, store);
     }
-  } catch {
-    return "failed";
+  } catch (error) {
+    return isOutboxQuotaError(error) ? "quota" : "failed";
   }
   return changed.size > 0;
 }
 
-export function readChatOutboxRecovery(state: ChatComposerScope, occupied?: ReadonlySet<string>) {
+export function readChatOutboxRecovery(state: RecoveryHost, occupied?: ReadonlySet<string>) {
   return readRecovery(state, occupied, true);
 }
 
 function readRecovery(
-  state: ChatComposerScope,
+  state: RecoveryHost,
   occupied: ReadonlySet<string> | undefined,
-  protect: boolean,
+  protect: boolean | "quota",
 ): {
   entries: ChatOutboxRecoveryEntry[];
   blocked: boolean;
@@ -341,7 +355,11 @@ function readRecovery(
   }
   const target = storageTargetForComposer(state);
   const recovery: Record<string, StoredComposerRecovery> = {};
-  const store = readStoredOutboxStore(storage, target, state, recovery);
+  const store = readProjectedOutboxStore(storage, target, state, protect);
+  const pending =
+    target.recoveryScope && !store.protectionPending
+      ? planPendingComposerSessions(store, state, [], recovery)
+      : undefined;
   const legacyTarget = storageTargetForGateway(state.settings?.gatewayUrl);
   const legacy = target.recoveryScope ? readStoredOutboxStore(storage, legacyTarget) : null;
   const add = (id: string, entry: StoredComposerRecovery, isLegacy = false) => {
@@ -374,7 +392,7 @@ function readRecovery(
         add(key, entry, true);
       }
     }
-    if (protect && !store.protectionPending) {
+    if (protect === true && !store.protectionRetryAt) {
       const result = protectArchivedInterrupts(
         state,
         storage,
@@ -385,7 +403,7 @@ function readRecovery(
         recovery,
       );
       if (result) {
-        return readRecovery(state, occupied, result !== "failed");
+        return readRecovery(state, occupied, result === "failed" ? false : result);
       }
     }
   }
@@ -408,7 +426,7 @@ function readRecovery(
       state,
       store,
       occupied,
-    ).flatMap(routeChoices),
-    blocked: store.recoveryBlocked === true || legacy?.recoveryBlocked === true,
+    ),
+    blocked: Boolean(pending?.recoveryBlocked || store.recoveryBlocked || legacy?.recoveryBlocked),
   };
 }

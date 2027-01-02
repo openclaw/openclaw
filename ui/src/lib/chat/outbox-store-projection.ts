@@ -16,7 +16,9 @@ import type { StoredComposerSession } from "./outbox-store-codec.ts";
 import { outboxPayloadMatchesOwner } from "./outbox-store-scope.ts";
 import type { StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
+  deferPendingOutboxMove,
   hasStoredComposerDraftInput,
+  isOutboxQuotaError,
   readProjectedOutboxStore,
   parseStoredChatOutboxScope,
   resolvePendingComposerSessions,
@@ -212,8 +214,11 @@ function listStoredComposerRows(state: ChatComposerScope): {
       // A projected destination is usable only after its storage move commits.
       try {
         writeStoredOutboxStore(storage, target, store);
-      } catch {
+      } catch (error) {
         store = { ...committed, recoveryBlocked: true };
+        if (isOutboxQuotaError(error)) {
+          deferPendingOutboxMove(storage, target.key, store);
+        }
       }
     }
     const rows = Object.entries(store.sessions).flatMap(([key, session]) => {

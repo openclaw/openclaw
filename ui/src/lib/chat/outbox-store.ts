@@ -38,6 +38,7 @@ export type { StoredComposerRecovery } from "./outbox-store-codec.ts";
 export type StoredComposerState = StoredComposerRecord & {
   recoveryBlocked?: true;
   protectionPending?: true;
+  protectionRetryAt?: number;
 };
 export { storedChatOutboxScopeKey } from "./outbox-store-scope.ts";
 
@@ -462,7 +463,6 @@ export function readStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
   admitted?: ChatComposerScope,
-  pendingDrafts?: StoredComposerState["recovery"],
 ): StoredComposerState {
   if (target.unavailable) {
     throw new Error("Offline account recovery is unavailable");
@@ -521,12 +521,7 @@ export function readStoredOutboxStore(
       }
     }
   }
-  if (target.recoveryScope) {
-    const pending = admitted && planPendingComposerSessions(store, admitted, [], pendingDrafts);
-    if (pending?.recoveryBlocked) {
-      store.recoveryBlocked = true;
-    }
-  } else if (retireStoredIncognitoDrafts(store)) {
+  if (!target.recoveryScope && retireStoredIncognitoDrafts(store)) {
     try {
       writeStoredOutboxStore(storage, target, store);
     } catch {}
@@ -534,18 +529,38 @@ export function readStoredOutboxStore(
   return store;
 }
 
+const nextProtectionRetry = () => performance.now() + 30_000;
+
+export function isOutboxQuotaError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "QuotaExceededError";
+}
+
+export function deferPendingOutboxMove(storage: Storage, key: string, store: StoredComposerState) {
+  store.protectionPending = true;
+  store.protectionRetryAt = nextProtectionRetry();
+  projectedStoreByStorage.get(storage)?.set(key, store);
+}
+
 export function readProjectedOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
   admitted?: ChatComposerScope,
+  protect?: boolean | "quota",
 ): StoredComposerState {
   const byKey = projectedStoreByStorage.get(storage);
   const cached = !target.unavailable && byKey?.get(target.key);
-  if (cached) {
+  if (
+    cached &&
+    (cached.protectionRetryAt
+      ? performance.now() < cached.protectionRetryAt
+      : protect === undefined)
+  ) {
     return cached;
   }
   const store = readStoredOutboxStore(storage, target, admitted);
-  if (store.protectionPending) {
+  if (store.protectionPending || protect === "quota") {
+    store.protectionRetryAt = nextProtectionRetry();
+  } else if (protect !== undefined) {
     return store;
   }
   const nextByKey = byKey ?? new Map();

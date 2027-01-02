@@ -680,7 +680,36 @@ const v4Interrupt = {
   sendState: "held",
 } as const;
 
-it.each(["save", "discard", "receipt", "changed state"] as const)(
+it.each([false, true])(
+  "checks blank Interrupt edits before saving (attachment: %s)",
+  async (attached) => {
+    const attachment = {
+      id: "note",
+      mimeType: "text/plain",
+      dataUrl: "data:text/plain;base64,SGk=",
+    };
+    const input = { ...v4Interrupt, attachments: attached ? [attachment] : undefined };
+    const { host, sendRequest } = sendFixture([input], { currentSessionId: input.sessionId });
+    startEdit(host, input.id, "   ");
+    expect(activeEdit(host)?.draftText).toBe("   ");
+    const write = vi.spyOn(sessionStorage, "setItem");
+    await submitQueuedEdit(host);
+    expect(host.chatError).toBeFalsy();
+    expect(sendRequest).not.toHaveBeenCalled();
+    if (attached) {
+      expect(activeEdit(host)).toBeNull();
+      expect(listOutboxes(host)[0]?.queue).toMatchObject([
+        { id: input.id, text: "   ", attachments: [attachment], sendState: "held" },
+      ]);
+    } else {
+      expect(write).not.toHaveBeenCalled();
+      expect(activeEdit(host)?.draftText).toBe("   ");
+      expect(storedOrder(host)).toEqual([input.text]);
+    }
+  },
+);
+
+it.each(["save", "quota cleared", "discard", "receipt", "changed state"] as const)(
   "compares the saved Interrupt version under quota: %s",
   async (action) => {
     const { host, sendRequest } = sendFixture([], { currentSessionId: v4Interrupt.sessionId });
@@ -715,6 +744,8 @@ it.each(["save", "discard", "receipt", "changed state"] as const)(
       startEdit(host, id, "Short edit");
       if (action === "changed state") {
         store("held");
+      } else if (action === "quota cleared") {
+        quota.mockRestore();
       }
       await submitQueuedEdit(host);
     }
@@ -722,8 +753,12 @@ it.each(["save", "discard", "receipt", "changed state"] as const)(
       expect(activeEdit(host)?.draftText).toBe("Short edit");
       expect(host.chatError).toContain("The queued message changed.");
       expect(storedOrder(host)).toEqual([v4Interrupt.text]);
-    } else if (action === "save") {
+    } else if (action === "save" || action === "quota cleared") {
       expect(activeEdit(host)).toBeNull();
+      expect(host.chatError).toBeFalsy();
+      if (action === "quota cleared") {
+        expect(listOutboxes(host)[0]?.queue[0]?.storageScope).toBe(outboxStorageScope(host, true));
+      }
       expect(listOutboxes(host)[0]?.queue).toMatchObject([
         { id, sessionKey, sendRunId, text: "Short edit", sendState: "held", sendAttempts },
       ]);

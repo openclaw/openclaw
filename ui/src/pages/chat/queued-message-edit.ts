@@ -1,5 +1,9 @@
 import { registerListener } from "../../../../src/shared/listeners.js";
-import { chatQueueOrderKey, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
+import {
+  chatQueueOrderKey,
+  isCapturedInterrupt,
+  isMovableChatQueueItem,
+} from "../../lib/chat/chat-queue-order.ts";
 import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
@@ -40,6 +44,10 @@ export type QueuedMessageEdit = {
   source: ChatQueueItem;
   sourceWasDurable: boolean;
 };
+
+export function isBlankInterruptEdit(edit: QueuedMessageEdit): boolean {
+  return isCapturedInterrupt(edit.source) && !edit.draftText.trim() && !edit.attachments.length;
+}
 
 type QueuedMessageEditHost = ChatQueueScopedSessionHost & {
   chatQueuedEdit?: QueuedMessageEdit | null;

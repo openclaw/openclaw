@@ -347,8 +347,17 @@ it.each([
       await pauseSession();
       expect(editor()).toBe(input);
     }
+    if (pause === "while editing" && sendState === "held") {
+      input.value = "   ";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitForSolid(() => expect(buttons("Save draft")[0]?.disabled).toBe(true));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(editor()).toBe(input);
+      expect(listStoredChatOutboxes(state)[0]?.queue[0]?.text).toBe(draft.text);
+    }
     input.value = "/help deploy";
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForSolid(() => expect(buttons("Save draft")[0]?.disabled).toBe(false));
     if (failedWrite) {
       const write = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
         throw new DOMException("Storage full", "QuotaExceededError");

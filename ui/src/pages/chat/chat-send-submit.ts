@@ -122,6 +122,7 @@ import { foldPastedTextAttachments, isPastedTextAttachment } from "./pasted-text
 import {
   activeQueuedMessageEdit,
   cancelQueuedMessageEdit,
+  isBlankInterruptEdit,
   QUEUED_MESSAGE_EDIT_COMMAND_ERROR,
   retireEditedQueuedMessageSource,
 } from "./queued-message-edit.ts";
@@ -242,7 +243,7 @@ async function submitChat(
     );
   };
   if (inlineInterrupt) {
-    if (!editIsCurrent()) {
+    if (!editIsCurrent() || isBlankInterruptEdit(inlineInterrupt)) {
       return false;
     }
     const { sessionKey, agentId, source: expected, draftText: text, mentions } = inlineInterrupt;

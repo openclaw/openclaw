@@ -201,6 +201,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               state.connected && state.client?.recoveryScopeReady
                 ? state.client.recoveryScope
                 : null,
+              state.sessionKey,
               storedChatOutboxScopeKey(
                 resolveStoredUiConversationIdentity(state, state.sessionKey),
               ),
