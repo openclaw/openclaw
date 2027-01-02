@@ -25,6 +25,16 @@ describe("prompt updates for a section with few changed lines", () => {
     expect(hidden.join("").length).toBeLessThan(prompt(tools).length * 0.3);
   });
 
+  it("sends the whole section when a short form would be unclear or longer", () => {
+    const reordered = [tools[5]!, ...without("tool_5")];
+    expect(promptDelta(prompt(tools), prompt(reordered)).join("")).toContain(tools[20]);
+    expect(promptDelta(prompt(tools), prompt(tools.slice(0, 3)))).toEqual([
+      `## Tooling\nTools allowed by policy.\n${tools.slice(0, 3).join("\n")}\n`,
+    ]);
+    const fenced = [...tools, "```", "## Not a heading", "```"];
+    expect(promptDelta(prompt(tools), prompt(fenced)).join("")).toContain(tools[20]);
+  });
+
   it("needs no further update once the sent ones add up to the current prompt", () => {
     const states = [
       tools,

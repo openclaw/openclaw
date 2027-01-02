@@ -56,63 +56,43 @@ function promptSections(text: string) {
 const LINES_CHANGED = "(Only these lines changed. The rest of this section still applies.)";
 const REMOVED = "Removed: ";
 const ADDED_AFTER = "Added after: ";
-const LINE_REFERENCE_CHARS = 80;
 
 const lineReference = (line: string) =>
-  line.length > LINE_REFERENCE_CHARS ? `${truncateUtf16Safe(line, LINE_REFERENCE_CHARS)}…` : line;
+  line.length > 80 ? `${truncateUtf16Safe(line, 80)}…` : line;
 
-/** Applies a section update that lists only changed lines; undefined when it doesn't fit the section. */
 export function applyChangedLines(section: string, update: string): string | undefined {
   const [heading, marker, ...changes] = update.trimEnd().split("\n");
   const lines = section.trimEnd().split("\n");
   if (marker !== LINES_CHANGED || lines[0] !== heading) {
     return undefined;
   }
-  let at: number | undefined;
-  for (const change of changes) {
-    const keyword = [REMOVED, ADDED_AFTER].find((candidate) => change.startsWith(candidate));
-    if (!keyword) {
-      if (at === undefined) {
-        return undefined;
-      }
-      lines.splice(at, 0, change);
-      at += 1;
-      continue;
-    }
-    const reference = change.slice(keyword.length);
+  while (changes.length) {
+    const change = changes.shift()!;
+    const removed = change.startsWith(REMOVED);
+    const reference = change.slice((removed ? REMOVED : ADDED_AFTER).length);
     const index = lines.findIndex((line) => lineReference(line) === reference);
     if (index < 0) {
       return undefined;
     }
-    if (keyword === REMOVED) {
-      lines.splice(index, 1);
-    } else {
-      at = index + 1;
-    }
+    const added = removed ? [] : changes.splice(0, 1);
+    lines.splice(index + added.length, removed ? 1 : 0, ...added);
   }
   return lines.join("\n");
 }
 
 function changedLines(previous: string, current: string): string | undefined {
-  const before = previous.trimEnd().split("\n");
   const after = current.trimEnd().split("\n");
-  const kept = new Set(before);
-  const wanted = new Set(after);
-  const removed = before.filter((line) => !wanted.has(line));
-  const changes = removed.map((line) => REMOVED + lineReference(line));
-  for (const [index, line] of after.entries()) {
-    if (kept.has(line)) {
-      continue;
-    }
-    if (index > 0 && kept.has(after[index - 1]!)) {
-      changes.push(ADDED_AFTER + lineReference(after[index - 1]!));
-    }
-    changes.push(line);
-  }
-  const update = [after[0], LINES_CHANGED, ...changes].join("\n");
+  const kept = new Set(previous.trimEnd().split("\n"));
+  const update = [
+    after[0],
+    LINES_CHANGED,
+    ...[...kept.difference(new Set(after))].map((line) => REMOVED + lineReference(line)),
+    ...after.flatMap((line, index) =>
+      kept.has(line) ? [] : [ADDED_AFTER + lineReference(after[index - 1] ?? ""), line],
+    ),
+  ].join("\n");
   return update.length * 2 < current.length &&
-    splitPromptSections(update).length === 1 &&
-    !changes.some((line) => FENCE.test(line)) &&
+    !/^ {0,3}(`{3}|~{3})/m.test(update) &&
     applyChangedLines(previous, update) === current.trimEnd()
     ? update
     : undefined;
@@ -140,9 +120,9 @@ export function promptDelta(previous: string, current: string): string[] {
         `${section.trimEnd()}\n(Placed ${index ? `after ${headings[index - 1] || OPENING_TEXT}` : "first"}.)`,
       );
     } else {
-      const earlier = before.sections.get(heading);
-      if (earlier?.join("") !== section) {
-        const single = heading && earlier?.length === 1 && group.length === 1;
+      const earlier = before.sections.get(heading) ?? [];
+      if (earlier.join("") !== section) {
+        const single = heading && earlier.length + group.length === 2;
         sections.push((single && changedLines(earlier[0]!, section)) || section);
       }
     }
