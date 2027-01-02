@@ -11,6 +11,7 @@ import { applySessionEntryOperation } from "../../config/sessions/session-access
 import type { projectCompactionAccountingPatch } from "../../config/sessions/session-entry-projection.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import {
+  composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
@@ -32,6 +33,7 @@ async function persistSkillSnapshot(params: {
   skillsSnapshot: SessionEntry["skillsSnapshot"];
   isFirstTurnInSession: boolean;
   assertCurrent?: SessionSourceAssertion;
+  assertGenerationCurrent?: () => void;
 }): Promise<SessionEntry | undefined> {
   params.assertCurrent?.();
   const updates = {
@@ -46,13 +48,16 @@ async function persistSkillSnapshot(params: {
     publishReplySessionEntry(params, nextEntry);
     return nextEntry;
   }
+  const commitGuard = params.assertGenerationCurrent
+    ? composeSessionSourceAssertion([params.assertCurrent, params.assertGenerationCurrent])
+    : params.assertCurrent;
   const persistedEntry = await applySessionEntryOperation(
     {
       storePath: params.storePath,
       sessionKey: params.sessionKey,
     },
     { kind: "fields", patch: updates },
-    { ...sessionEntryCommitGuardOptions(params.assertCurrent), preserveActivity: true },
+    { ...sessionEntryCommitGuardOptions(commitGuard), preserveActivity: true },
   );
   params.assertCurrent?.();
   publishReplySessionEntry(params, persistedEntry ?? undefined);
@@ -96,9 +101,11 @@ export async function ensureSkillSnapshot(params: {
   } = params;
   const env = captureSessionTranscriptStorageEnvironment(process.env);
   const cwd = process.cwd();
+  let assertGenerationCurrent: (() => void) | undefined;
   const assertCurrent = () => {
     params.assertCurrent?.();
-    params.reader?.assertCurrent();
+    params.reader?.assertAdmitted();
+    assertGenerationCurrent?.();
   };
   assertCurrent();
 
@@ -113,8 +120,17 @@ export async function ensureSkillSnapshot(params: {
   const existingSnapshot = nextEntry?.skillsSnapshot;
   const snapshotState = await withSandboxRuntimeStatusInWorker(
     execParams,
-    { env, cwd, assertCurrent, reader: params.reader },
+    {
+      env,
+      cwd,
+      assertCurrent,
+      reader: params.reader,
+      retainReaderGeneration(check) {
+        assertGenerationCurrent = check;
+      },
+    },
     async (sandbox) => {
+      assertGenerationCurrent ??= params.reader?.captureGenerationAssertion();
       const execDefaults = await resolvePreparedExecDefaultsAsync(
         prepareExecDefaults(execParams, sandbox),
         () => loadExecApprovalsReadOnlyAsync({ env }),
@@ -140,6 +156,7 @@ export async function ensureSkillSnapshot(params: {
       return result;
     },
   );
+  assertCurrent();
   const skillsSnapshot = snapshotState.snapshot;
   if (
     (sessionEntryHandle || sessionStore) &&
@@ -148,6 +165,7 @@ export async function ensureSkillSnapshot(params: {
   ) {
     nextEntry = await persistSkillSnapshot({
       ...params,
+      assertGenerationCurrent,
       sessionKey,
       currentEntry: nextEntry ?? {
         sessionId: sessionId ?? crypto.randomUUID(),

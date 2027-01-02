@@ -181,7 +181,12 @@ function loadedModelWindow(
 }
 
 export class SessionManager extends SessionManagerBranching {
-  private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
+  private preparedInitialContext?: {
+    branch: SessionEntry[];
+    writeToken: string;
+    view: object;
+    assertGenerationCurrent: () => void;
+  };
   [sessionManagerInheritedMessages]?: () => WeakSet<AgentMessage> | undefined;
 
   private constructor(
@@ -276,6 +281,7 @@ export class SessionManager extends SessionManagerBranching {
     ) {
       this.assertTranscriptWriteActive();
       reader.assertCurrent();
+      prepared.assertGenerationCurrent();
       return restore(prepared.branch);
     }
     const context = await readSessionManagerModelContextAsync(
@@ -660,7 +666,12 @@ export class SessionManager extends SessionManagerBranching {
           );
           const { historyGuardSnapshot: _historyGuardSnapshot, ...view } =
             manager.captureTranscriptView();
-          manager.preparedInitialContext = { branch: projectedBranch, writeToken, view };
+          manager.preparedInitialContext = {
+            branch: projectedBranch,
+            writeToken,
+            view,
+            assertGenerationCurrent: reader.captureGenerationAssertion(),
+          };
         }
         return manager;
       },

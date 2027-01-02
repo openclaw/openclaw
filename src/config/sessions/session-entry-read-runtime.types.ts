@@ -83,13 +83,17 @@ export type SessionEntryCohortReadOptions = {
   ) => void;
 };
 
+export type SessionGenerationAssertion = (() => void) & { readonly incarnation: string };
+
 export type SessionEntryCohortReader = {
   readonly database: PreparedSessionEntryWorkerRead["database"];
   readonly identity: DatabasePathIdentity;
   readonly sessionKey: string;
   readonly logicalAgentId: string;
   readonly storePaths: readonly string[];
+  assertAdmitted(): void;
   assertCurrent(): void;
+  captureGenerationAssertion(): SessionGenerationAssertion;
   readEntry(
     assertCallerCurrent: () => void,
     projection?: SessionEntryReadScope["projection"],
@@ -100,6 +104,10 @@ export type SessionEntryCohortReader = {
   withRead<T>(
     request: Omit<SessionEntryCohortRequest, "expected">,
     assertCallerCurrent: () => void,
-    consume: (read: SessionEntryCohortResult, assertCurrent: () => void) => T,
+    consume: (
+      read: SessionEntryCohortResult,
+      assertCurrent: () => void,
+      assertGenerationCurrent: () => void,
+    ) => T,
   ): Promise<T>;
 };

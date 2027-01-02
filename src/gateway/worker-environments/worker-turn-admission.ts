@@ -17,7 +17,7 @@ import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
-import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
+import { assertOrderedSessionEntryTarget } from "../../config/sessions/session-entry-cohort-scope.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -426,7 +426,7 @@ export async function executeLocalTurn<T>(params: {
       assertPreflightCurrent();
       assertLocalWorkspace(readCapturedSessionActorEntry(memory, scope.sessionKey));
     } else if (reader) {
-      const key = assertSessionEntryCohortScope(reader, scope);
+      const key = assertOrderedSessionEntryTarget(reader, scope);
       await reader.withRead(
         { sessionKeys: [key], snapshotFields: [] },
         assertPreflightCurrent,

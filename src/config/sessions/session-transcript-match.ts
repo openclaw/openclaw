@@ -42,12 +42,16 @@ export async function findTranscriptEvent(
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
   };
   const context = captureOpenClawStateWorkerContext({ env: captured.env });
+  const { assertGenerationCurrent, ...target } = await prepareSqliteTranscriptReadScope(
+    captured,
+    signal,
+  );
   const assertStateCurrent = () => {
+    assertGenerationCurrent?.();
     signal?.throwIfAborted();
     context.maintenanceScope?.assertAdmission();
     context.admission.assertCurrent();
   };
-  const target = await prepareSqliteTranscriptReadScope(captured);
   assertStateCurrent();
   const options = toDatabaseOptions(target);
   target.path = resolveOpenClawAgentSqlitePath(options);

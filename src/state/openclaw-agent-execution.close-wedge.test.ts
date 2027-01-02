@@ -3,12 +3,58 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { createModelOwnershipFixture } from "../agents/embedded-agent-runner/run/model-setup.ownership.test-support.js";
+import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
+import { resolveEmbeddedSandboxInfoExecPolicy } from "../agents/embedded-agent-runner/sandbox-info.js";
+import { withPreparedExecDefaults } from "../agents/exec-defaults.preparation.js";
+import * as harnessRuntime from "../agents/harness/runtime-plugin.js";
+import {
+  sessionManagerOpenTranscriptCohort,
+  sessionManagerReleaseTranscript,
+} from "../agents/sessions/session-manager-core.js";
+import { sessionManagerReadInitialContext } from "../agents/sessions/session-manager-current-turn.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
+import { withPreparedToolConstruction } from "../agents/tool-construction-preparation.js";
+import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
+import { bindReplyAdmissionRelease } from "../auto-reply/reply/reply-turn-admission-lifecycle.js";
+import { createReplySessionEntryHandle } from "../auto-reply/reply/session-entry-handle.js";
+import { ensureSkillSnapshot } from "../auto-reply/reply/session-updates.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { prepareForeignLiveSessionPendingInputEntries } from "../config/sessions/session-accessor.pending-inputs.js";
+import { loadReplySessionInitializationSnapshot } from "../config/sessions/session-accessor.reset.js";
+import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
+import * as entryOperations from "../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  maintenanceConfig,
+} from "../config/sessions/session-cold-storage.test-support.js";
+import * as entryReadFacts from "../config/sessions/session-entry-read-facts.js";
+import { readSessionHistoryPageInWorker } from "../config/sessions/session-history-worker-runtime.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
+import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import * as backoff from "../infra/backoff.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import * as databaseAdmission from "../infra/sqlite-database-admission.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
@@ -23,15 +69,27 @@ import {
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { resolveSqliteBrokerWorkerCount } from "../infra/worker-pool-sizing.js";
+import {
+  acknowledgeReplySessionTransition,
+  acquireReplyOperationSessionActor,
+  getReplyOperationSessionTarget,
+} from "../sessions/session-controller.session-reader.js";
+import { waitForReplyRunSuccessorAdmission } from "../sessions/session-controller.wait.js";
+import * as skillSnapshots from "../skills/runtime/session-snapshot.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesAsync,
+  getOpenClawAgentDatabaseIfOpen,
+  withOpenClawAgentDatabaseAdmission,
 } from "./openclaw-agent-db.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import { readAgentDatabaseExecutionAuthority } from "./openclaw-agent-execution-authority.js";
 import type { AgentDatabaseExecutionScope } from "./openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution.js";
+import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import {
@@ -43,6 +101,7 @@ const fault = vi.hoisted(() => ({
   marker: "close-wedge-kill-marker",
   enabled: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT),
   workers: new Set<Worker>(),
+  ownerByGeneration: new WeakMap<Int32Array, Worker>(),
 }));
 
 vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
@@ -133,6 +192,14 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
           closeWedgeEnabled: fault.enabled,
         }),
       );
+      const post = worker.postMessage.bind(worker);
+      worker.postMessage = (message: unknown, transfers) => {
+        const authority = isRecord(message) && message.executionAuthority;
+        if (isRecord(authority) && authority.native instanceof Int32Array) {
+          fault.ownerByGeneration.set(authority.native, worker);
+        }
+        post(message, transfers);
+      };
       fault.workers.add(worker);
       worker.once("exit", () => fault.workers.delete(worker));
       return worker;
@@ -156,7 +223,7 @@ const capture = (env: ReturnType<typeof makeEnv>, agentId = "first") =>
   captureOpenClawAgentDatabaseExecution({ agentId, env });
 const faultState = new Int32Array(fault.enabled);
 
-function releaseOnExit(...resources: { release(): Promise<void> }[]) {
+function releaseOnExit(...resources: { release(): void | Promise<void> }[]) {
   return {
     async [Symbol.asyncDispose]() {
       Atomics.store(faultState, 0, 0);
@@ -386,16 +453,611 @@ it("recovers retained borrowers after native loss without replaying the failed o
   }
 });
 
-it("reopens a native generation lost between operations before dispatch", async () => {
-  const execution = capture(makeEnv());
+async function retainSessionReader(
+  cleanup: AsyncDisposableStack,
+  mode: "reader" | "reply" | "native" = "reader",
+) {
+  const env = makeEnv();
+  const session = { agentId: "first", env, sessionKey: "agent:first:retained-admission" };
+  replaceSessionEntrySync(session, {
+    sessionId: "retained",
+    lifecycleRevision: "original",
+    ...(mode === "native" ? { agentHarnessId: "codex", modelSelectionLocked: true } : {}),
+    updatedAt: 1,
+  });
+  const execution = capture(env);
+  cleanup.use(releaseOnExit(execution));
   await execution.prepare(source);
   expect(await readEntries(execution, "healthy")).toMatchObject({ entries: [] });
   const claim = execution.captureGenerationClaim();
   expect(() => claim.assertCurrent()).not.toThrow();
+  const { databaseClaim: admission } = await loadSessionEntryForAdmission(session);
+  const target = {
+    agentId: session.agentId,
+    sessionKey: session.sessionKey,
+    sessionId: "retained",
+  };
+  const operation = mode === "reader" ? undefined : createTestReplyOperation(target);
+  if (operation) {
+    bindReplyAdmissionRelease({
+      operation,
+      databaseClaim: admission,
+      admission: undefined,
+      sessionKey: operation.key,
+      sessionId: operation.sessionId,
+    });
+    cleanup.defer(async () => {
+      operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
+    });
+  } else {
+    cleanup.use(releaseOnExit(admission));
+  }
+  const reader = "reader" in admission && admission.reader;
+  if (!reader) {
+    throw new Error("Expected a retained admission reader");
+  }
+  const reply = operation && {
+    ...target,
+    sessionTarget: { ...target, storePath: reader.database.path },
+    replyOperation: operation,
+  };
+  return { session, execution, claim, admission, reader, reply };
+}
 
-  const agentWorker = [...fault.workers].at(-1);
-  expect(agentWorker).toBeDefined();
-  await agentWorker!.terminate();
+it("rejects the initial session entry if its worker retires during candidate cleanup", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader, admission } = await retainSessionReader(cleanup);
+  const worker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(worker);
+  const pool = sessionStoreLane.pool;
+  const close = pool.closeResources.bind(pool);
+  vi.spyOn(pool, "closeResources").mockImplementationOnce(async (...args) => {
+    await worker.terminate();
+    await readEntries(execution, session.sessionKey);
+    return close(...args);
+  });
+  await expect(loadSessionEntryForAdmission(session)).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  const successor = execution.captureGenerationClaim();
+  expect(successor.identity).toBe(claim.identity);
+  expect(successor.incarnation).not.toBe(claim.incarnation);
+  expect(admission.isCurrent()).toBe(false);
+  const fresh = await reader.readEntry(() => {}, "full");
+  expect(fresh.entry).toMatchObject({ sessionId: "retained", lifecycleRevision: "original" });
+  expect(admission.isCurrent()).toBe(false);
+  expect(admission.incarnation).toBe(claim.incarnation);
+});
+
+it("keeps retained reads valid while a host open is pending", async ({ signal }) => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader } = await retainSessionReader(cleanup);
+  const warm = getOpenClawAgentDatabaseIfOpen(session);
+  assert.isDefined(warm);
+  const release = createDeferred();
+  const pinned = createDeferred();
+  const opening = withOpenClawAgentDatabaseAdmission(
+    session,
+    async (run) => {
+      await release.promise;
+      return run(() => {});
+    },
+    (database) => database,
+  );
+  const entry = reader.readEntry(() => {}, "full");
+  const ordered = reader.withRead(
+    { sessionKeys: [session.sessionKey] },
+    vi.fn(() => pinned.resolve()).mockImplementationOnce(() => {}),
+    (read) => {
+      expect(agentDatabaseLifecycle.pending.has(warm.path)).toBe(false);
+      return read;
+    },
+  );
+  const done = Promise.all([opening, entry, ordered]);
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(pinned.promise, done, "Retained read missed its pin"),
+      signal,
+    );
+    expect(agentDatabaseLifecycle.pending.get(warm.path)?.agentId).toBe(session.agentId);
+    claim.assertCurrent();
+    expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([opening, entry, ordered]);
+  }
+  const [opened, exact, cohort] = await done;
+  expect(opened).toBe(warm);
+  const original = { sessionId: "retained", lifecycleRevision: "original" };
+  expect(exact.entry).toMatchObject(original);
+  expect(cohort.entries).toMatchObject([{ entry: original }]);
+  expect(cohort.databaseIdentity?.incarnation).toBe(claim.incarnation);
+});
+
+it("waits for a queued writer to replace an already lost worker", async ({ signal }) => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader, reply } = await retainSessionReader(cleanup, "reply");
+  assert.isDefined(reply);
+  const worker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(worker);
+  vi.stubEnv("OPENCLAW_STATE_DIR", session.env.OPENCLAW_STATE_DIR);
+  cleanup.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  const target = { agentId: session.agentId, sessionKey: session.sessionKey };
+  const policy = () => resolveEmbeddedSandboxInfoExecPolicy(target, { reader, env: session.env });
+  const expectedPolicy = await policy();
+  await worker.terminate();
+  const read = () =>
+    reader.withRead(
+      { sessionKeys: [session.sessionKey] },
+      () => {},
+      (result) => result.databaseIdentity?.incarnation,
+    );
+  await expect(read()).rejects.toMatchObject({ code: "unavailable" });
+  expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
+
+  const entered = createDeferred();
+  const release = createDeferred();
+  const writer = runOpenClawAgentWorkerWrite(session, async () => {
+    entered.resolve();
+    await release.promise;
+    return readEntries(execution, "recovered");
+  });
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, writer, "Recovery writer did not enter"),
+      signal,
+    );
+    const waiting = read();
+    const admission = assertAgentHarnessRunAdmission({
+      ...reply,
+      runId: "ordered-admission",
+      prompt: "resume",
+      workspaceDir: path.dirname(reader.database.path),
+      timeoutMs: 30_000,
+    });
+    const initialization = loadReplySessionInitializationSnapshot(reply.sessionTarget, { reader });
+    const expectedSkills = { prompt: "prepared", skills: [] };
+    vi.spyOn(skillSnapshots, "resolveReusableWorkspaceSkillSnapshot").mockResolvedValueOnce({
+      snapshot: expectedSkills,
+      shouldRefresh: false,
+    });
+    const skills = ensureSkillSnapshot({
+      ...target,
+      reader,
+      cfg: {},
+      isFirstTurnInSession: false,
+      workspaceDir: session.env.OPENCLAW_STATE_DIR,
+    });
+    const execPolicy = policy();
+    const scope = { ...session, sessionId: "retained" };
+    const anchors = withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        sessionReader: reader,
+        withTranscriptWrite: async (write) => write(),
+      },
+      () => readSessionTranscriptAnchorsAsync(scope, { entryIds: [] }),
+    );
+    release.resolve();
+    const [result, incarnation, admitted, snapshot, prepared, recoveredPolicy, recoveredAnchors] =
+      await Promise.all([writer, waiting, admission, initialization, skills, execPolicy, anchors]);
+    expect(recoveredAnchors.anchors).toEqual([]);
+    expect(prepared.skillsSnapshot).toEqual(expectedSkills);
+    expect(recoveredPolicy).toEqual(expectedPolicy);
+    const original = { sessionId: "retained", lifecycleRevision: "original" };
+    expect(admitted?.entry).toMatchObject(original);
+    expect(snapshot.currentEntry).toMatchObject(original);
+    expect(result).toMatchObject({ entries: [] });
+    const replacement = execution.capturePreparedGenerationClaim();
+    expect(replacement?.identity).toBe(claim.identity);
+    expect(incarnation).not.toBe(claim.incarnation);
+    expect(incarnation).toBe(replacement?.incarnation);
+    const operation = reply.replyOperation;
+    const unavailable = { code: "unavailable" };
+    expect(() => getReplyOperationSessionTarget(operation)).toThrow(
+      expect.objectContaining(unavailable),
+    );
+    await expect(acquireReplyOperationSessionActor(operation)).rejects.toMatchObject(unavailable);
+    await expect(
+      acknowledgeReplySessionTransition(operation, {
+        previous: original,
+        current: { ...original, lifecycleRevision: "next" },
+      }),
+    ).rejects.toMatchObject(unavailable);
+  } finally {
+    release.resolve();
+    await writer;
+  }
+});
+
+it("discards prepared tools if the selected sandbox worker retires before publication", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader } = await retainSessionReader(cleanup);
+  const worker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(worker);
+  const prepare = (retire: boolean) =>
+    withPreparedToolConstruction(undefined, { reader, env: session.env }, async (shared) => {
+      const policy = await withPreparedExecDefaults(session, shared, async (defaults) => defaults);
+      if (retire) {
+        await worker.terminate();
+        await readEntries(execution, session.sessionKey);
+      }
+      return policy;
+    });
+  const original = await prepare(false);
+  await expect(prepare(true)).rejects.toMatchObject({ code: "unavailable" });
+  expect(execution.captureGenerationClaim().incarnation).not.toBe(claim.incarnation);
+  expect(await prepare(false)).toEqual(original);
+});
+
+async function replaceRetainedWorker(execution: ReturnType<typeof capture>, sessionKey: string) {
+  const current = execution.captureGenerationClaim();
+  const worker = fault.ownerByGeneration.get(current.authority.native);
+  assert.isDefined(worker);
+  await worker.terminate();
+  await readEntries(execution, sessionKey);
+  expect(execution.captureGenerationClaim().incarnation).not.toBe(current.incarnation);
+}
+
+it("guards skill persistence until commit and publishes the acknowledged write after retirement", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, reader } = await retainSessionReader(cleanup);
+  vi.stubEnv("OPENCLAW_STATE_DIR", session.env.OPENCLAW_STATE_DIR);
+  cleanup.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  const read = async () => (await reader.readEntry(() => {}, "full")).entry;
+  const sessionEntry = await read();
+  const sessionEntryHandle = createReplySessionEntryHandle({
+    sessionKey: session.sessionKey,
+    sessionEntry,
+  });
+  await replaceRetainedWorker(execution, session.sessionKey);
+  const snapshot = { prompt: "new skills", skills: [] };
+  vi.spyOn(skillSnapshots, "resolveReusableWorkspaceSkillSnapshot").mockResolvedValue({
+    snapshot,
+    shouldRefresh: true,
+  });
+  const prepare = () =>
+    ensureSkillSnapshot({
+      agentId: session.agentId,
+      sessionKey: session.sessionKey,
+      reader,
+      sessionEntry,
+      sessionEntryHandle,
+      storePath: reader.database.path,
+      workspaceDir: session.env.OPENCLAW_STATE_DIR,
+      cfg: {},
+      isFirstTurnInSession: true,
+      assertCurrent: composeSessionSourceAssertion([]),
+    });
+  const apply = entryOperations.applySessionEntryOperation;
+  const writes = vi
+    .spyOn(entryOperations, "applySessionEntryOperation")
+    .mockImplementationOnce(async (...args) => {
+      await replaceRetainedWorker(execution, session.sessionKey);
+      return apply(...args);
+    });
+  await expect(prepare()).rejects.toMatchObject({ code: "unavailable" });
+  expect(sessionEntryHandle.getCurrent()).toEqual(sessionEntry);
+  expect(await read()).toEqual(sessionEntry);
+  writes.mockImplementationOnce(async (...args) => {
+    const committed = await apply(...args);
+    expect(committed).toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+    await replaceRetainedWorker(execution, session.sessionKey);
+    return committed;
+  });
+  await expect(prepare()).resolves.toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+  expect(writes).toHaveBeenCalledTimes(2);
+  expect(sessionEntryHandle.getCurrent()).toMatchObject({
+    skillsSnapshot: snapshot,
+    systemSent: true,
+  });
+  expect(await read()).toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+});
+
+function holdTranscriptRevision(storePath: string, sessionId: string) {
+  const read = databaseAdmission.readSqliteDatabaseScopedWriteTokenForPath;
+  const tokens = new Map<string, string>();
+  const stable: typeof read = (...args) => {
+    const token = read(...args);
+    const [location, scopes] = args;
+    if (
+      !token ||
+      location !== storePath ||
+      !Array.isArray(scopes) ||
+      !scopes.some((scope) => isRecord(scope) && scope.sessionId === sessionId)
+    ) {
+      return token;
+    }
+    const key = JSON.stringify(scopes);
+    const first = tokens.get(key) ?? token;
+    tokens.set(key, first);
+    return first;
+  };
+  vi.spyOn(databaseAdmission, "readSqliteDatabaseScopedWriteTokenForPath").mockImplementation(
+    stable,
+  );
+  return stable;
+}
+
+it("shares bounded hydration without sharing a released reader's failure", ({ signal }) =>
+  checkOverlappingHydration("release", signal));
+
+it("starts a new bounded read when the previous worker retires during hydration", ({ signal }) =>
+  checkOverlappingHydration("retirement", signal));
+
+async function checkOverlappingHydration(change: "release" | "retirement", signal: AbortSignal) {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, reader, admission, execution } = await retainSessionReader(cleanup);
+  const { databaseClaim: other } = await loadSessionEntryForAdmission(session);
+  cleanup.use(releaseOnExit(other));
+  const peer = "reader" in other && other.reader;
+  assert(peer);
+  const scope = { ...session, storePath: reader.database.path, sessionId: "retained" };
+  const hydrate = (sessionReader: typeof reader) =>
+    withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        sessionReader,
+        withTranscriptWrite: async (write) => write(),
+      },
+      () => prepareSessionTranscriptHydration(scope, { maxBytes: 4096, maxEvents: 10 }).read(),
+    );
+  const entered = createDeferred();
+  const resume = createDeferred();
+  const joined = createDeferred();
+  const revision =
+    change === "retirement"
+      ? holdTranscriptRevision(scope.storePath, scope.sessionId)
+      : databaseAdmission.readSqliteDatabaseScopedWriteTokenForPath;
+  const create = historyReaders.createSessionHistoryWorkerReaders;
+  let loads = 0;
+  vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => {
+    const owner = create(run);
+    const original = owner.readTranscript.bind(owner);
+    vi.spyOn(owner, "readTranscript").mockImplementation(async (...args) => {
+      loads++;
+      const result = await original(...args);
+      entered.resolve();
+      await resume.promise;
+      return result;
+    });
+    return owner;
+  });
+  const first = hydrate(reader);
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, first, "first read did not start"),
+      signal,
+    );
+    if (change === "retirement") {
+      await replaceRetainedWorker(execution, session.sessionKey);
+    }
+    vi.spyOn(databaseAdmission, "readSqliteDatabaseScopedWriteTokenForPath").mockImplementationOnce(
+      (...args) => {
+        const token = revision(...args);
+        joined.resolve();
+        return token;
+      },
+    );
+    const second = hydrate(peer);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(joined.promise, second, "peer did not join"),
+        signal,
+      );
+      if (change === "release") {
+        await admission.release();
+      }
+      resume.resolve();
+      const [expired, fresh] = await Promise.allSettled([first, second]);
+      expect(expired).toMatchObject({
+        status: "rejected",
+        reason:
+          change === "release"
+            ? expect.objectContaining({ message: expect.stringMatching(/released/u) })
+            : { code: "unavailable" },
+      });
+      expect(fresh).toMatchObject({
+        status: "fulfilled",
+        value: { kind: "bounded", snapshot: { events: [] } },
+      });
+      expect(loads).toBe(change === "release" ? 1 : 2);
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([second]);
+    }
+  } finally {
+    resume.resolve();
+    await Promise.allSettled([first]);
+  }
+}
+
+it("rejects a prepared model branch after retirement and reads the same history afresh", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, reader, execution } = await retainSessionReader(cleanup);
+  const scope = { ...session, storePath: reader.database.path, sessionId: "retained" };
+  const writer = await SessionManager.openAsync(scope);
+  cleanup.defer(() => writer[sessionManagerReleaseTranscript]());
+  await writer.appendMessageAsync(makeUserMessage("original question", 1));
+  holdTranscriptRevision(scope.storePath, scope.sessionId);
+  await withOwnedSessionTranscriptWrites(
+    {
+      sessionTarget: scope,
+      sessionReader: reader,
+      withTranscriptWrite: async (write) => write(),
+    },
+    async () => {
+      const manager = await SessionManager[sessionManagerOpenTranscriptCohort](
+        scope,
+        { maxBytes: 8192, maxEvents: 20 },
+        { sessionKey: scope.sessionKey, entryIds: [] },
+        () => {},
+      );
+      cleanup.defer(() => manager[sessionManagerReleaseTranscript]());
+      await replaceRetainedWorker(execution, session.sessionKey);
+      await expect(manager[sessionManagerReadInitialContext]()).rejects.toMatchObject({
+        code: "unavailable",
+      });
+      await expect(manager[sessionManagerReadInitialContext]()).resolves.toMatchObject({
+        messages: [{ role: "user", content: "original question" }],
+      });
+    },
+  );
+});
+
+it("rejects retired transcript metadata before restore and hydrates on a fresh read", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    await using cleanup = new AsyncDisposableStack();
+    const fixture = await createSessionColdStorageFixture(state.statePath("retained.sqlite"));
+    const { scope } = fixture;
+    await expect(
+      runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    const archive = () => readSessionColdTranscript(fixture.database(), scope.sessionId);
+    const original = archive();
+    assert.isDefined(original);
+    const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+    cleanup.use(releaseOnExit(databaseClaim));
+    const reader = "reader" in databaseClaim && databaseClaim.reader;
+    assert(reader);
+    const execution = captureOpenClawAgentDatabaseExecution(fixture.options);
+    cleanup.use(releaseOnExit(execution));
+    const create = historyReaders.createSessionHistoryWorkerReaders;
+    const readers = vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders");
+    const retireDuringMetadata = () =>
+      readers.mockImplementationOnce((run) => {
+        const owner = create(run);
+        const read = owner.readColdMetadata.bind(owner);
+        vi.spyOn(owner, "readColdMetadata").mockImplementationOnce(async (...args) => {
+          const metadata = await read(...args);
+          expect(metadata.archive).toBeDefined();
+          await replaceRetainedWorker(execution, scope.sessionKey);
+          return metadata;
+        });
+        return owner;
+      });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        sessionReader: reader,
+        withTranscriptWrite: async (write) => write(),
+      },
+      async () => {
+        const pendingInputs = await prepareForeignLiveSessionPendingInputEntries(scope);
+        const { read, readCohort } = prepareSessionTranscriptHydration(scope, {
+          maxBytes: 1024 * 1024,
+          maxEvents: 100,
+        });
+        assert.isDefined(readCohort);
+        const consume = vi.fn();
+        const hydrate = () =>
+          readCohort({ sessionKey: scope.sessionKey, entryIds: ["history-user"] }, consume);
+        retireDuringMetadata();
+        await expect(hydrate()).rejects.toMatchObject({ code: "unavailable" });
+        expect(consume).not.toHaveBeenCalled();
+        expect(archive()).toEqual(original);
+        await expect(pendingInputs()).rejects.toMatchObject({ code: "unavailable" });
+        const freshInputs = await prepareForeignLiveSessionPendingInputEntries(scope);
+        expect(await freshInputs()).toEqual(new Map());
+        retireDuringMetadata();
+        await expect(read()).rejects.toMatchObject({ code: "unavailable" });
+        expect(archive()).toEqual(original);
+        await expect(read()).resolves.toMatchObject({
+          kind: "bounded",
+          snapshot: {
+            events: expect.arrayContaining([expect.objectContaining({ id: "history-user" })]),
+          },
+        });
+        await hydrate();
+        expect(consume).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: "bounded",
+            transcript: expect.objectContaining({
+              anchors: [expect.objectContaining({ entryId: "history-user" })],
+            }),
+          }),
+        );
+        expect(archive()).toBeUndefined();
+
+        setRuntimeConfigSnapshot({});
+        cleanup.defer(clearRuntimeConfigSnapshot);
+        readers.mockImplementationOnce((run) => {
+          const owner = create(run);
+          const runPage = owner.run.bind(owner);
+          vi.spyOn(owner, "run").mockImplementationOnce(async (...args) => {
+            const page = await runPage(...args);
+            expect(page.kind).toBe("message-page");
+            await replaceRetainedWorker(execution, scope.sessionKey);
+            return page;
+          });
+          return owner;
+        });
+        const page = () =>
+          readSessionHistoryPageInWorker({
+            kind: "message-page",
+            params: {
+              target: { ...scope, sessionEntry: { sessionId: scope.sessionId } },
+              options: { offset: 0, maxMessages: 20, maxBytes: 1024 * 1024, readOnly: true },
+            },
+          });
+        await expect(page()).rejects.toMatchObject({ code: "unavailable" });
+        const fresh = await page();
+        expect(fresh.totalMessages).toBe(2);
+        expect(fresh.messages).toHaveLength(2);
+      },
+    );
+  });
+});
+
+it("rejects a native ownership lookup that outlives its worker and accepts a fresh read", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  let retire: (() => Promise<void>) | undefined;
+  const fixture = await createModelOwnershipFixture({}, undefined, async () => {
+    await retire?.();
+    return { model: "native", auth: "native" };
+  });
+  vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
+  const {
+    session,
+    execution,
+    claim: original,
+    reply,
+  } = await retainSessionReader(cleanup, "native");
+  assert.isDefined(reply);
+  const worker = fault.ownerByGeneration.get(original.authority.native);
+  assert.isDefined(worker);
+  Object.assign(fixture.runParams, reply);
+  const setup = await fixture.resolve();
+  assert.isDefined(setup.nativeSessionRuntime);
+  retire = async () => {
+    retire = undefined;
+    await worker.terminate();
+    await readEntries(execution, session.sessionKey);
+    const successor = execution.captureGenerationClaim();
+    expect(successor.identity).toBe(original.identity);
+    expect(successor.incarnation).not.toBe(original.incarnation);
+  };
+  await expect(setup.nativeSessionRuntime.assertCurrent()).rejects.toSatisfy(
+    (error: unknown) =>
+      error instanceof Error &&
+      error.name === "AgentHarnessPreflightError" &&
+      isSqliteWorkerError(error.cause, "unavailable"),
+  );
+  expect(retire).toBeUndefined();
+  await setup.nativeSessionRuntime.assertCurrent();
+});
+
+it("reopens a native generation lost between operations before dispatch", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, admission, reader } = await retainSessionReader(cleanup);
+  const agentWorker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(agentWorker);
+  await agentWorker.terminate();
   const claimFailure = () => {
     try {
       claim.assertCurrent();
@@ -405,6 +1067,9 @@ it("reopens a native generation lost between operations before dispatch", async 
     return undefined;
   };
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
+
+  await expect(reader.readEntry(() => {}, "full")).rejects.toMatchObject({ code: "unavailable" });
+  expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
 
   let dispatched = 0;
   expect(
@@ -418,8 +1083,78 @@ it("reopens a native generation lost between operations before dispatch", async 
   expect(replacement?.identity).toBe(claim.identity);
   expect(replacement?.incarnation).not.toBe(claim.incarnation);
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
+  assert.isDefined(replacement);
+  const replacementWorker = fault.ownerByGeneration.get(replacement.authority.native);
+  assert.isDefined(replacementWorker);
+  for (let read = 0; read < 2; read++) {
+    let afterRead: (() => void) | undefined;
+    await expect(
+      reader.withRead(
+        { sessionKeys: [session.sessionKey] },
+        () => {},
+        (result, assertCurrent) => {
+          afterRead = assertCurrent;
+          return result.entries;
+        },
+      ),
+    ).resolves.toMatchObject([{ entry: { sessionId: "retained", lifecycleRevision: "original" } }]);
+    expect(afterRead).toThrow(/consumption has ended/iu);
+    await expect(reader.readEntry(() => {}, "full")).resolves.toMatchObject({
+      entry: { sessionId: "retained", lifecycleRevision: "original" },
+    });
+    expect(admission.isCurrent()).toBe(false);
+  }
+
+  const readFacts = entryReadFacts.readSessionEntriesWithRetainedFacts;
+  let queuedIncarnation: string | undefined;
+  const interruptedRead = vi
+    .spyOn(entryReadFacts, "readSessionEntriesWithRetainedFacts")
+    .mockImplementationOnce(async (...args) => {
+      const result = await readFacts(...args);
+      const queued = createDeferred();
+      const recovery = runOpenClawAgentWorkerWrite(session, async () => {
+        await queued.promise;
+        await replacementWorker.terminate();
+        return readEntries(execution, "recovered-again");
+      });
+      const following = reader.withRead(
+        { sessionKeys: [session.sessionKey] },
+        () => {},
+        (read) => read.databaseIdentity?.incarnation,
+      );
+      queued.resolve();
+      const [recovered, incarnation] = await Promise.all([recovery, following]);
+      expect(recovered).toMatchObject({ entries: [] });
+      queuedIncarnation = incarnation;
+      return result;
+    });
+  try {
+    await expect(reader.readEntry(() => {}, "full")).rejects.toMatchObject({ code: "unavailable" });
+    expect(interruptedRead).toHaveBeenCalledOnce();
+    expect(queuedIncarnation).toBeDefined();
+    expect(queuedIncarnation).not.toBe(replacement.incarnation);
+    expect(queuedIncarnation).toBe(execution.capturePreparedGenerationClaim()?.incarnation);
+  } finally {
+    interruptedRead.mockRestore();
+  }
+  await expect(reader.readEntry(() => {}, "full")).resolves.toMatchObject({
+    entry: { sessionId: "retained", lifecycleRevision: "original" },
+  });
+  expect(admission.isCurrent()).toBe(false);
+  expect(admission.incarnation).toBe(claim.incarnation);
+
+  replaceSessionEntrySync(session, {
+    sessionId: "retained",
+    lifecycleRevision: "reset",
+    updatedAt: 2,
+  });
+  const consume = vi.fn();
+  await expect(
+    reader.withRead({ sessionKeys: [session.sessionKey] }, () => {}, consume),
+  ).rejects.toThrow(/changed/iu);
+  expect(consume).not.toHaveBeenCalled();
+  await expect(reader.readEntry(() => {}, "full")).rejects.toThrow(/changed/iu);
   expect(await readEntries(execution, "still-healthy")).toMatchObject({ entries: [] });
-  await execution.release();
 });
 
 it("keeps a fifth worker warm when the oldest idle agent cannot release its lease", async () => {

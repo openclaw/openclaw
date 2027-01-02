@@ -94,7 +94,7 @@ export async function readSessionTranscriptAnchorsAsync(
   const selected =
     selection.afterSeq === undefined &&
     selection.includeMessagesForRunId === undefined &&
-    getOwnedSessionTranscriptReader(scope);
+    getOwnedSessionTranscriptReader(scope, "ordered");
   if (selected) {
     return selected.withRead(
       {

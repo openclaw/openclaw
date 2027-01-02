@@ -45,6 +45,7 @@ export type SessionTranscriptWorkerReadSource = {
   owner: SessionHistoryWorkerDatabase;
   preparedReads?: PreparedSessionTranscriptReads;
   expectedIdentity?: DatabaseFileIdentity;
+  workerIncarnation?: string;
   assertCurrent: () => void;
 };
 
@@ -71,6 +72,7 @@ export async function withSessionTranscriptReadSource<T>(
     captured.storePath ?? resolveOpenClawAgentSqlitePath({ agentId, env: captured.env });
   const selected = getOwnedSessionTranscriptReader(captured);
   const context = captureOpenClawStateReadWorkerContext({ env: captured.env });
+  const assertGenerationCurrent = selected?.captureGenerationAssertion();
   const readResolved = (
     resolved: ResolvedTranscriptReadScope & { path: string },
     identity: DatabasePathIdentity,
@@ -107,22 +109,23 @@ export async function withSessionTranscriptReadSource<T>(
           owner,
           preparedReads,
           expectedIdentity,
+          workerIncarnation: assertGenerationCurrent?.incarnation,
           assertCurrent,
         });
       },
       lane,
     );
   };
-  if (selected) {
+  if (selected && assertGenerationCurrent) {
     const assertSource = () => {
       signal?.throwIfAborted();
       context.maintenanceScope?.assertAdmission();
       context.admission.assertCurrent();
-      selected.assertCurrent();
+      assertGenerationCurrent();
     };
     assertSource();
     const identity = selected.identity;
-    return await readResolved(
+    const result = await readResolved(
       {
         agentId: selected.logicalAgentId,
         databaseAgentId: selected.database.agentId,
@@ -136,6 +139,8 @@ export async function withSessionTranscriptReadSource<T>(
       assertSource,
       selected.storePaths,
     );
+    assertSource();
+    return result;
   }
   const assertCaptured = () => {
     signal?.throwIfAborted();

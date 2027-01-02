@@ -64,9 +64,10 @@ export async function readAdmittedSessionEntry(
 ) {
   assertCurrent();
   const key = assertSessionEntryCohortScope(reader, input);
+  const assertGenerationCurrent = reader.captureGenerationAssertion();
   const read = await reader.readEntry(assertCurrent, input.projection);
   assertCurrent();
-  reader.assertCurrent();
+  assertGenerationCurrent();
   onReadTarget?.({
     agentId: reader.logicalAgentId,
     env: reader.database.env,
@@ -92,9 +93,20 @@ export function createAdmittedSessionEntryCohortReader(params: {
     env: Object.freeze({ ...params.database.env }),
   });
   const expected = structuredClone(params.expected);
-  const assertOwnerCurrent = () => {
-    params.execution.assertCurrent();
-    params.generation.assertCurrent();
+  let readerGeneration = params.generation;
+  const currentGeneration = () => {
+    try {
+      readerGeneration.assertCurrent();
+    } catch (error) {
+      const next = params.execution.capturePreparedGenerationClaim(
+        params.generation.postgresWriter,
+      );
+      if (!next || next.identity !== params.generation.identity) {
+        throw error;
+      }
+      readerGeneration = next;
+    }
+    return readerGeneration;
   };
   return {
     database,
@@ -104,13 +116,21 @@ export function createAdmittedSessionEntryCohortReader(params: {
     storePaths: Object.freeze([
       ...new Set([...params.storePaths, database.path].map((p) => path.resolve(p))),
     ]),
-    assertCurrent: assertOwnerCurrent,
+    assertAdmitted() {
+      params.execution.assertCurrent();
+    },
+    assertCurrent() {
+      currentGeneration();
+    },
+    captureGenerationAssertion() {
+      const generation = currentGeneration();
+      return Object.assign(() => generation.assertCurrent(), {
+        incarnation: generation.incarnation,
+      });
+    },
     async readEntry(assertCallerCurrent, projection) {
-      const assertCurrent = () => {
-        assertOwnerCurrent();
-        assertCallerCurrent();
-      };
-      assertCurrent();
+      const generation = currentGeneration();
+      assertCallerCurrent();
       const request = {
         sessionKeys: [params.sessionKey],
         snapshotFields: projection === "list" ? [] : projection === "full" ? undefined : projection,
@@ -122,7 +142,8 @@ export function createAdmittedSessionEntryCohortReader(params: {
           sessionStoreLane,
         ),
       );
-      assertCurrent();
+      generation.assertCurrent();
+      assertCallerCurrent();
       const entry = read.entries.find((row) => row.sessionKey === params.sessionKey)?.entry;
       const admitted = expected.sessions.find(
         (session) => session.sessionKey === params.sessionKey,
@@ -131,7 +152,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
         !entry ||
         !admitted ||
         !read.source ||
-        read.source.databaseIdentity !== params.generation.identity ||
+        read.source.databaseIdentity !== generation.identity ||
         entry.sessionId !== admitted.sessionId ||
         entry.lifecycleRevision !== admitted.lifecycleRevision
       ) {
@@ -140,7 +161,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
       return { entry, source: read.source };
     },
     async withRead(request, assertCallerCurrent, consume) {
-      assertOwnerCurrent();
+      params.execution.assertCurrent();
       assertCallerCurrent();
       const captured = structuredClone({
         ...request,
@@ -166,12 +187,15 @@ export function createAdmittedSessionEntryCohortReader(params: {
       if (captured.runtimeTarget) {
         sessionIds.add(captured.runtimeTarget.sessionId);
       }
-      let admitted = false;
-      const assertAuthority = () => {
+      let admitted: AgentDatabaseGenerationClaim | undefined;
+      const admittedGeneration = () => {
         if (!admitted) {
           throw new Error("Session cohort consumption has ended");
         }
-        assertOwnerCurrent();
+        return admitted;
+      };
+      const assertAuthority = () => {
+        admittedGeneration().assertCurrent();
         assertCallerCurrent();
       };
       const source = createSessionWorkerExecutionSource(
@@ -182,6 +206,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
       const result = await params.execution.runExisting(
         source,
         async (worker) => {
+          const generation = admittedGeneration();
           for (let attempt = 1; attempt <= MAX_SELECTION_READS; attempt++) {
             const isDatabaseCurrent = captureNativeMutationState([database]);
             const isSelectionCurrent = captureNativeMutationState(
@@ -192,7 +217,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
               !database.readIdentity || getSqliteDatabaseAdmissionIdentityForPath(database.path)
                 ? readSqliteDatabaseWriteTokenForPath(database.path)
                 : undefined;
-            const cached = readRetainedSessionEntryFacts(database, captured, params.generation);
+            const cached = readRetainedSessionEntryFacts(database, captured, generation);
             const read =
               cached ?? (await worker.execute({ type: "session.entry.read", input: captured }));
             assertAuthority();
@@ -216,7 +241,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
               assertAuthority();
               assertNativeCurrent();
             };
-            const value = consume(read, assertCurrent);
+            const value = consume(read, assertCurrent, () => generation.assertCurrent());
             if (isPromiseLike(value)) {
               void Promise.resolve(value).catch(() => {});
               throw new Error("Session cohort consumers must remain synchronous");
@@ -231,12 +256,13 @@ export function createAdmittedSessionEntryCohortReader(params: {
             runOpenClawAgentWriteAdmissions(
               [database],
               async () => {
-                admitted = true;
+                admitted = currentGeneration();
+                captured.expected.incarnation = admitted.incarnation;
                 try {
                   assertAuthority();
                   return await run();
                 } finally {
-                  admitted = false;
+                  admitted = undefined;
                 }
               },
               signal,

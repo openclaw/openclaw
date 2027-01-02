@@ -178,6 +178,41 @@ it("checks session auth sources through its admitted cohort without synchronous 
     ).toEqual([]);
   }));
 
+it("rejects an absent auth source if its worker retires during reader cleanup", () =>
+  withState(async (state) => {
+    noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" }, state.env);
+    await using cohort = await prepareSourceCohort(state);
+    vi.stubEnv("OPENCLAW_AGENT_DIR", state.agentDir("shared"));
+    const retired = new SqliteWorkerError("auth source worker retired", "closed");
+    let cleaned = false;
+    const prepare = readers.prepareAgentAuthProfileRowsRead;
+    vi.spyOn(readers, "prepareAgentAuthProfileRowsRead").mockImplementation(async (input) => {
+      const source = await prepare(input);
+      return {
+        ...source,
+        async dispose() {
+          await source.dispose();
+          cleaned = true;
+        },
+      };
+    });
+    const reader = {
+      ...cohort.reader,
+      assertCurrent: vi.fn(() => cohort.reader.assertCurrent()),
+      withRead: (request, assertCaller, consume) =>
+        cohort.reader.withRead(request, assertCaller, (read, assertCurrent, assertGeneration) =>
+          consume(read, assertCurrent, () => {
+            assertGeneration();
+            if (cleaned) {
+              throw retired;
+            }
+          }),
+        ),
+    } satisfies typeof cohort.reader;
+    await expect(hasSource(state.agentDir(), { agentId: "main", reader })).rejects.toBe(retired);
+    expect(reader.assertCurrent).not.toHaveBeenCalled();
+  }));
+
 it("rejects cohort path, agent owner, and state root mismatches", () =>
   withState(async (state) => {
     await using cohort = await prepareSourceCohort(state);

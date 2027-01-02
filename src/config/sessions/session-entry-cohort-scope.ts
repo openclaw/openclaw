@@ -6,11 +6,10 @@ import type { SessionAccessScope } from "./session-accessor.types.js";
 import type { SessionEntryCohortReader } from "./session-entry-read-runtime.types.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 
-export function matchSessionEntryCohortScope(
+export function matchOrderedSessionEntryTarget(
   reader: SessionEntryCohortReader,
   input: SessionAccessScope,
 ) {
-  reader.assertCurrent();
   const key = resolveSqliteSessionKey(input.sessionKey, reader.logicalAgentId);
   const storePath = input.storePath ? path.resolve(input.storePath) : undefined;
   if (
@@ -31,7 +30,15 @@ export function assertSessionEntryCohortScope(
   reader: SessionEntryCohortReader,
   input: SessionAccessScope,
 ) {
-  const key = matchSessionEntryCohortScope(reader, input);
+  reader.assertCurrent();
+  return assertOrderedSessionEntryTarget(reader, input);
+}
+
+export function assertOrderedSessionEntryTarget(
+  reader: SessionEntryCohortReader,
+  input: SessionAccessScope,
+) {
+  const key = matchOrderedSessionEntryTarget(reader, input);
   if (key === undefined) {
     throw new Error("Session read differs from its original admitted target");
   }

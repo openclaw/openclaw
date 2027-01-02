@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
+import { assertOrderedSessionEntryTarget } from "../../config/sessions/session-entry-cohort-scope.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -78,7 +78,6 @@ export async function withReplyToolAuthorityCohort<T>(params: {
   consume(entry: SessionEntry | undefined): Promise<T>;
 }): Promise<T> {
   const { reader, original, readPlan } = params;
-  reader?.assertCurrent();
   if (
     !reader ||
     !original ||
@@ -91,6 +90,7 @@ export async function withReplyToolAuthorityCohort<T>(params: {
     original.agentId !== reader.logicalAgentId ||
     original.source.path !== reader.database.path
   ) {
+    reader?.assertCurrent();
     const value = await params.prepare();
     reader?.assertCurrent();
     return value;
@@ -98,22 +98,21 @@ export async function withReplyToolAuthorityCohort<T>(params: {
   const assertCurrent = () => {
     params.assertCurrent();
     readPlan.assertCurrent();
-    reader.assertCurrent();
   };
-  const key = assertSessionEntryCohortScope(reader, {
+  const key = assertOrderedSessionEntryTarget(reader, {
     agentId: original.agentId,
     storePath: original.source.path,
     sessionKey: original.canonicalKey,
     env: params.env,
   });
-  const preparedEntry = await reader.withRead(
+  const prepared = await reader.withRead(
     {
       sessionKeys: [key],
       snapshotFields: [],
       readCustody: readPlan.reads.flatMap((read) => read.readCustody ?? []),
     },
     assertCurrent,
-    (read, assertPrepared) => {
+    (read, assertPrepared, assertGenerationCurrent) => {
       assertPrepared();
       const entry = read.entries.find((row) => row.sessionKey === key)?.entry;
       if (
@@ -123,10 +122,11 @@ export async function withReplyToolAuthorityCohort<T>(params: {
       ) {
         throw new Error("Tool authority classification source changed");
       }
-      return entry;
+      return { entry, assertGenerationCurrent };
     },
   );
-  const value = await params.consume(preparedEntry);
+  const value = await params.consume(prepared.entry);
   assertCurrent();
+  prepared.assertGenerationCurrent();
   return value;
 }

@@ -76,7 +76,7 @@ export function bindReplyAdmissionRelease(params: {
     reader: databaseClaim && "kind" in databaseClaim ? databaseClaim.reader : undefined,
     sessionTarget: databaseClaim && "kind" in databaseClaim ? databaseClaim.target : undefined,
     resolveReader() {
-      operationAdmission.reader?.assertCurrent();
+      assertReaderOperation();
       return operationAdmission.reader;
     },
     resolveSessionTarget() {

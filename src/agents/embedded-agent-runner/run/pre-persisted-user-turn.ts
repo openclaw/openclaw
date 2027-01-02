@@ -230,7 +230,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
       assertView: () => void,
     ) {
       assertOwned();
-      owner.assertCurrent();
+      const generation = owner.captureGenerationAssertion();
       const selected = selectCurrentUserTurnFromCohort({
         sessionManager,
         message,
@@ -252,6 +252,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
               ? {
                   target,
                   identity: owner.identity,
+                  workerIncarnation: generation.incarnation,
                   admission: selection.replayValidation?.admission,
                   snapshot: prepared.snapshot,
                 }

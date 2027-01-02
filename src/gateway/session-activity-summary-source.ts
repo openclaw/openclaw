@@ -19,7 +19,10 @@ export async function readActivitySummarySource(
     assertCurrent: () => void;
   },
 ) {
-  const resolved = await prepareSqliteTranscriptReadScope(params.scope);
+  const { assertGenerationCurrent, ...resolved } = await prepareSqliteTranscriptReadScope(
+    params.scope,
+  );
+  assertGenerationCurrent?.();
   params.assertCurrent();
   const options = toDatabaseOptions(resolved);
   const scope = {
@@ -50,6 +53,7 @@ export async function readActivitySummarySource(
     registryPath: state.admission.databasePath,
   });
   const assertCurrent = () => {
+    assertGenerationCurrent?.();
     params.assertCurrent();
     state.maintenanceScope?.assertAdmission();
     state.admission.assertCurrent();

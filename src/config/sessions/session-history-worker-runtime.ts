@@ -306,7 +306,11 @@ export async function readSessionHistoryPageInWorker(
   pendingHistoryReaders++;
   pendingHistoryBytes += inputBytes;
   try {
-    const resolved = await prepareSqliteTranscriptReadScope(capturedScope, signal);
+    const { assertGenerationCurrent, ...resolved } = await prepareSqliteTranscriptReadScope(
+      capturedScope,
+      signal,
+    );
+    assertGenerationCurrent?.();
     signal?.throwIfAborted();
     const entryValidationKey = bound.entryValidationScope
       ? resolveSqliteScope({
@@ -417,14 +421,15 @@ export async function readSessionHistoryPageInWorker(
         target,
         ...(admission ? { admission } : {}),
       };
-      const key = JSON.stringify(input);
+      const workerIncarnation = assertGenerationCurrent?.incarnation;
+      const key = JSON.stringify({ ...input, workerIncarnation });
       const metadataInput: SessionColdMetadataWorkerInput = {
         kind: "cold-metadata",
         database: currentSource,
         sessionId: preparedTarget.sessionId,
         env,
       };
-      const metadataKey = JSON.stringify(metadataInput);
+      const metadataKey = JSON.stringify({ ...metadataInput, workerIncarnation });
       const additionalBytes = (key.length + metadataKey.length) * 2 - inputBytes;
       if (pendingHistoryBytes + additionalBytes > DEFAULT_WORKER_PENDING_BYTES) {
         throw new WorkerTaskError("worker task capacity reached", "overloaded");
@@ -435,6 +440,7 @@ export async function readSessionHistoryPageInWorker(
         signal?.throwIfAborted();
         stateContext.maintenanceScope?.assertAdmission();
         stateContext.admission.assertCurrent();
+        assertGenerationCurrent?.();
         owner.assertCurrent();
       };
       let result: SessionHistoryWorkerResult;
@@ -459,7 +465,10 @@ export async function readSessionHistoryPageInWorker(
                 ? capturedRequest.params.options.readOnly
                 : false;
       let retriedProjection = false;
-      const readPage = () => readQueuedHistory(input, key, owner, signal);
+      const readPage = () => {
+        assertCurrent();
+        return readQueuedHistory(input, key, owner, signal);
+      };
       try {
         if (exactArchiveRead) {
           const page = await readPage();
@@ -475,6 +484,7 @@ export async function readSessionHistoryPageInWorker(
               try {
                 page = await readPage();
               } catch (error) {
+                assertCurrent();
                 if (
                   (capturedRequest.kind === "active-accounting" ||
                     capturedRequest.kind === "recent-text" ||

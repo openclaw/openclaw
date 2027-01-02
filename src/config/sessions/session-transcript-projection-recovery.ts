@@ -19,7 +19,11 @@ export async function recoverSessionTranscriptProjection(
   if (captureSessionActorStorageOwner(scope, { assertCurrent, authorize() {} })) {
     return;
   }
-  const resolved = await prepareSqliteTranscriptReadScope(scope, abortSignal);
+  const { assertGenerationCurrent, ...resolved } = await prepareSqliteTranscriptReadScope(
+    scope,
+    abortSignal,
+  );
+  assertGenerationCurrent?.();
   assertCurrent();
   abortSignal.throwIfAborted();
   const prepared = prepareReconcileParams({
@@ -28,4 +32,5 @@ export async function recoverSessionTranscriptProjection(
   });
   startSessionTranscriptIndexReconcile(prepared);
   await waitForPreparedSessionTranscriptProjection(resolved.sessionId, prepared, abortSignal);
+  assertGenerationCurrent?.();
 }

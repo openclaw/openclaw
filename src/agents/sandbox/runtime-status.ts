@@ -15,7 +15,7 @@ import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
-import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
+import { assertOrderedSessionEntryTarget } from "../../config/sessions/session-entry-cohort-scope.js";
 import {
   sessionIsolationProfileId,
   type SessionCreatedActor,
@@ -189,6 +189,7 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     readSource?: CapturedSessionEntryReadSource;
     assertEntryCurrent?: (entry: SessionEntry | undefined) => void;
     reader?: SessionEntryCohortReader;
+    retainReaderGeneration?: (assertCurrent: () => void) => void;
     prepareEntryConsumer?: (result: T) => ((entry: SessionEntry | undefined) => void) | undefined;
   },
   consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
@@ -271,18 +272,19 @@ export async function withSandboxRuntimeStatusInWorker<T>(
     return result;
   }
   if (reader) {
-    const key = assertSessionEntryCohortScope(reader, scope);
+    const key = assertOrderedSessionEntryTarget(reader, scope);
     const withClassification = <R>(
       consumeCurrent: (
         sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
         entry: SessionEntry | undefined,
+        assertGenerationCurrent: () => void,
       ) => R,
       includeSnapshots = false,
     ) =>
       reader.withRead(
         { sessionKeys: [key], snapshotFields: includeSnapshots ? undefined : [] },
         assertCurrent,
-        (read, assertPrepared) => {
+        (read, assertPrepared, assertGenerationCurrent) => {
           assertPrepared();
           const entry = read.entries.find((row) => row.sessionKey === key)?.entry;
           source.assertEntryCurrent?.(entry);
@@ -292,16 +294,22 @@ export async function withSandboxRuntimeStatusInWorker<T>(
               classification,
             ),
             entry,
+            assertGenerationCurrent,
           );
         },
       );
-    const sandbox = await withClassification((current) => current);
+    const initial = await withClassification((sandbox, _entry, assertGenerationCurrent) => ({
+      sandbox,
+      assertGenerationCurrent,
+    }));
     assertCurrent();
-    reader.assertCurrent();
-    const result = await consume(sandbox);
+    initial.assertGenerationCurrent();
+    source.retainReaderGeneration?.(initial.assertGenerationCurrent);
+    const result = await consume(initial.sandbox);
     const consumeEntry = source.prepareEntryConsumer?.(result);
     return withClassification((current, entry) => {
-      if (!isDeepStrictEqual(current, sandbox)) {
+      initial.assertGenerationCurrent();
+      if (!isDeepStrictEqual(current, initial.sandbox)) {
         throw new SessionEntryChangedDuringReadError();
       }
       consumeEntry?.(entry);

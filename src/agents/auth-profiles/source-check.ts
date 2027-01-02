@@ -133,24 +133,20 @@ export async function hasAnyAuthProfileStoreSourceAsync(
   );
   const usedReaders = new Set<Awaited<ReturnType<typeof prepareAgentAuthProfileRowsRead>>>();
   let usedShared = false;
-  let usedCohort = false;
+  let assertCohortGeneration: (() => void) | undefined;
   const hasSource = (rows: AuthProfileRowRead): boolean =>
     rows.store.status !== "missing" ||
     (rows.state.status === "readable" && Boolean(rows.state.raw));
-  const assertCohortCurrent = () => {
-    assertRootCurrent();
-    reader?.assertCurrent();
-  };
   const readAgentSource = async (databasePath: string): Promise<boolean> => {
     if (reader && databasePath === cohortPath) {
-      usedCohort = true;
       return reader.withRead(
         { sessionKeys: [reader.sessionKey], snapshotFields: [], includeAuthProfileSource: true },
-        assertCohortCurrent,
-        (read) => {
+        assertRootCurrent,
+        (read, _assertCurrent, assertGenerationCurrent) => {
           if (typeof read.authProfileSource !== "boolean") {
             throw new Error("Session cohort returned no auth source presence");
           }
+          assertCohortGeneration = assertGenerationCurrent;
           return read.authProfileSource;
         },
       );
@@ -190,12 +186,10 @@ export async function hasAnyAuthProfileStoreSourceAsync(
   for (const source of usedReaders) {
     source.assertCurrent();
   }
-  if (usedCohort) {
-    assertCohortCurrent();
-  }
-  if (usedShared) {
+  if (usedShared || assertCohortGeneration) {
     assertRootCurrent();
   }
+  assertCohortGeneration?.();
   return result;
 }
 

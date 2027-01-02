@@ -203,11 +203,14 @@ async function appendUnboundSdkTranscriptMessage(
   input: TranscriptAppendInput<TranscriptAppendMessage> & { candidate: SessionStoreReadCandidate },
   prepared: PreparedTranscriptMessage,
 ): Promise<SessionTranscriptAppendResult<TranscriptAppendMessage>> {
-  const resolved = await prepareSqliteTranscriptReadScope(input.target);
+  const { assertGenerationCurrent, ...resolved } = await prepareSqliteTranscriptReadScope(
+    input.target,
+  );
   const options = { ...toDatabaseOptions(resolved), admissionScope: input.admissionScope };
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();
+    assertGenerationCurrent?.();
     assertSessionStoreReadCandidate(databasePath, [input.candidate]);
   };
   assertCurrent();
