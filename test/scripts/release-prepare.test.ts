@@ -55,6 +55,62 @@ describe("release preparation", () => {
     ]);
   });
 
+  it("checks the assembled destination against its exact pre-batch tip", async () => {
+    const rootDir = tempDirs.make("release-destination-");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: rootDir, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("config", "user.name", "Release Test");
+    git("config", "user.email", "test@example.invalid");
+    writeFileSync(path.join(rootDir, "package.json"), '{"version":"2026.7.2"}');
+    git("add", ".");
+    git("commit", "-qm", "baseline");
+    const base = git("rev-parse", "HEAD");
+    const file = path.join(rootDir, "carry.ts");
+    writeFileSync(file, "export const carry = 1;");
+    const args = parseReleasePrepareArgs([
+      "--version",
+      "2026.7.2",
+      "--root",
+      rootDir,
+      "--check",
+      "--source-base",
+      base,
+    ]);
+    git("add", ".");
+    git("commit", "-qm", "carry");
+    const head = git("rev-parse", "HEAD");
+    const state = await readWorktreeState(rootDir);
+    expect(() => createReleasePrepareSteps(args, { head, status: " M carry.ts" })).toThrow(/clean/);
+    const steps = createReleasePrepareSteps(args, state);
+    expect(steps.at(-1)?.args).toEqual([
+      "scripts/check-changed.mjs",
+      "--base",
+      base,
+      "--head",
+      head,
+    ]);
+    const results = runReleasePrepareSteps({
+      cwd: rootDir,
+      mode: args.mode,
+      steps,
+      runStep: (step) => (step.id === "destination-source" ? 1 : 0),
+    });
+    expect(
+      buildReleasePreparationManifest({
+        before: state,
+        after: state,
+        mode: args.mode,
+        version: "2026.7.2",
+        steps: results,
+      }).status,
+    ).toBe("failed");
+    expect(() => createReleasePrepareSteps({ ...args, sourceBase: head }, state)).toThrow(
+      /ancestor/,
+    );
+    expect(() => createReleasePrepareSteps({ ...args, mode: "write" })).toThrow(/--check/);
+  });
+
   it("stops after a failed prerequisite and records the blocked step", () => {
     const results = runReleasePrepareSteps({
       cwd: "/repo",
