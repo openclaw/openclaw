@@ -30,8 +30,12 @@ struct PostAppUpdateReceipt: Codable, Equatable, Sendable {
         !self.coreUpdatePending && (self.setupRecovery || self.gatewayUpdateIncomplete)
     }
 
+    var needsRuntimeRecovery: Bool {
+        self.coreUpdatePending || self.hasPendingRuntimeMigration
+    }
+
     var needsOnlyNotificationForVerifiedBundle: Bool {
-        guard !self.coreUpdatePending, !self.hasPendingRuntimeMigration else { return false }
+        guard !self.needsRuntimeRecovery else { return false }
         return self.fromVersion == Self.unknownPreviousVersion || self.notificationAttempts > 0 || self
             .notificationInFlight
     }

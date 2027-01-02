@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 /** Upper bound of cached session rows per gateway across every agent owner. */
@@ -46,7 +48,13 @@ private data class CachedMessagePayload(
   val content: List<CachedMessageContent>,
   val provenance: ChatMessageProvenance? = null,
   @SerialName("__openclaw") val transcriptMarker: ChatTranscriptMarker? = null,
+  /** The author’s name alone, for app versions that do not read the full record. */
   val senderLabel: String? = null,
+  val sender: ChatMessageSender? = null,
+  val origin: ChatMessageOrigin? = null,
+  val submittedContext: List<ChatSubmittedContext> = emptyList(),
+  val completedSubagents: List<ChatSubagentCompletion> = emptyList(),
+  val continuation: String? = null,
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
@@ -59,6 +67,7 @@ private data class CachedMessagePayload(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
+  val replyTo: ChatMessageReply? = null,
 )
 
 /**
@@ -371,10 +380,15 @@ class RoomChatTranscriptCache internal constructor(
         entryId = null,
         provenance = payload.provenance,
         transcriptMarker = payload.transcriptMarker,
-        senderLabel = payload.senderLabel,
+        sender = payload.sender ?: payload.senderLabel?.let { ChatMessageSender(name = it) },
+        origin = payload.origin,
+        submittedContext = payload.submittedContext,
+        completedSubagents = payload.completedSubagents,
+        continuation = payload.continuation,
         provider = payload.provider,
         model = payload.model,
         deliveryMirror = payload.deliveryMirror,
+        replyTo = payload.replyTo,
         usage = payload.usage,
         cost = payload.cost,
         isSyntheticDisplay = payload.isSyntheticDisplay,
@@ -494,10 +508,16 @@ class RoomChatTranscriptCache internal constructor(
               content = content,
               provenance = message.provenance,
               transcriptMarker = message.transcriptMarker,
-              senderLabel = message.senderLabel,
+              senderLabel = message.sender?.name,
+              sender = message.sender,
+              origin = message.origin,
+              submittedContext = message.submittedContext,
+              completedSubagents = message.completedSubagents,
+              continuation = message.continuation,
               provider = message.provider,
               model = message.model,
               deliveryMirror = message.deliveryMirror,
+              replyTo = message.replyTo,
               usage = message.usage,
               cost = message.cost,
               isSyntheticDisplay = message.isSyntheticDisplay,
@@ -607,9 +627,11 @@ class RoomChatTranscriptCache internal constructor(
     runCatching { json.decodeFromString(cachedPayloadSerializer, encoded) }.getOrElse {
       // Offline transcript browsing is shipped behavior. Keep the previous string-array rows
       // readable until a live history refresh naturally rewrites this disposable cache entry.
+      // One unreadable detail beside the content must not cost the words either.
+      val parts = runCatching { json.parseToJsonElement(encoded).let { (it as? JsonObject)?.get("content") ?: it } }.getOrDefault(JsonNull)
       val content =
-        runCatching { json.decodeFromString(cachedContentSerializer, encoded) }.getOrElse {
-          runCatching { json.decodeFromString(legacyTextPartsSerializer, encoded) }
+        runCatching { json.decodeFromJsonElement(cachedContentSerializer, parts) }.getOrElse {
+          runCatching { json.decodeFromJsonElement(legacyTextPartsSerializer, parts) }
             .getOrDefault(emptyList())
             .map { CachedMessageContent(type = "text", text = it) }
         }

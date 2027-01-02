@@ -114,7 +114,6 @@ class PluginRecommendationRowTest {
       role = role,
       live = false,
       content = recommendations.map { ChatMessageContent(type = "clawhub", pluginRecommendation = it) },
-      timestampMs = 1L,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},

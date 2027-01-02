@@ -411,6 +411,16 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
       yieldMs: 30_000,
     };
     const args = { ...proxiedArgs, secretProxy: false };
+    const startService = async (options?: { secretProxy: false }) => {
+      const started = await owner.exec({ command: "sleep 30", background: true, ...options });
+      const { sessionId } = runningSession(started.details);
+      processIds.push(sessionId);
+      await owner.process({ action: "kill", sessionId });
+      return collectTextContentBlocks(started.content).join("\n");
+    };
+    const restricted = await startService();
+    expect(restricted).toContain("a Gateway restart stops it");
+    expect(restricted).not.toContain("secretProxy=false");
     await expect(owner.exec(args)).rejects.toThrow("secrets.egressProxy.allowedHosts");
     expect(createExecSchema({ host: "gateway" }).properties).not.toHaveProperty("secretProxy");
 
@@ -422,6 +432,10 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
     });
     publishSecretEgressProxy(proxy);
     expect(createExecSchema({ host: "gateway" }).properties).toHaveProperty("secretProxy");
+    expect(await startService()).toContain(
+      "a Gateway restart stops it. If it needs no stored secret, start it with secretProxy=false",
+    );
+    expect(await startService({ secretProxy: false })).not.toContain("a Gateway restart stops it");
     const sandbox = { containerName: "test", workspaceDir: "/w", containerWorkdir: "/w" };
     const elevated = { enabled: true, allowed: true, defaultLevel: "off" as const };
     for (const [defaults, offered] of [

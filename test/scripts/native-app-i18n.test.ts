@@ -650,9 +650,6 @@ describe("native app i18n inventory", () => {
       expect.arrayContaining([
         "QR Scanner Unavailable",
         "Open ${row.title}",
-        "Preview · $domain",
-        "Approval command copied",
-        "Save Profile",
         "Permission required",
         "Needs setup",
         "Talk failed: Realtime provider closed unexpectedly.",
@@ -670,7 +667,6 @@ describe("native app i18n inventory", () => {
         "Use Manual Gateway",
         "Session target",
         'OpenClaw uses ${labels.joinToString(", ")} permissions for features that need this access.',
-        "Some channel status checks did not complete.",
         "Use the credential for this destination. Leave both fields empty only if this route already has device pairing or does not require a shared credential. Changing the destination clears this form's saved credentials.",
         "Cron changes require operator.admin. Setup codes intentionally do not grant it. Reconnect with the gateway's shared token or password to request admin access. If this device still lacks it, approve the pending scope upgrade from an existing admin client.",
         "Local rotating log: ~/Library/Logs/OpenClaw/. Enable only for debugging.",
@@ -736,7 +732,9 @@ describe("native app i18n inventory", () => {
               site.path.startsWith("apps/android/app/src/thirdParty/") ||
               site.path === "apps/android/wear/src/main/res/values/strings.xml" ||
               site.path ===
-                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" ||
+              site.path ===
+                "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json",
           ),
         ),
     ).toBe(true);

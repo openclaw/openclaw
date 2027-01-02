@@ -72,7 +72,7 @@ object SessionSnooze {
       }
 
       wake.toLocalDate() == now.toLocalDate().plusDays(1) -> {
-        nativeString("tomorrow \$time", time)
+        nativeString("Tomorrow, \$time", time)
       }
 
       wake.isAfter(now) && !wake.isAfter(now.plusDays(7)) -> {

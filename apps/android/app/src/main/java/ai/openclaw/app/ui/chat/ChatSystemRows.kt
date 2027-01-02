@@ -1,25 +1,16 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.UnfoldLess
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -27,84 +18,35 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun ChatSystemNoticeRow(item: ChatTimelineItem.SystemNotice) {
-  ChatSystemRow(
-    icon = Icons.Default.Memory,
-    label = item.label,
-    body = item.body,
-  )
+  ChatEventLine(label = item.label, body = item.body)
 }
 
 @Composable
 internal fun ChatSystemDividerRow(item: ChatTimelineItem.SystemDivider) {
-  ChatSystemRow(
-    icon =
-      when (item.kind) {
-        SystemDividerKind.Compaction -> Icons.Default.UnfoldLess
-        SystemDividerKind.Reset -> Icons.Default.Restore
-        SystemDividerKind.ProjectMove -> Icons.Outlined.Folder
-      },
-    label = item.label,
-    metric = item.metric,
-    body = item.secondary,
-  )
+  ChatEventLine(label = listOfNotNull(item.label, item.metric).joinToString(" · "), body = item.secondary)
 }
 
+/** A quiet divider for something that happened to the conversation rather than in it. */
 @Composable
-private fun ChatSystemRow(
-  icon: ImageVector,
+internal fun ChatEventLine(
   label: String,
-  metric: String? = null,
+  modifier: Modifier = Modifier,
   body: String? = null,
 ) {
-  Column(
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(4.dp),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-      HorizontalDivider(
-        modifier = Modifier.weight(1f),
-        thickness = 0.5.dp,
-        color = ClawTheme.colors.border,
-      )
-      Icon(
-        imageVector = icon,
-        contentDescription = null,
-        tint = ClawTheme.colors.textSubtle,
-        modifier = Modifier.size(14.dp),
-      )
-      Text(
-        text = label,
-        style =
-          ClawTheme.type.caption.copy(
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.6.sp,
-          ),
-        color = ClawTheme.colors.textMuted,
-      )
-      metric?.let {
-        Text(text = nativeStringResource("·"), style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
-        Text(text = it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      }
-      HorizontalDivider(
-        modifier = Modifier.weight(1f),
-        thickness = 0.5.dp,
-        color = ClawTheme.colors.border,
-      )
+  val style = ClawTheme.type.captionSmall.copy(fontWeight = FontWeight.Medium, lineHeight = 18.sp, textAlign = TextAlign.Center)
+  Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+      HorizontalDivider(Modifier.weight(1f), color = ClawTheme.colors.border)
+      Text(label, Modifier.leaveRoomForLines(), style = style, color = ClawTheme.colors.textMuted)
+      HorizontalDivider(Modifier.weight(1f), color = ClawTheme.colors.border)
     }
-    body?.takeIf { it.isNotBlank() }?.let {
-      Text(
-        text = it,
-        modifier = Modifier.fillMaxWidth(),
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-        textAlign = TextAlign.Center,
-      )
-    }
+    body?.takeIf { it.isNotBlank() }?.let { Text(it, style = style, color = ClawTheme.colors.textMuted) }
   }
 }
+
+/** A short label gives its spare width to the lines; a long one wraps before they disappear. */
+private fun Modifier.leaveRoomForLines(): Modifier =
+  layout { measurable, constraints ->
+    val label = measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - 72.dp.roundToPx()).coerceAtLeast(constraints.minWidth)))
+    layout(label.width, label.height) { label.place(0, 0) }
+  }

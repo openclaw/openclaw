@@ -6,7 +6,7 @@ import { recordPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
 it("presents recorded members, replacement hints, and their approved final compatibility day", () => {
   recordPluginSdkDeprecationUsage(
     "notice-synthetic",
-    "session-store:getSessionEntry",
+    "dated-family:getSessionEntry",
     "getSessionEntry",
     "getSessionEntryAsync",
     "2026-10-01",
@@ -20,7 +20,7 @@ it("presents recorded members, replacement hints, and their approved final compa
       migrationGuideUrl: "https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate",
       apis: [
         {
-          id: "session-store:getSessionEntry",
+          id: "dated-family:getSessionEntry",
           displayName: "getSessionEntry",
           replacement: "getSessionEntryAsync",
           removeAfter: "2026-10-01",
@@ -38,6 +38,16 @@ it("keeps the earliest announced retirement visible alongside undated APIs", () 
   expect(notice).not.toHaveProperty("removalDate");
   expect(notice?.apis).toMatchObject([{ id: pending }]);
   expect(notice?.apis[0]).not.toHaveProperty("removeAfter");
+  recordPluginSdkDeprecationUsage(
+    "notice-mixed",
+    "session-store:getSessionEntry",
+    "getSessionEntry",
+    "getSessionEntryAsync",
+    "2026-10-01",
+  );
+  const [pendingNotice] = buildPluginSdkDeprecationNotices("notice-mixed");
+  expect(pendingNotice).not.toHaveProperty("removalDate");
+  expect(pendingNotice?.message).toBe("Uses older OpenClaw APIs. Check for a plugin update.");
   recordPluginSdkDeprecationUsage("notice-mixed", "later", "later", "current", "2027-03-31");
   recordPluginSdkDeprecationUsage("notice-mixed", "sooner", "sooner", "current", "2026-12-31");
   expect(buildPluginSdkDeprecationNotices("notice-mixed")).toMatchObject([

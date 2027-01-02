@@ -47,7 +47,6 @@ private fun ChatPluginInstallRow(receipt: ChatPluginInstallReceipt) {
     title = if (receipt.installed) nativeString("\$plugin installed", receipt.name) else nativeString("Couldn’t install \$plugin", receipt.name),
     detail = if (receipt.installed) access?.gatewayName else receipt.error ?: access?.gatewayName,
     icon = ImageVector.vectorResource(if (receipt.installed) R.drawable.ic_symbol_check_circle else R.drawable.ic_symbol_error),
-    modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp),
     onClick = access?.let { { it.open(ChatPluginTarget(catalogId = null, pluginId = receipt.pluginId, name = receipt.name)) } },
   )
 }
@@ -101,7 +100,7 @@ private fun ChatPluginResultPanel(
     modifier =
       Modifier
         .fillMaxWidth()
-        .padding(start = CHAT_MESSAGE_TEXT_INSET_DP.dp, top = 6.dp, end = CHAT_MESSAGE_TEXT_INSET_DP.dp)
+        .padding(top = 6.dp)
         .background(ClawTheme.colors.surface, RoundedCornerShape(20.dp))
         .padding(16.dp),
   ) {

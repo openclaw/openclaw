@@ -105,15 +105,12 @@ internal fun CatalogPage(
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
     Column {
       ClawTopBar(title = title, navigation = navigation, onNavigate = onNavigate, titleMaxLines = 2, actions = actions)
-      BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        val width = minOf(maxWidth - 16.dp, catalogMaxWidth)
+      CatalogWidth(modifier = Modifier.weight(1f).fillMaxWidth()) {
         Column(
           modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          CompositionLocalProvider(LocalCatalogWidth provides width) {
-            CatalogColumn(modifier = Modifier.widthIn(max = catalogMaxWidth).fillMaxWidth(), content = content)
-          }
+          CatalogColumn(modifier = Modifier.widthIn(max = catalogMaxWidth).fillMaxWidth(), content = content)
         }
       }
       footer?.let {
@@ -122,6 +119,16 @@ internal fun CatalogPage(
         }
       }
     }
+  }
+}
+
+@Composable
+internal fun CatalogWidth(
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  BoxWithConstraints(modifier) {
+    CompositionLocalProvider(LocalCatalogWidth provides minOf(maxWidth - 16.dp, catalogMaxWidth), content = content)
   }
 }
 
@@ -151,7 +158,7 @@ private object CatalogColumnScope : ColumnScope {
 }
 
 @Composable
-private fun CatalogColumn(
+internal fun CatalogColumn(
   modifier: Modifier,
   content: @Composable ColumnScope.() -> Unit,
 ) {

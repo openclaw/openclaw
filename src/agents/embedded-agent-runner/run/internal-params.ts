@@ -33,6 +33,8 @@ import type {
   NativeAwareEmbeddedRunAttemptParams,
 } from "./types.js";
 
+export type RejectedPrompt = { tokens: number; contextWindow: number };
+
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
     Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">
@@ -63,6 +65,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  selectedCliBackend?: string;
   clientConversation?: ConversationEntry[];
   modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
@@ -138,9 +141,11 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    toolRepeatRecovery?: RunModelWorkState["toolRepeatRecovery"];
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true | CompactedTurnRetry;
     summaryFallback?: SummaryFallback;
+    rejectedPrompt?: RejectedPrompt;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;
@@ -153,6 +158,7 @@ export type EmbeddedRunAttemptInternalParams<
     completionCheck?: EmbeddedRunCompletionCheck;
     prepareContinuationRetryCount?: (workspace: { cwd: string }) => void;
     allowThinkLevelClamp?: boolean;
+    exchangedKeyHash?: string;
   };
 
 export type RunEmbeddedAgentParamsWithSessionFile = RunEmbeddedAgentInternalParams & {

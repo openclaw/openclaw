@@ -56,8 +56,17 @@ it.each([false, true])(
       agents: { entries: { main: { workspace: root, identity: { name, emoji: "🔭" } } } },
       gateway: { terminal: { enabled: false } },
       timeouts: catalogFails
-        ? { "control-ui.idle-socket": 0, "control-ui.opening-history": 2_147_000_001 }
-        : { "control-ui.idle-socket": 21_000, "control-ui.opening-history": 90_000, other: 100 },
+        ? {
+            "control-ui.idle-socket": 0,
+            "control-ui.opening-history": 2_147_000_001,
+            "control-ui.saved-page": 0,
+          }
+        : {
+            "control-ui.idle-socket": 21_000,
+            "control-ui.opening-history": 90_000,
+            "control-ui.saved-page": 5_000,
+            other: 100,
+          },
     };
     const options = {
       basePath: "/control",
@@ -66,10 +75,10 @@ it.each([false, true])(
       getRuntimeConfig: () => config,
       auth: { mode: "token" as const, token: "test-token", allowTailscale: false },
     };
-    const request = async (url: string, admitted: boolean, authorized: boolean) => {
+    const request = async (url: string, admitted: boolean, authorized: boolean, method = "GET") => {
       const req = new IncomingMessage(new Socket());
       req.url = url;
-      req.method = "GET";
+      req.method = method;
       req.headers = authorized ? { authorization: "Bearer test-token" } : {};
       const response = makeMockHttpResponse();
       await handleControlUiHttpRequest(req, response.res, {
@@ -103,6 +112,15 @@ it.each([false, true])(
     expect(anonymous.res.statusCode).toBe(200);
     expect(anonymous.body).not.toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
     expect(anonymous.body).not.toContain("alert(1)");
+    expect(anonymous.setHeader).toHaveBeenCalledWith(
+      "X-OpenClaw-Saved-Page-Wait-Ms",
+      catalogFails ? 3_000 : 5_000,
+    );
+    const probe = await request("/control/", false, false, "HEAD");
+    expect(probe.setHeader).toHaveBeenCalledWith(
+      "X-OpenClaw-Saved-Page-Wait-Ms",
+      catalogFails ? 3_000 : 5_000,
+    );
     const denied = await request("/control/chat/main/topic", true, false);
     expect(denied.res.statusCode).toBe(200);
     expect(denied.body).not.toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);

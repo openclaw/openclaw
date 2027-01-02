@@ -510,6 +510,7 @@ export function withLocalWorkspaceStore<T>(
                     wireMutation = undefined;
                   }
                 };
+                const manifestOperation = randomUUID();
                 const manifestOwner = JSON.stringify([
                   context.admission.coordinationKey,
                   params.worktreeId,
@@ -535,6 +536,7 @@ export function withLocalWorkspaceStore<T>(
                       input: {
                         pairProbes: Boolean(nextProbe),
                         owner: manifestOwner,
+                        operation: manifestOperation,
                       },
                     },
                     {

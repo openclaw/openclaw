@@ -97,6 +97,7 @@ internal val LocalChatPluginAccess = compositionLocalOf<ChatPluginAccess?> { nul
 internal fun ChatPluginHost(
   viewModel: MainViewModel,
   onOpenGatewaySettings: () -> Unit,
+  chatInfoOpen: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val plugins by viewModel.pluginsState.collectAsState()
@@ -112,6 +113,7 @@ internal fun ChatPluginHost(
   val mainSessionKey by viewModel.mainSessionKey.collectAsState()
   val hiddenResults by viewModel.hiddenChatPluginResults.collectAsState()
   var opened by rememberSaveable(sessionKey, stateSaver = ChatPluginTarget.Saver) { mutableStateOf(null) }
+  LaunchedEffect(chatInfoOpen) { if (chatInfoOpen) opened = null }
   var inventoryRequested by remember { mutableStateOf(false) }
   val inventoryMissing = inventoryRequested && connected && plugins.inventory == null && !plugins.refreshFailed
   LaunchedEffect(inventoryMissing) {
@@ -160,7 +162,7 @@ internal fun ChatPluginHost(
 internal fun PluginRecommendations(recommendations: List<ChatPluginRecommendation>) {
   val access = LocalChatPluginAccess.current
   LaunchedEffect(access == null) { access?.requestInventory?.invoke() }
-  BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp)) {
+  BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
     val compact = maxWidth <= 340.dp
     Column(
       modifier =
