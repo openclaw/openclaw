@@ -1,3 +1,5 @@
+import path from "node:path";
+import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as threadPrompt from "./thread-prompt.js";
 
@@ -155,6 +157,55 @@ describe("Codex attempt client prewarm", () => {
       } finally {
         prepare.mockRestore();
       }
+    },
+  );
+
+  it("keeps prewarm and acquisition in the same private home scope without bootstrap files", async () => {
+    await withTempDir("openclaw-codex-prewarm-", async (dir) => {
+      const input = createInput();
+      input.params.bootstrapContextMode = "none";
+      input.params.sessionId = "guest";
+      input.params.sessionTarget = {
+        agentId: "main",
+        sessionKey: "guest",
+        sessionId: input.params.sessionId,
+        storePath: path.join(dir, "sessions.json"),
+      };
+      input.params.runId = "turn";
+      input.appServer.start.transport = "stdio";
+      const runtime = await prepareCodexAttemptRuntime(input);
+      try {
+        expect(runtime.clientOptions.privateWorkspaceScope).toEqual([
+          "no-bootstrap",
+          "guest",
+          "turn",
+        ]);
+        expect(mocks.getSharedCodexAppServerClient).toHaveBeenCalledWith(
+          expect.objectContaining({
+            privateWorkspaceScope: runtime.clientOptions.privateWorkspaceScope,
+          }),
+        );
+      } finally {
+        runtime.nativeExecutionPolicy.release();
+      }
+    });
+  });
+
+  it.each(["user", "proxy", "remote", "custom"] as const)(
+    "refuses %s startup before prewarm when a private home cannot be guaranteed",
+    async (mode) => {
+      const input = createInput(mode === "custom" ? { attemptClientFactory: vi.fn() } : {});
+      input.params.bootstrapContextMode = "none";
+      input.appServer.start.transport = "stdio";
+      if (mode === "user") {
+        input.appServer.start.homeScope = "user";
+      } else if (mode === "proxy") {
+        input.appServer.start.args.push("proxy");
+      } else if (mode === "remote") {
+        input.appServer.remoteWorkspaceRoot = "/remote";
+      }
+      await expect(prepareCodexAttemptRuntime(input)).rejects.toThrow("private, agent-managed");
+      expect(mocks.getSharedCodexAppServerClient).not.toHaveBeenCalled();
     },
   );
 
