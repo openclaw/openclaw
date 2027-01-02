@@ -417,12 +417,17 @@ async function save(
   };
   const prepare = (message: AgentMessage & { idempotencyKey: string }) => {
     const { index, candidate } = read(message)!;
-    return prepareMirrorMessage(
+    const prepared = prepareMirrorMessage(
       params,
       candidate,
       taintThrough(index + 1) ?? candidate.message,
       taint,
     );
+    const identity = readMirrorIdentity(candidate.message);
+    if (!prepared && identity && isSavedAnswerIdentity(identity, params.runMirrorIdentityPrefix)) {
+      params.omittedMirrorIdentities?.add(identity);
+    }
+    return prepared;
   };
   const itemIds = (message: unknown) => {
     const candidate = read(message)?.candidate;

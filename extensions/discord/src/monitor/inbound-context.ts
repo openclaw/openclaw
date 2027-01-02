@@ -64,9 +64,6 @@ export function buildDiscordInboundAccessContext(params: {
   channelTopic?: string;
 }) {
   return {
-    groupSystemPrompt: params.isGuild
-      ? buildDiscordGroupSystemPrompt(params.channelConfig)
-      : undefined,
     channelStructuredContext: buildDiscordChannelStructuredContext(params),
     ownerAllowFrom: resolveDiscordOwnerAllowFrom(params),
   };

@@ -670,6 +670,9 @@ export function prepareQuestionRequester(
   if (!route) {
     return undefined;
   }
+  if (observation.keepInRunSession) {
+    return () => null;
+  }
   return (viewer) => {
     try {
       const projection = getSessionRowProjection(context);
