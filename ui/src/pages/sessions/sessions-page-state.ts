@@ -7,11 +7,15 @@ import {
   captureSessionMutationScope,
   isSessionMutationScopeCurrent,
 } from "../../components/session-mutation-scope.ts";
+import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { sessionAccessRowForBatch } from "../../lib/session-method-access.ts";
 import type { SessionArchivedFilter, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { filterSessionRows } from "../../lib/sessions/navigation.ts";
 import {
@@ -32,12 +36,14 @@ import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
 import { resolveSessionDeleteOutcome } from "./delete-outcome.ts";
 import { buildSessionsListQuery, sessionRouteOptions } from "./list-query.ts";
+import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import { createSessionsRosterReadiness } from "./roster-readiness.ts";
 import type { SessionsRouteData } from "./route.ts";
 import {
   reconcileSelectedSessions,
+  settleSelectedSession,
   updateSelectedSessions,
   type SessionDeleteRow,
 } from "./selection.ts";
@@ -116,6 +122,8 @@ export function createSessionsPage(
   let deepLinkSessionKey: string | null = null;
 
   let pageEpoch = 0;
+  let selectionEpoch = 0;
+  const queuedRestores = new Map<string, string>();
   let deviceRequest = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
@@ -136,12 +144,7 @@ export function createSessionsPage(
     isCurrent: isRequestScopeCurrent,
     refresh: refreshSessionList,
     listOptions: sessionListOptions,
-    reconcile: () => {
-      const binding = listBinding;
-      if (binding) {
-        applyListSnapshot(binding, binding.sessions.listSnapshot(binding.query));
-      }
-    },
+    reconcile: reconcileList,
     onDeleted: (scope, requests, deleted) => {
       const outcome = resolveSessionDeleteOutcome(scope.context, requests, deleted, {
         selectedSessions: state.selectedSessions,
@@ -169,7 +172,7 @@ export function createSessionsPage(
     retirePageOperations();
     transcriptSearch.reset();
     if (!deepLinkSessionKey) {
-      state.selectedSessions = new Map();
+      resetSelection();
       clearSearchTimer();
       bindSessionList();
     }
@@ -191,7 +194,7 @@ export function createSessionsPage(
         state.result = null;
         state.deviceOptions = [];
         state.error = null;
-        state.selectedSessions = new Map();
+        resetSelection();
         if (presentationChanged) {
           transcriptSearch.reset("");
           deepLinkSessionKey = null;
@@ -204,6 +207,12 @@ export function createSessionsPage(
       },
     },
   );
+
+  function resetSelection() {
+    selectionEpoch += 1;
+    queuedRestores.clear();
+    state.selectedSessions = new Map();
+  }
 
   function synchronize() {
     bindSessionList();
@@ -239,6 +248,120 @@ export function createSessionsPage(
     refresh: refreshSessionList,
     agentId: sessionAgentId,
   });
+
+  let restoringSelection: number | undefined;
+
+  function selectedRestoreRows() {
+    const rows = (state.result?.sessions ?? []).filter(
+      (row) =>
+        state.selectedSessions.has(row.key) &&
+        state.selectedSessions.get(row.key)?.sessionId === row.sessionId &&
+        row.archived === true,
+    );
+    return {
+      saved: rows.filter((row) => row.sessionId?.trim()),
+      unsaved: rows.filter((row) => !row.sessionId?.trim()),
+    };
+  }
+
+  function restoresAreQueued() {
+    const snapshot = application.gateway.snapshot;
+    return (
+      snapshot.phase !== "connected" ||
+      Boolean(snapshot.deferredIntentCount || snapshot.deferredIntentDraining)
+    );
+  }
+
+  function restoreDisabledReason(): string | undefined {
+    if (state.statusFilter !== "archived" || state.selectedSessions.size === 0) {
+      return undefined;
+    }
+    const { saved, unsaved } = selectedRestoreRows();
+    const session = sessionAccessRowForBatch(saved.length > 0 ? saved : unsaved);
+    if (!session) {
+      return t("connection.queued", { count: String(state.selectedSessions.size) });
+    }
+    const patch = { archived: false };
+    return mutationDisabledReason({
+      ...(restoresAreQueued()
+        ? { method: "sessions.patch", params: patch, allowDeferred: true }
+        : { method: "sessions.patchMany", params: { patch } }),
+      sessionScope: true,
+      session,
+    });
+  }
+
+  const ownsSelection = (selection: number) => active && selectionEpoch === selection;
+
+  async function queueRestore(
+    { key, sessionId = "" }: GatewaySessionRow,
+    scope: SessionsPageRequestScope,
+    selection: number,
+  ) {
+    queuedRestores.set(key, sessionId);
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    void patchSession(key, { archived: false }, scope, sessionId, {
+      sessionScope: true,
+      onSettled: resolve,
+    });
+    const restored = await promise;
+    if (!ownsSelection(selection)) {
+      return;
+    }
+    queuedRestores.delete(key);
+    if (restored) {
+      state.selectedSessions = settleSelectedSession(state.selectedSessions, key, sessionId);
+    } else {
+      reconcileList();
+    }
+  }
+
+  async function restoreSelected(): Promise<SessionsPageMutationResult | void> {
+    const selection = selectionEpoch;
+    if (restoringSelection === selection) {
+      return;
+    }
+    const { saved, unsaved } = selectedRestoreRows();
+    const scope = captureRequestScope({ allowDeferred: true });
+    restoringSelection = selection;
+    let queued: Promise<void>[] = [];
+    try {
+      let restored: Awaited<ReturnType<typeof archiveActions.restoreMany>> = [];
+      if (scope && restoresAreQueued()) {
+        queued = saved.map((row) => queueRestore(row, scope, selection));
+      } else {
+        restored = await archiveActions.restoreMany(saved);
+      }
+      if (!scope || !isRequestScopeCurrent(scope)) {
+        return "stale";
+      }
+      if (unsaved.length > 0) {
+        const names = unsaved.map((row) => resolveSessionDisplayName(row.key, row)).join(", ");
+        const skipped = `${names}: ${t("sessionsView.lifecycleIdentityRequired")}`;
+        state.error =
+          saved.length > 0 && state.error != null
+            ? `${formatUiError(state.error)}; ${skipped}`
+            : skipped;
+      }
+      if (selectionEpoch !== selection) {
+        return "stale";
+      }
+      let selected = state.selectedSessions;
+      for (const row of restored) {
+        selected = settleSelectedSession(selected, row.key, row.sessionId ?? "");
+      }
+      state.selectedSessions = selected;
+    } finally {
+      if (restoringSelection === selection) {
+        restoringSelection = undefined;
+      }
+    }
+    await Promise.all(queued);
+    if (!ownsSelection(selection)) {
+      return "stale";
+    }
+    return state.selectedSessions.size === 0 && unsaved.length === 0 ? "completed" : undefined;
+  }
 
   const categoryCatalog = projectOwner(
     application.sessions,
@@ -321,7 +444,7 @@ export function createSessionsPage(
     }
     if (data.linkedSessionKey) {
       state.searchQuery = "";
-      state.selectedSessions = new Map();
+      resetSelection();
     }
     deepLinkSessionKey = data.linkedSessionKey;
   }
@@ -355,7 +478,7 @@ export function createSessionsPage(
       }
       state.result = null;
       state.error = null;
-      state.selectedSessions = new Map();
+      resetSelection();
       state.visibleRows = SESSION_LIST_STEP;
       listBinding = { sessions, query, key, transcriptKey };
       appliedListResult = undefined;
@@ -420,8 +543,17 @@ export function createSessionsPage(
             row.key,
             sessionAgentId(row.key, application),
             row.sessionId,
-          ) === "pending" || isLifecyclePending(row),
+          ) === "pending" ||
+          isLifecyclePending(row) ||
+          (queuedRestores.has(row.key) && queuedRestores.get(row.key) === row.sessionId),
       );
+    }
+  }
+
+  function reconcileList() {
+    const binding = listBinding;
+    if (binding) {
+      applyListSnapshot(binding, binding.sessions.listSnapshot(binding.query));
     }
   }
 
@@ -506,7 +638,7 @@ export function createSessionsPage(
     state.deviceFilter = next.deviceFilter;
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
-    state.selectedSessions = new Map();
+    resetSelection();
     deepLinkSessionKey = null;
     if (deviceChanged) {
       navigateFilters();
@@ -520,7 +652,7 @@ export function createSessionsPage(
     }
     state.statusFilter = statusFilter;
     clearSearchTimer();
-    state.selectedSessions = new Map();
+    resetSelection();
     deepLinkSessionKey = null;
     state.loading = true;
     state.error = null;
@@ -576,6 +708,7 @@ export function createSessionsPage(
         params: { key: "", archived: true },
         sessionScope: true,
       }),
+      restoreDisabledReason: restoreDisabledReason(),
       deleteArchivedDisabledReason: mutationDisabledReason({
         method: "sessions.delete",
         params: { key: "", archivedOnly: true, deleteTranscript: true },
@@ -598,7 +731,7 @@ export function createSessionsPage(
       onSearchChange: (query: string) => {
         deepLinkSessionKey = null;
         state.searchQuery = query;
-        state.selectedSessions = new Map();
+        resetSelection();
         clearSearchTimer();
         if (captureRequestScope()) {
           searchTimer = setTimeout(() => {
@@ -642,9 +775,7 @@ export function createSessionsPage(
       onToggleSelect: (key: string) => updateSelection([key], "toggle"),
       onSelectPage: (keys: string[]) => updateSelection(keys, "select"),
       onDeselectPage: (keys: string[]) => updateSelection(keys, "deselect"),
-      onDeselectAll: () => {
-        state.selectedSessions = new Map();
-      },
+      onDeselectAll: resetSelection,
       onDeleteSelected: () => actions.deleteSelected(),
       onArchive: (row: GatewaySessionRow) => actions.archive(row),
       onArchiveSelected: async () => {
@@ -664,6 +795,7 @@ export function createSessionsPage(
         state.selectedSessions = remaining;
         return remaining.size ? "stale" : "completed";
       },
+      onRestoreSelected: restoreSelected,
       onNavigateToMessage: (options: ApplicationNavigationOptions) =>
         application.navigate("chat", options),
       onNavigateToChat: (sessionKey: string) => {
