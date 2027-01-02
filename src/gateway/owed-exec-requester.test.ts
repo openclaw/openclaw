@@ -1919,7 +1919,9 @@ describe("a running command's result", () => {
   });
 
   describe("started by a signed-in person who has gone offline", () => {
-    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+    const authorityOf = (
+      wake?: Pick<Awaited<ReturnType<typeof wakesDuring>>[number], "text" | "target">,
+    ) => {
       assert.isDefined(wake?.target);
       const authority = readSessionEventTargetOperatorAuthority(wake.target);
       assert.isDefined(authority);

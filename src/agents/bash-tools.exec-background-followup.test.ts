@@ -763,9 +763,9 @@ test.for([
   },
   {
     label: "stay within the size bound",
-    runIds: Array(18).fill("run-0"),
+    runIds: Array(17).fill("run-0"),
     pad: 1_990,
-    sizes: [1, 14, 3],
+    sizes: [1, 15, 1],
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
@@ -793,16 +793,13 @@ test.for([
     );
   };
   const commands = runIds.map((runId, index) => ({ runId, job: index + 1 }));
-  for (const { runId, job } of commands.slice(0, 15)) {
-    await start(runId, job);
-  }
+  await start(runIds[0]!, 1);
   await fs.writeFile(release(1), "");
   await withinTest(firstTurn.promise, signal);
-  await fs.writeFile(release(2), "");
-  await withinTest(waitForExecScope(sessionKey), signal);
-  for (const { runId, job } of commands.slice(15)) {
+  for (const { runId, job } of commands.slice(1)) {
     await start(runId, job);
   }
+  await fs.writeFile(release(2), "");
   await withinTest(waitForExecScope(sessionKey), signal);
   // The finished commands wait in their stored rows while the first turn runs.
   expect(receipts).toHaveLength(1);
