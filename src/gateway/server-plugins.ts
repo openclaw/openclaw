@@ -40,8 +40,8 @@ import type {
   RuntimeGatewayRequestOptions,
 } from "../plugins/runtime/types.js";
 import {
+  GatewayDrainingError,
   retainGatewayRootWorkAdmissionContinuationScope,
-  runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -370,33 +370,22 @@ function createGatewayPluginRuntimeBindings(
             ? await withPluginRuntimeGatewayContextResolver(resolveBoundGatewayContext, run)
             : await run();
         };
-        try {
-          if (rootScope) {
+        if (rootScope) {
+          try {
             return await rootScope.run(dispatch);
+          } finally {
+            rootScope.release();
           }
-          signal.throwIfAborted();
-          const immediateAdmission =
-            tryBeginGatewayIndependentRootWorkAdmission("channel:plugin-reply");
-          if (immediateAdmission) {
-            try {
-              return await immediateAdmission.run(dispatch);
-            } finally {
-              immediateAdmission.release();
-            }
-          }
-          const waitSignals = [
-            signal,
-            params.replyOptions?.abortSignal,
-            params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
-          ].filter((candidate): candidate is AbortSignal => candidate != null);
-          const waitSignal = waitSignals.length > 1 ? AbortSignal.any(waitSignals) : signal;
-          return await runWithGatewayIndependentRootWorkAdmission(
-            dispatch,
-            "channel:plugin-reply",
-            waitSignal,
-          );
+        }
+        signal.throwIfAborted();
+        const admission = tryBeginGatewayIndependentRootWorkAdmission("channel:plugin-reply");
+        if (!admission) {
+          throw new GatewayDrainingError();
+        }
+        try {
+          return await admission.run(dispatch);
         } finally {
-          rootScope?.release();
+          admission.release();
         }
       },
       gateway: {

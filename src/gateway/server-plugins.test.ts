@@ -6,12 +6,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { createInfoWarnErrorDebugLogger as createTestLog } from "../../test/helpers/mock-logger.js";
 import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { createTerminalTool } from "../agents/tools/terminal-tool.js";
+import { withReplyDispatcher } from "../auto-reply/dispatch-dispatcher.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import {
   getOwnedSessionTranscriptWriterFence,
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
+import {
+  getGatewaySuspendStatus,
+  prepareGatewaySuspend,
+  resumeGatewaySuspend,
+} from "../infra/gateway-suspend-coordinator.js";
 import {
   getGlobalPluginRegistry,
   initializeGlobalHookRunner,
@@ -32,10 +38,10 @@ import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gatewa
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import {
+  GatewayDrainingError,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
   runWithGatewayIndependentRootWorkAdmission,
-  tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -578,85 +584,113 @@ describe("loadGatewayPlugins", () => {
     return boundDispatch;
   }
 
-  test("cancels suspended independent plugin reply admission when replyOptions.abortSignal aborts", async () => {
+  test("fails fast on suspended independent plugin reply admission without abort signal and keeps suspension ready", async () => {
     loadOpenClawPlugins.mockReturnValue(createRegistry([]));
     await loadGatewayPluginsForTest();
     const boundDispatch = getLastBoundReplyDispatch();
-    const suspension = tryBeginGatewaySuspendAdmission(() => {});
-    expect(suspension?.commit()).toBe(true);
-    const controller = new AbortController();
-    let outcome: "pending" | "resolved" | "rejected" = "pending";
-    let rejection: unknown;
-    const pending = boundDispatch({
-      replyOptions: { abortSignal: controller.signal },
-    } as Parameters<typeof boundDispatch>[0]).then(
-      () => {
-        outcome = "resolved";
-      },
-      (error: unknown) => {
-        outcome = "rejected";
-        rejection = error;
-      },
-    );
-    try {
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(outcome).toBe("pending");
-      controller.abort();
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(outcome).toBe("rejected");
-    } finally {
-      suspension?.release();
-      await pending;
+    const prepared = prepareGatewaySuspend({
+      requestId: "plugin-reply-suspend-no-signal",
+      pauseScheduling: () => {},
+      resumeScheduling: () => {},
+    });
+    expect(prepared.status).toBe("ready");
+    if (prepared.status !== "ready") {
+      throw new Error(`Expected ready suspension, got ${prepared.status}`);
     }
-    expect(rejection).toMatchObject({ name: "AbortError" });
+    try {
+      const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      const call = withReplyDispatcher({
+        dispatcher,
+        run: () =>
+          boundDispatch({
+            ctx: buildTestCtx(),
+            cfg: {},
+            dispatcher,
+          }),
+      });
+      await expect(call).rejects.toThrow(GatewayDrainingError);
+      await expect(call).rejects.toThrow("Gateway is temporarily paused");
+      expect(getGatewaySuspendStatus(prepared.suspensionId)).toMatchObject({
+        status: "ready",
+      });
+      expect(
+        prepareGatewaySuspend({
+          requestId: "plugin-reply-suspend-no-signal",
+          pauseScheduling: () => {},
+          resumeScheduling: () => {},
+        }),
+      ).toMatchObject({
+        status: "ready",
+        suspensionId: prepared.suspensionId,
+        activeCount: 0,
+        blockers: [],
+      });
+    } finally {
+      resumeGatewaySuspend(prepared.suspensionId);
+    }
     expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
-  test("cancels suspended independent plugin reply admission when turnAdoptionLifecycle.abortSignal aborts", async () => {
+  test("fails fast on suspended independent plugin reply admission with caller and lifecycle abort signals", async () => {
     loadOpenClawPlugins.mockReturnValue(createRegistry([]));
     await loadGatewayPluginsForTest();
     const boundDispatch = getLastBoundReplyDispatch();
-    const suspension = tryBeginGatewaySuspendAdmission(() => {});
-    expect(suspension?.commit()).toBe(true);
-    const controller = new AbortController();
-    let outcome: "pending" | "resolved" | "rejected" = "pending";
-    let rejection: unknown;
-    const pending = boundDispatch({
-      replyOptions: {
-        turnAdoptionLifecycle: {
-          onAdopted: () => {},
-          abortSignal: controller.signal,
-        },
-      },
-    } as Parameters<typeof boundDispatch>[0]).then(
-      () => {
-        outcome = "resolved";
-      },
-      (error: unknown) => {
-        outcome = "rejected";
-        rejection = error;
-      },
-    );
-    try {
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(outcome).toBe("pending");
-      controller.abort();
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      expect(outcome).toBe("rejected");
-    } finally {
-      suspension?.release();
-      await pending;
+    const prepared = prepareGatewaySuspend({
+      requestId: "plugin-reply-suspend-signals",
+      pauseScheduling: () => {},
+      resumeScheduling: () => {},
+    });
+    expect(prepared.status).toBe("ready");
+    if (prepared.status !== "ready") {
+      throw new Error(`Expected ready suspension, got ${prepared.status}`);
     }
-    expect(rejection).toMatchObject({ name: "AbortError" });
+    try {
+      const replyAbort = new AbortController();
+      const lifecycleAbort = new AbortController();
+      for (const replyOptions of [
+        { abortSignal: replyAbort.signal },
+        {
+          turnAdoptionLifecycle: {
+            onAdopted: () => {},
+            abortSignal: lifecycleAbort.signal,
+          },
+        },
+      ]) {
+        const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+        const call = withReplyDispatcher({
+          dispatcher,
+          run: () =>
+            boundDispatch({
+              ctx: buildTestCtx(),
+              cfg: {},
+              dispatcher,
+              replyOptions,
+            }),
+        });
+        await expect(call).rejects.toThrow(GatewayDrainingError);
+        await expect(call).rejects.toThrow("Gateway is temporarily paused");
+        expect(getGatewaySuspendStatus(prepared.suspensionId)).toMatchObject({
+          status: "ready",
+        });
+        expect(
+          prepareGatewaySuspend({
+            requestId: "plugin-reply-suspend-signals",
+            pauseScheduling: () => {},
+            resumeScheduling: () => {},
+          }),
+        ).toMatchObject({
+          status: "ready",
+          suspensionId: prepared.suspensionId,
+          activeCount: 0,
+          blockers: [],
+        });
+      }
+      expect(replyAbort.signal.aborted).toBe(false);
+      expect(lifecycleAbort.signal.aborted).toBe(false);
+    } finally {
+      resumeGatewaySuspend(prepared.suspensionId);
+    }
     expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
