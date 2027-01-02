@@ -26,6 +26,8 @@ import type { RealtimeTalkVideoFrame } from "./video.ts";
 
 type GoogleLiveMessage = {
   setupComplete?: unknown;
+  sessionResumptionUpdate?: { resumable?: boolean; newHandle?: string };
+  goAway?: { timeLeft?: string };
   serverContent?: {
     interrupted?: boolean;
     interactionStatus?: "IN_PROGRESS" | "IDLE";
@@ -73,7 +75,11 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   readonly setVideoEnabled?: (enabled: boolean) => Promise<void>;
   readonly switchCamera?: (videoDeviceId: string | undefined) => Promise<void>;
   private ws: WebSocket | null = null;
-  private readonly socketListeners = new AbortController();
+  private socketListeners = new AbortController();
+  private readonly resumptionEnabled: boolean;
+  private resumptionHandle?: string;
+  private resumeRequested = false;
+  private readonly pendingMessages: unknown[] = [];
   private setupTimeout: ReturnType<typeof globalThis.setTimeout> | null = null;
   private readonly input = this.ctx.input;
   private inputContext: AudioContext | null = null;
@@ -107,6 +113,8 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     private readonly ctx: RealtimeTalkTransportContext,
   ) {
     const modelId = session.model?.replace(/^models\//, "") ?? "";
+    const setup = asOptionalObjectRecord(asOptionalObjectRecord(session.initialMessage)?.setup);
+    this.resumptionEnabled = Boolean(asOptionalObjectRecord(setup?.sessionResumption));
     this.gemini31LiveModel =
       !session.model || (modelId.startsWith("gemini-3.1-") && modelId.includes("-live"));
     const supportsBackgroundReasoning = modelId === "gemini-4-live" || modelId === "gemini-live-1";
@@ -124,9 +132,19 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       return;
     }
     this.toolOwner = new GoogleLiveToolOwner({
-      ctx: this.backgroundReasoning
-        ? { ...ctx, callbacks: { ...ctx.callbacks, onStatus: undefined } }
-        : ctx,
+      ctx: {
+        ...ctx,
+        callbacks: {
+          ...ctx.callbacks,
+          onStatus: this.backgroundReasoning
+            ? undefined
+            : (...args) => {
+                if (this.setupTimeout === null) {
+                  ctx.callbacks.onStatus?.(...args);
+                }
+              },
+        },
+      },
       isClosed: () => this.closed,
       failConnection: (detail) => this.failConnection(this.ws, detail),
       isDescribeViewActive: () => this.frames.hasSentFrame(),
@@ -149,7 +167,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         }
       },
       onAcquired: () => {
-        if (this.active) {
+        if (this.active && this.setupTimeout === null) {
           this.frames.start();
         }
       },
@@ -171,6 +189,12 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     this.input.adopt((detail) => this.failConnection(this.ws, detail));
     this.inputContext = new AudioContext({ sampleRate: this.session.audio.inputSampleRateHz });
     this.outputQueue.open(this.session.audio.outputSampleRateHz);
+    this.openSocket(wsUrl);
+    const result = await this.startup.promise;
+    return this.closed ? "cancelled" : result;
+  }
+
+  private openSocket(wsUrl: string, resumptionHandle?: string): void {
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
     ws.binaryType = "arraybuffer";
@@ -192,7 +216,18 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         if (this.closed || this.ws !== ws) {
           return;
         }
-        this.send(this.session.initialMessage ?? { setup: {} });
+        const initial = asOptionalObjectRecord(this.session.initialMessage) ?? { setup: {} };
+        this.send(
+          resumptionHandle
+            ? {
+                ...initial,
+                setup: {
+                  ...asOptionalObjectRecord(initial.setup),
+                  sessionResumption: { handle: resumptionHandle },
+                },
+              }
+            : initial,
+        );
       },
       listenerOptions,
     );
@@ -207,7 +242,10 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     listen(
       ws,
       "close",
-      () => {
+      (event) => {
+        if (event.code === 1011 && this.resume(ws)) {
+          return;
+        }
         this.failConnection(ws, "Realtime connection closed");
       },
       listenerOptions,
@@ -216,12 +254,40 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       ws,
       "error",
       () => {
+        if (this.active && this.setupTimeout === null && this.resumptionHandle) {
+          return;
+        }
         this.failConnection(ws, "Realtime connection failed");
       },
       listenerOptions,
     );
-    const result = await this.startup.promise;
-    return this.closed ? "cancelled" : result;
+  }
+
+  private resume(ws: WebSocket): boolean {
+    if (
+      this.closed ||
+      !this.active ||
+      this.ws !== ws ||
+      this.setupTimeout !== null ||
+      !this.resumptionHandle
+    ) {
+      return false;
+    }
+    const handle = this.resumptionHandle;
+    this.resumptionHandle = undefined;
+    this.resumeRequested = false;
+    this.socketListeners.abort();
+    this.socketListeners = new AbortController();
+    this.frames.stop();
+    this.inputPump.stop();
+    ws.close();
+    try {
+      this.openSocket(ws.url, handle);
+      this.ctx.callbacks.onStatus?.("connecting");
+    } catch (error) {
+      this.failConnection(this.ws, formatUiError(error));
+    }
+    return true;
   }
 
   activate(): void {
@@ -264,6 +330,8 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     } finally {
       this.socketListeners.abort();
       this.clearSetupTimeout();
+      this.resumptionHandle = undefined;
+      this.pendingMessages.length = 0;
       this.pendingTranscripts.user = { text: "", byteCount: 0 };
       this.pendingTranscripts.assistant = { text: "", byteCount: 0 };
       this.input.stop();
@@ -326,6 +394,14 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     });
   }
 
+  private sendWhenReady(message: unknown): boolean {
+    if (!this.closed && this.active && this.setupTimeout !== null) {
+      this.pendingMessages.push(message);
+      return true;
+    }
+    return this.send(message);
+  }
+
   private send(message: unknown): boolean {
     if (!this.closed && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(message));
@@ -346,11 +422,37 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     } catch {
       return;
     }
+    if (this.resumptionEnabled) {
+      const update = message.sessionResumptionUpdate;
+      if (update?.resumable === false) {
+        this.resumptionHandle = undefined;
+      } else if (update?.resumable && update.newHandle) {
+        this.resumptionHandle = update.newHandle;
+      }
+    }
     if (message.setupComplete) {
       this.startup.resolve("ready");
       this.clearSetupTimeout();
+      try {
+        for (const pending of this.pendingMessages.splice(0)) {
+          if (!this.send(pending)) {
+            throw new Error("Google Live socket is not open");
+          }
+        }
+        if (this.active) {
+          this.ctx.callbacks.onStatus?.("listening");
+          this.startMicrophonePump();
+          this.frames.start();
+        }
+      } catch (error) {
+        this.failConnection(ws, formatUiError(error));
+      }
     }
     if (!this.active) {
+      return;
+    }
+    this.resumeRequested ||= Boolean(message.goAway);
+    if (this.resumeRequested && this.resume(ws)) {
       return;
     }
     const content = message.serverContent;
@@ -447,7 +549,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         },
         speakControlResult: (message) => {
           this.outputQueue.stop();
-          this.send(
+          this.sendWhenReady(
             this.gemini31LiveModel
               ? { realtimeInput: { text: message } }
               : {
@@ -480,7 +582,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   }
 
   private sendToolResult(callId: string, name: string, result: unknown): void {
-    const sent = this.send({
+    const sent = this.sendWhenReady({
       toolResponse: {
         functionResponses: [
           {

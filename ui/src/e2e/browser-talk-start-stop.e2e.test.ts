@@ -603,11 +603,14 @@ suite.define(() => {
     });
   });
 
-  it("starts Gemini Live Talk, enables a fake camera, and handles describe_view", async () => {
+  it("keeps Google Talk audio, camera and replies working across a reconnect", async () => {
     await suite.withPage({ permissions: ["camera", "microphone"] }, async ({ page }) => {
       const gateway = await installTalkGateway(
         page,
-        googleSession("voice-google-video-e2e", "browser-video-e2e"),
+        {
+          ...googleSession("voice-google-video-e2e", "browser-video-e2e"),
+          initialMessage: { setup: { sessionResumption: {} } },
+        },
         {
           methodResponses: {
             "talk.catalog": videoTalkCatalog("google"),
@@ -624,16 +627,32 @@ suite.define(() => {
             JSON.stringify(message).includes(fragment),
         );
       let describeViewSent = false;
+      const sockets: WebSocketRoute[] = [];
+      const resumed = Promise.withResolvers<WebSocketRoute>();
+      const resumedAudio = Promise.withResolvers<void>();
+      const resumedVideo = Promise.withResolvers<void>();
       await page.routeWebSocket("wss://generativelanguage.googleapis.com/**", (ws) => {
+        sockets.push(ws);
         ws.onMessage((message) => {
           const parsed = JSON.parse(typeof message === "string" ? message : message.toString()) as {
             setup?: unknown;
-            realtimeInput?: { video?: unknown };
+            realtimeInput?: { audio?: unknown; video?: unknown };
           };
           googleLiveMessages.push(parsed);
           if (parsed.setup) {
             ws.send(JSON.stringify({ setupComplete: {} }));
+            if (ws !== sockets[0]) {
+              resumed.resolve(ws);
+            }
             return;
+          }
+          if (ws !== sockets[0]) {
+            if (parsed.realtimeInput?.audio) {
+              resumedAudio.resolve();
+            }
+            if (parsed.realtimeInput?.video) {
+              resumedVideo.resolve();
+            }
           }
           if (parsed.realtimeInput?.video && !describeViewSent) {
             describeViewSent = true;
@@ -668,6 +687,41 @@ suite.define(() => {
       );
       await expectTalkRequests(gateway);
       await captureVideoTalkProof(suite, page, "05-gemini-live-camera-preview.png");
+      const first = sockets[0];
+      if (!first) {
+        throw new Error("Missing Google socket");
+      }
+      first.send(
+        JSON.stringify({ sessionResumptionUpdate: { resumable: true, newHandle: "latest" } }),
+      );
+      await first.close({ code: 1011, reason: "The service is currently unavailable." });
+      expect(
+        await Promise.race([
+          resumed.promise.then(() => "resumed"),
+          page
+            .getByText("Realtime connection closed", { exact: true })
+            .waitFor()
+            .then(() => "ended"),
+        ]),
+      ).toBe("resumed");
+      const peer = await resumed.promise;
+      expect(findMessage("setup", "latest")).toMatchObject({
+        setup: { sessionResumption: { handle: "latest" } },
+      });
+      await page.locator('.agent-chat__voice-activity[data-status="listening"]').waitFor();
+      await feedAudio(page);
+      await Promise.all([resumedAudio.promise, resumedVideo.promise]);
+      peer.send(
+        JSON.stringify({
+          serverContent: {
+            outputTranscription: { text: "The conversation continued.", finished: true },
+            turnComplete: true,
+          },
+        }),
+      );
+      await page.getByText("The conversation continued.", { exact: true }).waitFor();
+      expect(sockets).toHaveLength(2);
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(1);
 
       await page.getByRole("button", { name: "Stop voice input" }).click();
       await expect.poll(() => preview.count()).toBe(0);

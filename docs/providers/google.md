@@ -477,6 +477,12 @@ Leave `temperature` unset unless you need it; `0` is ignored. Prefer `thinkingLe
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
 directly to Google. Frames do not pass through the Gateway.
 
+Direct Google Live WebSocket Talk calls resume by default. Google may keep
+resumable context for up to 24 hours
+([retention guidance](https://aistudio.google.com/docs/zdr), checked January 2, 2027).
+To turn resumption off, set `talk.realtime.providers.google.sessionResumption`
+to `false` before starting a call.
+
 ### Gemini 4 Live: optional proactive video
 
 With a Google API key configured for [Talk](/nodes/talk), set `proactiveVideo`

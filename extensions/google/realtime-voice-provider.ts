@@ -350,6 +350,10 @@ function buildGoogleLiveConnectConfig(
   const thinkingConfig = buildThinkingConfig(config, model);
   return {
     ...audioConfig,
+    ...(config.sessionResumption === false ? {} : { sessionResumption: {} }),
+    ...(config.contextWindowCompression === false
+      ? {}
+      : { contextWindowCompression: { slidingWindow: {} } }),
     ...(proactivity ? { proactivity } : {}),
     ...(config.temperature !== undefined && config.temperature > 0
       ? { temperature: config.temperature }
@@ -518,14 +522,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         model: this.model,
         config: {
           ...buildGoogleLiveConnectConfig(this.config, this.model),
-          ...(this.config.sessionResumption === false
-            ? {}
-            : {
-                sessionResumption: this.resumptionHandle ? { handle: this.resumptionHandle } : {},
-              }),
-          ...(this.config.contextWindowCompression === false
-            ? {}
-            : { contextWindowCompression: { slidingWindow: {} } }),
+          ...(this.config.sessionResumption !== false && this.resumptionHandle
+            ? { sessionResumption: { handle: this.resumptionHandle } }
+            : {}),
         },
         callbacks: {
           onopen: () => {
@@ -1238,6 +1237,7 @@ async function createGoogleRealtimeBrowserSession(
     initialMessage: {
       setup: {
         model: model.startsWith("models/") ? model : `models/${model}`,
+        ...(liveConfig.sessionResumption ? { sessionResumption: {} } : {}),
         generationConfig: {
           responseModalities: [Modality.AUDIO],
           ...(isGoogleLiveThinkingModel(model) && liveConfig.thinkingConfig
