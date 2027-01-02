@@ -202,14 +202,38 @@ describe("resolveMessageChannelSelection", () => {
     mocks.missingOfficialExternalChannels.clear();
   });
 
-  it("keeps both no-channel recovery commands on the selected profile", async () => {
-    vi.stubEnv("OPENCLAW_PROFILE", "sweep");
-    await expect(
-      resolveMessageChannelSelection({ cfg: {}, accountResolution: "read_only" }),
-    ).rejects.toThrow(
-      /openclaw --profile sweep channels add.*openclaw --profile sweep channels list --all/,
-    );
-  });
+  it.each([
+    {
+      selected: "sweep",
+      profile: "sweep",
+      container: undefined,
+      command: "openclaw --profile sweep",
+    },
+    {
+      selected: "default",
+      profile: "default",
+      container: undefined,
+      command: "openclaw --profile default",
+    },
+    { selected: undefined, profile: "work", container: undefined, command: "openclaw" },
+    {
+      selected: undefined,
+      profile: undefined,
+      container: "sample",
+      command: "openclaw --container sample",
+    },
+  ])(
+    "uses $command for both no-channel hints",
+    async ({ selected, profile, container, command }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      const cliProfile = await import("../../cli/profile.js");
+      using _ = vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
+      await expect(
+        resolveMessageChannelSelection({ cfg: {}, accountResolution: "read_only" }),
+      ).rejects.toThrow(new RegExp(`${command} channels add.*${command} channels list --all`));
+    },
+  );
 
   it("excludes a disabled channel without redirecting explicit or fallback sends", async () => {
     const { NoConfiguredMessageChannelError } = await import("./channel-selection.js");
