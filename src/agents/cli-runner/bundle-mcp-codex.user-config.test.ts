@@ -219,23 +219,35 @@ describe("buildCodexUserMcpServersThreadConfigPatchForRuntime", () => {
     });
   });
 
-  it("omits MCP-native OAuth servers that still need authorization", async () => {
-    authMocks.resolveMcpOAuthAccessToken.mockRejectedValueOnce(
-      new Error('MCP server "gbrain" requires OAuth authorization.'),
-    );
-    const onServerUnavailable = vi.fn();
+  it.each([true, false])(
+    "omits unauthorized OAuth servers with another server retained: %s",
+    async (retained) => {
+      authMocks.resolveMcpOAuthAccessToken.mockRejectedValueOnce(
+        new Error('MCP server "gbrain" requires OAuth authorization.'),
+      );
+      const onServerUnavailable = vi.fn();
+      const onOriginalConfig = vi.fn();
 
-    const patch = await project(
-      {
-        gbrain: http("https://gbrain.example.com/mcp", { auth: "oauth" }),
-        localTools: { transport: "stdio", command: "local-tools" },
-      },
-      { onServerUnavailable },
-    );
+      const patch = await project(
+        {
+          gbrain: http("https://gbrain.example.com/mcp", { auth: "oauth" }),
+          ...(retained
+            ? { localTools: { transport: "stdio" as const, command: "local-tools" } }
+            : {}),
+        },
+        { onServerUnavailable, onOriginalConfig },
+      );
 
-    expectProjection(patch, { localTools: { command: "local-tools" } });
-    expect(onServerUnavailable).toHaveBeenCalledWith("gbrain", expect.any(Error));
-  });
+      if (retained) {
+        expectProjection(patch, { localTools: { command: "local-tools" } });
+        expect(onOriginalConfig).toHaveBeenCalledWith(patch);
+      } else {
+        expect(patch).toBeUndefined();
+        expect(onOriginalConfig).not.toHaveBeenCalled();
+      }
+      expect(onServerUnavailable).toHaveBeenCalledWith("gbrain", expect.any(Error));
+    },
+  );
 
   it("omits MCP-native OAuth projection from a remote Codex app-server", async () => {
     const onServerUnavailable = vi.fn();

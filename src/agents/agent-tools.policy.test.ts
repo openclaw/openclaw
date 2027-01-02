@@ -330,6 +330,29 @@ describe("resolveEffectiveToolPolicy", () => {
     expect(resolveEffectiveToolPolicy({ config }).profileAlsoAllow).toBeUndefined();
   });
 
+  it("repeats the configured-section advice only for another agent or gap", async () => {
+    const adviceAfterResolving = async (agentId: string, alsoAllow: string[]) => {
+      const config: OpenClawConfig = {
+        agents: {
+          entries: {
+            [agentId]: { tools: { profile: "minimal", alsoAllow, fs: { workspaceOnly: true } } },
+          },
+        },
+      };
+      const logs = createWarnLogCapture("openclaw-agent-tools-policy-once-test");
+      try {
+        expect(resolveEffectiveToolPolicy({ config, agentId }).profileAlsoAllow).toEqual(alsoAllow);
+        return await logs.findText("no longer implicitly widen");
+      } finally {
+        logs.cleanup();
+      }
+    };
+    expect(await adviceAfterResolving("reader", ["read"])).toContain('["write", "edit"]');
+    expect(await adviceAfterResolving("reader", ["read"])).toBeUndefined();
+    expect(await adviceAfterResolving("reader", ["read", "write"])).toContain('["edit"]');
+    expect(await adviceAfterResolving("helper", ["read"])).toContain('(agent "helper")');
+  });
+
   it("does not warn about a provider wildcard deny", async () => {
     const logs = createWarnLogCapture("openclaw-agent-tools-policy-test");
     try {

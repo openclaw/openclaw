@@ -236,6 +236,7 @@ export type ContextEngineRuntimeContext = Record<string, unknown> & {
   tokenBudget?: number;
   agentHarnessId?: string;
   currentTokenCount?: number;
+  requestFromEntryId?: string;
   promptCache?: ContextEnginePromptCacheInfo;
   transcriptStorage?: ContextEngineTranscriptStorageInfo;
   sessionTarget?: ContextEngineSessionTarget;

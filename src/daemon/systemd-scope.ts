@@ -23,7 +23,6 @@ import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { readDotEnvFileAsync } from "../infra/dotenv-global.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
-import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
@@ -166,7 +165,7 @@ export async function areSystemdServicePathsAbsent(
   if (![...runtimeRoots, ...userRoots].every((dir) => path.posix.isAbsolute(dir))) {
     return false;
   }
-  const absentPaths = [
+  const absentPaths = new Set([
     "/run/systemd",
     ...runtimeRoots.map((dir) => path.posix.join(dir, "systemd")),
     ...userRoots.flatMap((dir) =>
@@ -181,11 +180,26 @@ export async function areSystemdServicePathsAbsent(
           path.posix.join(dir, "systemd", scope, unitName),
         ),
       ),
-  ];
+  ]);
   for (const candidate of absentPaths) {
     checkDeadline?.();
     try {
-      await fs.lstat(candidate);
+      const stat = await fs.lstat(candidate);
+      if (candidate === "/run/systemd" && stat.isDirectory()) {
+        const entries = await fs.readdir(candidate, { withFileTypes: true });
+        if (entries.length === 1 && entries[0]?.name === "container" && entries[0].isFile()) {
+          for (const dir of runtimeRoots) {
+            absentPaths.add(path.posix.join(dir, "bus"));
+          }
+          absentPaths.add("/run/dbus/system_bus_socket");
+          const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
+          if (runtimeDir && !runtimeRoots.includes(runtimeDir)) {
+            absentPaths.add(path.posix.join(runtimeDir, "bus"));
+            absentPaths.add(path.posix.join(runtimeDir, "systemd"));
+          }
+          continue;
+        }
+      }
       return false;
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) {
@@ -909,6 +923,7 @@ async function gatewaysShareDatabase(
   if (runtime.status !== "running") {
     throw unverifiedGatewayState();
   }
+  const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
   const timeoutMs = remaining();
   const owner = await readActiveGatewayLockIdentity({
     env: systemEnv,

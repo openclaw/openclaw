@@ -60,7 +60,7 @@ openclaw tui --local
 Each session belongs to an agent. `/session main` opens the current agent's `main` session. `/session agent:other:main` switches to another agent's session.
 
 - With `per-sender` scope (default), each agent has many sessions. With `global` scope, there is one `global` session, and the picker may be empty.
-- Without `--session`, the TUI resumes your last session. If that session is gone, it opens Home. An initial `--message` is then not sent, and the TUI tells you.
+- Without `--session`, the TUI resumes your last session. If that session is no longer available or its saved reference is damaged, it opens Home. An initial `--message` is then not sent: the TUI puts it in the input box and tells you why.
 - Unsent drafts stay with their chat while the TUI is open.
 - If history fails to load, run `/session <key>` again or choose another session.
 
@@ -270,7 +270,7 @@ When you send a side question with `/btw`, the TUI announces it. A wait notice a
 | `--thinking <level>`         | None                                                         | Thinking level for messages you send                           |
 | `--message <text>`           | None                                                         | Send a message after connecting                                |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`                             | Agent timeout                                                  |
-| `--history-limit <n>`        | `200`                                                        | History entries to load                                        |
+| `--history-limit <n>`        | `200`                                                        | History entries to load. See [CLI options](/cli/tui#options).  |
 
 <Warning>
 With `--url`, the TUI does not use credentials from config or the environment. Pass `--token` or `--password`, plus `--tls-fingerprint` when the target uses a pinned certificate. In local mode, do not pass any of these options.

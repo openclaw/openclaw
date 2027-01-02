@@ -14,6 +14,7 @@ import type {
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionEntryWriteOptions = {
+  metadataOnly?: boolean;
   archiveUndo?: SessionArchiveUndoIntent;
   allowStoredAliases?: boolean;
   profileInvolvement?: SessionEntry["profileInvolvement"];

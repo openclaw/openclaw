@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { expect, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import {
   beginBrowserChannel,
   MAX_MEMBER_PEER_KEYS,
@@ -14,7 +14,6 @@ import {
   verifyDiscoveryProjection,
   verifyDiscoveryRoute,
   type IrohEndpointKey,
-  formatEd25519PublicKey,
   canonicalize,
   gatewayKeyId,
   issueOwnerKit,
@@ -37,6 +36,13 @@ import {
   type ClientRecoveryRequest,
   type ClientRecoveryContext,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  finishRestoringServices,
+  resetRestoredServices,
+} from "../../agents/bash-process-control.js";
+import { addSession, markExited } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { createDefaultDeps } from "../../cli/deps.js";
 import {
   setRuntimeConfigSnapshot,
@@ -44,6 +50,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { clearCronJobActive, markCronJobActive } from "../../cron/active-jobs.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
+import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
 import type { CronJobCreate } from "../../cron/types.js";
@@ -56,9 +63,14 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-c
 import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
-import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import {
+  ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
+} from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
-import { restoreCronOperatorSource } from "../cron-operator-source.js";
+import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { GitHubPublicationRecoveryPendingError } from "../github-publication-failure.js";
 import { admitGitHubPublicationRequester } from "../github-publication-requester.js";
 import {
@@ -69,32 +81,37 @@ import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { checkGatewayWsBrowserOrigin } from "../origin-check.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { disconnectDisallowedGatewayPolicyClients } from "../server/ws-origin-policy.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { clawOriginOfRecord } from "./claw-origin.js";
 import * as clawStore from "./claw-store.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
-import {
-  scheduleLineageOfBinding,
-  type ClientRecoveryTrustSource,
-} from "./client-recovery-operations.js";
+import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
 import type { DeliveryHead } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
+import { expireLivePeers } from "./live-activity.js";
+import { ownerScopeDigest } from "./live-authority-inventory.js";
 import * as authorityKey from "./live-authority-key.js";
 import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createRegistrationLease } from "./registration-lease.js";
+import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
+import type { ScheduleLineage } from "./schedule-lineage.js";
 import { createOpenClawIdService } from "./service.js";
 import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import {
   admitRecordedOpenClawIdPrincipal,
+  guardBrowserChannel,
   isOpenClawIdTunnelPrincipalCurrent,
+  onOpenClawIdTunnelPrincipalsChanged,
   setOpenClawIdTunnelPrincipalLookup,
 } from "./tunnel-principal.js";
 
@@ -731,6 +748,7 @@ it("keeps a committed reset closed across restart until exact successor publicat
     const { connection, owner, open, recovery, request, authority } = context;
     await publish(authority);
     const { pending, proof } = await request();
+    await prepareUserProfileCatalog();
     const reset = await armSignedReset(context, discovery);
     await cron.status();
     const stale = await reset.prepare();
@@ -895,27 +913,13 @@ const timer: CronJobCreate = {
   delivery: { mode: "none" },
 };
 
-function addRemote(
-  cron: CronService,
-  lineage: import("./schedule-lineage.js").GenerationLineage,
-  enabled = true,
-) {
+async function addRemote(cron: CronService, enabled = true) {
+  await prepareUserProfileCatalog();
+  const { id: profileId } = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
   return cron.add(
     { ...timer, enabled },
     {
-      operatorSource: {
-        kind: "gateway",
-        version: 1,
-        agentId: "main",
-        sourceRunId: "original",
-        snapshot: makeCronStreamOperatorSnapshot({
-          openclawIdPrincipal: {
-            kind: "owner",
-            peerKey: `iroh:${"12".repeat(32)}`,
-            authority: { ...lineage, grantId: "owner-1" },
-          },
-        }),
-      },
+      saver: { profileId, accessSource: { kind: "openclaw-id" } },
     },
   );
 }
@@ -946,7 +950,7 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
       generation: trust.binding.generation,
     } as const;
     const local = await cron.add(timer);
-    const remote = await addRemote(cron, lineage);
+    const remote = await addRemote(cron);
     await cron.start();
     await publish(authority);
     const reset = await armSignedReset(recoveryContext, discovery);
@@ -1070,7 +1074,7 @@ it("reports active stop requests until the retiring run has actually settled", a
     const context = await setup(() => cron, publication);
     const { recovery, authority } = context;
     await publish(authority);
-    const remote = await addRemote(cron, { v: 2, clawId: "claw", generation: "g1" }, false);
+    const remote = await addRemote(cron, false);
     const run = cron.run(remote.id, "force");
     const signal = await Promise.race([
       entered.promise,
@@ -1138,8 +1142,8 @@ it("previews a v2-only claw without treating recovery registrations as the compl
       });
     }
     expect(inventory).not.toHaveBeenCalled();
-    await addRemote(cron, { v: 2, clawId: binding.clawId, generation: binding.generation });
-    await addRemote(cron, { v: 2, clawId: binding.clawId, generation: "other" }, false);
+    await addRemote(cron);
+    await addRemote(cron, false);
     const result = await preview();
     expect(inventory).toHaveBeenCalledWith(binding, expect.any(Number));
     expect(result).toEqual({
@@ -1158,7 +1162,7 @@ it("previews a v2-only claw without treating recovery registrations as the compl
         memberDevices: 1,
         pendingRequests: 1,
       },
-      scheduledWork: { enabled: 1, disabled: 0 },
+      scheduledWork: { enabled: 1, disabled: 1 },
     });
     const clock = vi.spyOn(Date, "now").mockReturnValue(pending.expiresAtMs);
     try {
@@ -1178,7 +1182,7 @@ it("previews a v2-only claw without treating recovery registrations as the compl
     expect(await preview()).toMatchObject({
       members: null,
       nodes: null,
-      scheduledWork: { enabled: 1, disabled: 0 },
+      scheduledWork: { enabled: 1, disabled: 1 },
     });
     expect(authority.current()).toEqual(before);
     expect(await readStoredClaw()).toMatchObject(before!);
@@ -1216,7 +1220,7 @@ it("distinguishes an unavailable v2 trust owner from an empty inventory after re
   }
 });
 
-it("retains a scheduled grant across a jointly signed key change", async ({ state }) => {
+it("keeps scheduled work attached across a jointly signed key change", async ({ state }) => {
   state.applyEnv();
   const config = {
     gateway: { openclawId: { enabled: true } },
@@ -1242,61 +1246,39 @@ it("retains a scheduled grant across a jointly signed key change", async ({ stat
   const originalKey = authority.current()!.client_trust!.publicBinding!.ownerKey;
   const peerKey = `iroh:${"7c".repeat(32)}`;
   let verified = original;
-  const grantId = owner.grant.grantId;
   const principal = () => ({
     kind: "owner" as const,
     peerKey,
-    authority: { ...scheduleLineageOfBinding(verified), grantId: owner.grant.grantId },
+    authority: {
+      v: 2 as const,
+      clawId: verified.clawId,
+      generation: verified.generation,
+      grantId: owner.grant.grantId,
+    },
   });
   setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
   const context = createContext([], () => config);
   context.resolveGatewayContext = () => context;
   context.cron = cron;
   try {
+    await prepareUserProfileCatalog();
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-    const fixture = await recoveryFixture(state.stateDir, profile.id, {
-      config,
-      context,
-      openclawIdPrincipal: principal(),
-    });
     const job = await cron.add(timer, {
-      operatorSource: {
-        kind: "gateway",
-        version: 1,
-        agentId: "main",
-        sourceRunId: "captured",
-        snapshot: fixture.snapshot,
+      saver: {
+        profileId: profile.id,
+        accessSource: { kind: "openclaw-id" },
       },
     });
     await cron.add(
       { ...timer, enabled: false, schedule: { kind: "stream", command: ["echo"] } },
-      { streamOperatorSource: fixture.snapshot },
+      {
+        saver: {
+          profileId: profile.id,
+          accessSource: { kind: "openclaw-id" },
+        },
+      },
     );
     await cron.add(timer);
-    await addRemote(cron, {
-      v: 2,
-      clawId: original.clawId,
-      generation: "different",
-    });
-    const legacyRoot = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
-    const rootPub = formatEd25519PublicKey(
-      new Uint8Array(await crypto.subtle.exportKey("raw", legacyRoot.publicKey)),
-    );
-    await cron.add(timer, {
-      operatorSource: {
-        kind: "gateway",
-        version: 1,
-        agentId: "main",
-        sourceRunId: "v1",
-        snapshot: makeCronStreamOperatorSnapshot({
-          openclawIdPrincipal: {
-            kind: "owner",
-            peerKey,
-            authority: { clawId: original.clawId, rootPub, listedSeq: 1 },
-          },
-        }),
-      },
-    });
     const ownerDevice = await request();
     expect(
       await recovery.complete(connection, ownerDevice.pending.operationId, ownerDevice.proof),
@@ -1362,22 +1344,8 @@ it("retains a scheduled grant across a jointly signed key change", async ({ stat
     if (!saved) {
       throw new Error("job disappeared");
     }
-    expect(saved.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(principal());
     expect(JSON.stringify(saved)).not.toContain(pin);
     expect(JSON.stringify(saved)).not.toContain(originalKey);
-    const restore = () =>
-      restoreCronOperatorSource({
-        job: saved,
-        context,
-        deliveryAttemptFence: null,
-        sourceGuard() {},
-      });
-    const admitted = await restore();
-    expect(admitted).toBeDefined();
-    admitted?.release();
-    owner.grant.grantId = "replacement-grant";
-    await expect(restore()).rejects.toThrow();
-    owner.grant.grantId = grantId;
     const service = previewService(restored, state.stateDir);
     try {
       expect(await service.resetImpact("local_operator")).toMatchObject({
@@ -1394,7 +1362,7 @@ it("retains a scheduled grant across a jointly signed key change", async ({ stat
   }
 });
 
-it("suspends only the retiring generation's scheduled work after a signed reset", async ({
+it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", async ({
   state,
 }) => {
   state.applyEnv();
@@ -1414,7 +1382,12 @@ it("suspends only the retiring generation's scheduled work after a signed reset"
   const principal = () => ({
     kind: "owner" as const,
     peerKey,
-    authority: { ...scheduleLineageOfBinding(verified), grantId: owner.grant.grantId },
+    authority: {
+      v: 2 as const,
+      clawId: verified.clawId,
+      generation: verified.generation,
+      grantId: owner.grant.grantId,
+    },
   });
   setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
   const gateway = createContext([], () => config);
@@ -1422,6 +1395,7 @@ it("suspends only the retiring generation's scheduled work after a signed reset"
   gateway.cron = cron;
   try {
     await publish(authority);
+    await prepareUserProfileCatalog();
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
     const fixture = await recoveryFixture(state.stateDir, profile.id, {
       config,
@@ -1429,43 +1403,48 @@ it("suspends only the retiring generation's scheduled work after a signed reset"
       openclawIdPrincipal: principal(),
     });
     const job = await cron.add(timer, {
-      operatorSource: {
-        kind: "gateway",
-        version: 1,
-        agentId: "main",
-        sourceRunId: "captured",
-        snapshot: fixture.snapshot,
+      saver: {
+        profileId: profile.id,
+        accessSource: { kind: "openclaw-id" },
       },
     });
     const stream = await cron.add(
       { ...timer, enabled: false, schedule: { kind: "stream", command: ["echo"] } },
-      { streamOperatorSource: fixture.snapshot },
+      {
+        saver: {
+          profileId: profile.id,
+          accessSource: { kind: "openclaw-id" },
+        },
+      },
     );
     const local = await cron.add(timer);
-    const unrelated = await addRemote(cron, {
-      v: 2,
-      clawId: original.clawId,
-      generation: "different",
-    });
-    const legacyRoot = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
-    const rootPub = formatEd25519PublicKey(
-      new Uint8Array(await crypto.subtle.exportKey("raw", legacyRoot.publicKey)),
-    );
-    const legacy = await cron.add(timer, {
-      operatorSource: {
-        kind: "gateway",
-        version: 1,
-        agentId: "main",
-        sourceRunId: "v1",
-        snapshot: makeCronStreamOperatorSnapshot({
-          openclawIdPrincipal: {
-            kind: "owner",
-            peerKey,
-            authority: { clawId: original.clawId, rootPub, listedSeq: 1 },
-          },
-        }),
+    const person = await ensureCanonicalUserProfileForEmail("local@example.test");
+    const unrelated = await cron.add(timer, { saver: { profileId: person.id } });
+    const chat = { sessionKey: "agent:main:telegram:direct:1001", accountId: "default" };
+    const telegram = await cron.add(
+      {
+        ...timer,
+        owner: { agentId: "main", ...chat },
+        payload: { ...timer.payload, toolsAllow: ["read"] },
       },
-    });
+      {
+        saver: { profileId: profile.id },
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: chat.sessionKey,
+          ownerAccountId: chat.accountId,
+        }),
+        toolsAllowProvenance: {
+          version: 1,
+          source: "final-executable-surface",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "1001",
+          },
+        },
+      },
+    );
     const reset = await armSignedReset(context, discovery);
     expect((await reset.commit()).committed).toBe(true);
     verified = authority.current()!.client_trust!.binding;
@@ -1478,7 +1457,7 @@ it("suspends only the retiring generation's scheduled work after a signed reset"
         openClawIdSuspension: { v: 2, clawId: original.clawId, generation: original.generation },
       });
     }
-    for (const id of [local.id, unrelated.id, legacy.id]) {
+    for (const id of [local.id, unrelated.id, telegram.id]) {
       expect(await cron.readJob(id)).toMatchObject({ enabled: true });
     }
   } finally {
@@ -1849,9 +1828,8 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
       });
     await recovery.publish(signal);
     const initial = authority.current()!.client_trust!;
-    const lineage = scheduleLineageOfBinding(initial.binding);
     const local = await cron.add(timer);
-    const retired = await addRemote(cron, lineage);
+    const retired = await addRemote(cron);
     await cron.start();
     const successor = await gatewaySigner();
     const issued = await issueOwnerKit(
@@ -1946,7 +1924,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     recovery.cancelReset(canceled.approval.request.operationId);
     expect(await canceled.commit()).toBe(false);
     const attempt = await prepare();
-    expect(attempt.approval.impact.affected.map((job) => job.id)).toEqual([retired.id]);
+    expect(attempt.approval.impact.affected?.map((job) => job.id)).toEqual([retired.id]);
     await expect(attempt.commit()).rejects.toThrow(/approval/);
     expect(await attempt.commit()).toBe(false);
     async function consent() {
@@ -1989,7 +1967,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     expect((await readStoredClaw())?.client_trust).toEqual(initial);
     const stale = await consent();
     await cron.remove(retired.id);
-    const other = await addRemote(cron, lineage);
+    const other = await addRemote(cron);
     await expect(stale.commit()).rejects.toThrow(/approval/);
     expect(await stale.commit()).toBe(false);
     expect(authority.current()?.client_trust).toEqual(initial);
@@ -2285,7 +2263,7 @@ async function enrollFirstOwner(
   expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
   await service.publish();
   expect(await service.publish()).toMatchObject({ state: "published" });
-  return { api, initial, plan, request };
+  return { api, initial, plan, request, first };
 }
 
 it("publishes a newer device on restart after losing a refresh acknowledgment", async ({
@@ -2426,9 +2404,11 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
     service = f.open();
     const cancelRuns = vi.fn(async (_ids: readonly string[]) => 1);
     const captureConnections = vi.fn(() => ["remote-run"]);
+    const stopPredecessorWork = vi.fn(async () => ({ status: "stopped" as const }));
     service.bindEffects(async () => ({
       captureConnections,
       cancelRuns,
+      stopPredecessorWork,
       closeConnections: vi.fn(),
       revokeDeviceTokens: async (tokens) => [...tokens],
     }));
@@ -2439,6 +2419,11 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
     expect(await readStoredClaw()).toBeUndefined();
     expect(captureConnections).toHaveBeenCalledWith([peer(19)]);
     expect(cancelRuns).toHaveBeenCalledWith(["remote-run"]);
+    expect(stopPredecessorWork).toHaveBeenCalledWith({
+      v: 2,
+      clawId: f.identity.clawId,
+      generation: f.identity.generation,
+    });
     expect(restored.browserMembership()).toBeNull();
     expect(await service.linkSummary()).toEqual({ version: 2, linked: false });
     expect(await restored.setupKey(f.connection)).not.toBeNull();
@@ -2513,6 +2498,13 @@ for (const outcome of ["rejected", "acknowledgement lost"] as const) {
         }
       });
       service = f.open();
+      const stopPredecessorWork = vi.fn(async () => ({ status: "stopped" as const }));
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopPredecessorWork,
+      }));
       const restored = (await service.liveAuthority())!;
       lease!.start();
       if (blocked) {
@@ -2534,6 +2526,11 @@ for (const outcome of ["rejected", "acknowledgement lost"] as const) {
         { timeout: 5000 },
       );
       expect(await readStoredClaw()).toBeUndefined();
+      expect(stopPredecessorWork).toHaveBeenCalledWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
       expect(await restored.setupKey(f.connection)).not.toBeNull();
       expect(acquire).toHaveBeenCalledOnce();
       if (outcome === "acknowledgement lost") {
@@ -2729,6 +2726,12 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await approve(false)).toMatchObject([false, undefined, expect.anything()]);
     expect(await approve(true)).toEqual([true, { ok: true }]);
     expect(incumbent.isCurrent()).toBe(true);
+    const committed = (await readStoredClaw())!;
+    expect(committed.client_trust).toMatchObject({
+      revision: 3,
+      delivery: { accepted: { checkpoint: { membershipRevision: 2 } } },
+    });
+    expect(clawOriginOfRecord(committed)).toBe("https://example.test");
     expect(await api.enrollment.approve(operationId, code, () => {})).toEqual({
       ok: false,
       refused: "no_matching_request",
@@ -2742,6 +2745,12 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(incumbent.isCurrent()).toBe(true);
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
     expect((await readStoredClaw())?.client_trust?.notices).toHaveLength(1);
+    // Another copy of this claw takes over: its address no longer admits anyone here.
+    const connected = api.browserMembership()!;
+    f.release();
+    expect(connected.isCurrent()).toBe(false);
+    expect(connected.principal(peer(19))).toBeUndefined();
+    expect(api.browserMembership()).toBeNull();
   } finally {
     await service.stop();
   }
@@ -2749,9 +2758,55 @@ it("requires live owner approval for the signed peer and reports success only af
 it("resumes the approved live reset on fresh leases before and after Discovery applies it", async ({
   state,
 }) => {
+  await checkLiveReset(state, false);
+});
+
+it("stops the old claw's work on a reset after its last device expired", async ({ state }) => {
+  await checkLiveReset(state, true);
+});
+
+it("replays unfinished reset cleanup after a Gateway restart", async ({ state }) => {
+  await checkLiveReset(state, false, true);
+});
+
+/** A command that survived a Gateway restart, with no record of who started it. */
+function runUnknownCommand() {
+  const session = createProcessSessionFixture({ id: "unknown", backgrounded: true });
+  const cancel = vi.fn(async () => {});
+  // SAFETY: stopping and listing read only these durable functions.
+  Object.assign(session, {
+    unitWithoutRequester: "unknown.service",
+    sessionKey: "agent:main:main",
+    durable: { cancel, observe: async () => {} },
+  });
+  addSession(session);
+  finishRestoringServices();
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  return {
+    cancel,
+    end: () => markExited(session, 0, null, "completed"),
+    effects: createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: { warn: vi.fn() },
+    }),
+  };
+}
+
+afterEach(() => {
+  resetProcessRegistryForTests();
+  resetRestoredServices();
+});
+
+async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, interrupted = false) {
   state.applyEnv();
   const f = liveFixture(state.stateDir);
-  const cron = resetCron(state.stateDir, createTestGatewayScheduler());
+  const scheduler = createTestGatewayScheduler();
+  let cron = resetCron(state.stateDir, scheduler);
   let activeJob: ReturnType<typeof markCronJobActive>;
   let holder = "first";
   let issued: Awaited<ReturnType<typeof issueOwnerKit>>;
@@ -2828,18 +2883,53 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       },
     },
   };
+  const cleanup = Promise.withResolvers<void>();
+  const unknown = runUnknownCommand();
+  let stuck = false;
+  let attempts = 0;
+  let mostAttempts = 0;
+  const stopPredecessorWork = vi.fn(async (lineage: ScheduleLineage) => {
+    mostAttempts = Math.max(mostAttempts, ++attempts);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    attempts -= 1;
+    if (interrupted) {
+      await cleanup.promise;
+    }
+    if (stuck) {
+      return { status: "unconfirmed" as const };
+    }
+    return unknown.effects.stopPredecessorWork!(lineage);
+  });
   let service = f.open(() => cron);
+  const bindWork = () =>
+    service.bindEffects(async () => ({
+      captureConnections: () => [],
+      closeConnections: () => {},
+      revokeDeviceTokens: async (tokens) => [...tokens],
+      stopPredecessorWork,
+      countUnknownCommands: unknown.effects.countUnknownCommands,
+    }));
+  bindWork();
   const restart = async (next: string) => {
     await service.stop();
+    cron.stop();
     await closeOpenClawStateDatabaseAsync();
     holder = next;
     f.rotate(next, (await readStoredClaw())?.client_trust?.binding.bindingDigest);
+    cron = resetCron(state.stateDir, scheduler);
     service = f.open(() => cron);
+    bindWork();
+    await service.resumeResetSuspension();
+    await cron.start();
     return (await service.liveAuthority())!;
   };
   try {
     await cron.start();
-    const { api, initial, plan } = await enrollFirstOwner(f, service);
+    const enrolled = await enrollFirstOwner(f, service);
+    const { initial, plan } = enrolled;
+    let api = enrolled.api;
     const { signer: another } = await createBrowserDevice(nativeMlDsa87);
     const request = (await api.prepareDevice(f.connection, another.keys, {
       method: "kit",
@@ -2869,12 +2959,23 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     await service.publish();
     expect(await service.publish()).toMatchObject({ state: "published" });
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
-    const oldJob = await addRemote(cron, {
-      v: 2,
-      clawId: f.identity.clawId,
-      generation: f.identity.generation,
-    });
-    expect(api.status()?.revision).toBe(4);
+    if (noDevices) {
+      await service.stop();
+      const stored = (await readStoredClaw())!;
+      const windows = { ownerDeviceSeconds: 1, memberPeerKeySeconds: 1, nodeSeconds: 1 };
+      const idle = await expireLivePeers(stored.client_trust!, windows, Number.MAX_SAFE_INTEGER);
+      await writeStoredClaw({ ...stored, client_trust: idle! });
+      service = f.open(() => cron);
+      bindWork();
+      api = (await service.liveAuthority())!;
+      await service.publish();
+      expect(await service.publish()).toMatchObject({ state: "published" });
+      expect((await readStoredClaw())!.client_trust!.subjects.flatMap((s) => s.devices)).toEqual(
+        [],
+      );
+    }
+    const oldJob = await addRemote(cron);
+    expect(api.status()?.revision).toBe(noDevices ? 5 : 4);
     const localJob = await cron.add(timer);
     activeJob = markCronJobActive(oldJob.id, {
       stateIdentityKey: captureOpenClawStateReadContext().admission.identity.key,
@@ -2917,16 +3018,59 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       retained: 1,
     });
     await waitForState(api.reset, "publication_pending");
+    await vi.waitFor(() =>
+      expect(stopPredecessorWork).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: "g1",
+      }),
+    );
     expect(sends).toEqual([]);
     expect((await cron.readJob(oldJob.id))?.enabled).toBe(false);
     expect((await cron.readJob(localJob.id))?.enabled).toBe(true);
     expect(api.status()?.suspension?.stopRequested).toBe(1);
     expect(readOutcome).not.toHaveBeenCalled();
-    clearCronJobActive(oldJob.id, activeJob);
-    activeJob = undefined;
-    await outcomeRead.promise;
-    expect(api.status()?.suspension?.stopRequested).toBe(0);
-    const pending = await restart("second");
+    let pending: typeof api;
+    if (interrupted) {
+      await service.stop();
+      clearCronJobActive(oldJob.id, activeJob);
+      activeJob = undefined;
+      const callsBeforeRestart = stopPredecessorWork.mock.calls.length;
+      pending = await restart("second");
+      await vi.waitFor(() =>
+        expect(stopPredecessorWork.mock.calls.length).toBeGreaterThan(callsBeforeRestart),
+      );
+      expect((await readStoredClaw())!.client_trust!.pendingReset).toBeTruthy();
+      expect(sends).toEqual([]);
+      stuck = true;
+      cleanup.resolve();
+      await vi.waitFor(() => expect(service.stopUnconfirmed()).toBe(true));
+      const respond = vi.fn();
+      const query = { action: "status" };
+      await openclawIdHandlers["openclawId.reset"]!({
+        req: { id: "status", type: "req", method: "openclawId.reset", params: query },
+        params: query,
+        client: { connect: gatewayConnect(["operator.admin"]), internal: { isLocalClient: true } },
+        isWebchatConnect: () => false,
+        respond,
+        context: {
+          ...createContext([], () => ({ gateway: { openclawId: { enabled: true } } })),
+          openclawIdService: service,
+        },
+      });
+      expect(respond).toHaveBeenCalledWith(true, {
+        ...pending.reset.status(),
+        error: expect.stringContaining("OpenClaw keeps trying"),
+      });
+      expect(sends).toEqual([]);
+      stuck = false;
+    } else {
+      clearCronJobActive(oldJob.id, activeJob);
+      activeJob = undefined;
+      await outcomeRead.promise;
+      expect(api.status()?.suspension?.stopRequested).toBe(0);
+      pending = await restart("second");
+    }
     expect(pending.reset.status()).toMatchObject({
       state: "publication_pending",
       requestId: "original-request",
@@ -2939,6 +3083,10 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     await applied.promise;
     const recovering = await restart("third");
     await waitForState(recovering.reset, "published");
+    expect(unknown.cancel).not.toHaveBeenCalled();
+    expect(service.stopUnconfirmed()).toBe(false);
+    expect(await service.unknownCommands()).toEqual({ count: 1, endedAccess: "g1" });
+    expect(mostAttempts).toBe(1);
     expect(sends).toEqual(["second:original-request"]);
     expect(createReset).toHaveBeenCalledOnce();
     const settled = await restart("fourth");
@@ -2965,11 +3113,12 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     if (activeJob) {
       clearCronJobActive(activeJob.jobId, activeJob);
     }
+    cleanup.resolve();
     await service.stop();
     cron.stop();
     await cron.waitForIdle();
   }
-});
+}
 it("restores unsent setup, reconciles a lost reply, then restores enrollment without replacing custody", async ({
   state,
 }) => {
@@ -3047,7 +3196,9 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const capture = vi.fn(() => ["browser"]);
     const close = vi.fn();
     const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+    const deletePushSubscriptions = vi.fn(async (_peerKeys: readonly string[]) => {});
     service.bindEffects(async () => ({
+      deletePushSubscriptions,
       captureConnections: capture,
       closeConnections: close,
       cancelRuns,
@@ -3172,6 +3323,19 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     // The recovery kit replaces this browser's lost keys and ends the session that used them.
     const open19 = await start();
     const replacedSession = await open19.gateway.finish(open19.frame);
+    const { binding: listed, subjects: owners } = (await readStoredClaw())!.client_trust!;
+    const subscriber = {
+      kind: "owner" as const,
+      peerKey: peer(19),
+      authority: {
+        v: 2 as const,
+        clawId: listed.clawId,
+        generation: listed.generation,
+        grantId: owners.find((s) => !s.member)!.registration.grantId,
+      },
+    };
+    expect(admitRecordedOpenClawIdPrincipal(subscriber, "device")).toEqual(subscriber);
+    deletePushSubscriptions.mockClear();
     capture.mockClear();
     close.mockClear();
     cancelRuns.mockClear();
@@ -3181,6 +3345,16 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       peerKey: peer(19),
     }))!;
     expect(replacedSession.isCurrent()).toBe(true);
+    const savedKey = async () =>
+      (await readStoredClaw())!
+        .client_trust!.subjects.flatMap((s) => s.devices)
+        .find((d) => d.peerKey === peer(19))!.keys.ed25519;
+    const oldKey = await savedKey();
+    const deletedWhileOldKeysSaved: boolean[] = [];
+    deletePushSubscriptions.mockImplementation(async () => {
+      deletedWhileOldKeysSaved.push((await savedKey()) === oldKey);
+      throw new Error("subscription store unavailable");
+    });
     const replacement = await proveClientRecoveryEnrollment(
       issued.kit,
       await clientRecoveryEnrollmentForRequest(again),
@@ -3191,12 +3365,17 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(replacedSession.isCurrent()).toBe(false);
     expect(capture).toHaveBeenCalledWith([peer(19)]);
     expect(close).toHaveBeenCalledExactlyOnceWith(["browser"]);
-    await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["browser"]));
     await vi.waitFor(async () => {
       await service.publish();
       expect(live.browserMembership()?.seq).toBe(3);
     });
+    expect(cancelRuns).not.toHaveBeenCalled();
     service.refreshBrowserChannels();
+    expect(deletePushSubscriptions.mock.calls).toEqual([[[peer(19)]], [[peer(19)]]]);
+    expect(deletedWhileOldKeysSaved).toEqual([true, false]);
+    deletePushSubscriptions.mockImplementation(async () => {});
+    expect(admitRecordedOpenClawIdPrincipal(subscriber, "device")).toEqual(subscriber);
+    expect(admitRecordedOpenClawIdPrincipal(subscriber)).toEqual(subscriber);
     expect(tunnel.push).toHaveBeenLastCalledWith(3, [peer(19)]);
     await expect(start()).rejects.toThrow("Invalid OpenClaw ID browser channel proof");
     const found = await start(fresh);
@@ -3243,8 +3422,8 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     ];
     for (const resume of recoveries) {
       (await resume()).release();
+      (await resume({ ...principal, peerKey: peer(20) })).release();
       for (const other of [
-        { ...principal, peerKey: peer(20) },
         { ...principal, authority: { ...principal.authority, grantId: "different" } },
         { ...principal, authority: { ...principal.authority, generation: "retired" } },
       ]) {
@@ -3322,18 +3501,32 @@ it("ends saved member work when the member is removed", async ({ state }) => {
   await checkMemberAndNodeGrants(state.stateDir, "endMember");
 });
 
-it("ends saved member work when its device is removed but the membership stays", async ({
+it("keeps saved member work when its device is removed, until the member is removed", async ({
   state,
 }) => {
   state.applyEnv();
   await checkMemberAndNodeGrants(state.stateDir, "endDevice");
 });
 
-it("ends a member's session and saved work when a browser replaced by kit is removed", async ({
+it("ends a member's session but keeps saved work when a browser replaced by kit is removed", async ({
   state,
 }) => {
   state.applyEnv();
   await checkMemberAndNodeGrants(state.stateDir, "endReplacedDevice");
+});
+
+it("keeps other people connected while each membership change waits to be published", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "connections");
+});
+
+it("keeps saved work after a restart with no devices left, until the member is removed", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "expireAll");
 });
 
 it("retires member and node grants and pairings together on unlink", async ({ state }) => {
@@ -3341,9 +3534,240 @@ it("retires member and node grants and pairings together on unlink", async ({ st
   await checkMemberAndNodeGrants(state.stateDir, "unlink");
 });
 
+it("closes while an unlink still waits for work to stop", async ({ state }) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "closeDuringUnlink");
+});
+
+it("keeps unlink custody until work cleanup is confirmed", async ({ state }) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "unconfirmedUnlink");
+});
+
+type Joined = {
+  signer: Awaited<ReturnType<typeof createBrowserDevice>>["signer"];
+  request: { peerKey: IrohEndpointKey; target: { role: "owner" | "member" | "node" } };
+  result: { grantId: string; scopeDigest: string };
+};
+
+/** Real channels to one Gateway, whose membership changes while Discovery cannot be updated. */
+async function checkConnections(
+  f: ReturnType<typeof liveFixture>,
+  service: ReturnType<ReturnType<typeof liveFixture>["open"]>,
+  api: NonNullable<
+    Awaited<ReturnType<ReturnType<ReturnType<typeof liveFixture>["open"]>["liveAuthority"]>>
+  >,
+  plan: Awaited<ReturnType<typeof prepareClawBinding>>,
+  people: Record<string, Joined>,
+) {
+  const guard = () => {};
+  const { serverKey, route } = (await readStoredClaw())!.client_trust!.delivery!.accepted!;
+  const channel = async ({ request, signer, result }: Joined) => {
+    const transport = {
+      serverKey,
+      clientKey: request.peerKey,
+      channelBinding: randomBytes(32),
+    };
+    const client = await beginBrowserChannel(
+      {
+        ...transport,
+        binding: plan.binding,
+        bindingDigest: plan.bindingDigest,
+        route: { serverKey, checkpoint: route },
+        keys: signer.keys,
+        role: request.target.role,
+        ...result,
+      },
+      nativeMlDsa87,
+      signer.sign.bind(signer),
+    );
+    const gateway = await api.answerBrowserChannel({ ...transport, hello: client.hello });
+    return gateway && (await gateway.finish(await client.respond(gateway.challenge)));
+  };
+  const browserOrigin = {
+    origin: "https://example.test",
+    requestHost: "localhost",
+    isLocalClient: false,
+    openclawIdTunnel: true as const,
+  };
+  const connections = await Promise.all(
+    Object.entries(people).map(async ([name, joined]) => {
+      const { peerKey } = joined.request;
+      const grant = (await channel(joined))!;
+      const principal = Object.freeze({ ...api.browserMembership()!.principal(peerKey)! });
+      guardBrowserChannel(principal, grant.isCurrent);
+      const client = {
+        browserOrigin,
+        connect: gatewayConnect([]),
+        internal: { openclawIdPrincipal: principal },
+        authPolicy: captureGatewayAuthPolicy({}, { role: "operator", browserOrigin }),
+        socket: { close: vi.fn() },
+      };
+      return { name, peerKey, principal, client };
+    }),
+  );
+  service.bindEffects(async () => ({
+    captureConnections: (peers) =>
+      connections.filter((c) => peers.includes(c.peerKey)).map((c) => c.name),
+    closeConnections: (names) =>
+      connections
+        .filter((c) => names.includes(c.name))
+        .forEach((c) => c.client.socket.close(1008, "removed")),
+    cancelRuns: async (ids) => ids.length,
+    revokeDeviceTokens: async (tokens) => [...tokens],
+    removeNodePairings: async () => {},
+  }));
+  await service.reconcileRuntimePolicy();
+  const { send } = f.inputs.publication;
+  f.inputs.publication.send = async () => {
+    throw new Error("Discovery unavailable");
+  };
+  const stop = onOpenClawIdTunnelPrincipalsChanged(() =>
+    disconnectDisallowedGatewayPolicyClients(
+      connections.map((c) => c.client),
+      {},
+    ),
+  );
+  const change = async (
+    op: Record<string, unknown>,
+    actor: Parameters<typeof api.membership.mutate>[0] = { kind: "owner" },
+  ) => {
+    const { revision, digest: stateDigest } = await vi.waitFor(() =>
+      api.membership.list(actor, guard),
+    );
+    return api.membership.mutate(actor, { ...op, revision, digest: stateDigest }, guard);
+  };
+  const expectConnected = async (...names: string[]) => {
+    await vi.waitFor(() =>
+      expect(
+        connections.filter((c) => !c.client.socket.close.mock.calls.length).map((c) => c.name),
+      ).toEqual(names),
+    );
+    // The channel decides HTTP requests and new sockets too, so a closed one must also be refused.
+    expect(
+      connections.filter((c) => isOpenClawIdTunnelPrincipalCurrent(c.principal)).map((c) => c.name),
+    ).toEqual(names);
+    expect(checkGatewayWsBrowserOrigin(browserOrigin, {}).ok).toBe(true);
+  };
+  const unpublished = async () => {
+    const { delivery, revision } = (await readStoredClaw())!.client_trust!;
+    return revision - delivery!.accepted!.checkpoint.membershipRevision;
+  };
+  const ask = async (accountId: string, n: number) => {
+    const created = await change({
+      action: "inviteMember",
+      role: "reader",
+      audience: { kind: "account_id", value: accountId },
+      expiresAtMs: Date.now() + 60_000,
+    });
+    if (!("url" in created) || !created.url) {
+      throw new Error("No invitation");
+    }
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const request = {
+      clawId: f.identity.clawId,
+      generation: f.identity.generation,
+      bindingDigest: plan.bindingDigest,
+      inviteId: created.inviteId!,
+      peerKey: peer(n),
+      keys: signer.keys,
+      target: { role: "member" as const, accountId, label: "Browser" },
+    };
+    const secret = new URLSearchParams(new URL(created.url).hash.slice(1)).get("secret")!;
+    await api.membership.receive(
+      {
+        requestId: crypto.randomUUID(),
+        email: null,
+        join: await proveJoin(request, secret, signer.sign.bind(signer)),
+        expiresAtMs: Date.now() + 300_000,
+      },
+      guard,
+    );
+    const waiting = { inviteId: created.inviteId!, code: await joinCode(request) };
+    const { invites } = await api.membership.list({ kind: "owner" }, guard);
+    expect(invites.find((invite) => invite.inviteId === waiting.inviteId)?.pending?.code).toBe(
+      waiting.code,
+    );
+    return waiting;
+  };
+  try {
+    const everyone = ["owner", "alice", "bob", "carol", "dave"];
+    const denied = await ask("erin", 25);
+    await expectConnected(...everyone);
+    await change({ action: "deny", inviteId: denied.inviteId });
+    await expectConnected(...everyone);
+    await change({ action: "approve", ...(await ask("frank", 26)) });
+    expect(await unpublished()).toBe(1);
+    await expectConnected(...everyone);
+    const open = await change({
+      action: "inviteMember",
+      role: "reader",
+      audience: { kind: "account_id", value: "grace" },
+      expiresAtMs: Date.now() + 60_000,
+    });
+    await change({ action: "revokeInvite", inviteId: "inviteId" in open && open.inviteId });
+    await expectConnected(...everyone);
+    const context = {
+      ...(await readStoredClaw())!.client_trust!.binding,
+      role: "member" as const,
+      accountId: "alice",
+    };
+    const kit = await issueClientRecoveryKit(context);
+    const alice = { kind: "member" as const, accountId: "alice", peerKey: peer(20) };
+    await change(
+      {
+        action: "setRecoveryKey",
+        recoveryKey: await clientRecoveryPublicKey(kit, context, nativeRecoveryMlDsa87),
+      },
+      alice,
+    );
+    await expectConnected(...everyone);
+    await change({ action: "setRole", accountId: "bob", role: "observer" });
+    await expectConnected("owner", "alice", "carol", "dave");
+    await change({ action: "removeDevice", peerKey: peer(23) });
+    await expectConnected("owner", "alice", "dave");
+    await change({ action: "removeMember", accountId: "dave" });
+    await expectConnected("owner", "alice");
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const request = (await api.prepareDevice(f.memberConnection, signer.keys, {
+      method: "kit",
+      peerKey: peer(20),
+    }))!;
+    const proof = await proveClientRecoveryEnrollment(
+      kit,
+      await clientRecoveryEnrollmentForRequest(request),
+      signer,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await api.commitDevice(f.memberConnection, request.operationId, proof)).toBe(true);
+    await expectConnected("owner");
+    expect(await unpublished()).toBeGreaterThanOrEqual(5);
+
+    f.inputs.publication.send = send;
+    await vi.waitFor(async () =>
+      expect(await service.publish()).toMatchObject({ state: "published" }),
+    );
+    for (const name of ["alice", "bob", "carol", "dave"]) {
+      expect(await channel(people[name]!).catch(() => null), name).toBeNull();
+    }
+    expect((await channel(people.owner!))?.isCurrent()).toBe(true);
+  } finally {
+    stop();
+  }
+}
+
 async function checkMemberAndNodeGrants(
   stateDir: string,
-  action: "remove" | "endMember" | "endDevice" | "endReplacedDevice" | "unlink",
+  action:
+    | "remove"
+    | "endMember"
+    | "endDevice"
+    | "endReplacedDevice"
+    | "unlink"
+    | "closeDuringUnlink"
+    | "unconfirmedUnlink"
+    | "expireAll"
+    | "connections",
 ) {
   setRuntimeConfigSnapshot({
     gateway: {
@@ -3351,6 +3775,7 @@ async function checkMemberAndNodeGrants(
       roles: {
         definitions: {
           reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
+          observer: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
         },
       },
     },
@@ -3358,7 +3783,7 @@ async function checkMemberAndNodeGrants(
   const f = liveFixture(stateDir);
   let service = f.open();
   try {
-    const { api, plan } = await enrollFirstOwner(f, service);
+    const { api, plan, request: ownerRequest, first } = await enrollFirstOwner(f, service);
     const owner = { kind: "owner" as const };
     const guard = () => {};
     const list = () => api.membership.list(owner, guard);
@@ -3423,6 +3848,24 @@ async function checkMemberAndNodeGrants(
       return { signer, result, request };
     };
     const member = await join({ role: "member", accountId: "alice", label: "Laptop" }, 20);
+    if (action === "connections") {
+      const bob = await join({ role: "member", accountId: "bob", label: "Tablet" }, 22);
+      const carol = await join({ role: "member", accountId: "carol", label: "Desktop" }, 23);
+      const dave = await join({ role: "member", accountId: "dave", label: "Phone" }, 24);
+      f.acknowledgeUpdates();
+      await checkConnections(f, service, api, plan, {
+        owner: {
+          signer: first,
+          request: { peerKey: peer(19), target: { role: "owner" } },
+          result: { grantId: ownerRequest.grantId, scopeDigest: await ownerScopeDigest() },
+        },
+        alice: member,
+        bob,
+        carol,
+        dave,
+      });
+      return;
+    }
     const node = await join(
       {
         role: "node",
@@ -3485,7 +3928,11 @@ async function checkMemberAndNodeGrants(
     const live = (await service.liveAuthority())!;
     const published = (await readStoredClaw())!.client_trust!;
     const accepted = published.delivery!.accepted!;
-    async function admit({ request, signer, result }: typeof member) {
+    const admit = (joined: typeof member) => admitOn(live, joined);
+    async function admitOn(
+      gatewayAuthority: typeof live,
+      { request, signer, result }: typeof member,
+    ) {
       const transport = {
         serverKey: accepted.serverKey,
         clientKey: request.peerKey,
@@ -3505,7 +3952,10 @@ async function checkMemberAndNodeGrants(
         nativeMlDsa87,
         signer.sign.bind(signer),
       );
-      const gateway = await live.answerBrowserChannel({ ...transport, hello: client.hello });
+      const gateway = await gatewayAuthority.answerBrowserChannel({
+        ...transport,
+        hello: client.hello,
+      });
       if (!gateway) {
         throw new Error("No challenge");
       }
@@ -3557,10 +4007,23 @@ async function checkMemberAndNodeGrants(
       );
       const closeConnections = vi.fn();
       const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+      const removedWhenDeleted: boolean[] = [];
+      const deletePushSubscriptions = vi.fn(async (peerKeys: readonly string[]) => {
+        const { subjects } = (await readStoredClaw())!.client_trust!;
+        removedWhenDeleted.push(
+          !subjects.some((s) => s.devices.some((d) => peerKeys.includes(d.peerKey))),
+        );
+      });
+      // A command that never stops must not hold up the removal or the membership changes after it.
+      const stopRemovedMember = vi.fn(
+        (_profileId: string, _active: ReadonlySet<string>) => new Promise<void>(() => {}),
+      );
       service.bindEffects(async () => ({
         captureConnections,
         closeConnections,
         cancelRuns,
+        deletePushSubscriptions,
+        stopRemovedMember,
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
       await service.reconcileRuntimePolicy();
@@ -3593,26 +4056,163 @@ async function checkMemberAndNodeGrants(
         guard,
       );
       expect(session.isCurrent()).toBe(false);
+      await vi.waitFor(() => expect(removedWhenDeleted).toEqual([true]));
+      expect(deletePushSubscriptions.mock.calls).toEqual([[[peer(20)]]]);
+      await vi.waitFor(() => expect(closeConnections).toHaveBeenCalledWith(["member-run"]));
+      if (action !== "endMember") {
+        expect(admitRecordedOpenClawIdPrincipal(saved)).toEqual(saved);
+        expect(admitRecordedOpenClawIdPrincipal(saved, "device")).toBeFalsy();
+        expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(true);
+        await service.reconcileRuntimePolicy();
+        expect(admitRecordedOpenClawIdPrincipal(saved)).toEqual(saved);
+        expect(cancelRuns).not.toHaveBeenCalled();
+        expect(stopRemovedMember).not.toHaveBeenCalled();
+        const later = await vi.waitFor(() => membership.list(owner, guard));
+        await membership.mutate(
+          owner,
+          {
+            action: "removeMember",
+            accountId: "alice",
+            revision: later.revision,
+            digest: later.digest,
+          },
+          guard,
+        );
+        await vi.waitFor(() => expect(stopRemovedMember).toHaveBeenCalledOnce());
+        expect(admitRecordedOpenClawIdPrincipal(saved)).toBeFalsy();
+        expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
+        return;
+      }
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
-      expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
+      await vi.waitFor(() => expect(stopRemovedMember).toHaveBeenCalledOnce());
+      const active = stopRemovedMember.mock.calls[0]![1];
+      expect(active.size).toBeGreaterThan(0);
+      expect(active.has(member.result.grantId)).toBe(false);
+      await vi.waitFor(() => membership.list(owner, guard));
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
-      expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
-        action !== "endMember",
-      );
+      expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(false);
       expect(admitRecordedOpenClawIdPrincipal(saved)).toBeFalsy();
       expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
       await service.reconcileRuntimePolicy();
       expect(admitRecordedOpenClawIdPrincipal(saved)).toBeUndefined();
       return;
     }
+    if (action === "closeDuringUnlink" || action === "unconfirmedUnlink") {
+      const stopPredecessorWork = vi.fn(() =>
+        action === "closeDuringUnlink"
+          ? new Promise<never>(() => {})
+          : Promise.resolve({ status: "unconfirmed" as const }),
+      );
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopPredecessorWork,
+      }));
+      f.unlink();
+      const unlinking = service.reconcileRuntimePolicy();
+      await vi.waitFor(() => expect(stopPredecessorWork).toHaveBeenCalledOnce());
+      if (action === "closeDuringUnlink") {
+        await service.stop();
+      }
+      await unlinking;
+      if (action === "unconfirmedUnlink") {
+        expect(a.isCurrent()).toBe(false);
+        expect(b.isCurrent()).toBe(false);
+        expect(service.status()).toMatchObject({
+          state: "failed",
+          unlinkPending: true,
+          reason: expect.stringMatching(/may still be running/),
+        });
+        await service.stop();
+      }
+      expect((await readStoredClaw())?.client_trust?.binding.clawId).toBe(f.identity.clawId);
+      service = f.open();
+      const retryStop = vi.fn(async () => ({ status: "stopped" as const }));
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopPredecessorWork: retryStop,
+      }));
+      await service.liveAuthority();
+      await service.reconcileRuntimePolicy();
+      expect(retryStop).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
+      expect(await readStoredClaw()).toBeUndefined();
+      await service.reconcileRuntimePolicy();
+      expect(retryStop).toHaveBeenCalledOnce();
+      return;
+    }
+    if (action === "expireAll") {
+      const saved = {
+        ...alice,
+        role: "reader",
+        authority: {
+          v: 2 as const,
+          clawId: f.identity.clawId,
+          generation: f.identity.generation,
+          grantId: member.result.grantId,
+        },
+      };
+      await service.stop();
+      const stored = (await readStoredClaw())!;
+      const windows = { ownerDeviceSeconds: 1, memberPeerKeySeconds: 1, nodeSeconds: 1 };
+      const idle = await expireLivePeers(stored.client_trust!, windows, Number.MAX_SAFE_INTEGER);
+      expect(idle!.subjects.flatMap((s) => s.devices)).toEqual([]);
+      await writeStoredClaw({ ...stored, client_trust: idle! });
+      service = f.open();
+      const stopRemovedMember = vi.fn(async () => {});
+      service.bindEffects(async () => ({
+        captureConnections: () => [],
+        closeConnections: () => {},
+        revokeDeviceTokens: async (tokens) => [...tokens],
+        stopRemovedMember,
+      }));
+      const empty = (await service.liveAuthority())!;
+      await vi.waitFor(async () => {
+        await service.publish();
+        expect(empty.browserMembership()?.admitted).toEqual([]);
+      });
+      await service.reconcileRuntimePolicy();
+      expect(admitRecordedOpenClawIdPrincipal(saved)).toEqual(saved);
+      expect(admitRecordedOpenClawIdPrincipal(saved, "device")).toBeFalsy();
+      await expect(admitOn(empty, member)).rejects.toThrow();
+      await expect(admitOn(empty, node)).rejects.toThrow();
+      await vi.waitFor(async () => {
+        const head = await empty.membership.list(owner, guard);
+        await empty.membership.mutate(
+          owner,
+          {
+            action: "removeMember",
+            accountId: "alice",
+            revision: head.revision,
+            digest: head.digest,
+          },
+          guard,
+        );
+      });
+      await vi.waitFor(() => expect(stopRemovedMember).toHaveBeenCalledOnce());
+      expect(admitRecordedOpenClawIdPrincipal(saved)).toBeFalsy();
+      return;
+    }
     if (action === "unlink") {
       const captureConnections = vi.fn(() => ["member-run", "node-run"]);
       const cancelRuns = vi.fn(async () => 2);
       const removeNodePairings = vi.fn(async () => {});
+      const unknown = runUnknownCommand();
+      const stopPredecessorWork = vi.fn(unknown.effects.stopPredecessorWork!);
+      expect(await service.unknownCommands()).toBeUndefined();
       service.bindEffects(async () => ({
         captureConnections,
         cancelRuns,
         removeNodePairings,
+        stopPredecessorWork,
+        countUnknownCommands: unknown.effects.countUnknownCommands,
+        onCommandsChanged: unknown.effects.onCommandsChanged,
         closeConnections: vi.fn(),
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
@@ -3621,9 +4221,27 @@ async function checkMemberAndNodeGrants(
       expect(a.isCurrent()).toBe(false);
       expect(b.isCurrent()).toBe(false);
       expect(await readStoredClaw()).toBeUndefined();
+      expect(unknown.cancel).not.toHaveBeenCalled();
+      expect(await service.unknownCommands()).toMatchObject({ count: 1 });
+      const changed = vi.fn();
+      const unsubscribe = service.onPeopleChanged(changed);
+      unknown.end();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce(), 8_000);
+      unsubscribe();
+      expect(await service.unknownCommands()).toBeUndefined();
       expect(captureConnections).toHaveBeenCalledWith([peer(19), peer(20), peer(21)]);
       expect(cancelRuns).toHaveBeenCalledWith(["member-run", "node-run"]);
+      expect(stopPredecessorWork).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
       expect(removeNodePairings).toHaveBeenCalledWith([peer(21)]);
+      expect(stopPredecessorWork).toHaveBeenCalledExactlyOnceWith({
+        v: 2,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+      });
       expect(await live.setupKey(f.connection)).not.toBeNull();
       return;
     }
@@ -3859,4 +4477,28 @@ it("refuses a new browser whose connection key another account took first", asyn
   asMember();
   expect(await recovery.complete(connection, late.pending.operationId, late.proof)).toBe(false);
   expect(authority.current()!.client_trust).toEqual(settled);
+});
+
+it("publishes membership changes after a clock that ran ahead is set back", async ({ state }) => {
+  state.applyEnv();
+  const { discovery, publication, publish } = discoveryStub();
+  const { authority } = await setup(undefined, publication);
+  await publish(authority);
+  const signal = new AbortController().signal;
+  const ahead = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(ahead);
+  try {
+    discovery.revision++;
+    await authority.clientRecovery.publish(signal);
+  } finally {
+    clock.mockRestore();
+  }
+  discovery.revision++;
+  await expect(authority.clientRecovery.publish(signal)).resolves.toMatchObject({
+    state: "published",
+    snapshotSeq: discovery.revision,
+  });
+  expect(authority.current()!.client_trust!.delivery!.accepted!.checkpoint.issuedAtMs).toBe(
+    ahead + 1,
+  );
 });

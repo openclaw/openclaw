@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
 import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
@@ -32,6 +33,9 @@ vi.mock("../../../infra/backoff.js", async () => {
 
 import type { Model } from "../../../llm/types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
+import { reserveSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
 import { attachModelProviderRequestTransport } from "../../provider-request-config.js";
 import { log } from "../logger.js";
 import { withReleasableExecutionCapacity } from "./execution-capacity.js";
@@ -159,15 +163,12 @@ it("shares the retry index between scheduled and ordinary transient failures", a
 const idleRetry = { reason: "timeout", idleTimedOut: true } satisfies RetryInput;
 
 it.each([
-  ["no fallback", false, 2],
-  ["a fallback", true, 1],
+  ["a fallback", { fallbackConfigured: true }, { isFinalFallbackAttempt: false }, 1],
+  ["a one-shot CLI run", {}, { oneShotCliRun: true }, 2],
 ] as const)(
-  "keeps idle retries separate from earlier server errors with %s",
-  async (_label, fallbackConfigured, idleRetries) => {
-    controller = createRetryController({
-      fallbackConfigured,
-      runParams: { isFinalFallbackAttempt: false },
-    });
+  "keeps idle retries few and separate from earlier server errors with %s",
+  async (_label, options, runParams, idleRetries) => {
+    controller = createRetryController({ ...options, runParams });
     await checkRetry({ reason: "server_error" });
     await checkRetry({ reason: "server_error" });
     for (let count = 0; count < idleRetries; count += 1) {
@@ -178,15 +179,95 @@ it.each([
   },
 );
 
-it("keeps idle retries inside the overall retry budget", async () => {
-  vi.spyOn(Math, "random").mockReturnValue(0);
-  for (let count = 0; count < 7; count += 1) {
-    await checkRetry({ reason: "server_error" });
+it("keeps asking a silent model with growing pauses and says so once", async () => {
+  const advance = clock();
+  controller = createRetryController({ runParams: { timeoutMs: 3_600_000 } });
+  sleep.mockImplementation(async (ms) => advance(ms));
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const onWait = vi.fn();
+  const pauses: number[] = [];
+  for (let count = 0; count < 12; count += 1) {
+    const before = performance.now();
+    await checkRetry({ ...idleRetry, onRetry, onWait });
+    pauses.push((performance.now() - before) / 1000);
   }
-  await checkRetry({ ...idleRetry, onRetry });
-  expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ attempt: 1, maxRetries: 1 }));
+  expect(pauses).toEqual([1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300]);
+  expect(onWait.mock.calls.filter(([, tellPerson]) => tellPerson)).toHaveLength(1);
+  expect(onRetry).not.toHaveBeenCalled();
+});
+
+it("tells the person once when the model answers in between two silent periods", async () => {
+  const advance = clock();
+  controller = createRetryController({ runParams: { timeoutMs: 3_600_000 } });
+  sleep.mockImplementation(async (ms) => advance(ms));
+  const onWait = vi.fn();
+  for (let count = 0; count < 16; count += 1) {
+    if (count === 8) {
+      controller.observeAttempt({ hasSuccessfulModelResponse: true });
+    }
+    await checkRetry({ ...idleRetry, onWait });
+  }
+  expect(onWait.mock.calls.filter(([, tellPerson]) => tellPerson)).toHaveLength(1);
+});
+
+it.each([
+  { from: "a person", writtenByPerson: true, takesOver: true },
+  { from: "a person, held for a command result", writtenByPerson: true, held: true },
+  { from: "a person who is deleting it", writtenByPerson: true, withdrawing: true },
+  { from: "group chatter or an internal result", writtenByPerson: false },
+])("lets only a ready message take over from a silent model: $from", async (message) => {
+  const key = `agent:main:takeover-${randomUUID()}`;
+  const operation = createReplyOperation({
+    sessionKey: key,
+    sessionId: randomUUID(),
+    resetTriggered: false,
+  });
+  const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  input.custody.enqueued = true;
+  input.phase = "waiting";
+  input.writtenByPerson = message.writtenByPerson;
+  input.chatAwaitsResult = () => message.held === true;
+  input.withdrawalHolds = message.withdrawing ? 1 : 0;
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  controller = createRetryController({
+    runParams: {
+      timeoutMs: 3_600_000,
+      replyOperation: operation,
+      abortSignal: operation.abortSignal,
+    },
+  });
+  try {
+    await checkRetry(idleRetry);
+    const second = controller.maybeRetryTransient(idleRetry);
+    await (message.takesOver
+      ? expect(second).rejects.toThrow("superseded")
+      : expect(second).resolves.toBe(true));
+    expect(operation.abortSignal.aborted).toBe(message.takesOver === true);
+  } finally {
+    input.withdrawalHolds = 0;
+    retireSessionControllerInput(input);
+    operation.complete();
+  }
+});
+
+it("keeps the configured retry window for a silent model", async () => {
+  controller.observeAttempt({ providerRetryMaxWindowMs: 1 });
   await checkRetry(idleRetry, false);
-  expect(controller.transientRetryCount).toBe(8);
+});
+
+it("stops asking once the model has been silent for the run's time limit", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  controller = createRetryController({ runParams: { timeoutMs: 10_000 } });
+  advance(70_000);
+  await checkRetry(idleRetry);
+  sleep.mockImplementationOnce(async () => advance(20_000));
+  await checkRetry(idleRetry, false);
+  controller = createRetryController({ runParams: { timeoutMs: 10_000 } });
+  await checkRetry(idleRetry);
+  advance(9_500);
+  await checkRetry(idleRetry, false);
 });
 
 const connectionRetry = {
@@ -504,7 +585,10 @@ it.each([-90_000, 0, 90_000])(
     await checkRetry({ ...retry, failoverEligible: false });
     expect(sleep).toHaveBeenLastCalledWith(4_000, undefined);
 
-    controller.observeAttempt({ hasSuccessfulModelResponse: true });
+    controller.observeAttempt({
+      hasSuccessfulModelResponse: true,
+      providerRetryMaxWindowMs: 180_000,
+    });
     await checkRetry({ ...retry, retryAfterMs: 10_000 });
     await checkRetry({ ...retry, retryAfterMs: 10_000 }, false);
     expect(sleep).toHaveBeenCalledTimes(4);
@@ -576,6 +660,7 @@ it("does not truncate a provider wait to fit the remaining outage window", async
 
 it.each([
   ["default", true, {}, {}, {}, false],
+  ["longer retry window", true, {}, { providerRetryMaxWindowMs: 240_000 }, {}, false],
   ["larger budget", true, { timeoutMs: 360_000 }, {}, {}, true],
   ["explicit retries", true, {}, { providerRetryMaxRetries: 8 }, {}, true],
   ["explicit request timeout", true, {}, { providerRequestTimeoutExplicit: true }, {}, true],
@@ -601,6 +686,34 @@ it.each([
     expect(sleep).toHaveBeenCalledTimes(again ? 2 : 1);
   },
 );
+
+it.each([
+  [undefined, 3],
+  [60_000, 2],
+  [120_000, 4],
+] as const)("bounds overload backoff by the %s ms retry window", async (windowMs, count) => {
+  await useRealSleep();
+  controller = createRetryController({ runParams: { timeoutMs: 300_000 } });
+  const retry = {
+    reason: "overloaded",
+    retryDelaysMs: [30_000, 30_000, 30_000, 30_000, 30_000],
+  } as const;
+  for (let i = 0; i <= count; i++) {
+    controller.observeAttempt({ providerRetryMaxWindowMs: windowMs });
+    const pending = controller.maybeRetryTransient(retry);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(pending).resolves.toBe(i < count);
+  }
+  expect(controller.transientRetryCount).toBe(count);
+});
+
+it("leaves both ordinary and scheduled rate limits on their existing windows", async () => {
+  controller.observeAttempt({ providerRetryMaxWindowMs: 1 });
+  await checkRetry({ reason: "rate_limit", retryAfterMs: 10_000 });
+  await checkRetry({ reason: "rate_limit", retryDelaysMs: [10_000, 10_000] });
+  controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+  await checkRetry({ reason: "rate_limit", retryDelaysMs: [10_000, 10_000, 100_000] }, false);
+});
 
 it("bounds transient retries across reasons and honors Retry-After", async () => {
   const advanceTime = clock();
@@ -710,6 +823,38 @@ it.each([
   },
 );
 
+it.each([
+  { fallbackConfigured: false, retryAfterMs: 120_000 },
+  { fallbackConfigured: true, retryAfterMs: 120_000 },
+  { fallbackConfigured: false, retryAfterMs: 1_000, retryDelaysMs: [120_000] },
+  { fallbackConfigured: true, retryAfterMs: 1_000, retryDelaysMs: [120_000] },
+])(
+  "keeps over-cap provider waits inside the original window: %o",
+  async ({ fallbackConfigured, ...timing }) => {
+    controller = createRetryController({ fallbackConfigured, runParams: { timeoutMs: 600_000 } });
+    controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+    const overload = { reason: "overloaded", ...timing } as const;
+    await checkRetry({ ...overload, maxRetryDelayMs: 60_000 }, false);
+    expectNoRetry();
+    expect(log.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("120s exceeds retry.provider.maxRetryDelayMs=60000"),
+    );
+    await checkRetry({ ...overload, maxRetryDelayMs: 120_000 });
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(120_000, undefined);
+  },
+);
+
+it("identifies the fallback reserve when an over-cap wait fits the original window", async () => {
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { timeoutMs: 110_000 },
+  });
+  controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+  await checkRetry({ reason: "overloaded", retryAfterMs: 70_000, maxRetryDelayMs: 60_000 }, false);
+  expect(log.warn).toHaveBeenLastCalledWith(expect.stringContaining("time reserved for fallback"));
+  expectNoRetry();
+});
+
 it("honors consecutive provider-stated overload waits up to the retry budget without exhausting the outage window", async () => {
   const advanceTime = clock();
   sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
@@ -794,14 +939,14 @@ it("waits out an outage longer than the retry window without a retry or its capa
   for (let check = 0; check < 200; check += 1) {
     mocks.isNetworkOffline.mockResolvedValueOnce(true);
   }
-  const onNetworkWait = vi.fn();
+  const onWait = vi.fn();
   const enqueue = vi.fn((task: () => Promise<unknown>) => task());
   await withReleasableExecutionCapacity(enqueue as CommandQueueEnqueueFn, () =>
-    checkRetry({ reason: "timeout", code: "ENOTFOUND", onRetry, onNetworkWait }),
+    checkRetry({ reason: "timeout", code: "ENOTFOUND", onRetry, onWait }),
   );
   expect(performance.now()).toBeGreaterThan(90_000);
   expect(enqueue).toHaveBeenCalledTimes(2);
-  expect(onNetworkWait).toHaveBeenCalledOnce();
+  expect(onWait).toHaveBeenCalledOnce();
   expect(beginWait).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
   expect(onRetry).not.toHaveBeenCalled();
@@ -852,9 +997,9 @@ it("tries the fallback before waiting, and waits once the fallback has failed", 
   modelWorkState.waitsForNetwork = true;
   mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
   controller = createRetryController(run);
-  const onNetworkWait = vi.fn();
-  await checkRetry({ ...failure, onNetworkWait });
-  expect(onNetworkWait).toHaveBeenCalledOnce();
+  const onWait = vi.fn();
+  await checkRetry({ ...failure, onWait });
+  expect(onWait).toHaveBeenCalledOnce();
 
   controller = createRetryController({ ...run, runParams: { modelWorkState, timeoutMs: 2 } });
   await checkRetry({ reason: "overloaded", failoverEligible: true }, false);

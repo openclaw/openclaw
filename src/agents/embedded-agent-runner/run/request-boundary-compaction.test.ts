@@ -1,36 +1,54 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 import {
   createBoundaryAwareStreamFnForModel,
   resolveWrappedOutputReservation,
 } from "@openclaw/ai/transports";
-import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
+import type { Context, Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { isPendingBackgroundResultMessage } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
 import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/openai-completions.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../config/sessions/session-accessor.js";
+import { toDatabaseOptions } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
+import { resolveSqliteTranscriptScope } from "../../../config/sessions/session-accessor.sqlite-scope.js";
+import {
+  capturePreparedTranscriptModelPromptProjection,
+  rewritePreparedTranscriptMessageAtAnchor,
+} from "../../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { encodePngRgb } from "../../../media/png-encode.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { commitBackgroundResultToSession } from "../../../sessions/background-session-result.js";
+import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { sessionChanges, type SessionRowChange } from "../../../sessions/session-row-changes.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
-import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
+import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   registerProviderPlugin,
@@ -38,7 +56,11 @@ import {
 } from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
-import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
+import {
+  clearBoundaryMaintenance,
+  declineEngineCompaction,
+  waitForHeldSummary,
+} from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
   extractObservedOverflowTokenCount,
@@ -48,10 +70,14 @@ import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
+import { persistIdleSummary } from "../../prompt-cache-idle-summary-store.js";
 import {
+  clearPromptCacheKeepWarmState,
+  notePromptCacheKeepWarmChange,
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   appendHistory,
@@ -72,6 +98,7 @@ import {
   estimateJsonPayloadTokenPressure,
   SAFETY_MARGIN,
 } from "../../sessions/context-token-pressure.js";
+import { countImageBytes } from "../../sessions/image-omission.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -80,6 +107,7 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -89,6 +117,7 @@ import {
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
+import { buildPromptImageFailureNotice, hydratePromptMediaMessages } from "./images.js";
 import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import {
   createEngineRequestedCompactionBoundary,
@@ -152,6 +181,7 @@ let requestUrls: string[];
 let replies: Reply[];
 let slowGapMs: number;
 let slowDeltas: number;
+let beforeSummaryReply: (() => Promise<void>) | undefined;
 
 const anthropicEvents = (
   reply: Exclude<
@@ -253,6 +283,7 @@ beforeEach(() => {
   replies = [];
   slowGapMs = 300;
   slowDeltas = 6;
+  beforeSummaryReply = undefined;
   const captureFetch: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     requestUrls.push(request.url);
@@ -264,6 +295,9 @@ beforeEach(() => {
       ).toString(),
     ) as Payload;
     requests.push(payload);
+    if (isSummaryRequest(payload)) {
+      await beforeSummaryReply?.();
+    }
     const next = replies.shift() ?? "done";
     if (next === "too-long") {
       const message = "Your input exceeds the context window of this model.";
@@ -383,6 +417,7 @@ async function fixture(
     boundary?: boolean;
     initialHistoryGuard?: boolean;
     sessionKey?: string;
+    rejectedPrompt?: Parameters<typeof createRequestBoundaryCompaction>[0]["rejectedPrompt"];
     toolSafe?: boolean;
     isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
@@ -397,6 +432,9 @@ async function fixture(
     model?: Model;
     maxOutputTokens?: number;
     outputProvider?: string | null;
+    createLateSummaryWriter?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["createLateSummaryWriter"];
     resolveOutputTokens?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["resolveOutputTokens"];
@@ -407,8 +445,16 @@ async function fixture(
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
-    beforeBoundaryCompaction?: () => Promise<string>;
+    beforeBoundaryCompaction?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["beforeBoundaryCompaction"];
+    holdCompactionReadiness?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["holdCompactionReadiness"];
+    modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
     projectedHistory?: true;
+    shortenedHistory?: true;
+    attachedMedia?: { imageSessionKey: string; workspaceDir: string };
     onFallbackRequested?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["onFallbackRequested"];
@@ -477,6 +523,7 @@ async function fixture(
   const withTranscriptWrite = <T>(write: () => Promise<T>) =>
     withSessionManagerWrite(sessionManager, write);
   const onCompacted = vi.fn();
+  const onHistoryOmitted = vi.fn(async () => {});
   const boundary = options.compactBeforeRequest
     ? options.compactBeforeRequest(session)
     : options.boundary === false
@@ -484,6 +531,7 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
+          rejectedPrompt: options.rejectedPrompt,
           maxOutputTokens: options.maxOutputTokens,
           resolveOutputTokens:
             options.resolveOutputTokens ??
@@ -492,13 +540,19 @@ async function fixture(
           reserveTokens: settingsManager.getCompactionReserveTokens(),
           isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
+          modelSwitch: options.modelSwitch,
+          shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
+          imageSessionKey: options.attachedMedia?.imageSessionKey,
           timeoutMs: options.timeoutMs ?? 30_000,
+          createLateSummaryWriter: options.createLateSummaryWriter,
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
+          onHistoryOmitted,
           onFallbackRequested: options.onFallbackRequested,
           summaryHandOff: options.summaryHandOff,
+          holdCompactionReadiness: options.holdCompactionReadiness,
           ...(options.beforeBoundaryCompaction
             ? { beforeBoundaryCompaction: options.beforeBoundaryCompaction }
             : {}),
@@ -547,6 +601,7 @@ async function fixture(
           : promptSession();
       },
     });
+  let lastRequest: Context | undefined;
   const prepareRequest = async (
     contextTokens?: number,
     streamOptions: Parameters<StreamFn>[2] = {},
@@ -555,11 +610,22 @@ async function fixture(
     if (!boundary) {
       throw new Error("Expected a request boundary");
     }
-    const messages = await session.agent.convertToLlm(session.messages);
+    const messages = await session.agent.convertToLlm(
+      options.attachedMedia
+        ? await hydratePromptMediaMessages(session.messages, {
+            ...options.attachedMedia,
+            model: activeModel,
+            workspaceOnly: true,
+            onCurrentTurnImageFailure: () => {},
+          })
+        : session.messages,
+    );
+    const context = { systemPrompt, messages, tools: session.agent.state.tools };
+    lastRequest = context;
     return boundary(
       providerStream,
       activeModel,
-      { systemPrompt, messages, tools: session.agent.state.tools },
+      context,
       streamOptions,
       contextTokens === undefined
         ? undefined
@@ -577,8 +643,10 @@ async function fixture(
     events,
     onModelRequest,
     onCompacted,
+    onHistoryOmitted,
     submit,
     prepareRequest,
+    lastRequest: () => lastRequest,
   };
 }
 
@@ -661,6 +729,47 @@ describe("history guard compaction at the request boundary", () => {
     expect(reply).toBeLessThan(10_000);
     expect(JSON.stringify(sent.messages)).toContain("continue");
     expect(f.session.getLastAssistantText()).toBe("done");
+  });
+
+  it("keeps a background result that lands while the summary is being written", async () => {
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    await writer.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+    );
+    const text = "Sub-agent finding: the lid is brass.";
+    const outsideCompaction = AsyncLocalStorage.snapshot();
+    beforeSummaryReply = () =>
+      outsideCompaction(async () => {
+        expect(
+          await commitBackgroundResultToSession({
+            agentId: scope.agentId,
+            sessionKey: scope.sessionKey,
+            text,
+            idempotencyKey: "late-sub-agent-result",
+            provenance: { kind: "subagent-completion" },
+            config: { session: { store: scope.storePath } },
+          }),
+        ).toEqual({ ok: true });
+      });
+    const f = await fixture({ history: await SessionManager.openAsync(scope) });
+    replies = ["summary"];
+    await withSessionTurn(scope, () => f.submit());
+    expect(completedCompactions(f.events)).toHaveLength(1);
+
+    const reopened = await SessionManager.openAsync(scope);
+    const branch = reopened.getBranch();
+    const resultAt = branch.findIndex(
+      (entry) => entry.type === "message" && isPendingBackgroundResultMessage(entry.message),
+    );
+    expect(resultAt).toBeGreaterThan(-1);
+    expect(branch.findIndex((entry) => entry.type === "compaction")).toBeGreaterThan(resultAt);
+    requests.length = 0;
+    const next = await fixture({ history: reopened });
+    await next.submit("What happened?");
+    const sent = JSON.stringify(requests.at(-1)?.messages);
+    expect(sent).toContain("What happened?");
+    expect(sent.split(text)).toHaveLength(2);
   });
 
   it.each(["agent:main:main", "agent:main:telegram:group:-100123:topic:7"])(
@@ -792,6 +901,7 @@ describe("history guard compaction at the request boundary", () => {
       const f = await run(history);
       for (let turn = 0; turn < 20; turn++) {
         await appendTurn(history, index++);
+        f.session.agent.state.messages = history.buildSessionContext().messages;
         try {
           await f.prepareRequest(100);
         } catch (error) {
@@ -803,7 +913,9 @@ describe("history guard compaction at the request boundary", () => {
       expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
       expect(requests).toHaveLength(slice + 1);
       for (let marker = firstMarker; marker < index; marker++) {
-        expect(JSON.stringify(requests[slice])).toContain(`rolling history marker ${marker}`);
+        expect(JSON.stringify(requests[slice]!.messages.slice(0, -1))).toContain(
+          `"rolling history marker ${marker}"`,
+        );
       }
       history = await open(scope);
       expect(
@@ -813,6 +925,524 @@ describe("history guard compaction at the request boundary", () => {
     }
     expect(requests).toHaveLength(3);
     expect(requests.every(isSummaryRequest)).toBe(true);
+  });
+
+  it("shows every image of a large step before a compaction can replace it", async () => {
+    const limits = { maxBytes: 262_144, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Read every page", timestamp: 1 });
+    const outcomes: string[][] = [];
+    for (let step = 0; step < 3; step++) {
+      const history = await open(scope, limits);
+      const id = `call-${step}`;
+      await history.appendMessageAsync({
+        ...createAssistant(imageModel, "looking", "toolUse", 100),
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+      });
+      const images = Array.from({ length: 50 }, (_, index) => `S${step}P${index}E`);
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        isError: false,
+        timestamp: 10 + step,
+        content: images.map((name) => ({
+          type: "image" as const,
+          data: `${name}${"A".repeat(4_680)}`,
+          mimeType: "image/jpeg",
+        })),
+      });
+      const attempts: string[] = [];
+      for (let attempt = 0; attempt < 3 && attempts.at(-1) !== "sent"; attempt++) {
+        const reopened = await open(scope, limits);
+        const f = await fixture({
+          history: reopened,
+          initialHistoryGuard: true,
+          model: imageModel,
+          contextTokenBudget: 128_000,
+          settingsManager: settings(),
+        });
+        f.session.agent.state.messages = reopened.buildSessionContext().messages;
+        replies = ["summary"];
+        attempts.push(
+          await f.prepareRequest(100).then(
+            () => "sent",
+            (error: unknown) => (error instanceof Error ? error.name : String(error)),
+          ),
+        );
+        const view = JSON.stringify(f.session.agent.state.messages);
+        expect(images.filter((name) => !view.includes(name))).toEqual([]);
+        f.session.dispose();
+      }
+      outcomes.push(attempts);
+    }
+    expect(outcomes).toEqual([
+      ["sent"],
+      ["RequestBoundaryCompactedSignal", "sent"],
+      ["RequestBoundaryCompactedSignal", "sent"],
+    ]);
+  });
+
+  it("saves no image omissions while it shortens a rejected request", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    for (let turn = 0; turn < 20; turn++) {
+      await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn * 2,
+      });
+      await writer.appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    await writer.appendMessageAsync({ role: "user", content: "Go on", timestamp: 1_000 });
+    const savedOmissions = async (rejectedPrompt?: { tokens: number; contextWindow: number }) => {
+      const history = await open(scope, limits);
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        rejectedPrompt,
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      if (rejectedPrompt) {
+        expect(JSON.stringify(await f.prepareRequest(100))).toContain("Go on");
+      } else {
+        await expect(f.prepareRequest(100)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      }
+      f.session.dispose();
+      const entries = (await open(scope, limits)).getEntries();
+      return entries.filter(
+        (entry) => entry.type === "custom" && entry.customType === IMAGE_OMISSION_CUSTOM_TYPE,
+      ).length;
+    };
+    expect(await savedOmissions({ tokens: 256_000, contextWindow: 128_000 })).toBe(0);
+    expect(await savedOmissions()).toBe(1);
+  });
+
+  it("leaves room for more results after a compaction for stored size", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Check each screen", timestamp: 1 });
+    const compactedAt: number[] = [];
+    for (let step = 0; step < 30; step++) {
+      const history = await open(scope, limits);
+      const id = `call-${step}`;
+      await history.appendMessageAsync({
+        ...createAssistant(imageModel, "looking", "toolUse", 100),
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+      });
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        isError: false,
+        timestamp: 10 + step,
+        content: [{ type: "text", text: "Seen." }],
+        details: { capture: "A".repeat(40_000) },
+      });
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: SettingsManager.inMemory({
+          compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+          retry: { enabled: false },
+        }),
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      replies = ["summary"];
+      await f.prepareRequest(100).catch((error: unknown) => {
+        expect(error).toMatchObject({ name: "RequestBoundaryCompactedSignal" });
+        expect(completedCompactions(f.events)).toHaveLength(1);
+        compactedAt.push(step);
+      });
+      f.session.dispose();
+    }
+    expect(compactedAt.length).toBeGreaterThan(1);
+    const stepsBetween = compactedAt.slice(1).map((step, index) => step - compactedAt[index]!);
+    expect(Math.min(...stepsBetween)).toBeGreaterThanOrEqual(6);
+  });
+
+  it("leaves earlier attached photos out before the request gets too large", async () => {
+    const limits = { maxBytes: 65_536, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope } = await stored();
+    const workspaceDir = dirs.make();
+    const attachedMedia = { imageSessionKey: scope.storePath, workspaceDir };
+    const prepare = async () => {
+      const history = await open(scope, limits);
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        attachedMedia,
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      let sent: AgentMessage[] = [];
+      const outcome = await f.prepareRequest(100).then(
+        (request) => {
+          sent = (request ?? f.lastRequest())?.messages as AgentMessage[];
+          return "sent";
+        },
+        (error: unknown) => (error instanceof Error ? error.name : String(error)),
+      );
+      expect(completedCompactions(f.events)).toEqual([]);
+      f.session.dispose();
+      return { outcome, sent };
+    };
+    const cutAt: number[] = [];
+    let earlier: string[] = [];
+    for (let turn = 0; turn < 14; turn++) {
+      const file = path.join(workspaceDir, `photo-${turn}.png`);
+      await fs.writeFile(file, encodePngRgb(randomBytes(100 * 100 * 3), 100, 100));
+      await (
+        await open(scope, limits)
+      ).appendMessageAsync(
+        Object.assign(
+          { role: "user" as const, content: `Photo number ${turn}`, timestamp: 10 + turn },
+          { __openclaw: { media: [{ path: file, contentType: "image/png" }] } },
+        ),
+      );
+      let prepared = await prepare();
+      const cut = prepared.outcome === "RequestBoundaryCompactedSignal";
+      if (cut) {
+        cutAt.push(turn);
+        prepared = await prepare();
+      }
+      expect(prepared.outcome).toBe("sent");
+      const sent = prepared.sent.map((message) => JSON.stringify(message));
+      const photos = prepared.sent.reduce((bytes, message) => bytes + countImageBytes(message), 0);
+      expect({
+        fits: photos < limits.maxBytes * 4 * 0.8,
+        newestPhoto: countImageBytes(prepared.sent.at(-1)!) > 0,
+        oldestText: sent[0]!.includes("Photo number 0"),
+        samePrefix: cut || earlier.every((message, index) => message === sent[index]),
+        reportsFailure: sent.join("\n").includes(buildPromptImageFailureNotice(1)),
+      }).toEqual({
+        fits: true,
+        newestPhoto: true,
+        oldestText: true,
+        samePrefix: true,
+        reportsFailure: false,
+      });
+      earlier = sent;
+      await (
+        await open(scope, limits)
+      ).appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    expect(requests).toEqual([]);
+    expect(cutAt.length).toBeGreaterThan(1);
+    expect(earlier[0]).toContain("[image omitted");
+  });
+
+  it("leaves earlier photos out instead of summarizing a chat that still fits", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope } = await stored();
+    const photo = (turn: number) => `T${turn}E${"A".repeat(39_996)}`;
+    const recordCompaction = vi.fn();
+    Object.assign(getProviderPromptState("warm-run"), {
+      persistentReasoning: { recordCompaction },
+    });
+    onTestFinished(() => clearProviderPromptState("warm-run"));
+    const cutAt: number[] = [];
+    let earlier: string[] = [];
+    for (let turn = 0; turn < 24; turn++) {
+      const history = await open(scope, limits);
+      await history.appendMessageAsync({
+        role: "user",
+        content: [
+          { type: "text", text: `Photo number ${turn}` },
+          { type: "image", data: photo(turn), mimeType: "image/jpeg" },
+        ],
+        timestamp: 10 + turn,
+      });
+      const prepare = async () => {
+        const reopened = await open(scope, limits);
+        const f = await fixture({
+          history: reopened,
+          initialHistoryGuard: true,
+          model: imageModel,
+          contextTokenBudget: 128_000,
+          settingsManager: settings(),
+        });
+        f.session.agent.state.messages = reopened.buildSessionContext().messages;
+        const outcome = await f.prepareRequest(100).then(
+          () => "sent",
+          (error: unknown) => (error instanceof Error ? error.name : String(error)),
+        );
+        const messages = f.session.agent.state.messages.map((message) => JSON.stringify(message));
+        expect(completedCompactions(f.events)).toEqual([]);
+        f.session.dispose();
+        return { outcome, messages };
+      };
+      let prepared = await prepare();
+      const cut = prepared.outcome === "RequestBoundaryCompactedSignal";
+      if (cut) {
+        cutAt.push(turn);
+        prepared = await prepare();
+      }
+      expect(prepared.outcome).toBe("sent");
+      const sent = prepared.messages.join("\n");
+      expect({
+        newestPhoto: sent.includes(`T${turn}E`),
+        oldestText: sent.includes("Photo number 0"),
+        samePrefix: cut || earlier.every((message, index) => message === prepared.messages[index]),
+      }).toEqual({ newestPhoto: true, oldestText: true, samePrefix: true });
+      earlier = prepared.messages;
+      await (
+        await open(scope, limits)
+      ).appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    expect(requests).toEqual([]);
+    expect(cutAt.length).toBeGreaterThan(1);
+    expect(recordCompaction).toHaveBeenCalledTimes(cutAt.length);
+    const turnsBetween = cutAt.slice(1).map((turn, index) => turn - cutAt[index]!);
+    expect(Math.min(...turnsBetween)).toBeGreaterThanOrEqual(4);
+    expect(earlier.join("\n").includes("T0E")).toBe(false);
+    const kept = new Set(
+      (await SessionManager.openAsync(scope))
+        .getEntries()
+        .flatMap((entry) =>
+          entry.type === "message" &&
+          entry.message.role === "user" &&
+          typeof entry.message.content !== "string"
+            ? entry.message.content.flatMap((block) => (block.type === "image" ? [block.data] : []))
+            : [],
+        ),
+    );
+    expect(Array.from({ length: 24 }, (_, turn) => kept.has(photo(turn)))).not.toContain(false);
+  });
+
+  it("bounds the omitted photos that a reopened chat loads", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const { scope, writer } = await stored();
+    const omissions: Array<{ id: string; savedBytes: number }> = [];
+    for (let turn = 0; turn < 70; turn++) {
+      const id = await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn,
+      });
+      omissions.push({ id: id!, savedBytes: 40_000 });
+    }
+    await writer.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, { omissions });
+    const loaded = (await open(scope, limits)).getEntries();
+    expect(loaded.length).toBeGreaterThan(40);
+    expect(Buffer.byteLength(JSON.stringify(loaded))).toBeLessThanOrEqual(limits.maxBytes * 4);
+  });
+
+  it.each([
+    ["leaves more photos out while the loaded history stays small", 20, 11, false],
+    ["summarizes when the omitted photos make the loaded history too large", 60, 11, true],
+    ["summarizes when the photos left out earlier alone fill the loaded history", 60, 0, true],
+  ] as const)("%s", async (_name, omittedPhotos, otherPhotos, summarizes) => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    const omissions: Array<{ id: string; savedBytes: number }> = [];
+    for (let turn = 0; turn < omittedPhotos + otherPhotos; turn++) {
+      const id = await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn * 2,
+      });
+      await writer.appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+      if (turn < omittedPhotos) {
+        omissions.push({ id: id!, savedBytes: 40_000 });
+      }
+    }
+    await writer.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, { omissions });
+    await writer.appendMessageAsync({ role: "user", content: "Go on", timestamp: 1_000 });
+    const history = await open(scope, limits);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      model: imageModel,
+      contextTokenBudget: 128_000,
+      settingsManager: SettingsManager.inMemory({
+        compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+        retry: { enabled: false },
+      }),
+    });
+    f.session.agent.state.messages = history.buildSessionContext().messages;
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(completedCompactions(f.events)).toHaveLength(summarizes ? 1 : 0);
+    f.session.dispose();
+  });
+
+  it.each([
+    ["remaining text is over half the limit", 5, 300_000, false, false],
+    ["photos left out fill most of the loaded limit", 38, 0, false, true],
+    ["photos left out and text are small", 5, 1_000, true, false],
+  ] as const)(
+    "measures the kept history the same in the stored and the model view: %s",
+    async (_name, photos, textChars, fits, near) => {
+      const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+      const { scope, writer } = await stored();
+      const omissions: Array<{ id: string; savedBytes: number }> = [];
+      for (let turn = 0; turn < photos; turn++) {
+        const id = await writer.appendMessageAsync({
+          role: "user",
+          content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+          timestamp: turn,
+        });
+        await writer.appendMessageAsync(createAssistant(guardModel, "seen", "stop", 100));
+        omissions.push({ id: id!, savedBytes: 40_000 });
+      }
+      await writer.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, { omissions });
+      await writer.appendMessageAsync({
+        role: "user",
+        content: "x".repeat(textChars),
+        timestamp: 1_000,
+      });
+      const views = [
+        await SessionManager.openAsync(scope),
+        await SessionManager.openModelContextAsync(scope, { forkRead: "history" }),
+      ];
+      expect(
+        views.map((view) => ({
+          fits: view.fitsHistoryGuardFrom(omissions[0]!.id, limits),
+          near: view.isNearHistoryGuard(limits),
+        })),
+      ).toEqual([
+        { fits, near },
+        { fits, near },
+      ]);
+    },
+  );
+
+  it("sends unseen images with a later message that has images of its own", async () => {
+    const limits = { maxBytes: 262_144, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    const images = (name: string) =>
+      Array.from({ length: 3 }, (_, index) => ({
+        type: "image" as const,
+        data: `${name}${index}E${"A".repeat(39_997)}`,
+        mimeType: "image/jpeg",
+      }));
+    await writer.appendMessageAsync({ role: "user", content: "Read the pages", timestamp: 1 });
+    await writer.appendMessageAsync({
+      ...createAssistant(imageModel, "looking", "toolUse", 100),
+      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+    });
+    await writer.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      isError: false,
+      timestamp: 2,
+      content: images("PAGE"),
+    });
+    await writer.appendMessageAsync({ role: "user", content: images("PHOTO"), timestamp: 3 });
+    const history = await open(scope, limits);
+    expect(history.getHistoryGuardPressure(limits).shouldCompact).toBe(true);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      model: imageModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+    });
+    f.session.agent.state.messages = history.buildSessionContext().messages;
+    replies = ["summary"];
+    await f.prepareRequest(100);
+    expect(completedCompactions(f.events)).toEqual([]);
+    const view = JSON.stringify(f.session.agent.state.messages);
+    expect(["PAGE0E", "PAGE2E", "PHOTO0E", "PHOTO2E"].filter((id) => !view.includes(id))).toEqual(
+      [],
+    );
+    f.session.dispose();
+  });
+
+  it("summarizes the live chat when only its stored size trips the guard", async () => {
+    const limits = { maxBytes: 65_536, maxEvents: 1_000 };
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 4; i++) {
+      await appendTurn(writer, i);
+    }
+    await writer.appendMessageAsync({
+      role: "user",
+      content: [
+        { type: "text", text: "Look at this" },
+        { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
+      ],
+      timestamp: 4,
+    });
+    await writer.appendMessageAsync(createAssistant(guardModel, "seen", "stop", 100));
+    await writer.appendCustomEntryAsync("large-metadata", { text: "x".repeat(56_000) });
+    const manager = await open(scope, limits);
+    expect(manager.getHistoryGuardPressure(limits)).toEqual({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    const f = await fixture({
+      history: manager,
+      initialHistoryGuard: true,
+      model: { ...guardModel, input: ["text", "image"] },
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+    });
+    replies = ["summary", "done"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests).toHaveLength(1);
+    const sent = expectDefined(requests[0], "summary request");
+    expect(isSummaryRequest(sent)).toBe(true);
+    expect(JSON.stringify(sent.messages)).toContain("aW1hZ2U=");
+    expect(JSON.stringify(sent.messages)).not.toContain("[image omitted");
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+    expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
+    expect((await open(scope, limits)).getHistoryGuardPressure(limits).shouldCompact).toBe(false);
+    await f.submit("continue");
+    expect(f.session.getLastAssistantText()).toBe("done");
+  });
+
+  it.each([
+    { cause: "a history limit shortened", shortenedHistory: true as const },
+    { cause: "a reload shortened" },
+  ])("rebuilds a guard summary from saved history when $cause the live chat", async (options) => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const history = await open(scope);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      shortenedHistory: options.shortenedHistory,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+    });
+    f.session.agent.state.messages = f.session.messages.slice(-4);
+    if (!options.shortenedHistory) {
+      vi.spyOn(history, "getHistoryGuardPressure").mockReturnValueOnce({
+        shouldCompact: true,
+        historyDropped: true,
+      });
+    }
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests[0])).toContain('"rolling history marker 0"');
   });
 
   it("counts stored UTF-8 bytes even when metadata is absent from model messages", async () => {
@@ -1091,7 +1721,7 @@ describe("history guard compaction at the request boundary", () => {
   });
 
   it.each([4, 5])(
-    "preserves saved history when the checkpoint cannot fit %s events",
+    "keeps replying with saved history intact when the checkpoint cannot fit %s events",
     async (maxEvents) => {
       const { scope, writer } = await stored();
       await appendTurn(writer, 0);
@@ -1100,9 +1730,7 @@ describe("history guard compaction at the request boundary", () => {
       const f = await run(manager);
       const before = (await SessionManager.openAsync(scope)).getEntries();
       replies = ["summary"];
-      await expect(f.prepareRequest(100)).rejects.toThrow(
-        "The checkpoint cannot fit within the stored history guard.",
-      );
+      await expect(f.prepareRequest(100)).resolves.toBeUndefined();
       expect(completedCompactions(f.events)).toHaveLength(0);
       const saved = await SessionManager.openAsync(scope);
       expect(saved.getEntries()).toEqual(before);
@@ -1115,34 +1743,32 @@ describe("history guard compaction at the request boundary", () => {
     safe?: boolean;
     contextTokens?: number;
     next?: Reply[];
-    message?: string;
     sent: number;
   }>([
     { name: "summarizes at a safe boundary", next: ["summary"], sent: 3 },
-    { name: "stops at an unsafe boundary", safe: false, sent: 2 },
-    { name: "stops there over the window too", safe: false, contextTokens: 130_000, sent: 2 },
-    { name: "stops after one refused round", next: ["too-long", "length"], sent: 4 },
+    { name: "continues at an unsafe boundary", safe: false, sent: 2 },
+    { name: "continues after one refused round", next: ["length", "length"], sent: 4 },
+    { name: "continues after an overload", next: ["length", "overloaded"], sent: 4 },
     {
-      name: "reports an overload after a refusal for length",
-      next: ["too-long", "overloaded"],
-      message: "Overloaded",
+      name: "continues after a billing failure",
+      next: ["billing-error", "billing-error"],
       sent: 4,
     },
     {
-      name: "reports a billing failure",
-      next: ["billing-error", "billing-error"],
-      message: "Insufficient Balance",
+      name: "continues when the chat no longer fits the window",
+      contextTokens: 130_000,
+      next: ["length", "length"],
       sent: 4,
+    },
+    {
+      name: "continues at an unsafe boundary over the window",
+      safe: false,
+      contextTokens: 130_000,
+      sent: 2,
     },
   ])(
     "at the history limit after a cut-off summary: $name",
-    async ({
-      safe = true,
-      contextTokens = 100,
-      next = [],
-      message = HISTORY_SUMMARY_FAILED_MESSAGE,
-      sent,
-    }) => {
+    async ({ safe = true, contextTokens = 100, next = [], sent }) => {
       const { scope, writer } = await stored();
       for (let i = 0; i < 14; i++) {
         await appendTurn(writer, i);
@@ -1158,32 +1784,121 @@ describe("history guard compaction at the request boundary", () => {
       }
       boundarySafe = safe;
       replies = [...next];
-      const error: unknown = await f.prepareRequest(contextTokens).catch((e: unknown) => e);
+      const overWindow = contextTokens > guardModel.contextWindow;
+      const outcome: unknown = await f.prepareRequest(contextTokens).catch((e: unknown) => e);
       expect(requests).toHaveLength(sent);
       expect(requests.every(isSummaryRequest)).toBe(true);
       if (next[0] === "summary") {
-        expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(outcome).toBeInstanceOf(RequestBoundaryCompactedSignal);
         expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
       } else {
-        expect(error).toMatchObject({ message: expect.stringContaining(message) });
+        expect(outcome).toEqual(
+          overWindow ? expect.objectContaining({ messages: expect.any(Array) }) : undefined,
+        );
+        boundarySafe = true;
+        replies = ["length", "length"];
+        await f.prepareRequest(contextTokens);
+        expect(requests).toHaveLength(safe ? sent : sent + 2);
       }
     },
   );
 
-  it("does not send a normal request when guard summarization fails", async () => {
+  it("tries a required summary once more when the chat outgrows the window in the same run", async () => {
     const { scope, writer } = await stored();
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 18; i++) {
       await appendTurn(writer, i);
     }
-    const manager = await open(scope);
-    const f = await run(manager);
-    replies = ["done", "done"];
-    await expect(f.prepareRequest(100)).rejects.toThrow(HISTORY_SUMMARY_FAILED_MESSAGE);
-    expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
-    expect(requests.every(isSummaryRequest)).toBe(true);
-    expect((await open(scope)).getEntries().some((entry) => entry.type === "compaction")).toBe(
-      false,
+    const f = await run(await open(scope));
+    replies = ["length", "length"];
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+
+    replies = ["summary"];
+    await expect(f.prepareRequest(130_000)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests).toHaveLength(3);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("sends a smaller rebuilt summary when the live one has no room and the first rebuild is refused", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const f = await run(await open(scope));
+    replies = ["too-long", "summary"];
+    await expect(f.prepareRequest(guardModel.contextWindow - 100)).rejects.toBeInstanceOf(
+      RequestBoundaryCompactedSignal,
     );
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(JSON.stringify(requests[1]!.messages).length).toBeLessThan(
+      JSON.stringify(requests[0]!.messages).length,
+    );
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
+  it("says once that older turns are missing when it replies without them", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const history = await open(scope);
+    const f = await run(history);
+    vi.spyOn(history, "getHistoryGuardPressure").mockReturnValueOnce({
+      shouldCompact: true,
+      historyDropped: true,
+    });
+    replies = ["length", "length"];
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+    expect(f.onHistoryOmitted).toHaveBeenCalledOnce();
+  });
+
+  it("still compacts for the window after a failed summary was handed back while the chat fit", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const f = await fixture({
+      history: await open(scope),
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      summaryHandOff: { failed: new FailoverError("Overloaded", { reason: "overloaded" }) },
+    });
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(0);
+
+    replies = ["summary"];
+    await expect(f.prepareRequest(130_000)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("replies when every guard summary fails and tries again after the chat is reopened", async () => {
+    const limits = { maxBytes: 65_536, maxEvents: 60 };
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 25; i++) {
+      await appendTurn(writer, i);
+    }
+    const f = await run(await open(scope, limits));
+    replies = ["length", "length", "done"];
+    await f.submit("keep going");
+    expect(requests.map(isSummaryRequest)).toEqual([true, true, false]);
+    expect(f.session.getLastAssistantText()).toBe("done");
+    expect(JSON.stringify(requests[2])).toContain('rolling history marker 0"');
+    f.session.dispose();
+
+    const reopened = await open(scope, limits);
+    expect(reopened.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    const second = await run(reopened);
+    replies = ["summary", "done"];
+    await expect(second.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    await second.submit("and again");
+    expect(second.session.getLastAssistantText()).toBe("done");
   });
 });
 
@@ -1405,13 +2120,28 @@ describe("warm text compaction at the request boundary", () => {
     return f;
   }
 
-  it("reports the context limit when oversized history gets only invalid checkpoints", async () => {
+  it("replies with shortened history when a chat over the window gets no checkpoint", async () => {
     const f = await oversizedHistory();
-    replies = ["done", "done", "done", "done"];
+    const before = structuredClone(f.sessionManager.getBranch());
+    replies = ["length", "length", "done"];
 
-    await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
-    expect(requests.map(isSummaryRequest)).toEqual([true, true, true, true]);
+    await f.submit("still there?");
+
+    expect(requests.map(isSummaryRequest)).toEqual([true, true, false]);
+    const sent = JSON.stringify(requests[2]!.messages);
+    expect(sent).toContain("remember copper");
+    expect(sent).toContain("still there?");
+    expect(sent).toContain("characters omitted]");
+    expect(estimateJsonPayloadTokenPressure(requests[2]!.messages)).toBeLessThan(8_000);
+    expect(f.session.getLastAssistantText()).toBe("done");
+    expect(f.onHistoryOmitted).toHaveBeenCalledOnce();
+    expect(f.onModelRequest.mock.lastCall?.[1].messages).not.toEqual(f.session.messages);
     expect(completedCompactions(f.events)).toHaveLength(0);
+    expect(f.sessionManager.getBranch().slice(0, before.length)).toEqual(before);
+
+    replies = ["done"];
+    await f.prepareRequest();
+    expect(f.onHistoryOmitted).toHaveBeenCalledOnce();
   });
 
   it("preserves a billing failure on a rewrite even if later checkpoints are invalid", async () => {
@@ -1495,14 +2225,12 @@ describe("warm text compaction at the request boundary", () => {
 
       const result = f.prepareRequest();
 
-      if (need === "optional") {
+      if (need !== "required") {
         await expect(result).resolves.toBeUndefined();
         await expect(f.prepareRequest()).resolves.toBeUndefined();
-      } else if (need === "required") {
-        await expect(result).rejects.toBe(failed);
-        await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
       } else {
         await expect(result).rejects.toBe(failed);
+        await expect(f.prepareRequest()).resolves.toMatchObject({ messages: expect.any(Array) });
       }
       expect(requests).toEqual([]);
       expect(onFallbackRequested).not.toHaveBeenCalled();
@@ -1552,7 +2280,7 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests).toHaveLength(2);
     selectedModel.contextWindow = 8_000;
 
-    await expect(f.prepareRequest()).rejects.toThrow("Context overflow");
+    await expect(f.prepareRequest()).resolves.toMatchObject({ messages: expect.any(Array) });
     expect(requests).toHaveLength(2);
     expect(completedCompactions(f.events)).toHaveLength(0);
   });
@@ -1700,20 +2428,42 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
-  it("checkpoints memory once before the cold summary when the request carries a switch view", async () => {
-    replies = ["summary"];
-    const order: string[] = [];
-    const checkpoint = vi.fn(async () => {
-      order.push(`checkpoint:${requests.length}`);
-      return "flushed";
-    });
-    const f = await fixture({ projectedHistory: true, beforeBoundaryCompaction: checkpoint });
-    await f.submit();
-    expect(checkpoint).toHaveBeenCalledOnce();
-    expect(order).toEqual(["checkpoint:0"]);
-    expect(requests.map(isSummaryRequest)).toEqual([true]);
-    expect(completedCompactions(f.events)).toHaveLength(1);
-  });
+  it.each([true, false])(
+    "holds readiness through the memory checkpoint and summary (committed: %s)",
+    async (committed) => {
+      replies = committed ? ["summary"] : ["length", "length", "done"];
+      const order: string[] = [];
+      let held = false;
+      const checkpoint = vi.fn(async () => {
+        expect(held).toBe(true);
+        expect(requests).toHaveLength(0);
+        order.push("checkpoint");
+        return "flushed";
+      });
+      const f: Awaited<ReturnType<typeof fixture>> = await fixture({
+        projectedHistory: true,
+        beforeBoundaryCompaction: checkpoint,
+        holdCompactionReadiness: () => {
+          held = true;
+          order.push("held");
+          return () => {
+            order.push("released:" + f.onCompacted.mock.calls.length + ":" + requests.length);
+            held = false;
+          };
+        },
+      });
+      await f.submit();
+      expect(checkpoint).toHaveBeenCalledOnce();
+      expect(held).toBe(false);
+      expect(order, "compaction readiness must cover checkpoint and summary").toEqual([
+        "held",
+        "checkpoint",
+        committed ? "released:1:1" : "released:0:2",
+      ]);
+      expect(requests.map(isSummaryRequest)).toEqual(committed ? [true] : [true, true, false]);
+      expect(completedCompactions(f.events)).toHaveLength(committed ? 1 : 0);
+    },
+  );
 
   it("keeps the requested warm summary budget without a verified stream cap", async () => {
     const f = await fixture({
@@ -1728,6 +2478,73 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests.map(isSummaryRequest)).toEqual([true]);
     expect(requests[0]?.max_tokens).toBe(512);
   });
+
+  it.each([
+    { cause: "leaves room for a summary", promptTokens: 300_500, cached: true },
+    { cause: "leaves too little room", promptTokens: 342_000, cached: false },
+    {
+      cause: "leaves room and the provider sends no reply limit",
+      promptTokens: 300_500,
+      cached: true,
+      resolveOutputTokens: () => undefined,
+    },
+    {
+      cause: "leaves room but the provider limit is unknown",
+      promptTokens: 300_500,
+      cached: false,
+      resolveOutputTokens: () => null,
+    },
+    {
+      cause: "holds a reply that includes its thinking",
+      promptTokens: 328_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-6", reasoning: true },
+    },
+    {
+      cause: "holds the configured reply limit",
+      promptTokens: 328_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-6", reasoning: true },
+      limit: 16_000,
+    },
+    {
+      cause: "holds the reply and its thinking budget",
+      promptTokens: 320_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-5", reasoning: true },
+    },
+    {
+      cause: "cannot hold the thinking budget too",
+      promptTokens: 328_000,
+      cached: false,
+      thinking: { id: "claude-sonnet-4-5", reasoning: true },
+    },
+  ])(
+    "summarizes a full chat from its cached prefix when it fits: the window $cause",
+    async ({ promptTokens, cached, thinking, limit, resolveOutputTokens }) => {
+      const f = await fixture({
+        model: { ...model, ...thinking, contextWindow: 353_000, maxTokens: 128_000 },
+        contextTokenBudget: 353_000,
+        maxOutputTokens: limit,
+        resolveOutputTokens,
+      });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      await f.prepareRequest(promptTokens, thinking ? { reasoning: "high" } : {});
+      const warm = expectDefined(compact.mock.calls[0]?.[0], "cached summary");
+      replies = ["summary"];
+      const attempt = warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+      if (!cached) {
+        await expect(attempt).rejects.toThrow("exceed the context window");
+        expect(requests).toHaveLength(0);
+        return;
+      }
+      await attempt;
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(requests[0]?.max_tokens).toBeLessThanOrEqual(limit ?? 353_000 - promptTokens);
+    },
+  );
 
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
     replies = ["summary"];
@@ -2039,11 +2856,12 @@ describe("warm text compaction at the request boundary", () => {
       expect(completedCompactions(f.events)).toHaveLength(1);
       const sent = expectDefined(requests[start], "checkpoint");
       expect(sent.max_tokens).toBe(2_000);
-      return JSON.stringify(sent.messages.slice(0, -1)).match(/turn \d+|last request/g);
+      return sent.messages.slice(0, -1);
     }
     const bounded = await summarize(26_000, 26_000);
-    expect(bounded).toContain("last request");
-    expect(bounded).not.toContain("turn 0");
+    const text = JSON.stringify(bounded);
+    expect(text.match(/turn \d+|last request/g)).toHaveLength(9);
+    expect(text).toContain("characters omitted]");
     expect.soft(await summarize(32_000, 26_000)).toEqual(bounded);
     expect.soft(await summarize(32_000, 26_000, true)).toEqual(bounded);
     expect.soft(await summarize(26_000, 32_000)).toEqual(bounded);
@@ -2425,11 +3243,67 @@ describe("warm text compaction at the request boundary", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     expect(compact).not.toHaveBeenCalled();
     await expect(send(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true);
     expect(compact).toHaveBeenCalledOnce();
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
       compact.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("keeps memory notes off the chat's prompt once the request is over the window", async () => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "over the limit", timestamp: 1 }];
+    await createRequestBoundaryCompaction({
+      session: f.session,
+      runId: "over-window-memory-flush",
+      contextTokenBudget: 8_000,
+      reserveTokens: 2_000,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      beforeBoundaryCompaction: checkpoint,
+      assertActive: () => {},
+      withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+      onCompacted: () => {},
+    })(
+      f.session.agent.streamFn,
+      { ...model, contextWindow: 8_000 },
+      { messages },
+      { maxTokens: 512 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 9_000 },
+    ).catch(() => undefined);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
+  });
+
+  it.each([
+    { room: "a smaller provider window", limit: { contextWindow: 7_500, maxTokens: 512 } },
+    { room: "no room for a reply", limit: { contextWindow: 8_000, maxTokens: 1_500 } },
+  ])("keeps memory notes off the chat's prompt with $room", async ({ limit }) => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+    await createRequestBoundaryCompaction({
+      session: f.session,
+      runId: "small-window-memory-flush",
+      contextTokenBudget: 8_000,
+      reserveTokens: 2_000,
+      resolveOutputTokens: () => limit,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      beforeBoundaryCompaction: checkpoint,
+      assertActive: () => {},
+      withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+      onCompacted: () => {},
+    })(
+      f.session.agent.streamFn,
+      { ...model, contextWindow: 8_000 },
+      { messages },
+      { maxTokens: 512 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_200 },
+    ).catch(() => undefined);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {
@@ -2610,11 +3484,21 @@ describe("idle summary held by keep-warm", () => {
   async function idleSession(
     options: {
       endedAt?: number;
+      tokensBefore?: number;
       firstKeptEntryId?: string;
       callableToolNames?: ReadonlySet<string>;
       config?: OpenClawConfig;
       toolSafe?: boolean;
-      beforeBoundaryCompaction?: () => Promise<string>;
+      beforeBoundaryCompaction?: NonNullable<
+        Parameters<typeof fixture>[0]
+      >["beforeBoundaryCompaction"];
+      modelSwitch?: NonNullable<Parameters<typeof fixture>[0]>["modelSwitch"];
+      extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
+      summary?: string;
+      resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
+      createLateSummaryWriter?: NonNullable<
+        Parameters<typeof fixture>[0]
+      >["createLateSummaryWriter"];
     } = {},
     store?: Awaited<ReturnType<typeof storedManager>>,
   ) {
@@ -2642,9 +3526,9 @@ describe("idle summary held by keep-warm", () => {
         expiresAt: (options.endedAt ?? Date.now() - 6 * 60_000) + 5 * 60_000,
         endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
         result: {
-          summary: heldSummary,
+          summary: options.summary ?? heldSummary,
           firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
-          tokensBefore: 150_000,
+          tokensBefore: options.tokensBefore ?? 150_000,
         },
       });
     return {
@@ -2656,6 +3540,10 @@ describe("idle summary held by keep-warm", () => {
         callableToolNames: options.callableToolNames,
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
+        modelSwitch: options.modelSwitch,
+        extension: options.extension,
+        resolveOutputTokens: options.resolveOutputTokens,
+        createLateSummaryWriter: options.createLateSummaryWriter,
       })),
     };
   }
@@ -2696,6 +3584,187 @@ describe("idle summary held by keep-warm", () => {
     });
     return { ...attempt, retry, compactHook };
   }
+
+  it.each([true, false])(
+    "records an active compaction for the running turn only at the trigger: %s",
+    async (atTrigger) => {
+      const recordCompaction = vi.fn();
+      Object.assign(getProviderPromptState("warm-run"), {
+        persistentReasoning: { recordCompaction },
+      });
+      try {
+        const f = await idleSession(atTrigger ? { endedAt: Date.now() } : {});
+        await expect(f.prepareRequest(atTrigger ? 7_000 : undefined)).rejects.toThrow();
+        const [applied] = compactionEntries(f.manager);
+        expect(applied).toMatchObject({ summary: heldSummary });
+        expect(recordCompaction).toHaveBeenCalledTimes(atTrigger ? 1 : 0);
+        expect(applied?.type === "compaction" && applied["__openclaw"]?.idle).toBe(
+          atTrigger ? undefined : true,
+        );
+        expect(applied?.type === "compaction" && applied.tokensBefore === 150_000).toBe(!atTrigger);
+        expect(requests).toHaveLength(0);
+      } finally {
+        clearProviderPromptState("warm-run");
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "does not apply a ready summary that exceeds the verified input limit (at the trigger: %s)",
+    async (atTrigger) => {
+      hookCalls.length = 0;
+      const summary = `${heldSummary}${" detail".repeat(2_500)}`;
+      const f = await idleSession({
+        ...(atTrigger ? { endedAt: Date.now() } : {}),
+        summary,
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_500 }),
+      });
+      replies = ["summary"];
+      await f.prepareRequest(atTrigger ? 7_000 : 100).catch(() => {});
+      expect(requests.map(isSummaryRequest)).toEqual(atTrigger ? [true] : []);
+      expect(compactionEntries(f.manager)).toHaveLength(atTrigger ? 1 : 0);
+      expect(JSON.stringify(compactionEntries(f.manager))).not.toContain(" detail detail");
+      expect(hookCalls.filter((call) => call === "hooks:before")).toHaveLength(1);
+      expect(heldFor(f.manager)).toBeUndefined();
+      expect(
+        f.events.flatMap(({ type }) => (type.startsWith("compaction_") ? [type] : [])),
+      ).toEqual(atTrigger ? ["compaction_start", "compaction_end"] : []);
+    },
+  );
+
+  it("applies a ready summary after its first try failed on the model credentials", async () => {
+    const f = await idleSession({ endedAt: Date.now() });
+    const held = heldFor(f.manager);
+    vi.spyOn(f.modelRegistry, "getApiKeyAndHeaders").mockRejectedValue(new Error("no credentials"));
+    replies = [];
+    await f.prepareRequest(7_000).catch(() => {});
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
+    requests.length = 0;
+    const next = await fixture({ history: f.manager, config: idleOn });
+    await expect(next.prepareRequest(7_000)).rejects.toThrow();
+    expect(compactionEntries(f.manager)).toEqual([
+      expect.objectContaining({ summary: heldSummary }),
+    ]);
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    { name: "background summaries are turned off during one", idle: false, tokensBefore: 7_000 },
+    { name: "the running summary covers too little", idle: true, tokensBefore: 100 },
+  ])("compacts at once when $name", async ({ idle, tokensBefore }) => {
+    const f = await idleSession({
+      endedAt: Date.now(),
+      tokensBefore,
+      config: { agents: { defaults: { compaction: { idle } } } },
+    });
+    const cancel = vi.fn();
+    promptCacheKeepWarmState.summaries.set(idleKey, {
+      route: { provider: model.provider, model: model.id },
+      sent: {
+        throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
+        tokensBefore,
+        ended: new Promise<void>(() => {}),
+        end: () => {},
+      },
+      cancel,
+      cancelIfReplaced: () => {},
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      onProgress: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
+    });
+    try {
+      replies = ["summary"];
+      await expect(f.prepareRequest(7_000)).rejects.toThrow();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+    } finally {
+      promptCacheKeepWarmState.summaries.delete(idleKey);
+    }
+  });
+
+  it("records an ordinary compaction for the running turn", async () => {
+    const recordCompaction = vi.fn();
+    Object.assign(getProviderPromptState("warm-run"), {
+      persistentReasoning: { recordCompaction },
+    });
+    try {
+      const f = await fixture();
+      replies = ["summary", "done"];
+      await f.submit();
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      expect(recordCompaction).toHaveBeenCalledOnce();
+    } finally {
+      clearProviderPromptState("warm-run");
+    }
+  });
+
+  it("answers a fitting tool result without waiting for or applying a summary", async () => {
+    const f = await idleSession({ endedAt: Date.now() });
+    const evidence = "Release evidence. ".repeat(1_200);
+    f.session.agent.state.tools[0]!.execute = async () => ({
+      content: [{ type: "text", text: evidence }],
+      details: {},
+    });
+    promptCacheKeepWarmState.summaries.set(idleKey, {
+      route: { provider: model.provider, model: model.id },
+      sent: {
+        throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
+        tokensBefore: 7_000,
+        ended: new Promise<void>(() => {}),
+        end: () => {},
+      },
+      cancel: vi.fn(),
+      cancelIfReplaced: () => {},
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      onProgress: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
+    });
+    try {
+      replies = ["tool", "done"];
+      await f.submit();
+      expect(requests.map(isSummaryRequest)).toEqual([false, false]);
+      expect(JSON.stringify(requests[1]!.messages)).toContain(evidence);
+      expect(compactionEntries(f.manager)).toHaveLength(0);
+      expect(heldFor(f.manager)).toBeDefined();
+    } finally {
+      promptCacheKeepWarmState.summaries.delete(idleKey);
+    }
+  });
+
+  it("keeps the held summary until its replacement is ready", async () => {
+    const f = await idleSession();
+    const { held } = promptCacheKeepWarmState;
+    const target = f.manager.getSessionTarget()!;
+    const first = expectDefined(heldFor(f.manager), "held summary");
+    const second = { ...first, result: { ...first.result, summary: "Newer summary." } };
+    {
+      held.prepare(idleKey, target, first.source.storePath)[Symbol.dispose]();
+      expect(heldFor(f.manager)).toBe(first);
+    }
+    expect(heldFor(f.manager)).toBe(first);
+    {
+      using replacement = held.prepare(idleKey, target, first.source.storePath);
+      replacement.hold(second);
+    }
+    expect(heldFor(f.manager)).toBe(second);
+    {
+      using replacement = held.prepare(idleKey, target, first.source.storePath);
+      held.discard(idleKey, second);
+      expect(heldFor(f.manager)).toBeUndefined();
+      replacement.hold(first);
+    }
+    expect(heldFor(f.manager)).toBe(first);
+    held.discard(idleKey, first);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
 
   it("settles the model-selected checkpoint when the bounded history header displaces it", async () => {
     const store = await storedManager();
@@ -2898,8 +3967,42 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(reopened)).toBeUndefined();
   });
 
-  it("discards a cold idle summary and compacts once under the history guard", async () => {
+  it("names the history guard when a prepared summary is used for it", async () => {
     const f = await idleSession();
+    vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValue({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests).toHaveLength(0);
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
+  it.each([
+    { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 1 },
+    {
+      name: "a chat with background summaries off",
+      key: "agent:main:main",
+      config: { agents: { defaults: { promptCacheKeepWarm: false } } },
+      noted: 0,
+    },
+  ])("notes a large history only where a summary can start: $name", async (row) => {
+    promptCacheKeepWarmState.nearHistoryGuard.clear();
+    const { manager } = await storedManager();
+    vi.spyOn(manager, "isNearHistoryGuard").mockReturnValue(true);
+    const f = await fixture({ history: manager, config: row.config, sessionKey: row.key });
+    await f.prepareRequest(100);
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(row.noted);
+    clearPromptCacheKeepWarmState();
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(0);
+  });
+
+  it("discards a cold idle summary that leaves too much history under the guard", async () => {
+    const f = await idleSession();
+    vi.spyOn(f.manager, "fitsHistoryGuardFrom").mockReturnValue(false);
     vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
       shouldCompact: true,
       historyDropped: false,
@@ -2932,6 +4035,256 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
   });
 
+  it.each([
+    ["commits nothing", true],
+    ["is refused before it is tried", false],
+  ])("rebuilds a waiting cold return once when its held summary %s", async (_name, toolSafe) => {
+    const f = await idleSession({ toolSafe });
+    const held = heldFor(f.manager);
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(f.onCompacted).toHaveBeenCalledOnce();
+    expect(waitForHeldSummary("warm-run", true)).toBe(false);
+    // The rebuilt request leaves the summary, still valid, for a later compaction.
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(compact).toHaveBeenCalledTimes(toolSafe ? 1 : 0);
+    expect(held).toBeDefined();
+    expect(heldFor(f.manager)).toBe(held);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("rebuilds a cold return without asking the utility model after a plugin cancels", async () => {
+    const before = vi.fn().mockReturnValueOnce({ cancel: true });
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({
+      createLateSummaryWriter,
+      extension(api) {
+        api.on("session_before_compact", before);
+      },
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(before).toHaveBeenCalledOnce();
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+  });
+
+  it("rebuilds a cold return when the utility model cannot be prepared", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        throw new Error("The account store cannot be read.");
+      },
+    });
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+  });
+
+  it("keeps the notes of a late summary when an older held summary goes away", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.row = f.scope;
+    await f.manager.appendMessageAsync({ role: "user", content: "and silver?", timestamp: 11 });
+    const lastReply = await f.manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "silver too" }], "stop", 12),
+    );
+    await f.manager.appendMessageAsync({ role: "user", content: "I am back", timestamp: 13 });
+    f.session.agent.state.messages = f.manager.buildSessionContext().messages;
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(heldFor(f.manager)).toBeUndefined();
+    await f.prepareRequest(100);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: lastReply },
+    });
+  });
+
+  it.each([
+    ["cannot be read", undefined],
+    ["is no longer in the transcript", "gone"],
+  ])("rebuilds a cold return when its last reply %s", async (_name, missingReply) => {
+    let breakHistory = () => {};
+    const lookup = vi.fn(() => {
+      if (!missingReply) {
+        throw new Error("history unavailable");
+      }
+      return [{ ...reply, id: missingReply }];
+    });
+    const request = vi.fn();
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        breakHistory();
+        return {
+          route: { provider: "utility", model: "small" },
+          createRequest: () => request,
+        };
+      },
+    });
+    const branch = f.manager[sessionManagerReadTranscriptBranch]();
+    const reply = expectDefined(
+      branch.findLast((entry) => entry.type === "message" && entry.message.role === "assistant"),
+      "last reply",
+    );
+    breakHistory = () => {
+      vi.spyOn(f.manager, sessionManagerReadTranscriptBranch).mockImplementationOnce(lookup);
+    };
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(compactionEntries(f.manager)).toEqual([]);
+  });
+
+  it("asks for no late summary while a ready one is kept after a failed append", async () => {
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({ createLateSummaryWriter });
+    vi.spyOn(f.manager, "appendCompactionAsync").mockRejectedValueOnce(new Error("disk is busy"));
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(heldFor(f.manager)).toBeDefined();
+    expect(compactionEntries(f.manager)).toEqual([]);
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+  });
+
+  it("keeps the notes of a late summary that was saved although its append failed", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    promptCacheKeepWarmState.held.clear();
+    const append = f.manager.appendCompactionAsync.bind(f.manager);
+    vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+      await append(...args);
+      throw new Error("lost acknowledgement");
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
+  });
+
+  it.each(["saves", "removes"] as const)(
+    "%s the row of a held summary when a transcript write is still open",
+    async (action) => {
+      const f = await idleSession();
+      const held = expectDefined(heldFor(f.manager), "held summary");
+      held.row = f.scope;
+      await persistIdleSummary(held);
+      const { generation } = held.source;
+      const entryId = await f.manager.appendMessageAsync({
+        role: "user",
+        content: "and silver?",
+        timestamp: 11,
+      });
+      const anchor = expectDefined(
+        await readActiveTranscriptEntryAnchorAsync({ ...f.scope, entryId: entryId! }),
+        "message anchor",
+      );
+      const changes: SessionRowChange[] = [];
+      const unsubscribe = sessionChanges.subscribeFacts((change) => {
+        changes.push(change);
+      });
+      try {
+        await capturePreparedTranscriptModelPromptProjection(
+          anchor,
+          "[media attached: notes.txt]\n\nand silver?",
+          () => {},
+        );
+      } finally {
+        unsubscribe();
+      }
+      await runOpenClawAgentWriteAdmission(
+        toDatabaseOptions(resolveSqliteTranscriptScope(anchor)),
+        async () => {
+          if (action === "removes") {
+            promptCacheKeepWarmState.held.discard(idleKey, held);
+          } else {
+            changes.forEach((change) => notePromptCacheKeepWarmChange(change, Date.now()));
+            expect(held.source.generation).not.toBe(generation);
+          }
+          await import("../../prompt-cache-idle-summary-store.js");
+          await nextTurn();
+          await nextTurn();
+        },
+        false,
+        undefined,
+        undefined,
+        undefined,
+        "transcript-only",
+      );
+      await vi.waitFor(() =>
+        expect(loadSessionEntry(f.scope)?.idleSummary?.source.generation).toBe(
+          action === "saves" ? held.source.generation : undefined,
+        ),
+      );
+    },
+  );
+
+  it("asks a plugin once when it cancels the compaction that applies a held summary", async () => {
+    const before = vi.fn().mockReturnValueOnce({ cancel: true });
+    const f = await idleSession({
+      endedAt: Date.now(),
+      extension(api) {
+        api.on("session_before_compact", before);
+      },
+    });
+    await expect(f.prepareRequest(7_000)).resolves.toBeUndefined();
+    expect(before).toHaveBeenCalledOnce();
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("saves the notes of a switched chat on the account that served it", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const previous = { provider: model.provider, model: model.id, authProfileId: "work" };
+    const f = await idleSession({
+      endedAt: Date.now(),
+      beforeBoundaryCompaction: checkpoint,
+      modelSwitch: { previous, previousAvailable: true },
+    });
+    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+    await expect(f.prepareRequest(7_000)).rejects.toThrow();
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true);
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+  });
+
   it("applies a held summary without the threshold memory checkpoint", async () => {
     const checkpoint = vi.fn(async () => "flushed");
     const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
@@ -2941,6 +4294,36 @@ describe("idle summary held by keep-warm", () => {
       summary: heldSummary,
     });
     expect(checkpoint).not.toHaveBeenCalled();
+  });
+
+  it("saves the notes that an early summary still needs before it applies it", async () => {
+    let compactionsAtCheckpoint: number | undefined;
+    const checkpoint = vi.fn(async () => {
+      compactionsAtCheckpoint = compactionEntries(f.manager).length;
+      return "flushed";
+    });
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+  });
+
+  it("leaves the notes that need the returning owner until after a cold return", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.notesDue = "return";
+    held.row = f.scope;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(heldFor(f.manager)).toBeUndefined();
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
   });
 
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
@@ -3087,7 +4470,7 @@ describe("idle summary held by keep-warm", () => {
       const assembled = JSON.stringify(first.onModelRequest.mock.calls[0]?.[1].messages);
       expect(assembled).toContain(original);
       expect(assembled).not.toContain(later);
-      expect(heldFor(manager)).toBeUndefined();
+      expect(heldFor(manager)).toBeDefined();
       expect(requests).toHaveLength(0);
       expect(first.onCompacted).toHaveBeenCalledOnce();
       const resumed = await fixture({
@@ -3557,22 +4940,18 @@ describe("idle summary held by keep-warm", () => {
       expect(ordinaryRequestMessages()).toContain("what is the codeword?");
       expect(lookup).not.toHaveBeenCalled();
       expect(compactionEntries(reopened)).toHaveLength(0);
-      expect(heldFor(manager)).toBeUndefined();
+      expect(heldFor(manager) !== undefined).toBe(change === "warm");
     },
   );
 
   it.each([
-    ["a reply after the summarized one", "reply"],
-    ["a model change", "model_change"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["the original generation was replaced", "generation"],
     ["another session reused the key", "sessionId"],
     ["another store reused the key", "storePath"],
-    ["an unsafe tool boundary", "unsafe"],
   ] as const)("discards a held summary after %s", async (_name, change) => {
     const f = await idleSession({
-      toolSafe: change !== "unsafe",
       ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
       ...(change === "off"
         ? {
@@ -3582,14 +4961,7 @@ describe("idle summary held by keep-warm", () => {
           }
         : {}),
     });
-    if (change === "reply") {
-      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
-      await f.manager.appendMessageAsync(
-        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
-      );
-    } else if (change === "model_change") {
-      await f.manager.appendModelChange(model.provider, "claude-other");
-    } else if (change === "sessionId" || change === "storePath" || change === "generation") {
+    if (change === "sessionId" || change === "storePath" || change === "generation") {
       const held = heldFor(f.manager)!;
       held.source = { ...held.source, [change]: "other" };
     }
@@ -3597,6 +4969,27 @@ describe("idle summary held by keep-warm", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it.each([
+    ["a reply after the summarized one", "reply"],
+    ["a model change", "model_change"],
+    ["an unsafe tool boundary", "unsafe"],
+  ] as const)("keeps a held summary for the trigger after %s", async (_name, change) => {
+    const f = await idleSession({ toolSafe: change !== "unsafe" });
+    if (change === "reply") {
+      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
+      await f.manager.appendMessageAsync(
+        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
+      );
+    } else if (change === "model_change") {
+      await f.manager.appendModelChange(model.provider, "claude-other");
+    }
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
   });
 
   it("keeps another model's held summary for its switch view and never commits it", async () => {
@@ -3607,7 +5000,6 @@ describe("idle summary held by keep-warm", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(heldFor(f.manager)).toBe(held);
-    // Back on its own route after another reply, the commit check refuses it as before.
     held.route.model = model.id;
     await f.manager.appendMessageAsync(
       createAssistant(model, [{ type: "text", text: "copper" }], "stop", 40),
@@ -3615,7 +5007,7 @@ describe("idle summary held by keep-warm", () => {
     const back = await fixture({ history: f.manager, config: idleOn });
     await back.submit("and now?");
     expect(compactionEntries(f.manager)).toHaveLength(0);
-    expect(heldFor(f.manager)).toBeUndefined();
+    expect(heldFor(f.manager)).toBe(held);
   });
 
   it.each([
@@ -3670,7 +5062,7 @@ describe("idle summary held by keep-warm", () => {
         });
       if (idleFailed) {
         compact.mockResolvedValueOnce(undefined);
-        await expect(f.prepareRequest()).rejects.toThrow("Context overflow");
+        await expect(f.prepareRequest()).resolves.toMatchObject({ messages: expect.any(Array) });
         expect(compact).toHaveBeenCalledTimes(2);
         expect(compactionEntries(manager)).toHaveLength(0);
         return;

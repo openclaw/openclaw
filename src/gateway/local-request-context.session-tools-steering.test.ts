@@ -14,6 +14,7 @@ import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import {
@@ -206,7 +207,7 @@ describe("sessions_send steering", () => {
     },
   );
 
-  it("commits accepted steering after the sending turn ends", async () => {
+  it.each(["commit", "restart"] as const)("settles a delayed steer on %s", async (outcome) => {
     await withParticipantSessionToolsFixture(async ({ cfg, turn, alice, bob }) => {
       expect(await turn.steer(alice)).toMatchObject({ status: "accepted" });
       await withDelayedSessionToolsSteering(
@@ -232,6 +233,29 @@ describe("sessions_send steering", () => {
           });
           await turn.complete();
           await setImmediate();
+          if (outcome === "restart") {
+            await receiver.restartAfterDequeue();
+            const stored = await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey: PARTICIPANT_SHARED,
+              sessionId: "participant-shared-id",
+              storePath: sessionToolsStorePath(cfg),
+            });
+            expect(stored.items).toMatchObject([
+              {
+                runId: "participant-delayed-steer",
+                state: "queued",
+                message: {
+                  content: expect.stringContaining(
+                    "Alice's accepted steering survives the sending turn",
+                  ),
+                },
+              },
+            ]);
+            const events = await sessionToolsTranscript(REQUESTER, "session-tools-requester-id");
+            expect(JSON.stringify(events)).not.toContain("restart-undelivered-send");
+            return;
+          }
           await receiver.commit();
           expect(receiver.pendingCount()).toBe(0);
           const messages = (

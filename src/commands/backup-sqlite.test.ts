@@ -139,6 +139,8 @@ describe("SQLite backup commands", () => {
       });
       expect(verified.manifest).toEqual(created.manifest);
       await expect(fs.readdir(scratchPath)).resolves.toEqual([]);
+      const defaultVerified = await backupSqliteVerifyCommand(runtime, created.snapshotPath, {});
+      expect(defaultVerified.manifest).toEqual(created.manifest);
 
       const restored = await backupSqliteRestoreCommand(runtime, created.snapshotPath, {
         target: restorePath,
@@ -163,6 +165,15 @@ describe("SQLite backup commands", () => {
       } finally {
         restoredDatabase.close();
       }
+    },
+  );
+
+  it.each(["", "   "])(
+    "rejects blank --scratch %j before reading the snapshot",
+    async (scratch) => {
+      await expect(
+        backupSqliteVerifyCommand(createRuntime(), state.path("missing-snapshot"), { scratch }),
+      ).rejects.toThrow("Missing required --scratch value.");
     },
   );
 

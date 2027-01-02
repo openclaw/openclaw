@@ -74,7 +74,10 @@ async function createArchiveSession(name: string, sessionId = `session-${name}`)
         identities: [sessionKey, id],
         assertAllowed: () => {},
       }),
-    archiveRequest: patchRequest(sessionKey, { archived: true, expectedSessionId: sessionId }),
+    archiveRequest: {
+      ...patchRequest(sessionKey, { archived: true, expectedSessionId: sessionId }),
+      timeoutMs: null,
+    },
   };
 }
 
@@ -285,8 +288,8 @@ describe("sessions tool self-snooze", () => {
 });
 
 describe("sessions tool self-archive", () => {
-  it.each(["current", "replaced"])(
-    "reports an unconfirmed deferred archive only to its authorized original generation (%s)",
+  it.each(["current", "committed", "replaced"])(
+    "reports a failed deferred archive only when the original chat is not archived (%s)",
     async (scenario) => {
       const replaced = scenario === "replaced";
       const controller = new AbortController();
@@ -302,6 +305,8 @@ describe("sessions tool self-archive", () => {
       const callGateway = vi.fn(async () => {
         if (replaced) {
           await update({ sessionId: "replacement-session-id", updatedAt: 2 });
+        } else if (scenario === "committed") {
+          await update({ sessionId, updatedAt: 2, archivedAt: Date.now() });
         }
         throw new Error("Transport failed: Bearer synthetic-private-token /private/session/path");
       });
@@ -348,11 +353,10 @@ describe("sessions tool self-archive", () => {
             expect.objectContaining({
               type: "custom_message",
               customType: "session-archive-failed",
-              content:
-                "The scheduled session archive could not be confirmed. Check whether this session is archived before trying again.",
+              content: "This session wasn’t archived. Ask OpenClaw to try again.",
               display: true,
               excludeFromContext: true,
-              details: { operation: "archive", outcome: "unconfirmed" },
+              details: { operation: "archive", outcome: "failed" },
             }),
           );
           expect(JSON.stringify(recorded)).not.toContain("synthetic-private-token");
@@ -365,6 +369,38 @@ describe("sessions tool self-archive", () => {
       }
     },
   );
+
+  it.each([
+    { repeat: "succeeds", calls: 2, outcome: null },
+    { repeat: "fails", calls: 2, outcome: "failed" },
+    { repeat: "is unsafe after a lost connection", calls: 1, outcome: "unconfirmed" },
+  ])("repeats a rejected archive at most once: $repeat", async ({ repeat, calls, outcome }) => {
+    const { sessionId, createTool, beginAdmission, archiveRequest, update, events } =
+      await createArchiveSession("archive-repeat");
+    const callGateway = vi.fn(async () => {
+      if (calls === 1) {
+        throw Object.assign(new Error("connection lost"), { code: "ECONNRESET" });
+      }
+      if (callGateway.mock.calls.length === 1 || repeat === "fails") {
+        expect(callGateway.mock.calls.length).toBeLessThanOrEqual(calls);
+        throw Object.assign(new Error("Session did not finish stopping."), { retryable: true });
+      }
+      await update({ sessionId, updatedAt: 2, archivedAt: Date.now() });
+      return { ok: true };
+    });
+    using continuation = vi.spyOn(inProcessGateway, "runWithGatewayToolContinuationContext");
+    await withAdmission(await beginAdmission(), () =>
+      archive(createTool(callGateway as never), "archive-repeat"),
+    );
+    await Promise.all(continuation.mock.results.map((result) => result.value));
+    expect(callGateway.mock.calls).toEqual(Array.from({ length: calls }, () => [archiveRequest]));
+    const notices = (await events()).filter(
+      (event) => asNullableRecord(event)?.type === "custom_message",
+    );
+    expect(notices.map((event) => asNullableRecord(event)?.details)).toEqual(
+      outcome ? [{ operation: "archive", outcome }] : [],
+    );
+  });
 
   it("returns success before a detached dynamic-tool self-archive commits", async () => {
     const { sessionKey, sessionId, createTool, beginAdmission, archiveRequest, update, load } =

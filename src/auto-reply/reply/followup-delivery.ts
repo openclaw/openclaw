@@ -228,6 +228,43 @@ export async function resolveFollowupDeliveryDecision(params: {
     }),
   );
   let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
+  const waitingStatusParams = {
+    completion,
+    continuationPending: result.meta?.continuationPending === true,
+    mediaContinuation:
+      result.meta?.continuationPending === true &&
+      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
+    yielded: result.meta?.yielded === true,
+    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
+    hasVisibleMessageDelivery:
+      hasCommittedSourceReplyDeliveryEvidence(result) ||
+      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
+      result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+  };
+  const waitingStatusPayload = terminalRunFailed
+    ? undefined
+    : buildWaitingStatusPayload(waitingStatusParams);
+  const suppress = async (reason: "silent" | "message-tool-only") => {
+    if (!terminalRunFailed && pendingContinuation && opts?.adoptContinuationProgressDraft) {
+      await attachWaitingStatusProgressContinuation({
+        adoptContinuationProgressDraft: opts.adoptContinuationProgressDraft,
+        runId: execution.runId,
+        acceptedSessionSpawns: result.acceptedSessionSpawns,
+        operation: turn.operation,
+      });
+    }
+    return { kind: "suppress" as const, reason };
+  };
+  if (waitingStatusPayload) {
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      runId: execution.runId,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -236,7 +273,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     authoredSilence,
   );
   if (quietFinal && sourcePayloads.length === 0) {
-    return { kind: "suppress" as const, reason: "silent" as const };
+    return suppress("silent");
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
@@ -310,30 +347,6 @@ export async function resolveFollowupDeliveryDecision(params: {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
   }
-  const waitingStatusParams = {
-    completion,
-    continuationPending: result.meta?.continuationPending === true,
-    mediaContinuation:
-      result.meta?.continuationPending === true &&
-      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
-    yielded: result.meta?.yielded === true,
-    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
-    hasVisibleMessageDelivery:
-      hasCommittedSourceReplyDeliveryEvidence(result) ||
-      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
-      result.didSendDeterministicApprovalPrompt === true,
-    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
-  };
-  const waitingStatusPayload = terminalRunFailed
-    ? undefined
-    : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
-    await attachWaitingStatusProgressContinuation({
-      payload: waitingStatusPayload,
-      acceptedSessionSpawns: result.acceptedSessionSpawns,
-      operation: turn.operation,
-    });
-  }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&
       isInteractive &&
@@ -360,26 +373,29 @@ export async function resolveFollowupDeliveryDecision(params: {
   if (accounting.diagnosticsPayload && payloads.length > 0) {
     payloads.push(...preparePayloads([accounting.diagnosticsPayload]));
   }
-  const responseUsageLine = await resolveResponseUsageLine({
-    preparePricing: accounting.preparePricing,
-    config: turn.config,
-    sessionRaw: turn.session.current()?.responseUsage,
-    channel: resolveOriginMessageProvider({
-      originatingChannel: turn.queued.originatingChannel,
-      provider: turn.queued.run.messageProvider,
-    }),
-    usage: accounting.usage,
-    provider: accounting.providerUsed,
-    model: accounting.modelUsed,
-    preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
-    replyUsageState: accounting.replyUsageState,
-  });
+  const completedSourceUsageFooter =
+    sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" && completedSourceDelivery;
+  const skipEmptyPendingUsageFooter =
+    payloads.length === 0 && completion.outcome === "pending" && !completedSourceUsageFooter;
+  const responseUsageLine = skipEmptyPendingUsageFooter
+    ? undefined
+    : await resolveResponseUsageLine({
+        preparePricing: accounting.preparePricing,
+        config: turn.config,
+        sessionRaw: turn.session.current()?.responseUsage,
+        channel: resolveOriginMessageProvider({
+          originatingChannel: turn.queued.originatingChannel,
+          provider: turn.queued.run.messageProvider,
+        }),
+        usage: accounting.usage,
+        provider: accounting.providerUsed,
+        model: accounting.modelUsed,
+        preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
+        replyUsageState: accounting.replyUsageState,
+      });
   let sourceUsageFooter: ReplyPayload | undefined;
   if (responseUsageLine) {
-    if (
-      sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" &&
-      hasCompletedSourceReplyDeliveryEvidence(result)
-    ) {
+    if (completedSourceUsageFooter) {
       sourceUsageFooter = markReplyPayloadForSourceSuppressionDelivery({
         text: responseUsageLine,
         isStatusNotice: true,
@@ -397,7 +413,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true,
     );
     if (payloads.length === 0) {
-      return { kind: "suppress" as const, reason: "message-tool-only" as const };
+      return suppress("message-tool-only");
     }
   }
   if (execution.outcome.automation) {
@@ -405,7 +421,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   return payloads.length > 0
     ? { kind: "deliver" as const, payloads, resolved: runtimeResolved }
-    : { kind: "suppress" as const, reason: "silent" as const };
+    : suppress("silent");
 }
 
 export async function deliverFollowupDecision(params: {
@@ -486,7 +502,10 @@ export async function deliverFollowupDecision(params: {
   const kind = params.kind ?? "final";
   const observe = (payload: ReplyPayload) =>
     onObservedReplyDelivery?.(
-      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+      kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        !isHostNoticePayload(payload) &&
+        !getReplyPayloadMetadata(payload)?.continuationStatus,
     );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;

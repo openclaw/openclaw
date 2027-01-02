@@ -196,7 +196,7 @@ class VoiceWakeManagerTest {
       manager.setEnabled(true)
       manager.setSuppressed(VoiceWakeSuppressionReason.VoiceCapture, true)
 
-      assertEquals("Paused", manager.statusText.value)
+      assertEquals("Paused until other voice activity ends", manager.statusText.value)
       assertEquals(1, recognizer.stopCount)
 
       manager.setSuppressed(VoiceWakeSuppressionReason.VoiceCapture, false)
@@ -214,7 +214,7 @@ class VoiceWakeManagerTest {
       manager.setSuppressed(VoiceWakeSuppressionReason.VoiceCapture, true)
 
       assertTrue(recognizer.stopCallbackCompleted)
-      assertEquals("Paused", manager.statusText.value)
+      assertEquals("Paused until other voice activity ends", manager.statusText.value)
     }
 
   @Test
@@ -229,7 +229,7 @@ class VoiceWakeManagerTest {
       manager.setSuppressed(VoiceWakeSuppressionReason.VoiceCapture, true)
       manager.setSuppressed(VoiceWakeSuppressionReason.Camera, false)
 
-      assertEquals("Paused", manager.statusText.value)
+      assertEquals("Paused until other voice activity ends", manager.statusText.value)
       assertEquals(1, recognizer.startCount)
 
       manager.setSuppressed(VoiceWakeSuppressionReason.VoiceCapture, false)
@@ -247,7 +247,7 @@ class VoiceWakeManagerTest {
       manager.setSuppressed(VoiceWakeSuppressionReason.Camera, true, revision = 2)
       manager.setSuppressed(VoiceWakeSuppressionReason.Camera, false, revision = 1)
 
-      assertEquals("Paused", manager.statusText.value)
+      assertEquals("Paused until other voice activity ends", manager.statusText.value)
       assertEquals(1, recognizer.startCount)
     }
 
@@ -277,7 +277,7 @@ class VoiceWakeManagerTest {
       runCurrent()
 
       assertTrue(commandCancelled)
-      assertEquals("Paused", manager.statusText.value)
+      assertEquals("Paused until other voice activity ends", manager.statusText.value)
     }
 
   @Test

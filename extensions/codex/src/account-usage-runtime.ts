@@ -90,10 +90,18 @@ export async function handleCodexAccountUsage({
       if (current && !isDeepStrictEqual(current.profiles[profileId], credential)) {
         throw new Error("Account credentials changed. Refresh Models and try again.");
       }
-      const snapshot = buildCodexAppServerUsageSnapshot(usage.rateLimits, {
-        accountDetails: true,
-      });
-      respond(true, { updatedAt: Date.now(), providers: [snapshot] });
+      const updatedAt = usage.updatedAt ?? Date.now();
+      const built = buildCodexAppServerUsageSnapshot(usage.rateLimits, { accountDetails: true });
+      const snapshot = {
+        ...built,
+        windows: usage.updatedAt
+          ? built.windows.map(({ durationMs, ...window }) =>
+              window.groupLabel ? window : { ...window, ...(durationMs ? { durationMs } : {}) },
+            )
+          : built.windows,
+        updatedAt,
+      };
+      respond(true, { updatedAt, providers: [snapshot] });
     };
 
     if (isUserModelAuthProfileId(profileId)) {

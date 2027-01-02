@@ -868,6 +868,21 @@ it("corrects a deadline from retained source lines and replays the generated rec
   );
 });
 
+it("saves a page citing a saved claim's source by ID and lines", async () => {
+  const s = await seeded();
+  const { evidence } = await s.tool("knowledge_record", { id: s.claim.id, includeEvidence: true });
+  const { excerpt: _excerpt, quote: _quote, ...retained } = evidence[0];
+  const lines = { start_line: 1, end_line: 1 };
+  const save = (attachment: Record<string, unknown>) =>
+    s.page("Garden Pilot plan", "project", { attachments: [attachment] });
+  const { source, path: file, sha256 } = retained;
+  await expect(save({ source, path: file, sha256, ...lines })).rejects.toThrow(
+    /same retained source/,
+  );
+  const page = await save({ source, ...lines });
+  expect((await s.detail(page.id)).metadata.evidence).toEqual([{ ...retained, ...lines }]);
+});
+
 it("corrects an active claim with fences copied from one scoped search", async () => {
   const s = await seeded();
   const query = { query: "option", kind: "claim" };

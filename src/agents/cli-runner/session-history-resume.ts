@@ -7,7 +7,10 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../sessions/input-provenance.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
-import type { TranscriptModelRow } from "../../shared/transcript-model-context.js";
+import {
+  isSchedulerNoticeMessage,
+  type TranscriptModelRow,
+} from "../../shared/transcript-model-context.js";
 import { isOpenClawAutomationResultMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionEntry, SessionMessageEntry } from "../sessions/session-manager.js";
 
@@ -200,6 +203,15 @@ export function selectCliResumeEntries(
   if (!fork) {
     return entries.slice(start);
   }
+  const cursorStart =
+    binding?.forkNextResume && binding.transcriptCursor
+      ? resolveCliTranscriptResumeStart({
+          entries,
+          binding: { ...binding, forkNextResume: undefined },
+          localSessionId,
+          windowStart,
+        })
+      : undefined;
 
   const stoppedInputs = new Set<string>();
   const answeredInputs = new Set<string>();
@@ -212,7 +224,18 @@ export function selectCliResumeEntries(
       answeredInputs.add(buildRunUserTurnIdempotencyKey(runId));
     }
   }
-  const turns: SessionEntry[] = [];
+  const turns: SessionEntry[] =
+    cursorStart === undefined
+      ? []
+      : entries
+          .slice(cursorStart, start)
+          .filter(
+            (entry) =>
+              entry.type === "message" &&
+              eligible.has(entry) &&
+              modelRow(entry) === "replay" &&
+              isOpenClawAutomationResultMessage(entry.message),
+          );
   const steeredInputs = new Map<string, SessionEntry[]>();
   let followingInputSelected = false;
   let followingReply = false;
@@ -233,7 +256,8 @@ export function selectCliResumeEntries(
       }
       followingInputSelected = false;
     } else if (message.role === "assistant") {
-      followingReply ||= !isOpenClawAutomationResultMessage(message);
+      followingReply ||=
+        !isOpenClawAutomationResultMessage(message) && !isSchedulerNoticeMessage(message);
       if (row !== "replay") {
         continue;
       }
@@ -241,6 +265,8 @@ export function selectCliResumeEntries(
       const key = stoppedPromptKey(message);
       if (key !== undefined) {
         stoppedInputs.add(key);
+      }
+      if (key !== undefined || isOpenClawAutomationResultMessage(message)) {
         turns.push(entry);
       }
     } else if (message.role === "user") {

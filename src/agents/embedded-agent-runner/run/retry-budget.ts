@@ -1,5 +1,6 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "../../runtime-plan/prepare-auth.types.js";
+import type { EmbeddedRunFailureSignal } from "../result.types.js";
 
 export type RunRetryKind = "progress_continuation" | "recovery";
 
@@ -32,9 +33,16 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
   }
 }
 
+type CronExecExitReceipt = { readonly succeeded: boolean };
+
 export type RunModelWorkState = {
+  toolRepeatRecovery?: { recoveriesUsed: number };
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
+  // Only a typed cron denial survives retries, not the attempt's other tool errors.
+  pendingCronExecDenial?: EmbeddedRunFailureSignal;
+  trackCronExecExit?: (id: string) => CronExecExitReceipt | undefined;
+  cronExecRecoveryReceipts?: Set<CronExecExitReceipt>;
   offline?: Promise<boolean>;
   waitsForNetwork?: boolean;
 };
@@ -43,6 +51,8 @@ export type ProviderRetryState = RunModelWorkState & {
   transientRetryCount: number;
   outputLimitRetryCount: number;
   idleRetryCount: number;
+  silentSinceMs: number | null;
+  silentNoticeSent: boolean;
   rateLimitSeen: boolean;
   rateLimitProfileRotations: number;
   rateLimitRotation?: PrepareAgentRuntimeAuthPlanParams["rateLimitRotation"];
@@ -57,6 +67,8 @@ export function createProviderRetryState(): ProviderRetryState {
     transientRetryCount: 0,
     outputLimitRetryCount: 0,
     idleRetryCount: 0,
+    silentSinceMs: null,
+    silentNoticeSent: false,
     rateLimitSeen: false,
     rateLimitProfileRotations: 0,
     sharedTpmFallback: false,

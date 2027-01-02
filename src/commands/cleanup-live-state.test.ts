@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import {
   assertNoUnmigratedWorkspaceState,
@@ -86,6 +87,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { shortenHomeInString } from "../utils.js";
 import { resolveCleanupPlanForDryRun } from "./cleanup-plan.js";
+import { pauseRemovalAt } from "./cleanup-removal.test-support.js";
 import * as cleanupUtils from "./cleanup-utils.js";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
@@ -113,10 +115,14 @@ const { uninstallCommand } = await import("./uninstall.js");
 
 const liveOwners = new Set<ChildProcess>();
 const testStates = new Set<OpenClawTestState>();
+const pendingCleanups = new Map<Promise<void>, () => void>();
 
 async function stopLiveStateOwner(child: ChildProcess): Promise<void> {
   liveOwners.delete(child);
   if (child.exitCode !== null || child.signalCode !== null) {
+    if (child.exitCode !== 0 || child.signalCode !== null) {
+      throw new Error("live cleanup child did not release and exit normally");
+    }
     return;
   }
   child.send?.("close");
@@ -126,17 +132,25 @@ async function stopLiveStateOwner(child: ChildProcess): Promise<void> {
   } finally {
     clearTimeout(forceKill);
   }
+  if (child.exitCode !== 0 || child.signalCode !== null) {
+    throw new Error("live cleanup child did not release and exit normally");
+  }
 }
 
 afterEach(async () => {
-  const results = await Promise.allSettled([
-    ...[...liveOwners].map((child) => stopLiveStateOwner(child)),
-    ...[...testStates].map((state) => state.cleanup()),
-  ]);
+  // A failed assertion can strand reset inside a filesystem spy. Drain it
+  // before stopping the contender, restoring spies or deleting test state.
+  for (const resume of pendingCleanups.values()) {
+    resume();
+  }
+  const results = await Promise.allSettled(pendingCleanups.keys());
+  pendingCleanups.clear();
+  results.push(...(await Promise.allSettled([...liveOwners].map(stopLiveStateOwner))));
   liveOwners.clear();
+  vi.restoreAllMocks();
+  results.push(...(await Promise.allSettled([...testStates].map((state) => state.cleanup()))));
   testStates.clear();
   configState.isNixMode = false;
-  vi.restoreAllMocks();
   vi.clearAllMocks();
   const failures = results.filter((result) => result.status === "rejected");
   if (failures.length > 0) {
@@ -147,22 +161,47 @@ afterEach(async () => {
   }
 });
 
-async function startLiveStateOwner(state: OpenClawTestState): Promise<ChildProcess> {
+async function startLiveStateOwner(
+  state: OpenClawTestState,
+  role: "owner" | "contender" = "owner",
+): Promise<ChildProcess> {
   const lockModuleUrl = pathToFileURL(path.resolve("src/infra/gateway-lock.ts")).href;
   const script = `
     import path from "node:path";
     import { DatabaseSync } from "node:sqlite";
-    const { acquireGatewayLock } = await import(${JSON.stringify(lockModuleUrl)});
-    const lock = await acquireGatewayLock({ allowInTests: true, env: process.env, port: 18789 });
-    if (!lock) throw new Error("live owner did not acquire the Gateway lock");
-    const databasePath = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
-    const database = new DatabaseSync(databasePath);
-    database.exec("PRAGMA journal_mode = WAL; CREATE TABLE live_owner (value TEXT); INSERT INTO live_owner VALUES ('held');");
+    const { acquireGatewayLock, isGatewayLifecycleContentionError } = await import(${JSON.stringify(lockModuleUrl)});
+    const contender = process.argv.at(-1) === "contender";
+    const acquire = () => acquireGatewayLock({
+      allowInTests: true, env: process.env, port: 18789,
+      ...(contender ? { timeoutMs: 250, pollIntervalMs: 25 } : {}),
+    });
+    let lock, database;
+    if (!contender) {
+      lock = await acquire();
+      if (!lock) throw new Error("live owner did not acquire the Gateway lock");
+      const databasePath = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
+      database = new DatabaseSync(databasePath);
+      database.exec("PRAGMA journal_mode = WAL; CREATE TABLE live_owner (value TEXT); INSERT INTO live_owner VALUES ('held');");
+    }
     process.send?.("ready");
     process.on("message", async (message) => {
+      if (message === "acquire") {
+        let acquired;
+        try {
+          acquired = await acquire();
+        } catch (error) {
+          if (!isGatewayLifecycleContentionError(error)) throw error;
+          process.send?.({ acquired: false, name: error.name });
+          return;
+        }
+        if (!acquired) throw new Error("contender did not get an ownership result");
+        await acquired.release();
+        process.send?.({ acquired: true });
+        return;
+      }
       if (message !== "close") return;
-      database.close();
-      await lock.release().catch(() => undefined);
+      database?.close();
+      await lock?.release();
       process.exit(0);
     });
     setInterval(() => {}, 1_000);
@@ -173,7 +212,16 @@ async function startLiveStateOwner(state: OpenClawTestState): Promise<ChildProce
   }
   const child = spawn(
     process.execPath,
-    ["--import", "tsx", "--input-type=module", "--eval", script, "openclaw", "gateway"],
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--eval",
+      script,
+      "openclaw",
+      "gateway",
+      ...(role === "contender" ? [role] : []),
+    ],
     { cwd: path.resolve("."), env, stdio: ["ignore", "ignore", "pipe", "ipc"] },
   );
   liveOwners.add(child);
@@ -510,7 +558,7 @@ function runCleanup(
 }
 
 it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
-  "keeps Windows terminal installations without changing POSIX cleanup (%s)",
+  "keeps managed terminal installations for retained cleanup scopes (%s)",
   async (scope) => {
     const state = await makeState();
     const windows = process.platform === "win32";
@@ -534,7 +582,8 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
 
     await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
-    if (!windows) {
+    const keepsTerminal = windows || (process.platform === "linux" && scope !== "full uninstall");
+    if (!keepsTerminal) {
       for (const file of [launcher, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
@@ -542,7 +591,7 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
       expect(await fs.readFile(launcher)).toEqual(content);
       expect(await fs.readFile(node, "utf8")).toBe("runtime");
     }
-    if (windows || (process.platform === "darwin" && scope !== "full uninstall")) {
+    if (keepsTerminal || (process.platform === "darwin" && scope !== "full uninstall")) {
       expect(await fs.readFile(entry, "utf8")).toBe("cli");
     } else {
       await expect(fs.stat(entry)).rejects.toMatchObject({ code: "ENOENT" });
@@ -585,14 +634,22 @@ it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
   },
 );
 
-it.runIf(process.platform === "linux")("removes state when bin is a symlink loop", async () => {
+it.runIf(process.platform === "linux").for([
+  ["symlink loop", "full uninstall"],
+  ["file", "state-only uninstall"],
+  ["file", "reset"],
+] as const)("removes state with a %s at bin during %s", async ([bin, scope]) => {
   const state = await makeState();
   const runtime = "tools/node-v24.24.0";
   await state.writeJson(`${runtime}/lib/node_modules/openclaw/package.json`, { name: "openclaw" });
   await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
-  await fs.symlink("bin", state.statePath("bin"));
+  if (bin === "symlink loop") {
+    await fs.symlink("bin", state.statePath("bin"));
+  } else {
+    await state.writeText("bin", "remove");
+  }
 
-  await runCleanup(true, quietRuntime(), true);
+  await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
   await expect(fs.lstat(state.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
 });
@@ -2781,6 +2838,63 @@ it.each([
       await expect(fs.access(state.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
     }
     await expect(fs.access(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.each(["config", "credentials"] as const)(
+  "holds session-scope ownership through %s removal",
+  async (target) => {
+    const state = await makeState({ OPENCLAW_OAUTH_DIR: undefined });
+    state.envVars.XDG_CACHE_HOME = state.path("cache");
+    state.applyEnv();
+    state.env.XDG_CACHE_HOME = state.envVars.XDG_CACHE_HOME;
+    await state.writeConfig({ agents: { entries: { main: { workspace: state.workspaceDir } } } });
+    await state.writeText("credentials/synthetic.txt", "synthetic credential");
+    const { session } = await seedClosedSession(
+      state,
+      "agent:main:reset-ownership",
+      "reset-ownership",
+    );
+    const contender = await startLiveStateOwner(state, "contender");
+    const requestOwnership = async () => {
+      const reply = Promise.race([
+        once(contender, "message").then(([message]) => message),
+        once(contender, "exit").then(([code, signal]) => {
+          throw new Error(`ownership contender exited before replying (${code ?? signal})`);
+        }),
+      ]);
+      contender.send("acquire");
+      return reply;
+    };
+    const credentials = state.statePath("credentials");
+    const pathname = target === "config" ? state.configPath : credentials;
+    const pause = pauseRemovalAt(pathname, target === "config" ? "unlink" : "rm");
+    const cleanup = resetCommand(quietRuntime(), {
+      scope: "config+creds+sessions",
+      yes: true,
+      nonInteractive: true,
+    });
+    pendingCleanups.set(cleanup, pause.resume);
+    await awaitGateBeforeSettlement(
+      pause.started,
+      cleanup,
+      "reset did not reach the selected removal boundary",
+    );
+
+    await expect(fs.access(pathname)).resolves.toBeUndefined();
+    await expect(requestOwnership()).resolves.toMatchObject({
+      acquired: false,
+      name: "GatewayLockError",
+    });
+
+    pause.resume();
+    await expect(cleanup).resolves.toBeUndefined();
+    pendingCleanups.delete(cleanup);
+    await expect(fs.access(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(credentials)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(requestOwnership()).resolves.toEqual({ acquired: true });
+    await stopLiveStateOwner(contender);
+    expect(loadSessionEntry(session)).toBeUndefined();
   },
 );
 

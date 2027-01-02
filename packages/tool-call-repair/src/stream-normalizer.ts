@@ -41,7 +41,14 @@ export type PlainTextToolCallMessageNormalization =
   | (PlainTextToolCallMessageProjection & { kind: "promoted" | "scrubbed" })
   | undefined;
 
+type QueuedEventTiming = {
+  append(source: Record<string, unknown>, merged: Record<string, unknown>): void;
+  project(target: Record<string, unknown>): void;
+};
+
 export type PlainTextToolCallStreamNormalizerOptions = {
+  captureQueuedEvent?: (source: Record<string, unknown>) => QueuedEventTiming;
+  projectEventTiming?: (source: object, target: Record<string, unknown>, replayed: boolean) => void;
   createPromotedToolCallEvents(message: Record<string, unknown>): Iterable<unknown>;
   matcher: PlainTextToolCallNameMatcher;
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
@@ -171,12 +178,12 @@ function queuePendingEvent(pending: PendingState, record: Record<string, unknown
     if (Object.hasOwn(record, "partial")) {
       previous.partial = record.partial;
     }
-  } else {
-    const event = { ...record };
-    pending.entries.push(event);
-    if (pending.kind === "candidate") {
-      pending.entryOffsets.set(event, pending.buffer.length);
-    }
+    return;
+  }
+  const event = { ...record };
+  pending.entries.push(event);
+  if (pending.kind === "candidate") {
+    pending.entryOffsets.set(event, pending.buffer.length);
   }
 }
 
@@ -481,13 +488,16 @@ export async function* normalizePlainTextToolCallStreamEvents(
     const projected = projectEventIndex(record, projection);
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
+  const auxiliarySources = options.captureQueuedEvent
+    ? new WeakMap<object, QueuedEventTiming>()
+    : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
     projection?: PlainTextToolCallMessageProjection,
   ): Record<string, unknown> | undefined => {
     let eventProjection = projection ?? scrubSnapshot(event.partial, true, true);
     if (!eventProjection) {
-      return { ...event };
+      return event;
     }
     let projected = projectEventIndex(event, eventProjection);
     if (!projected && projection) {
@@ -497,9 +507,15 @@ export async function* normalizePlainTextToolCallStreamEvents(
       }
       projected = projectEventIndex(event, eventProjection);
     }
-    return projected && Object.hasOwn(event, "partial")
-      ? { ...projected, partial: eventProjection.message }
-      : projected;
+    const output =
+      projected && Object.hasOwn(event, "partial")
+        ? { ...projected, partial: eventProjection.message }
+        : projected;
+    const original = auxiliarySources?.get(event);
+    if (output && original) {
+      auxiliarySources?.set(output, original);
+    }
+    return output;
   };
   const forceProjectPendingAux = (
     candidate: PendingState,
@@ -629,8 +645,17 @@ export async function* normalizePlainTextToolCallStreamEvents(
     return output;
   };
 
-  const emit = (event: unknown): unknown => {
+  let projectionSource: Record<string, unknown> | undefined;
+  const emit = (event: unknown, replayed = false): unknown => {
     const record = asOptionalObjectRecord(event);
+    if (record && projectionSource && record !== projectionSource) {
+      const original = auxiliarySources?.get(record);
+      if (original) {
+        original.project(record);
+      } else {
+        options.projectEventTiming?.(projectionSource, record, replayed);
+      }
+    }
     if (record?.type === "text_delta" && typeof record.delta === "string") {
       const key = eventContentIndex(record);
       emittedTextUnits.set(key, (emittedTextUnits.get(key) ?? 0) + record.delta.length);
@@ -639,7 +664,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
   };
   function* emitAll(events: Iterable<unknown>) {
     for (const event of events) {
-      yield emit(event);
+      yield emit(event, true);
     }
   }
 
@@ -683,7 +708,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
           const emittedUnits = emittedTextUnits.get(eventContentIndex(pending.template)) ?? 0;
           const novelText = sanitizedText.slice(projectedText ? emittedUnits : 0);
           if (novelText) {
-            yield emit(createSyntheticTextDelta(template, novelText, projection.message));
+            yield emit(createSyntheticTextDelta(template, novelText, projection.message), true);
           }
         }
       }
@@ -693,6 +718,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
 
   for await (const sourceEvent of source) {
     let record = asOptionalObjectRecord(sourceEvent);
+    projectionSource = record;
     if (!record) {
       yield emit(sourceEvent);
       continue;
@@ -760,7 +786,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
             const projectedText = projection && projectedTextForEvent(record, projection);
             const novelText = projectedText?.slice(emittedTextUnits.get(key) ?? 0);
             if (novelText && projection) {
-              yield emit(createSyntheticTextDelta(record, novelText, projection.message));
+              yield emit(createSyntheticTextDelta(record, novelText, projection.message), true);
             }
             pending = undefined;
             scrubFuturePartials = true;
@@ -879,6 +905,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
                   novelVisiblePrefix,
                   asOptionalObjectRecord(visibleProjection?.message),
                 ),
+                authoritative,
               );
             }
           }
@@ -1030,7 +1057,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
         const novelText = sanitizedText.slice(novelOffset);
         preserveTerminalContentIndexes ||= sanitizedText.length > 0 && contentIndex > 0;
         if (novelText) {
-          yield emit(createSyntheticTextDelta(pending.template, novelText, partial));
+          yield emit(createSyntheticTextDelta(pending.template, novelText, partial), true);
         }
         lineStarts.set(key, nextAtLineStart(lineStarts.get(key) ?? true, sanitizedText));
         advanceProtectionContext(sanitizedText);
@@ -1141,6 +1168,15 @@ export async function* normalizePlainTextToolCallStreamEvents(
       continue;
     }
     queuePendingEvent(pending, record);
+    const tail = pending.entries.at(-1);
+    if (auxiliarySources && tail && projectionSource) {
+      let timing = auxiliarySources.get(tail);
+      if (!timing && options.captureQueuedEvent) {
+        timing = options.captureQueuedEvent(projectionSource);
+        auxiliarySources.set(tail, timing);
+      }
+      timing?.append(projectionSource, tail);
+    }
     if (pending.entryBytes <= MAX_PAYLOAD_BYTES && pending.entries.length <= MAX_PENDING_EVENTS) {
       continue;
     }

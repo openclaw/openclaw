@@ -1124,6 +1124,32 @@ describe("delivery-queue recovery", () => {
     expect(afterUnknownSendTerminal).toHaveBeenCalledOnce();
     await expect(fs.stat(artifact)).rejects.toThrow();
   });
+  it.each([false, true])(
+    "rejecting a final retry only proves failure if the original was not sent (proven: %s)",
+    async (proven) => {
+      const id = await enqueue({ retryAmbiguousFinalText: true, requiresProducerClaim: true });
+      const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+      assert(claim);
+      await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
+      using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      if (proven) {
+        reconcileAs({ status: "not_sent" });
+      }
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      try {
+        deliver.mockRejectedValue(permanentRejection);
+        await recover({ deliver });
+        expect(deliver).toHaveBeenCalledOnce();
+        expectPayloadAudits(auditEvents, id, [{ outcome: proven ? "failed" : "unknown" }]);
+        await closeStateDatabaseForTest();
+        await recover({ deliver });
+        expect(deliver).toHaveBeenCalledOnce();
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
   it("terminalizes permanent provider errors without backoff", async () => {
     const id = await enqueue({ channel: "matrix", to: "!room:example" });
     deliver = vi
