@@ -270,6 +270,21 @@ it("keeps the configured retry window for a silent model", async () => {
   await checkRetry(idleRetry, false);
 });
 
+it("keeps a closing request on its account while the model is silent", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  const advanceAttemptAuthProfile = vi.fn(async () => true);
+  controller = createRetryController({
+    fallbackConfigured: true,
+    runParams: { isFinalFallbackAttempt: false, timeoutMs: 3_600_000 },
+    runtime: { advanceAttemptAuthProfile },
+  });
+  for (let count = 0; count < 6; count += 1) {
+    await checkRetry({ ...idleRetry, closingRequest: true });
+  }
+  expect(advanceAttemptAuthProfile).not.toHaveBeenCalled();
+});
+
 it("stops asking once the model has been silent for the run's time limit", async () => {
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));

@@ -188,7 +188,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     hasTerminalToolPresentation: boolean;
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
-    waitForModel: () => Promise<boolean>;
+    waitForModel: (retry: { reason: "timeout"; closingRequest: true }) => Promise<boolean>;
   };
 }) {
   const initial = input.initial;
@@ -246,8 +246,9 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   try {
     let finalizationAttempt = 0;
     for (;;) {
+      finalizationAttempt += 1;
       assertFinalizationActive();
-      const runFinalization = () =>
+      const runFinalization = (): ReturnType<typeof runPreparedSettledTurnFinalization> =>
         runPreparedSettledTurnFinalization({
           attempt: finalizationParams,
           settledAttempt: initial.attempt,
@@ -257,9 +258,12 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           abortSignal: input.finalization.abortSignal,
         }).catch(async (error: unknown) => {
           const silent = error instanceof SilentSettledTurnFinalizationError;
-          if (!silent || !(await input.finalization.waitForModel())) {
+          const retry = { reason: "timeout", idleTimedOut: true, closingRequest: true } as const;
+          if (!silent || !(await input.finalization.waitForModel(retry))) {
             throw error;
           }
+          assertFinalizationActive();
+          return runFinalization();
         });
       const finalization = finalizationParams.sessionManager
         ? await withSessionManagerWriteAssertion(
@@ -269,10 +273,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           )
         : await runFinalization();
       assertFinalizationActive();
-      if (!finalization) {
-        continue;
-      }
-      finalizationAttempt += 1;
       finalizerAnswered = finalization.outcome === "answered";
       attempt = finalization.attempt;
       mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, attempt.attemptUsage);

@@ -692,13 +692,17 @@ it.each(["chat", "scheduled"] as const)(
   },
 );
 
-it.each([false, true])(
-  "answers once when the model goes silent after an empty answer (command still running: %s)",
+it.each([
+  { backup: "none", toolStaysInBackground: false },
+  { backup: "none", toolStaysInBackground: true },
+  { backup: "silent", toolStaysInBackground: false },
+] as const)(
+  "answers once when the model goes silent after an empty answer: %o",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async (toolStaysInBackground) => {
+  async ({ backup, toolStaysInBackground }) => {
     const outcome = await runSilentTurn({
       route: "chat",
-      backup: "none",
+      backup,
       emptyAnswer: true,
       silences: 3,
       toolStaysInBackground,
@@ -706,7 +710,8 @@ it.each([false, true])(
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toHaveLength(5);
     expect(outcome.status).toBe("ok");
-    expect(outcome.finals).toHaveLength(1);
+    expect(outcome.replies).toHaveLength(1);
+    expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
   },
 );
