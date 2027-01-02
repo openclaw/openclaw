@@ -26,7 +26,6 @@ import type { PluginCompatRecord } from "./types.js";
 import { WEB_SEARCH_PROVIDER_LIST_COMPAT_RECORD } from "./web-search-provider-list-record.js";
 import { WORKSPACE_MUTATION_GUARD_COMPAT_RECORD } from "./workspace-mutation-guard.js";
 
-// Preserve the finite code union without publishing literal migration metadata through its type.
 function defineCompatRecords<const Code extends string>(
   records: readonly PluginCompatRecord<Code>[],
 ): readonly PluginCompatRecord<Code>[] {
@@ -54,25 +53,27 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-10-03",
     removalGate: "stable-deprecation-period",
     replacement:
-      "Await mentionInbox.listAsync(client, publish), mentionInbox.dismissAsync(client, ids, publish), mentionInbox.recordCommittedInputAsync(input), and mentionInbox.invalidateAsync(sessionKey). Publish list/dismiss responses synchronously inside the supplied callback. Deprecated synchronous signatures remain until an announced later ordinary stable release; list/dismiss return UNAVAILABLE, invalidate throws migration guidance, and recordCommittedInput queues the worker operation after commit.",
+      "Await mentionInbox.validateRecipientsAsync(client, input, profileIds), mentionInbox.listAsync(client, publish), mentionInbox.dismissAsync(client, ids, publish), mentionInbox.recordCommittedInputAsync(input), and mentionInbox.invalidateAsync(sessionKey). Publish list and dismiss responses synchronously in the callback. Until an announced later ordinary stable release, validateRecipients still validates synchronously, list and dismiss return UNAVAILABLE, invalidate throws migration guidance, and recordCommittedInput defers work only during a managed transaction on the Inbox database connection.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations",
     surfaces: [
       "GatewayRequestHandlerOptions.context.mentionInbox.list",
       "GatewayRequestHandlerOptions.context.mentionInbox.dismiss",
       "GatewayRequestHandlerOptions.context.mentionInbox.recordCommittedInput",
       "GatewayRequestHandlerOptions.context.mentionInbox.invalidate",
+      "GatewayRequestHandlerOptions.context.mentionInbox.validateRecipients",
       "getPluginRuntimeGatewayRequestScope().context.mentionInbox",
     ],
     diagnostics: [
-      "TypeScript @deprecated annotations, explicit migration-directed rejection, and one DEP_SESSION_PERSISTENCE warning per plugin and capability family per process; unscoped callers share one SDK-level family warning",
+      "TypeScript @deprecated annotations and one DEP_SESSION_PERSISTENCE warning per plugin and capability family per process. Unscoped callers share one SDK-level family warning. The dates apply to the family. The validateRecipients warning was added later.",
     ],
   }),
   sdkCompatRecord("model-account-connect-sync-persistence", {
+    status: "removal-pending",
     deprecated: "2026-10-03",
     warningStarts: "2026-10-03",
     removeAfter: "2026-12-31",
     replacement:
-      "Await modelAccountConnectService.listLinksAsync, linkAsync, unlinkAsync, listAsync, selectAsync, statusAsync, and cancelAsync with the existing arguments. Retain synchronous methods and their completion timing for shipped third-party contracts through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+      "Await modelAccountConnectService.listLinksAsync, linkAsync, unlinkAsync, listAsync, selectAsync, statusAsync, and cancelAsync with the existing arguments. Retain synchronous methods and their completion timing for shipped third-party contracts through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations",
     surfaces: [
       "GatewayRequestHandlerOptions.context.modelAccountConnectService.listLinks",
@@ -91,11 +92,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   WORKSPACE_MUTATION_GUARD_COMPAT_RECORD,
   ...SESSION_PERSISTENCE_COMPAT_RECORDS,
   sdkCompatRecord("skill-command-discovery-sync", {
+    status: "removal-pending",
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",
     removeAfter: "2026-12-31",
     replacement:
-      "Await prepareSkillCommandsForAgents or prepareSkillCommandsForWorkspace. Synchronous list methods retain their array results through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+      "Await prepareSkillCommandsForAgents or prepareSkillCommandsForWorkspace. Synchronous list methods retain their array results through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-skill-command-discovery",
     surfaces: [
       "openclaw/plugin-sdk/skill-commands-runtime.listSkillCommandsForAgents",
@@ -109,11 +111,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   ...SQLITE_RUNTIME_COMPAT_RECORDS,
   NATIVE_EXEC_APPROVAL_COMPAT_RECORD,
   sdkCompatRecord("tts-preferences-sync-resolution", {
+    status: "removal-pending",
     deprecated: "2026-10-03",
     warningStarts: "2026-10-03",
     removeAfter: "2026-12-31",
     replacement:
-      "Await resolveTtsPrefsPathAsync(config) for the machine-owned path. For prompt hints, await the public api.runtime.tts.buildSystemPromptHintAsync method. Bundled plugins can also await private prepareTtsPreferences and pass preparedTtsPreferences to the supported synchronous hint overload. The unprepared synchronous hint and preference-path calls remain compatible through 2026-12-31; removal ships in the first January 2027 stable release.",
+      "Await resolveTtsPrefsPathAsync(config) for the machine-owned path. For prompt hints, await the public api.runtime.tts.buildSystemPromptHintAsync method. Bundled plugins can also await private prepareTtsPreferences and pass preparedTtsPreferences to the supported synchronous hint overload. The unprepared synchronous hint and preference-path calls remain compatible through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/async-transcript-and-tts",
     surfaces: [
       "openclaw/plugin-sdk/agent-runtime resolveTtsPrefsPath",
@@ -126,11 +129,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   }),
   ...AGENT_LIST_RUNTIME_PROJECTION_COMPAT_RECORDS,
   sdkCompatRecord("watched-sessions-sync-harness-context", {
+    status: "removal-pending",
     deprecated: "2026-10-03",
     warningStarts: "2026-10-03",
     removeAfter: "2026-12-31",
     replacement:
-      "Await prepareWatchedSessionsHarnessContext with an assertCurrent callback bound to the current host capability. The released buildWatchedSessionsHarnessContext retains its synchronous string-or-undefined result through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+      "Await prepareWatchedSessionsHarnessContext with an assertCurrent callback bound to the current host capability. The released buildWatchedSessionsHarnessContext retains its synchronous string-or-undefined result through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/compatibility-policy#watched-session-harness-context",
     surfaces: ["openclaw/plugin-sdk/agent-harness-runtime.buildWatchedSessionsHarnessContext"],
     diagnostics: [
@@ -141,13 +145,13 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   PROGRESS_RECEIPT_HANDOFF_COMPAT_RECORD,
   {
     code: "runtime-config-sync-load",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "config",
     deprecated: "2026-10-11",
     warningStarts: "2026-10-11",
     removeAfter: "2026-12-31",
     replacement:
-      "Use readRuntimeConfig for the already prepared runtime snapshot. At a cold preparation boundary, await captureRuntimeConfigAsyncReader()() first or use its returned config. The released getRuntimeConfig keeps its synchronous cold-load behavior through 2026-12-31; removal ships in the first January 2027 stable release.",
+      "Use readRuntimeConfig for the already prepared runtime snapshot. At a cold preparation boundary, await captureRuntimeConfigAsyncReader()() first or use its returned config. The released getRuntimeConfig keeps its synchronous cold-load behavior through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#read-prepared-runtime-config",
     surfaces: [
       "openclaw/plugin-sdk/runtime-config-snapshot.getRuntimeConfig",
@@ -161,12 +165,26 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   SESSION_TRANSCRIPT_VIEW_COMPAT_RECORD,
   PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD,
   CHANNEL_PREPARED_TOOL_POLICY_COMPAT_RECORD,
+  sdkCompatRecord("plugin-sdk-implicit-default-model", {
+    deprecated: "2026-11-21",
+    warningStarts: "2026-11-21",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Read the agent's model with `resolveDefaultModelForAgent` (or `runtime.modelConfig.resolveDefaultModelForAgent`), which returns undefined when no model is configured; write provider/model refs instead of relying on a bare-id provider",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#implicit-default-model",
+    surfaces: [
+      "openclaw/plugin-sdk/agent-runtime.DEFAULT_PROVIDER",
+      "PluginRuntime.agent.defaults",
+    ],
+    diagnostics: ["TypeScript @deprecated annotation and shipped Plugin SDK surface check"],
+  }),
   sdkCompatRecord("plugin-sdk-session-header-link", {
+    status: "removal-pending",
     deprecated: "2026-10-12",
     warningStarts: "2026-10-12",
     removeAfter: "2027-01-12",
     replacement:
-      "Register a plugin-owned `session-header` accessory that renders its own content; the host no longer supplies session conversation-link metadata",
+      "Register a plugin-owned `session-header` accessory that renders its own content; the host no longer supplies session conversation-link metadata; removal is pending until a published-plugin artifact sweep confirms migration",
     docsPath: "/plugins/sdk-migration/compatibility-policy#session-header-link-helper",
     surfaces: ["openclaw/plugin-sdk/control-ui.createSessionHeaderLink"],
     diagnostics: ["TypeScript @deprecated annotation and shipped Plugin SDK surface check"],
@@ -176,11 +194,14 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-10-02",
     removalGate: "stable-deprecation-period",
     replacement:
-      "Await getManyAsync, retireSessionPlacementAsync, listPendingWorkspaceResultsAsync, getWorkspaceResultReconcilingSessionIdsAsync, getAdmittedDeviceSessionCountsAsync, and deferOrphanedRequestsAsync on the Gateway context. For placement standing-grant preparation, await resolveBindingAsync, retainAsync, and validateAsync. Placement get/getMany read committed in-process receipts only; cold reads require getAsync/getManyAsync. Synchronous placement inventories and writes retain their deprecated signatures but fail with migration guidance; use listAsync, listForReconcileAsync, clearLocalTurnClaimsAfterRestartAsync, retireSessionPlacementAsync, and the result-reader replacements. Other listed surfaces follow their owner-specific migration contracts.",
+      "Await getManyAsync, retireSessionPlacementAsync, listPendingWorkspaceResultsAsync, getWorkspaceResultReconcilingSessionIdsAsync, and getAdmittedDeviceSessionCountsAsync on the Gateway context. For placement standing-grant preparation, await resolveBindingAsync, retainAsync, and validateAsync. Placement get/getMany read committed in-process receipts only; cold reads require getAsync/getManyAsync. Synchronous placement inventories and writes retain their deprecated signatures but fail with migration guidance; use listAsync, listForReconcileAsync, clearLocalTurnClaimsAfterRestartAsync, retireSessionPlacementAsync, and the result-reader replacements. Other listed surfaces follow their owner-specific migration contracts.",
     docsPath:
       "/plugins/sdk-migration/compatibility-policy#gateway-placement-and-publication-readers",
     surfaces: [
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.get",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.getMany",
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.list",
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.listForReconcile",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.retireSessionPlacement",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.clearLocalTurnClaimsAfterRestart",
       "GatewayRequestHandlerOptions.context.workerPlacementDispatchService.getAdmittedDeviceSessionCounts",
@@ -189,11 +210,10 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "GatewayRequestHandlerOptions.context.placementStandingGrants.validate",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.listPendingWorkspaceResults",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.getWorkspaceResultReconcilingSessionIds",
-      "GatewayRequestHandlerOptions.context.githubPublicationService.deferOrphanedRequests",
       "getPluginRuntimeGatewayRequestScope().context",
     ],
     diagnostics: [
-      "TypeScript @deprecated annotations and migration documentation; placement reads, retirement, and restart clearing warn once per plugin and capability family on legacy use, while GitHub orphan deferral shares the github-publication family warning",
+      "TypeScript @deprecated annotations and migration documentation; placement reads, retirement, and restart clearing warn once per plugin and capability family on legacy use",
     ],
   }),
   ...MEMORY_SESSION_COMPAT_RECORDS,
@@ -222,13 +242,13 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   },
   {
     code: "conversation-binding-sync-mutations",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "channel",
     deprecated: "2026-09-20",
     warningStarts: "2026-09-20",
     removeAfter: "2026-12-31",
     replacement:
-      "Await getSessionBindingService().bind, unbind, inspectByConversationAsync, resolveByConversationAsync, touchAsync, resolveRuntimeConversationBindingRouteAsync, and the Async-suffixed thread-binding lifecycle setters. Bundled current-conversation mutations and session listings use the existing worker owner. Project prepared inspection facts with inspectRuntimeConversationBindingRoute. Legacy external adapters retain their synchronous projection contract.",
+      "Await getSessionBindingService().bind, unbind, inspectByConversationAsync, resolveByConversationAsync, touchAsync, resolveRuntimeConversationBindingRouteAsync, and the Async-suffixed thread-binding lifecycle setters. Bundled current-conversation mutations and session listings use the existing worker owner. Project prepared inspection facts with inspectRuntimeConversationBindingRoute. Legacy external adapters retain their synchronous projection contract. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-runtime/channel#awaited-conversation-binding-mutations",
     surfaces: [
       "SessionBindingService.touch",
@@ -256,11 +276,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   ...DEPRECATION_MARKING_COMPAT_RECORDS,
   MEDIA_LEGACY_PROJECTION_COMPAT_RECORD,
   sdkCompatRecord("node-workspace-sync-acquisition", {
+    status: "removal-pending",
     deprecated: "2026-09-15",
     warningStarts: "2026-09-15",
     removeAfter: "2026-12-31",
     replacement:
-      "Await context.acquireManagedWorkspaceAsync(request) and release the returned lease in finally. Retain synchronous acquisition for supported external plugins through 2026-12-31; removal ships in the first January 2027 stable release.",
+      "Await context.acquireManagedWorkspaceAsync(request) and release the returned lease in finally. Retain synchronous acquisition for supported external plugins through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#managed-node-workspace-acquisition",
     surfaces: ["OpenClawPluginNodeHostCommandContext.acquireManagedWorkspace"],
     diagnostics: [
@@ -268,11 +289,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     ],
   }),
   sdkCompatRecord("plugin-state-sync-keyed-store", {
+    status: "removal-pending",
     deprecated: "2026-09-11",
     warningStarts: "2026-09-11",
     removeAfter: "2026-12-31",
     replacement:
-      "Use api.runtime.state.openKeyedStoreV2 or createPluginStateKeyedStoreV2, await data-only operations, and replace update/deleteIf closures with observe/compareAndApply. Synchronous methods retain commit-before-return through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+      "Use api.runtime.state.openKeyedStoreV2 or createPluginStateKeyedStoreV2, await data-only operations, and replace update/deleteIf closures with observe/compareAndApply. Synchronous methods retain commit-before-return through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-runtime/state-and-system#synchronous-keyed-store-migration",
     surfaces: [
       "api.runtime.state.openSyncKeyedStore",
@@ -347,7 +369,6 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   }),
   sdkCompatRecord("removed-skill-proposal-hooks", {
     status: "removed",
-    // Removal landed 2026-10-08 (#161057); the prior day was the final compatibility day.
     removeAfter: "2026-10-07",
     docsPath: "/plugins/sdk-migration/removed-surfaces#skill-workshop-proposal-hooks",
     surfaces: [
@@ -385,11 +406,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     diagnostics: ["plugin compatibility registry and migration guide"],
   }),
   sdkCompatRecord("plugin-sdk-session-agent-resolution-aliases", {
+    status: "removal-pending",
     deprecated: "2026-08-29",
     warningStarts: "2026-08-29",
     removeAfter: "2026-11-29",
     replacement:
-      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner",
+      "`resolveSessionAgentIdsStrict` and `resolveSessionAgentIdStrict` with an explicit agent, agent-scoped session key, prepared fallback, or persisted owner; keep the aliases until a published-plugin artifact sweep confirms that no supported plugin still imports them",
     docsPath: "/plugins/compatibility#session-agent-resolution-aliases",
     surfaces: [
       "openclaw/plugin-sdk/agent-scope-runtime resolveSessionAgentIds and resolveSessionAgentId",
@@ -401,10 +423,12 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     diagnostics: ["TypeScript deprecated SDK alias annotations", "plugin compatibility registry"],
   }),
   sdkCompatRecord("agent-harness-credential-prompt-string-argument", {
+    status: "removal-pending",
     deprecated: "2026-09-09",
     warningStarts: "2026-09-09",
     removeAfter: "2026-11-30",
-    replacement: "options object `{ controlToolsAvailable }`",
+    replacement:
+      "options object `{ controlToolsAvailable }`; keep accepting the legacy string until a published-plugin artifact sweep confirms that no supported caller still passes it",
     docsPath: "/plugins/sdk-migration/removed-surfaces#credential-prompt-builder",
     surfaces: [
       "openclaw/plugin-sdk/agent-harness-runtime buildCredentialSafetyPrompt string argument",
@@ -568,7 +592,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     deprecated: "2026-07-23",
     warningStarts: "2026-07-23",
     replacement:
-      "retain until supported published packages migrate to plugin-owned config schemas plus generic `openclaw/plugin-sdk/channel-config-schema` and `openclaw/plugin-sdk/setup-runtime` primitives",
+      "Use plugin-owned schemas with buildChannelConfigSchema from channel-config-schema. Replace the legacy setup helpers with createChannelDmPolicy from channel-dm-policy and promptResolvedAllowFrom from setup-runtime. Retain all six exports until the minimum supported published packages no longer import them.",
     docsPath: "/plugins/sdk-migration#published-channel-setup-compatibility",
     surfaces: [
       "openclaw/plugin-sdk/bundled-channel-config-schema SlackConfigSchema",
@@ -579,7 +603,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "openclaw/plugin-sdk/setup-runtime promptLegacyChannelAllowFromForAccount",
     ],
     diagnostics: [
-      "repository deprecated API usage guard for core and bundled plugins; no external runtime import warning",
+      "Source deprecation annotations and shipped channel compatibility tests. No runtime import warning.",
     ],
   },
   {

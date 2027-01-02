@@ -13,7 +13,7 @@ export const NAVIGATION_RAIL_WIDTH = 52;
 export const NAV_DRAWER_TOGGLE_REGISTRATION = "nav-drawer-toggle";
 
 export type NavDrawerCloseOptions = {
-  restoreFocus?: boolean;
+  restoreFocus?: boolean | "content";
   finishMotion?: boolean;
 };
 

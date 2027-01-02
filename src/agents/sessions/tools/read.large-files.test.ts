@@ -116,7 +116,6 @@ it("decodes only selected UTF-8 lines while retaining exact totals below the sni
     truncation: { totalLines: 20_000 },
     continuation: { kind: "line", offset: 102 },
   });
-  // Windows validates the complete file before selecting its legacy code page.
   if (process.platform !== "win32") {
     expect(largestDecode).toBeLessThan(64 * 1024);
   }
@@ -183,7 +182,6 @@ it.each(["local", "standalone", "broker"])(
     const firstLineBytes = 513 * 1024 * 1024;
     const handle = await fs.open(filePath, "w");
     try {
-      // Sparse bytes exercise the real string limit without allocating a giant fixture.
       await handle.write(Buffer.from("\nlast line\n"), 0, 11, firstLineBytes);
     } finally {
       await handle.close();

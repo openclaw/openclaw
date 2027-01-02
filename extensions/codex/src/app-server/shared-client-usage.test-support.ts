@@ -14,7 +14,6 @@ import {
 import { createClientHarness, createCodexTestOAuthProfile } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-/** Reuses the shared-client suite's auth fixtures and lifecycle cleanup. */
 export function registerSharedClientUsageTests() {
   it.each([
     ["fresh", 0, 60_000],

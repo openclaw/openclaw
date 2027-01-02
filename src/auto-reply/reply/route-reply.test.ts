@@ -10,7 +10,6 @@ import {
   OutboundDeliveryError,
   type OutboundPayloadDeliveryOutcome,
 } from "../../infra/outbound/deliver-types.js";
-import type { DeliverOutboundPayloadsParams } from "../../infra/outbound/deliver.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
@@ -21,19 +20,13 @@ import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import { resolveRoutedReplyDeliveryOutcome } from "./reply-dispatch-outcome.js";
 
-const mocks = vi.hoisted(() => ({
-  deliverOutboundPayloads:
-    vi.fn<typeof import("../../infra/outbound/deliver.js").deliverOutboundPayloads>(),
-}));
+const deliver = vi.hoisted(() =>
+  vi.fn<typeof import("../../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
+);
 
-vi.mock("../../infra/outbound/deliver-runtime.js", () => ({
-  deliverOutboundPayloads: mocks.deliverOutboundPayloads,
-  deliverOutboundPayloadsInternal: mocks.deliverOutboundPayloads,
-}));
-
-vi.mock("../../infra/outbound/deliver.js", () => ({
-  deliverOutboundPayloads: mocks.deliverOutboundPayloads,
-  deliverOutboundPayloadsInternal: mocks.deliverOutboundPayloads,
+vi.mock("../../infra/outbound/deliver.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/outbound/deliver.js")>()),
+  deliverOutboundPayloadsInternal: deliver,
 }));
 
 // mock-isolation: Delivery routing runs without the process-global plugin hook registry.
@@ -73,7 +66,7 @@ function register(...plugins: ChannelPlugin[]) {
 }
 
 function lastDelivery() {
-  const delivery = mocks.deliverOutboundPayloads.mock.lastCall?.[0];
+  const delivery = deliver.mock.lastCall?.[0];
   assert(delivery, "Expected outbound delivery");
   return delivery;
 }
@@ -100,25 +93,13 @@ function routeTestReply(
   });
 }
 
-async function expectSlackNoDelivery(
-  payload: Parameters<typeof routeReply>[0]["payload"],
-  overrides: Partial<Parameters<typeof routeReply>[0]> = {},
-) {
-  mocks.deliverOutboundPayloads.mockClear();
-  const res = await routeTestReply(payload, overrides);
-  expect(res.ok).toBe(true);
-  expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
-  return res;
-}
-
 describe("routeReply", () => {
   beforeEach(() => {
     register(
       createChannelPlugin("slack", { messaging: slackMessaging, threading: slackThreading }),
       createChannelPlugin("telegram"),
     );
-    mocks.deliverOutboundPayloads.mockReset();
-    mocks.deliverOutboundPayloads.mockResolvedValue([]);
+    deliver.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -138,7 +119,7 @@ describe("routeReply", () => {
     expect(res).toMatchObject({ ok: false, delivered: false, error });
     expect(isRetryableDeliveryNotSentError(res.cause)).toBe(true);
     expect(resolveRoutedReplyDeliveryOutcome(res)).toBe("failed-before-deliver");
-    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -150,7 +131,10 @@ describe("routeReply", () => {
     ],
     ["invalid Slack blocks", { text: " ", channelData: { slack: { blocks: " " } } }, {}],
   ] as const)("suppresses %s before delivery", async (_name, payload, outcome) => {
-    expect(await expectSlackNoDelivery(payload)).toMatchObject(outcome);
+    const result = await routeTestReply(payload);
+    expect(result.ok).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(result).toMatchObject(outcome);
   });
 
   it("records a channel transform veto before transport or mirroring", async () => {
@@ -173,7 +157,7 @@ describe("routeReply", () => {
       suppressed: true,
       reason: "channel_transform",
     });
-    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it("does not drop payloads that merely start with the silent token", async () => {
@@ -351,15 +335,13 @@ describe("routeReply", () => {
         stage: "platform_send",
       });
       error.queueCustody = queueCustody;
-      mocks.deliverOutboundPayloads.mockImplementationOnce(
-        async ({ onPayloadDeliveryOutcome }: DeliverOutboundPayloadsParams) => {
-          if (failureMode === "throw") {
-            throw error;
-          }
-          onPayloadDeliveryOutcome?.({ ...outcome, error });
-          return results;
-        },
-      );
+      deliver.mockImplementationOnce(async ({ onPayloadDeliveryOutcome }) => {
+        if (failureMode === "throw") {
+          throw error;
+        }
+        onPayloadDeliveryOutcome?.({ ...outcome, error });
+        return results;
+      });
 
       const result = await routeTestReply({ text: "hello" });
 
@@ -372,7 +354,7 @@ describe("routeReply", () => {
         queueCustody,
         ...(!messageId && sentBeforeError ? { ambiguous: true } : {}),
       });
-      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledTimes(1);
+      expect(deliver).toHaveBeenCalledTimes(1);
     },
   );
 });

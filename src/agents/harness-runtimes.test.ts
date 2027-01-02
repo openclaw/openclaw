@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { collectConfiguredAgentHarnessRuntimes as collect } from "./harness-runtimes.js";
 
-function makeConfig(defaults: unknown = {}, entries: unknown = {}) {
+function makeConfig(defaults: unknown, entries: unknown = {}) {
   return createCanonicalAgentConfigFixture({ agents: { defaults, entries } }).config;
 }
 
@@ -45,7 +45,6 @@ describe("collectConfiguredAgentHarnessRuntimes", () => {
   });
 
   it("bounds roster reads per collection batch on large fleets (#135743)", () => {
-    // The collector must not multiply full-roster reads by model-reference count.
     const models = Object.fromEntries(
       Array.from({ length: 40 }, (_, m) => [`openai/proof-model-${m}`, {}]),
     );

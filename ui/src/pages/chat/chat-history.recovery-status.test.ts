@@ -58,7 +58,6 @@ it.each([
   if (reconnect) {
     expect(text()).toEqual(["The resumed answer."]);
   }
-  // Older assistant snapshots cannot clear a recovery with a newer agent sequence.
   handleAgentEvent(state, { ...recovery, seq: 4 });
   await loadChatHistory(state);
   expect(label()).toBe(expectedLabel);
@@ -72,6 +71,22 @@ it.each([
   }
 });
 
+it.each([
+  ["offline", "Waiting for network"],
+  ["silent", "Waiting for the AI service. Still trying."],
+])("shows the %s wait again after a reload until the model starts", async (reason, message) => {
+  const history = activeHistory("run-live");
+  const wait = { phase: "retrying", message, reason };
+  history.inFlightRun!.events = [event(2, "run_status", wait)];
+  const state = createState(history);
+  const label = () =>
+    chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null);
+  await loadChatHistory(state);
+  expect(label()).toBe(message);
+  handleAgentEvent(state, event(3, "run_status", { phase: "starting_model" }));
+  expect(label()).not.toBe(message);
+});
+
 it("keeps the current model wait when compact history omits its replay events", async () => {
   const state = createState(activeHistory("run-live"));
   await loadChatHistory(state);
@@ -81,6 +96,31 @@ it("keeps the current model wait when compact history omits its replay events", 
   await loadChatHistory(state);
 
   expect(chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null)).toBe(
-    "Waiting for a free model slot",
+    "Waiting for a model slot. Your request will continue automatically.",
   );
 });
+
+it.each(["waiting_for_model", "starting_model"] as const)(
+  "restores the backup on a fresh page during %s",
+  async (phase) => {
+    const history = activeHistory("run-live");
+    history.inFlightRun!.events = [
+      event(2, "lifecycle", {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      }),
+      event(3, "run_status", { phase, reason: "response" }),
+    ];
+    const state = createState(history);
+    const originalNotice = state.fallbackStatus;
+    await loadChatHistory(state);
+    expect(state.chatRunStartup).toMatchObject({ phase, fallbackModel: "example/backup", seq: 3 });
+    expect(state.fallbackStatus).toBe(originalNotice);
+    handleAgentEvent(state, event(4, "assistant", { text: "Answer" }));
+    expect(state.chatRunStartup).toMatchObject({ phase: "answer" });
+    expect(state.chatRunStartup).not.toHaveProperty("fallbackModel");
+  },
+);

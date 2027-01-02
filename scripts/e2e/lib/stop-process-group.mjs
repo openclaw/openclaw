@@ -9,7 +9,6 @@ export async function stopProcessGroup(child, { graceMs, ignoreSignalErrors = fa
     try {
       process.kill(-child.pid, name);
     } catch (error) {
-      // Strict callers retain TERM errors and tolerate only a group gone by SIGKILL.
       if (!ignoreSignalErrors && (name !== "SIGKILL" || error.code !== "ESRCH")) {
         throw error;
       }

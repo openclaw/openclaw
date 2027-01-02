@@ -24,6 +24,8 @@ struct NativeConversationOutboxTests {
         #expect(await store.reserveWebConversation(scope: visibleScope, owner: window, ownership: ownership))
         defer { ownership.endWeb(visibleScope, owner: window) }
         let transport = OutboxTestTransport(healthy: true)
+        let gates = Dictionary(uniqueKeysWithValues: queued.map { ($0.text, OutboxTestGate()) })
+        await transport.state.update { $0.sendGatesByMessage = gates }
         let web = OpenClawWebConversation()
         web.mode = .web
         let model = OpenClawChatViewModel(
@@ -36,10 +38,12 @@ struct NativeConversationOutboxTests {
         model.handleTransportEvent(.health(ok: true))
         await model.bootstrapTask?.value
         #expect(await model.hasPendingNativeConversationWork() == false)
-        model.flushOutboxIfNeeded()
-        // A refused flush has no completion event; fail promptly rather than waiting on one.
-        let drainStarted = model.outboxFlushTask != nil
-        try #require(drainStarted)
+        await transport.state.waitForState { $0.startedMessages.count == queued.count }
+        await model.outboxReconciliationTask?.value
+        for (index, command) in queued.enumerated() {
+            await gates[command.text]?.release()
+            await transport.state.waitForState { $0.sentMessages.count > index }
+        }
         var confirmed: Set<String> = []
         for await change in changes {
             if case let .confirmed(_, commandID) = change { confirmed.insert(commandID) }
@@ -49,7 +53,8 @@ struct NativeConversationOutboxTests {
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.sentIdempotencyKeys == ["background-b", "background-c"])
         #expect(await transport.state.sentSessionKeys == ["agent:main:thread-b", "agent:main:thread-c"])
-        #expect(await transport.state.historyRequestSessionKeys == ["agent:main:thread-b", "agent:main:thread-c"])
+        let historyRequestSessionKeys = await transport.state.historyRequestSessionKeys
+        #expect(historyRequestSessionKeys == ["agent:main:thread-b", "agent:main:thread-c"])
         #expect(model.messages.isEmpty)
         #expect(model.outboxStatesByMessageID.isEmpty)
         #expect(model.usesWebConversation)

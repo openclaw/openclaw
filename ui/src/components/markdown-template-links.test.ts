@@ -19,6 +19,9 @@ describe("inline Template recommendations", () => {
       const anchor = fragment.querySelector("a.markdown-template-link");
       expect(anchor?.textContent).toBe("Peterbot");
       expect(anchor?.getAttribute("data-template-package")).toBe("@steipete/peterbot");
+      expect(
+        anchor?.querySelector("openclaw-template-artwork")?.getAttribute("data-template-package"),
+      ).toBe("@steipete/peterbot");
       expect(anchor?.getAttribute("href")).toBe(path);
       expect(anchor?.getAttribute("aria-haspopup")).toBe("dialog");
       expect(anchor?.classList.contains("markdown-file-link")).toBe(false);

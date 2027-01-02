@@ -459,7 +459,6 @@ const receipt = (id: string, seq: number, metadata = {}) => ({
   stopReason: "error",
 });
 const selected = reply("Selected answer");
-// #148297: a selected final can inherit the run's toolUse stop reason.
 const saved = { ...savedReply("Selected answer", "saved", 217, { runId }), stopReason: "toolUse" };
 const tool = (id = "later-tool", seq = 218, stopReason?: string) => ({
   ...savedReply("Checking another file.", id, seq, { runId }),
@@ -684,7 +683,6 @@ it("retains an unsequenced terminal when multiple same-run rows have terminal co
   const second = savedReply("Selected answer", "assistant-second", 3, { runId });
   expect(snapshot(announce(), [first, second]).messages).toEqual([first, second, selected]);
 });
-/** Run-scoped terminal state: final acceptance, late diagnostics, and retention. */
 it.each([
   ["input text error", [{ type: "input_text", text: "provider rate limit" }], true],
   ["thinking only", [{ type: "thinking", thinking: "Internal reasoning" }], true],

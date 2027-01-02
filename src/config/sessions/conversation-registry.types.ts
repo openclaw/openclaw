@@ -16,11 +16,8 @@ export type ConversationRecord = {
   sessionId?: string;
   sessionKey?: string;
   role?: "participant" | "primary" | "related";
-  /** True when this address has been linked to a session in this agent store. */
   observedFromSession?: true;
-  /** Exact contextual facts from the authoritative inbound route. */
   routeContext?: ConversationRouteContext;
-  /** True when authoritative ingress observed empty or populated route context. */
   routeContextObserved?: true;
   firstSeenAt: number;
   lastSeenAt: number;
@@ -28,7 +25,7 @@ export type ConversationRecord = {
 
 export type ConversationReadQuery = {
   channel?: string;
-  deliveryAddress?: { accountId: string; target: string; threadId?: string };
+  deliveryAddress?: { accountId: string; targets: readonly string[]; threadId?: string };
   conversationRef?: string;
   conversationRefs?: readonly string[];
   limit?: number;

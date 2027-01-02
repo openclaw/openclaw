@@ -23,11 +23,9 @@ describe("worker audio output port", () => {
       sender.sendAudio(Buffer.from([5, 6]));
       expect((await clear)[0]).toEqual({ type: "clear" });
       const next = once(port2, "message");
-      // Node MessagePort acknowledgment, not a Window message.
       port2.postMessage({ type: "ack" });
       expect((await next)[0]).toEqual({ type: "audio", audio: new Uint8Array([5, 6]) });
 
-      // The sink can revoke synchronously before its worker processes stop.
       Atomics.store(new Int32Array(state), 0, 1);
       sender.sendAudio(Buffer.from([7, 8]));
       port2.postMessage({ type: "ack" });

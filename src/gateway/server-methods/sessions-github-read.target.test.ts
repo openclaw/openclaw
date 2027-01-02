@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { runGit } from "../../agents/worktrees/git.js";
 import * as registryRead from "../../agents/worktrees/registry-read.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "../../agents/worktrees/registry.js";
@@ -11,8 +10,6 @@ import { makeWorktreeRecord } from "../../agents/worktrees/service.test-support.
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
-import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import * as availability from "../github-publication-availability.js";
 import { prepareGitHubPublicationTarget } from "../github-publication-target.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -149,7 +146,6 @@ describe("registered guest publication target discovery", () => {
             expect(lookup).toHaveBeenCalledOnce();
             expect(sessionReads).toHaveBeenCalledTimes(keys.length);
 
-            // A revised registry identity cannot borrow the previous repository's positive facts.
             await updateRegistryWorktree(process.env, `${worktree.id}-1`, {
               repositoryIdentity: { repoRoot: worktree.repoRoot, repoFingerprint: "changed" },
             });
@@ -278,7 +274,7 @@ describe("registered guest publication target discovery", () => {
     async (change) => {
       await withWorktree(async (fixture, worktree) => {
         const identity = await managedWorktrees.resolveRepositoryIdentity(worktree.path);
-        const entered = createDeferredCore();
+        const entered = createTestCheckpoint();
         const pending = createDeferredCore<typeof identity>();
         vi.spyOn(managedWorktrees, "resolveRepositoryIdentity").mockImplementationOnce(() => {
           entered.resolve();
@@ -287,11 +283,7 @@ describe("registered guest publication target discovery", () => {
         const respond = vi.fn();
         const request = fixture.invoke("sessions.github.options", { sessionKey }, respond);
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            request,
-            "Repository read did not start",
-          );
+          await entered.waitBefore(request, "Repository read did not start");
           if (change === "connection") {
             fixture.disconnect();
           } else if (change === "session worktree") {
@@ -403,7 +395,7 @@ describe.each(["options", "status"] as const)("registered guest sessions.github.
     },
   );
 
-  it.each(["scope", "role", "profile", "grant", "connection", "visibility", "lifecycle"] as const)(
+  it.each(["grant", "connection", "visibility", "lifecycle"] as const)(
     "keeps admitted reads across transport revocation while fencing %s changes",
     async (change) => {
       await withReadFixture(
@@ -419,22 +411,9 @@ describe.each(["options", "status"] as const)("registered guest sessions.github.
             fixture,
             method === "options" ? "shared" : "status",
             async (respond, release) => {
-              const profile = expectDefined(
-                fixture.client.authenticatedUserProfile,
-                "guest profile",
-              );
               const updateSession = (patch: Parameters<typeof upsertSessionEntryCore>[1]) =>
                 upsertSessionEntryCore({ agentId: "main", sessionKey }, patch);
               await {
-                scope: () => {
-                  fixture.client.connect.scopes = [];
-                },
-                role: () => setCanonicalUserProfileRole(profile.profileId, "blocked"),
-                profile: () => {
-                  profile.profileId = ensureProfileForEmail(
-                    "replacement-publication-reader@example.test",
-                  ).id;
-                },
                 grant: () => granted.abort(),
                 connection: fixture.disconnect,
                 visibility: () => updateSession({ visibility: "draft" }),

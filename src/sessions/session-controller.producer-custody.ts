@@ -24,7 +24,6 @@ export type SessionControllerProducer = Readonly<{
 
 const producersByOwner = new WeakMap<object, Set<SessionControllerProducer>>();
 
-/** Individual producer custody can borrow a turn without taking its parent's cancellation. */
 export function registerSessionControllerProducer(params: {
   owner: object;
   target: SessionTarget;
@@ -34,7 +33,6 @@ export function registerSessionControllerProducer(params: {
   producersByOwner.set(params.owner, producers);
   const controller = new AbortController();
   const completion = createDeferredCore();
-  // The ingress promise reports failures even when nobody requests cancellation.
   void completion.promise.catch(() => {});
   let released = false;
   let cancellationFailure: unknown;
@@ -50,7 +48,6 @@ export function registerSessionControllerProducer(params: {
       }
       guard?.assertCurrent();
       if (!controller.signal.aborted) {
-        // Later callers join the first cancellation, including any RPC already in flight.
         cancellationGuard = guard;
         controller.abort(reason);
       }
@@ -65,7 +62,6 @@ export function registerSessionControllerProducer(params: {
       cancellationFailure ??= error;
     },
     retainCleanupForSources(inputs) {
-      // Cancellation cleanup belongs to these exact sources, not the run's outcome.
       for (const input of inputs) {
         trackSessionControllerSourceWork(input, completion.promise);
       }
@@ -90,7 +86,6 @@ export function registerSessionControllerProducer(params: {
   return producer;
 }
 
-/** Capture before awaiting authority; later arrivals cannot enter this selection. */
 export function captureSessionControllerProducers(params: {
   owner: object;
   target?: SessionTarget;

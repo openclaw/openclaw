@@ -1,23 +1,16 @@
-/** Legacy marker some models emit after a serialized JSON tool request. */
 export const END_TOOL_REQUEST = "[END_TOOL_REQUEST]";
-/** Harmony stream marker that introduces the target channel before a tool call. */
 export const HARMONY_CHANNEL_MARKER = "<|channel|>";
-/** Harmony stream marker that may separate the header from the JSON payload. */
 export const HARMONY_MESSAGE_MARKER = "<|message|>";
-/** Harmony stream marker that may close a serialized tool-call payload. */
 export const HARMONY_CALL_MARKER = "<|call|>";
 
-/** Tool names in bracket/plain-text repairs intentionally match provider-safe ids only. */
 export function isPlainTextToolNameChar(char: string | undefined): boolean {
   return Boolean(char && /[A-Za-z0-9_-]/.test(char));
 }
 
-/** XML-ish function tags allow namespace punctuation used by some model families. */
 export function isXmlishNameChar(char: string | undefined): boolean {
   return Boolean(char && /[A-Za-z0-9_.:-]/.test(char));
 }
 
-/** Skips spaces and tabs only, preserving line boundaries for grammar decisions. */
 export function skipHorizontalWhitespace(text: string, start: number): number {
   let index = start;
   while (index < text.length && (text[index] === " " || text[index] === "\t")) {
@@ -26,7 +19,6 @@ export function skipHorizontalWhitespace(text: string, start: number): number {
   return index;
 }
 
-/** Skips indentation whitespace without crossing the current line boundary. */
 export function skipLineIndentation(text: string, start: number): number {
   let index = start;
   while (index < text.length && /[^\S\r\n]/u.test(text[index] ?? "")) {
@@ -35,7 +27,6 @@ export function skipLineIndentation(text: string, start: number): number {
   return index;
 }
 
-/** Skips all JavaScript whitespace when line structure is no longer meaningful. */
 export function skipWhitespace(text: string, start: number): number {
   let index = start;
   while (index < text.length && /\s/.test(text[index] ?? "")) {
@@ -44,7 +35,6 @@ export function skipWhitespace(text: string, start: number): number {
   return index;
 }
 
-/** Consumes either Unix or Windows line endings and returns the first offset after them. */
 export function consumeLineBreak(text: string, start: number): number | null {
   if (text[start] === "\r") {
     return text[start + 1] === "\n" ? start + 2 : start + 1;
@@ -79,7 +69,6 @@ export function consumeStructuralLineBreakAfterHorizontalWhitespace(
 
 const utf8Encoder = new TextEncoder();
 
-/** Returns the encoded byte length when a source span stays within its serialized limit. */
 export function utf8ByteLengthWithinLimit(
   text: string,
   start: number,
@@ -108,7 +97,6 @@ type XmlishToolCallCandidate = {
 };
 export type XmlishToolCallScan =
   | { at: number; candidate?: XmlishToolCallCandidate; kind: "invalid" }
-  // `completeEnd` is safe for static stripping only; the prefix remains non-executable.
   | { candidate?: XmlishToolCallCandidate; completeEnd?: number; kind: "prefix" }
   | (XmlishToolCallCandidate & {
       end: number;
@@ -151,7 +139,6 @@ export function indexOfAsciiMarkerIgnoreCase(text: string, marker: string, start
   return -1;
 }
 
-/** Scan at most one character beyond the accepted tool-name limit. */
 export function scanToolCallNameEnd(
   text: string,
   start: number,
@@ -164,7 +151,6 @@ export function scanToolCallNameEnd(
   return end;
 }
 
-/** Uncapped structural scan shared by parsing, stripping, and stream buffering. */
 export function scanXmlishToolCall(
   text: string,
   start = 0,
@@ -328,7 +314,6 @@ export type JsonObjectScanState = {
   inString: boolean;
 };
 
-/** Continue the same object scan across parser spans or bounded stream chunks. */
 export function scanJsonObject(
   text: string,
   start: number,

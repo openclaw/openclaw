@@ -68,7 +68,6 @@ describe("handleMessageEnd", () => {
       finalizeAssistantTexts,
       state: {
         messagingToolSentTexts: ["<internal escalation note>"],
-        messagingToolSentTextsNormalized: ["<internal escalation note>"],
         messagingToolSentTargets: [],
       },
     });
@@ -183,6 +182,48 @@ describe("handleMessageEnd", () => {
     );
   });
 
+  it.each([
+    ["Chat Completions", "omitted"],
+    ["Chat Completions", "present"],
+    ["pending Responses item", "omitted"],
+    ["pending Responses item", "present"],
+  ])("preserves %s delivery with the legacy terminal hint %s", async (source, hint) => {
+    const ctx = createMessageEndContext({ onAgentEvent, onBlockReply });
+    const text = "Here is the result.";
+    const message = {
+      ...(source === "Chat Completions"
+        ? {
+            ...textMessage(text),
+            api: "openai-completions",
+            provider: "openai",
+            stopReason: "stop",
+          }
+        : createOpenAiResponsesPartial({ text, id: "pending" })),
+      ...(hint === "present" ? { openclawDelivery: { textPhaseRequiresTerminal: true } } : {}),
+    };
+    await updateMessage(ctx, {
+      message,
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: text,
+        partial: message,
+      },
+    });
+    if (source === "Chat Completions") {
+      expect(events()).toMatchObject([assistantEvent({ text, delta: text })]);
+      expect(events()[0].data.phase).toBeUndefined();
+    } else {
+      expect(events()).toEqual([]);
+    }
+    await endMessage(ctx, { message });
+    expect(events()).toMatchObject([assistantEvent({ text, delta: text })]);
+    expect(events()[0].data.phase).toBeUndefined();
+    await ctx.flushBlockReplyBuffer();
+    expect(onBlockReply.mock.calls.map(([reply]) => reply.text)).toEqual([text]);
+    expect(ctx.state.assistantTexts).toEqual([text]);
+  });
+
   it("preserves literal reasoning-looking tags in unphased final text", async () => {
     const ctx = createMessageEndContext({ onAgentEvent, onBlockReply });
     const text = "Before <think>literal tag text after";
@@ -288,6 +329,124 @@ const preamble = (progressText: string, phase: string, itemId = "item-commentary
 
 describe("handleMessageUpdate text signatures", () => {
   afterEach(() => vi.useRealTimers());
+
+  it.each(["single", "separate signatures", "shared signature"] as const)(
+    "scans a linear number of commentary bytes across partial-free deltas with %s",
+    (layout) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000);
+      const ctx = createMessageUpdateContext();
+      const block = createOpenAiResponsesTextBlock({
+        text: "",
+        id: "progress",
+        phase: "commentary",
+      });
+      const earlier = createOpenAiResponsesTextBlock({
+        text: "Earlier progress.",
+        id: layout === "shared signature" ? "progress" : "earlier",
+        phase: "commentary",
+      });
+      const contentIndex = layout === "single" ? 0 : 2;
+      const message = makeAgentAssistantMessage({
+        api: "openai-completions",
+        content:
+          layout === "single"
+            ? [block]
+            : [earlier, { type: "thinking", thinking: "Synthetic reasoning" }, block],
+      });
+      const scan = vi.spyOn(String.prototype, "matchAll");
+      let scanned = 0;
+      try {
+        for (let index = 0; index < 128; index++) {
+          const delta = `Observation ${index} from checking the workspace.\n\n`;
+          block.text += delta;
+          vi.setSystemTime(Date.now() + 80);
+          const pending = updateMessage(ctx, {
+            message,
+            assistantMessageEvent: { type: "text_delta", contentIndex, delta },
+          });
+          expect(pending).toBeUndefined();
+        }
+        scanned = scan.mock.calls.reduce((total, [pattern], index) => {
+          const source = scan.mock.contexts[index];
+          return pattern instanceof RegExp &&
+            pattern.source === "\\n+|[^\\n]+" &&
+            typeof source === "string"
+            ? total + source.length
+            : total;
+        }, 0);
+      } finally {
+        scan.mockRestore();
+      }
+      expect(ctx.emitAssistantStreamData).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          text: (layout === "shared signature" ? `${earlier.text}\n` : "") + block.text.trimEnd(),
+          itemId: "progress",
+        }),
+        { finalMessage: false },
+      );
+      expect(scanned).toBeLessThan(4 * block.text.length);
+    },
+  );
+
+  it("does not rescan Responses commentary on every streamed tool argument", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000);
+    const ctx = createMessageUpdateContext();
+    const prose = Array.from(
+      { length: 128 },
+      (_, index) => `Observation ${index} from checking the workspace.`,
+    ).join("\n\n");
+    const raw = `[[reply_to_current]] ${prose}\n\n`;
+    const commentary = createOpenAiResponsesTextBlock({
+      text: raw,
+      id: "progress",
+      phase: "commentary",
+    });
+    const message = makeAgentAssistantMessage({
+      api: "openai-responses",
+      content: [commentary],
+    });
+    const first = updateMessage(ctx, {
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: raw },
+    });
+    expect(first).toBeUndefined();
+    message.content.push({ type: "toolCall", id: "tool-1", name: "read", arguments: {} });
+    const scan = vi.spyOn(String.prototype, "matchAll");
+    let scanned = 0;
+    try {
+      for (let index = 0; index < 128; index++) {
+        vi.setSystemTime(Date.now() + 80);
+        const pending = updateMessage(ctx, {
+          message,
+          assistantMessageEvent: {
+            type: "toolcall_delta",
+            contentIndex: 1,
+            delta: "a",
+            partial: message,
+          },
+        });
+        expect(pending).toBeUndefined();
+      }
+      scanned = scan.mock.calls.reduce((total, [pattern], index) => {
+        const source = scan.mock.contexts[index];
+        return pattern instanceof RegExp &&
+          pattern.source === "\\n+|[^\\n]+" &&
+          typeof source === "string"
+          ? total + source.length
+          : total;
+      }, 0);
+    } finally {
+      scan.mockRestore();
+    }
+    expect(ctx.emitAssistantStreamData).toHaveBeenCalledTimes(129);
+    expect(ctx.emitAssistantStreamData).toHaveBeenLastCalledWith(
+      { text: raw.trimEnd(), delta: "", replace: true, phase: "commentary", itemId: "progress" },
+      { finalMessage: false },
+    );
+    expect(scanned).toBeLessThan(4 * raw.length);
+  });
 
   it("preserves commentary snapshots when duplicate CJK paragraphs diverge", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -418,7 +577,6 @@ describe("handleMessageUpdate text signatures", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(1_000);
       const context = createMessageUpdateContext({ onAgentEvent });
-      // Real projection distinguishes completion metadata from a second text message.
       context.emitAssistantStreamData = createReplyDelivery(context).emitAssistantStreamData;
       const startPartial = commentaryPartial("Work");
       const finalPartial = commentaryPartial("Working...");
@@ -492,7 +650,6 @@ describe("commentary and flush isolation", () => {
     await updateText(ctx, "text_delta", "Need send.", { content: [commentaryBlock] });
     await updateText(ctx, "text_end", "Need send.", { content: [commentaryBlock] });
 
-    // Signature-only commentary is archived but excluded from reply lanes.
     expect(onAgentEvent).toHaveBeenCalled();
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(flushBlockReplyBuffer).not.toHaveBeenCalled();
@@ -520,7 +677,9 @@ describe("handleMessageUpdate current-source message-tool previews", () => {
   it("holds delta-only continuation fragments and releases one full divergent snapshot", () => {
     const state = {
       currentSourceMessagingToolHeldPartial: undefined as string | undefined,
-      currentSourceMessagingToolSentTextsNormalized: ["qa-msteams-dm-ok"],
+      currentSourceMessagingToolSentTexts: [
+        { text: "QA-MSTEAMS-DM-OK", normalized: "qa-msteams-dm-ok" },
+      ],
     };
 
     const partial = (text: string) =>
@@ -547,7 +706,9 @@ describe("handleMessageUpdate current-source message-tool previews", () => {
       onPartialReply,
       sourceReplyDeliveryMode: "automatic",
       state: {
-        currentSourceMessagingToolSentTextsNormalized: [sentText.toLowerCase()],
+        currentSourceMessagingToolSentTexts: [
+          { text: sentText, normalized: sentText.toLowerCase() },
+        ],
       },
     });
 

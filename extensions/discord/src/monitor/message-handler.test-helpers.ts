@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { onTestFinished, vi } from "vitest";
 import type { DiscordIngressLifecycle } from "./ingress.js";
@@ -17,6 +18,7 @@ function createHandlerContext() {
     discordConfig,
     accountId: "default",
     token: "test-token",
+    buildContext: buildChannelInboundEventContext,
     textLimit: 2_000,
     replyToMode: "off" as const,
     runtime: {

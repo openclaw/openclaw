@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { foldSearchCase } from "../../../src/shared/search-case.js";
 import {
   deviceSettingsGroupLabelKey,
   titleForRoute,
@@ -21,7 +22,6 @@ export function settingsNavigationOwnerRoute(routeId: NavigationRouteId): Naviga
   return SETTINGS_SUBPAGE_OWNER_ROUTES[routeId] ?? routeId;
 }
 
-/** The page one level up, or null when this page is already a top-level section. */
 function settingsParentRoute(
   routeId: NavigationRouteId,
   pathname = "",
@@ -37,7 +37,6 @@ function settingsParentRoute(
   return owner === routeId ? null : owner;
 }
 
-/** The location one level up for Back and Escape, including plugin detail subviews. */
 export function settingsParentTarget(
   routeId: NavigationRouteId,
   location: { pathname: string; search: string } | undefined,
@@ -87,6 +86,9 @@ let settingsSearchSegmenterLocale = "";
 let settingsSearchSegmenter: Intl.Segmenter | null = null;
 
 function settingsSearchHasWordPrefix(value: string, query: string): boolean {
+  if (!value.includes(query)) {
+    return false;
+  }
   const locale = i18n.getLocale();
   if (!settingsSearchSegmenter || settingsSearchSegmenterLocale !== locale) {
     settingsSearchSegmenterLocale = locale;
@@ -100,27 +102,39 @@ function settingsSearchHasWordPrefix(value: string, query: string): boolean {
   return false;
 }
 
-/** Lower ranks first: exact title, title prefix, title match, then no title match. */
+function normalizeSettingsSearchText(value: string): string {
+  return foldSearchCase(normalizeLowercaseStringOrEmpty(value)).normalize("NFC");
+}
+
 export function settingsSearchTitleRank(titles: readonly string[], query: string): number {
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  const candidates = titles.map((title) => normalizeLowercaseStringOrEmpty(title).normalize("NFC"));
+  const normalizedQuery = normalizeSettingsSearchText(query);
+  const candidates = titles.map(normalizeSettingsSearchText);
   if (candidates.includes(normalizedQuery)) {
     return 0;
   }
   if (candidates.some((title) => title.startsWith(normalizedQuery))) {
     return 1;
   }
-  return titles.some((title) => settingsSearchTextMatches(title, query)) ? 2 : 3;
+  return candidates.some((title) => matchesNormalizedText(title, normalizedQuery)) ? 2 : 3;
 }
 
-export function settingsSearchTextMatches(value: string, query: string): boolean {
-  const candidate = normalizeLowercaseStringOrEmpty(value).normalize("NFC");
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  if (!normalizedQuery) {
-    return false;
-  }
-  if (normalizedQuery.length > 2) {
-    return candidate.includes(normalizedQuery);
-  }
-  return settingsSearchHasWordPrefix(candidate, normalizedQuery);
+export type SettingsSearchTextMatcher = ((value: string) => boolean) & {
+  matchNormalized?: (normalizedCandidate: string) => boolean;
+};
+
+export function createSettingsSearchTextMatcher(query: string): SettingsSearchTextMatcher {
+  const normalizedQuery = normalizeSettingsSearchText(query);
+  const matcher: SettingsSearchTextMatcher = (value) =>
+    matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+  matcher.matchNormalized = (normalizedCandidate) =>
+    matchesNormalizedText(normalizedCandidate, normalizedQuery);
+  return matcher;
 }
+
+function matchesNormalizedText(candidate: string, query: string): boolean {
+  return query.length > 2
+    ? candidate.includes(query)
+    : Boolean(query) && settingsSearchHasWordPrefix(candidate, query);
+}
+
+export const accessPageBack: { go?: () => void } = {};

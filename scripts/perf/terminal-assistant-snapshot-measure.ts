@@ -1,10 +1,3 @@
-/**
- * Synthetic event-boundary proof, not a live Gateway/provider benchmark.
- * Run in an isolated HOME/state/tmp with:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/terminal-assistant-snapshot-measure.ts
- * Pass --counts for an untimed diagnostic, --short for the short-answer control,
- * --text-only for a long reply without reasoning, or --cpu for separate thread-CPU diagnostics.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import os from "node:os";
@@ -216,6 +209,7 @@ for (const [index, h] of held.entries()) {
   const kept = h.subscription.getKeptAnswer();
   assert(kept);
   assert.equal(kept.assistant.content[0]?.type, "thinking");
+  assert(kept.assistant.usage.cost, "Synthetic live fixture retains recorded cost");
   assert.equal(kept.assistant.usage.cost.total, 0);
   assert.equal(kept.assistant.openclawDelivery?.tts?.text, "Speak fixture.");
   assert.equal(readAgentAssistantSource(kept.assistant), readAgentAssistantSource(completed));

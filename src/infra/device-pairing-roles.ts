@@ -5,7 +5,6 @@ export function normalizeDevicePairingRole(role: string | undefined): string | n
   return trimmed ? trimmed : null;
 }
 
-/** Merge pairing roles while preserving first-seen order. */
 export function mergeDevicePairingRoles(
   ...items: Array<string | string[] | undefined>
 ): string[] | undefined {

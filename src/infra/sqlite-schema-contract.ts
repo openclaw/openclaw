@@ -4,6 +4,7 @@ import {
   readGeneratedSqliteFingerprint,
 } from "../state/postgres-schema.generated/sqlite-catalogs.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
+import { isCompatibleAdditiveColumnDefinition } from "./sqlite-additive-column.js";
 import {
   getSqlitePinnedReadSnapshot,
   runSqliteSchemaReadSnapshotSync,
@@ -45,6 +46,8 @@ import {
   readSqlToken,
 } from "./sqlite-schema-sql.js";
 
+export { readSqliteSchemaCookie } from "./sqlite-pinned-read-snapshot.js";
+
 export type { SqliteSchemaCompatibility, SqliteSchemaIssue } from "./sqlite-schema-issues.js";
 
 type SqliteSchemaContract = ReadonlyMap<string, SqliteTableContract>;
@@ -63,10 +66,6 @@ export type CanonicalSqliteNamedIndexContract = {
   unique: boolean;
 };
 
-/**
- * Require every object from one committed schema while allowing unrelated
- * tables and indexes that do not replace a canonical object.
- */
 export function assertSqliteSchemaContains(
   database: DatabaseSync,
   databaseLabel: string,
@@ -80,7 +79,6 @@ export function assertSqliteSchemaContains(
   }
 }
 
-/** Collect stable, machine-readable differences from one committed schema. */
 export function collectSqliteSchemaIssues(
   database: DatabaseSync,
   schemaSql: SqliteSchemaSource,
@@ -137,7 +135,6 @@ export function collectSqliteSchemaIssues(
         actualTable.definition,
         expectedTable.definition,
         compatibility,
-        !allowedMissingTables.has(tableName),
       ),
     );
     for (const issue of compareTablePragmaFacts(
@@ -166,7 +163,6 @@ export function collectSqliteSchemaIssues(
       expectedIndexFingerprints.add(fingerprint);
       if (!actualIndexFingerprints.has(fingerprint)) {
         const objectName = expectedIndex.name ?? tableName;
-        // Index names are schema-wide and case-insensitive, including on other tables.
         if (
           expectedIndex.name &&
           allowedMissingIndexes.has(expectedIndex.name) &&
@@ -279,7 +275,6 @@ export function collectSqliteSchemaIssues(
   return issues;
 }
 
-/** Require stable canonical tables before a version-specific additive migration. */
 export function assertSqliteSchemaTablesPresent(
   database: DatabaseSync,
   databaseLabel: string,
@@ -291,7 +286,6 @@ export function assertSqliteSchemaTablesPresent(
     (tableName) => !allowedMissingTables.has(tableName),
   );
   const missingTables: string[] = [];
-  // Bound name parameters without limiting the schema; ordinals never come from catalog rows.
   const batchSize = 500;
   for (let offset = 0; offset < requiredTables.length; offset += batchSize) {
     const tables = requiredTables.slice(offset, offset + batchSize);
@@ -318,7 +312,6 @@ export function assertSqliteSchemaTablesPresent(
   }
 }
 
-/** Return every explicit named index owned by one committed schema. */
 export function getCanonicalSqliteNamedIndexContracts(
   schemaSql: SqliteSchemaSource,
 ): CanonicalSqliteNamedIndexContract[] {
@@ -341,7 +334,6 @@ export function getCanonicalSqliteNamedIndexContracts(
   return indexes;
 }
 
-/** Return every table owned by one committed schema. */
 export function getCanonicalSqliteTableNames(schemaSql: SqliteSchemaSource): string[] {
   if (typeof schemaSql === "string") {
     const descriptor = readGeneratedSqliteFingerprint(schemaSql);
@@ -352,7 +344,6 @@ export function getCanonicalSqliteTableNames(schemaSql: SqliteSchemaSource): str
   return [...getSqliteSchemaContract(schemaSql).tables.keys()];
 }
 
-/** Read index membership without materializing diagnostic catalog facts. */
 export function getCanonicalSqliteNamedIndexNames(schemaSql: SqliteSchemaSource): string[] {
   if (typeof schemaSql === "string") {
     const descriptor = readGeneratedSqliteFingerprint(schemaSql);
@@ -363,7 +354,6 @@ export function getCanonicalSqliteNamedIndexNames(schemaSql: SqliteSchemaSource)
   return getCanonicalSqliteNamedIndexContracts(schemaSql).map((index) => index.name);
 }
 
-/** A matching native catalog needs neither expected DDL execution nor full diagnostic facts. */
 export function hasCanonicalSqliteSchemaFingerprint(
   schemaSql: SqliteSchemaSource,
   readTable: SqliteTableContractReader,
@@ -385,7 +375,6 @@ export function hasCanonicalSqliteSchemaFingerprint(
     ) {
       continue;
     }
-    // The matching fingerprint includes every declared table.
     const triggers = catalog.tables.find((table) => table.name === group.tableName)!.triggers;
     const optional =
       !group.optionalWhenTableMissing ||
@@ -410,7 +399,6 @@ export function hasCanonicalSqliteSchemaFingerprint(
   if (!compatibility.excludedIndexes?.length) {
     return true;
   }
-  // Excluding a named unique index makes its actual uniqueness unexpected.
   return !catalog.tables.some(
     (table) =>
       descriptor.tableNames.includes(table.name) &&
@@ -424,12 +412,10 @@ export function hasCanonicalSqliteSchemaFingerprint(
   );
 }
 
-/** Inspect one explicit main-schema index using the canonical schema fingerprint shape. */
 export function collectSqliteNamedIndexContract(
   database: DatabaseSync,
   indexName: string,
 ): SqliteIndexContract | undefined {
-  // Authorize the original catalog columns even when the index is absent.
   const row = database
     .prepare(`
       SELECT tbl_name FROM (
@@ -472,7 +458,6 @@ function collectOptionalCanonicalTriggerGroups(
 }
 
 function normalizeOptionalCanonicalTriggerSql(sql: string): string | null {
-  // sqlite_schema stores main-schema trigger names without the schema qualifier.
   return normalizeSchemaSql(sql)?.replace(/^(CREATE TRIGGER) main\./iu, "$1 ") ?? null;
 }
 
@@ -534,7 +519,7 @@ function normalizeColumns(columns: readonly SqliteColumnCatalog[]) {
     .map(({ cid: _cid, name, type, dflt_value, ...column }) => ({
       ...column,
       name: normalizeSqlIdentifier(name),
-      type: type.toUpperCase(),
+      type: column.hidden === 1 ? "" : type.toUpperCase(),
       dflt_value: dflt_value === null ? null : normalizeSqlWhitespace(dflt_value),
     }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
@@ -587,7 +572,6 @@ function compareTablePragmaFacts(
     }
     const actualDefinition = actual.definition?.columns.get(columnName);
     const allowedDefinitions = compatibility.allowedColumnDefinitions?.[objectName] ?? [];
-    // A supported migration's explicitly allowed declaration also owns its PRAGMA metadata.
     if (
       actualDefinition !== undefined &&
       allowedDefinitions.some(
@@ -601,7 +585,6 @@ function compareTablePragmaFacts(
       issues.push(createSqliteSchemaIssue("column-definition-drift", objectName));
     }
   }
-  // Ordinary columns are checked against their full declarations; virtual tables have no such map.
   if (expected.definition === null) {
     const expectedNames = new Set(expectedColumns.map((column) => column.name));
     for (const actualColumn of actualColumns.values()) {
@@ -626,7 +609,6 @@ function compareTableDefinitions(
   actual: SqliteTableDefinition | null,
   expected: SqliteTableDefinition | null,
   compatibility: SqliteSchemaCompatibility,
-  allowCompatibleAdditiveColumns: boolean,
 ): SqliteSchemaIssue[] {
   const issues: SqliteSchemaIssue[] = [];
   const add = (code: SqliteSchemaIssueCode, objectName: string) => {
@@ -647,7 +629,6 @@ function compareTableDefinitions(
         continue;
       }
       if (
-        allowCompatibleAdditiveColumns &&
         compatibility.allowCompatibleAdditiveColumns &&
         isCompatibleAdditiveColumnDefinition(definition)
       ) {
@@ -679,18 +660,6 @@ function compareTableDefinitions(
   return issues;
 }
 
-const SQLITE_STRICT_DATATYPES = new Set(["ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"]);
-
-function isCompatibleAdditiveColumnDefinition(definition: string): boolean {
-  const name = readSqlToken(definition, 0);
-  const type = name ? readSqlToken(definition, name.end) : null;
-  return Boolean(
-    type?.keyword &&
-    SQLITE_STRICT_DATATYPES.has(type.keyword) &&
-    definition.slice(type.end).trim().length === 0,
-  );
-}
-
 function collectSqliteIndexContract(
   database: DatabaseSync,
   index: SqliteIndexListRow,
@@ -709,8 +678,4 @@ function collectSqliteIndexContract(
 
 function containsTrigger(triggers: readonly SqliteSchemaRow[], expected: SqliteSchemaRow): boolean {
   return triggers.some((trigger) => trigger.name === expected.name && trigger.sql === expected.sql);
-}
-
-export function readSqliteSchemaCookie(database: DatabaseSync) {
-  return database.prepare("PRAGMA schema_version").get()?.schema_version;
 }

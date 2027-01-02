@@ -4,12 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { writeTriageUpdateFailure } from "../infra/update-failure-report-artifact.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   sanitizeTriageUpdateFailure,
   updateFailureSchema,
+  writeTriageUpdateFailure,
 } from "./triage-update.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -34,11 +34,24 @@ describe("update failure triage diagnostics", () => {
     return {
       outputPath,
       raw: await fs.readFile(outputPath, "utf8"),
-      failure: await readTriageUpdateFailure(outputPath, { env, stateDir }),
+      failure: (await readTriageUpdateArtifact(outputPath, { env, stateDir })).failure,
     };
   };
   const writePlugins = (plugins: Plugins) =>
     write({ reason: "post-update-plugins", postUpdate: { plugins } });
+
+  it("preserves the stable release's compact Doctor receipt when importing a temporary failure", async () => {
+    const raw = await fs.readFile(
+      new URL("../../test/fixtures/triage-update-2026.11.13.jsonl", import.meta.url),
+      "utf8",
+    );
+    const temporary = path.join(home, "handoff.json");
+    await fs.writeFile(temporary, raw);
+    const copy = await (await readTriageUpdateArtifact(temporary, { env, stateDir })).save();
+    expect(path.dirname(copy)).toBe(path.join(stateDir, "logs", "support"));
+    expect(await fs.readFile(copy, "utf8")).toBe(raw);
+    expect(await fs.readFile(temporary, "utf8")).toBe(raw);
+  });
 
   it("omits whole words when bounding the swap cause and recovery advice", async () => {
     const { raw, failure } = await write({
@@ -61,13 +74,11 @@ describe("update failure triage diagnostics", () => {
   });
 
   it.runIf(process.platform !== "win32")("rejects a writerless FIFO without blocking", async () => {
-    // This directory must outlive afterEach so the deadline cleanup can release the FIFO.
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-triage-fifo-"));
     const inputPath = path.join(directory, "failure.fifo");
     execFileSync("mkfifo", [inputPath]);
-    const reading = readTriageUpdateFailure(inputPath, { env, stateDir });
+    const reading = readTriageUpdateArtifact(inputPath, { env, stateDir });
     onTestFinished(async () => {
-      // Release a regressed blocking open after the deadline so cleanup can finish.
       const release = await fs.open(inputPath, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
       try {
         await reading.catch(() => undefined);
@@ -87,9 +98,8 @@ describe("update failure triage diagnostics", () => {
       const linkPath = path.join(home, "failure-link.json");
       await fs.writeFile(inputPath, JSON.stringify({ error: "synthetic update failure" }));
       await fs.symlink(inputPath, linkPath);
-      await expect(readTriageUpdateFailure(linkPath, { env, stateDir })).resolves.toEqual({
-        error: "synthetic update failure",
-      });
+      const { failure } = await readTriageUpdateArtifact(linkPath, { env, stateDir });
+      expect(failure).toEqual({ error: "synthetic update failure" });
     },
   );
 
@@ -324,7 +334,6 @@ describe("update failure triage diagnostics", () => {
           message: `${name} fact ${index}`.padEnd(190, "."),
           affectedKey: `${name}.key.${index}`.padEnd(120, "k"),
           location: `${name}/location/${index}`.padEnd(150, "l"),
-          // Sized so the artifact budget forces exactly one record out.
           packageSpec: `${name}-package@${index}`.padEnd(128, "p"),
         })),
       });
@@ -414,6 +423,6 @@ describe("update failure triage diagnostics", () => {
     const inputPath = path.join(home, "failure.json");
     await fs.writeFile(inputPath, input);
 
-    await expect(readTriageUpdateFailure(inputPath, { env: {}, stateDir })).rejects.toThrow(error);
+    await expect(readTriageUpdateArtifact(inputPath, { env: {}, stateDir })).rejects.toThrow(error);
   });
 });

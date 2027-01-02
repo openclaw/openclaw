@@ -72,6 +72,27 @@ struct ShareDraftComposerTests {
             "Text: title\n\nText: body\n\nhttps://example.com/article")
     }
 
+    @Test func `a shared link leaves only distinct text in the editable draft`() throws {
+        let url = try #require(URL(string: "https://github.com/openclaw/openclaw"))
+        let payload = SharedContentPayload(title: "openclaw/openclaw", url: url, text: "Shared from iOS.\nLook at this")
+        #expect(ShareDraftComposer.draft(from: payload) == "Look at this")
+        #expect(ShareDraftComposer.draft(from: SharedContentPayload(title: "T", url: url, text: nil)).isEmpty)
+    }
+
+    @Test func `the sent message keeps the page title and address after the typed words`() throws {
+        let url = try #require(URL(string: "https://github.com/openclaw/openclaw"))
+        let payload = SharedContentPayload(title: " openclaw/openclaw ", url: url, text: nil)
+        #expect(ShareDraftComposer.message(draft: " Summarize this week ", payload: payload) ==
+            "Summarize this week\n\nopenclaw/openclaw\n\nhttps://github.com/openclaw/openclaw")
+        #expect(ShareDraftComposer.message(draft: "", payload: payload) ==
+            "openclaw/openclaw\n\nhttps://github.com/openclaw/openclaw")
+    }
+
+    @Test func `without a link the message is the draft`() {
+        let payload = SharedContentPayload(title: nil, url: nil, text: "Body")
+        #expect(ShareDraftComposer.message(draft: "  Body edited\n", payload: payload) == "Body edited")
+    }
+
     @Test func `omits nil and blank fragments`() {
         let payload = SharedContentPayload(title: nil, url: nil, text: "  \n")
         #expect(ShareDraftComposer.compose(from: payload).isEmpty)

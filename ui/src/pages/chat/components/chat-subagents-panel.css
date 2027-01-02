@@ -4,9 +4,23 @@
   min-height: 0;
 }
 
-/* Embedded transcripts must fit panels narrower than the main conversation. */
 .chat-subagent-detail .chat-main {
   min-width: 0;
+}
+
+.chat-subagents__model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-subagents__model > .provider-brand-icon {
+  width: 1.08em;
+  height: 1.08em;
+  margin-inline-end: 4px;
+  vertical-align: -0.15em;
+  color: inherit;
 }
 
 .chat-subagents__list {
@@ -20,7 +34,7 @@
 
 .chat-subagents__stop {
   display: flex;
-  flex: 0 0 24px;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 24px;
@@ -30,8 +44,7 @@
 }
 
 .chat-subagents__stop svg {
-  display: block;
-  flex: 0 0 8px;
+  flex: none;
   width: 8px;
   height: 8px;
 }
@@ -54,12 +67,7 @@
 .chat-subagents__activity {
   min-width: 0;
   overflow: hidden;
-  text-overflow: clip;
   white-space: nowrap;
-}
-
-.chat-subagents__elapsed {
-  text-align: right;
 }
 
 .chat-subagents__finished-toggle svg {
@@ -68,15 +76,22 @@
   height: 12px;
 }
 
+.chat-subagents__error,
+.chat-subagents__recovery {
+  font-size: var(--control-ui-text-sm);
+  overflow-wrap: anywhere;
+}
+
 .chat-subagents__error {
+  color: var(--danger);
+}
+
+div.chat-subagents__error {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
   padding: 12px;
-  color: var(--danger);
-  font-size: var(--control-ui-text-sm);
-  overflow-wrap: anywhere;
 }
 
 .chat-subagents__detail-pane,
@@ -87,6 +102,11 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.chat-subagents__recovery {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
 }
 
 .chat-subagent-detail__header {
@@ -134,6 +154,7 @@
 }
 
 @media (pointer: coarse) {
+  .chat-subagents__recovery button,
   .chat-subagents__open,
   .chat-subagents__finished-toggle,
   .chat-subagent-detail__back {
@@ -141,7 +162,6 @@
   }
 
   .chat-subagents__stop {
-    flex-basis: 44px;
     width: 44px;
     height: 44px;
   }
@@ -160,4 +180,24 @@
 .chat-subagents__native p {
   margin: 4px 0 8px;
   font-size: var(--control-ui-text-xs);
+}
+
+.subagent-list-name {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.subagent-list-name__head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subagent-list-name__tail {
+  flex: none;
+  max-width: 75%;
+  overflow: hidden;
+  direction: rtl;
+  unicode-bidi: plaintext;
 }

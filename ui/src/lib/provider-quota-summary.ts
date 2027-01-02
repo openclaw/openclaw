@@ -9,6 +9,7 @@ type QuotaLimitSummary = {
   label: string;
   usedPercent: number;
   resetAt?: number;
+  durationMs?: number;
 };
 
 type QuotaBudgetSummary = {
@@ -23,10 +24,7 @@ export type ProviderQuotaGroup = {
   displayName: string;
   plan?: string;
   accountEmail?: string;
+  updatedAt?: number;
   windows: QuotaLimitSummary[];
   budgets: QuotaBudgetSummary[];
 };
-
-export type ProviderQuotaSelection =
-  | { status: "known"; group: ProviderQuotaGroup }
-  | { status: "unknown" | "unavailable"; group?: never };

@@ -2,7 +2,6 @@ import type { DiagnosticWorkerCensus } from "./diagnostic-process-types.js";
 import type { WorkerPoolClass } from "./worker-pool-sizing.js";
 
 export type WorkerPoolPolicy = {
-  /** Retained idle floor after first use, not eager startup workers. */
   floor: number;
   cap: number;
   pointReadCap: number;
@@ -10,13 +9,13 @@ export type WorkerPoolPolicy = {
   burstIdleTimeoutMs?: number;
 };
 
-/** Project the live native registry; no second registry or sampling lifecycle. */
 export function buildWorkerCensus(
   sources: Iterable<{
     script: string;
     poolId?: number;
     policy?: WorkerPoolPolicy;
     taskMetrics?: { workerClass: WorkerPoolClass | "other" };
+    hostedEndpoints?: () => number;
     heap?: { value: { heapUsed: number }; sampledAt: number };
   }>,
 ) {
@@ -62,7 +61,9 @@ export function buildWorkerCensus(
       rows.set(key, row);
     }
     row.count++;
-    // Same freshness window as diagnostic.memory.sample; missing is not zero.
+    if (source.hostedEndpoints) {
+      row.hostedEndpoints = (row.hostedEndpoints ?? 0) + source.hostedEndpoints();
+    }
     if (source.heap && now - source.heap.sampledAt < 60_000) {
       row.heapUsedBytes = (row.heapUsedBytes ?? 0) + source.heap.value.heapUsed;
       row.heapSampledCount++;

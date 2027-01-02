@@ -11,6 +11,7 @@ export type RunToolUsageRecorder = {
   record: (toolId: string) => void;
   bindTranscript: (database?: Readonly<OpenClawAgentDatabaseOptions>) => Promise<void> | void;
   takeAppend: () => AgentToolUsageAppend | undefined;
+  rolledBack: (append: AgentToolUsageAppend | undefined) => void;
   committed: (generation: number) => void;
   settle: () => Promise<void>;
 };
@@ -18,14 +19,12 @@ export type RunToolUsageRecorder = {
 type ActiveRecorder = { discard: (generation: number) => void; runId: string };
 const activeRecorders = new Map<string, Set<ActiveRecorder>>();
 
-/** Reset publishes its committed generation before any later completion can add a count. */
 export function discardPendingAgentToolUsage(agentId: string, generation: number): void {
   for (const recorder of activeRecorders.get(agentId) ?? []) {
     recorder.discard(generation);
   }
 }
 
-/** An import also excludes admitted runs whose first transcript commit is still pending. */
 export function captureActiveAgentToolUsageRuns(agentId: string): string[] {
   return [...(activeRecorders.get(agentId) ?? [])].map((recorder) => recorder.runId);
 }
@@ -40,7 +39,6 @@ export function isToolUsageRecordingEnabled(params: {
   );
 }
 
-/** Successful calls only update a run-local map; the transcript owner commits its batches. */
 export function createRunToolUsageRecorder(params: {
   agentId: string;
   runId: string;
@@ -57,6 +55,7 @@ export function createRunToolUsageRecorder(params: {
   const startedAt = now();
   const pending = new Map<string, ToolUsageRow>();
   let generation: number | undefined;
+  let takenAppends = new WeakSet<AgentToolUsageAppend>();
   let coCommit = false;
   let closed = false;
   let unavailable = false;
@@ -70,6 +69,7 @@ export function createRunToolUsageRecorder(params: {
     discard(nextGeneration) {
       generation = nextGeneration;
       pending.clear();
+      takenAppends = new WeakSet();
     },
   };
   recorders.add(active);
@@ -84,8 +84,6 @@ export function createRunToolUsageRecorder(params: {
       if (coCommit) {
         return undefined;
       }
-      // A foreign transcript store cannot write this agent's counters. Read its
-      // reset fence before execution, then use the existing retained settle writer.
       return trackAsyncWork(async () => {
         try {
           storage = await import("../config/sessions/tool-usage.js");
@@ -123,10 +121,20 @@ export function createRunToolUsageRecorder(params: {
       }
       const rows = [...pending.values()];
       pending.clear();
-      return { kind: "flush", runId: params.runId, generation, rows, now: now() };
+      const append = { kind: "flush", runId: params.runId, generation, rows, now: now() } as const;
+      takenAppends.add(append);
+      return append;
+    },
+    rolledBack(append) {
+      if (closed || append?.kind !== "flush" || !takenAppends.delete(append)) {
+        return;
+      }
+      for (const row of append.rows) {
+        const newer = pending.get(row.toolId);
+        pending.set(row.toolId, newer ? mergeToolUsage(row, newer) : row);
+      }
     },
     committed(committedGeneration) {
-      // A reset published during the append owns the newer generation.
       generation ??= committedGeneration;
     },
     settle() {
@@ -148,11 +156,10 @@ export function createRunToolUsageRecorder(params: {
           const batchGeneration = generation;
           const rows = [...pending.values()];
           pending.clear();
-          // Late completions and noncanonical transcript stores retain the existing
-          // settlement writer. Ordinary appends already consumed their batches.
           storage ??= await import("../config/sessions/tool-usage.js");
           await storage.flushAgentToolUsage({
             agentId,
+            sessionKey: params.sessionKey,
             runId: params.runId,
             config: params.config,
             rows,
@@ -162,7 +169,6 @@ export function createRunToolUsageRecorder(params: {
             ...(env ? { env } : {}),
           });
         } catch (error) {
-          // A failed or uncertain write never authorizes replay of a usage delta.
           params.log.warn(`tool usage flush failed: ${String(error)}`);
         } finally {
           pending.clear();

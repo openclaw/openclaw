@@ -30,7 +30,6 @@ function readToolFilterList(value: unknown): string[] | undefined {
 }
 
 function hasUnsupportedToolPattern(pattern: string): boolean {
-  // Hermes uses fnmatch; OpenClaw supports only exact names and `*`.
   return pattern.includes("?") || pattern.includes("[");
 }
 
@@ -111,8 +110,6 @@ export function planHermesMcpServer(params: {
   } else if (!transport && normalizeOptionalString(next.url)) {
     next.transport = "streamable-http";
   }
-  // Canonical timeout fields are finite().positive(); drop non-positive or
-  // overflowing source values instead of importing config that fails validation.
   for (const [key, seconds] of [
     ["connectionTimeoutMs", raw.connectTimeout ?? raw.connect_timeout],
     ["requestTimeoutMs", raw.timeout],
@@ -156,7 +153,6 @@ export function planHermesMcpServer(params: {
         ...(resources !== false ? MCP_RESOURCE_UTILITY_TOOLS : []),
         ...(prompts !== false ? MCP_PROMPT_UTILITY_TOOLS : []),
       ];
-      // Hermes' empty include disables native tools; OpenClaw's is unrestricted.
       next.toolFilter = allowed.length > 0 ? { include: allowed } : { exclude: ["*"] };
     } else {
       const denied = [
@@ -168,7 +164,6 @@ export function planHermesMcpServer(params: {
     }
   }
   if (include === undefined && exclude?.some(hasUnsupportedToolPattern)) {
-    // An untranslated exclusion would expose tools Hermes withheld.
     next.enabled = false;
   }
   next.env = resolvedEnv;

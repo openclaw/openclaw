@@ -58,14 +58,13 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 export type SkillLibraryRequestOwner = Pick<
   GatewayRequestHandlerOptions,
   "client" | "context" | "sessionMutationCommitGuard" | "sessionMutationAuthorization"
->;
+> & { replayedUserInput?: boolean };
 
 export function libraryAuthority(
   options: SkillLibraryRequestOwner,
   assertFileMutationAllowed?: () => void,
 ): SkillLibraryAuthority {
   const { client, context } = options;
-  // A linked owner device keeps the owner's scopes under its person's profile (OCF-510).
   const ownerDevice = currentOwnerDevicePrincipal(client) !== undefined;
   return {
     profileId: client?.authenticatedUserProfile?.profileId,
@@ -81,14 +80,7 @@ export function libraryAuthority(
       ],
       (assertSources) => {
         assertSources();
-        if (ownerDevice && currentOwnerDevicePrincipal(client) === undefined) {
-          throw new SkillLibraryError(
-            "AUTHORITY_EXPIRED",
-            "Skill library authority changed. Refresh and retry.",
-          );
-        }
-        // Synthetic agents must carry host-bound operator authority; identityless agents cannot publish.
-        if (client?.internal?.syntheticClient) {
+        if (client?.internal?.syntheticClient && !options.replayedUserInput) {
           throw new SkillLibraryError(
             "IDENTITY_REQUIRED",
             "Synthetic calls cannot acquire personal ownership. Ask the person to send a fresh attributed message or use My skills.",
@@ -142,7 +134,6 @@ export async function activateLibrarySelection(
           params,
         );
         assertCurrent();
-        // Existing runs keep their prepared snapshot; the next turn rebuilds against the new pins.
         return { skillLibrarySelections: plannedSelections, updatedAt: Date.now() };
       },
       sessionEntryCommitGuardOptions(assertCurrent),
@@ -194,7 +185,6 @@ async function selectedSession(
   if (!isIncognitoSessionKey(sessionKey)) {
     const profiles = await prepareSessionSharingProfiles(options.client);
     const { agentId } = resolveSessionStoreIdentity({ cfg: sourceCfg, sessionKey });
-    // A session row exists only after its first message; name that instead of a storage retry.
     const facts = await prepareSessionMutationFacts({
       cfg: sourceCfg,
       sessionKey,
@@ -514,7 +504,6 @@ export const skillsLibraryHandlers: GatewayRequestHandlers = {
         filesByPath.delete(path);
         return file;
       });
-      // The save owner rechecks write authority, CAS, and the complete merged bundle.
       return saveSkillLibrary(authority, {
         ...params,
         files: [...retained, ...(params.files ?? [])],

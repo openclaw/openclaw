@@ -1,4 +1,3 @@
-// Prepared avatar representations retain their source revision through delivery.
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { resolveMutableAgentEntry } from "../agents/agent-scope-config.js";
 import type { PreparedLocalAgentAvatarFile } from "../agents/identity-avatar-file.js";

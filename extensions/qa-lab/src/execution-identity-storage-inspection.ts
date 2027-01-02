@@ -17,7 +17,6 @@ export type QaExecutionIdentityStorageOperations = {
   };
 };
 
-/** Native persistence facts only; channel/history RPCs still prove public delivery and access. */
 export type QaNativeSubagentRun = {
   runId: string;
   childSessionKey: string;
@@ -28,7 +27,6 @@ export type QaNativeSubagentRun = {
   delivery?: { status: string; disposition?: string };
 };
 
-/** Return only bounded row counts for deterministic no-synthetic-run proof. */
 export async function inspectQaExecutionIdentityStorage(
   env: Pick<QaSuiteRuntimeEnv, "gateway">,
   decisionFilter?: QaExecutionIdentityStorageOperations["counts"]["input"],

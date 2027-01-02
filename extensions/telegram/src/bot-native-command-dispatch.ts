@@ -8,6 +8,7 @@ import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runt
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { canonicalizeMainSessionAlias } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { resolveTelegramAccount } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
@@ -17,7 +18,7 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import {
   buildTelegramThreadParams,
   extractTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramForumFlag,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
@@ -103,6 +104,12 @@ export type TelegramCommandDispatch = TelegramCommandExecutorParams &
     runtimeTelegramCfg: TelegramAccountConfig;
     nativeCommandRuntime: TelegramNativeCommandRuntime;
     deliveryOptions: DeliveryBaseOptions;
+    transcript: {
+      storePath: string;
+      sessionKey: string;
+      sessionId?: string;
+      authProfileId?: string;
+    };
     loadDeliveryRuntime: () => Promise<TelegramNativeCommandDeliveryRuntime>;
     recordDeliveredReply: (
       commandText: string,
@@ -174,7 +181,7 @@ async function resolveTelegramCommandAuth(params: {
     isGroup,
     senderId,
     dmThreadId: threadSpec.scope === "dm" ? threadSpec.id : undefined,
-    botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(params.botUser),
+    botHasTopicsEnabled: usesTelegramDmTopics(msg, params.botUser),
   });
   const ingressParams = {
     cfg,
@@ -189,8 +196,6 @@ async function resolveTelegramCommandAuth(params: {
   const messageId = String(msg.message_id);
   const rawBody = msg.text ?? "";
   const conversation = telegramConversation({ ...ingressParams, resolvedThreadId: ownerThreadId });
-  // Bind the transport identity to the real command route. Command and room
-  // policy still decide admission after this identity-only context is prepared.
   const channelIngress = await createTelegramIngressResolver({
     accountId,
     cfg,
@@ -266,8 +271,6 @@ async function resolveTelegramCommandAuth(params: {
     storeAllowFrom: isGroup ? [] : storeAllowFrom,
     dmPolicy: effectiveDmPolicy,
   });
-  // A DM sender the policy does not admit is ignored, as for ordinary messages (#181955).
-  // Owners and explicit command grants keep the refusal, as do admitted senders (#131408).
   const ignoreUnadmittedDmSender =
     !isGroup &&
     !preContextCommandAccess.senderIsOwner &&
@@ -341,19 +344,16 @@ async function resolveTelegramCommandAuth(params: {
     }
   }
 
-  const {
-    authorized: commandAuthorized,
-    senderIsOwner,
-    assertOwnerCurrent,
-  } = await resolveTelegramCommandIngressAuthorization({
-    ...ingressParams,
-    dmPolicy: effectiveDmPolicy,
-    resolvedThreadId,
-    effectiveDmAllow: dmAllow,
-    effectiveGroupAllow,
-    eventKind: "native-command",
-    ownerContext,
-  });
+  const { authorized: commandAuthorized, senderIsOwner } =
+    await resolveTelegramCommandIngressAuthorization({
+      ...ingressParams,
+      dmPolicy: effectiveDmPolicy,
+      resolvedThreadId,
+      effectiveDmAllow: dmAllow,
+      effectiveGroupAllow,
+      eventKind: "native-command",
+      ownerContext,
+    });
   if (requireAuth && !commandAuthorized) {
     return await rejectNotAuthorized();
   }
@@ -366,7 +366,6 @@ async function resolveTelegramCommandAuth(params: {
     storeAllowFrom,
     commandAuthorized,
     senderIsOwner,
-    assertOwnerCurrent,
     route,
     targetSessionKey,
     inspectedRoute,
@@ -400,15 +399,11 @@ export async function prepareTelegramCommandDispatch(
   }
   const { route, bindingMode } = auth.inspectedRoute;
   const nativeCommandRuntime = await loadTelegramNativeCommandRuntime();
-  auth.assertOwnerCurrent?.();
   await touchTelegramConversationRoute(auth.inspectedRoute);
-  auth.assertOwnerCurrent?.();
   if (bindingMode.kind === "configured") {
-    auth.assertOwnerCurrent?.();
     const ensured = await nativeCommandRuntime.ensureConfiguredBindingRouteReady({
       cfg: runtimeCfg,
       bindingResolution: bindingMode.binding,
-      assertActive: auth.assertOwnerCurrent,
     });
     if (!ensured.ok) {
       logVerbose(
@@ -464,13 +459,17 @@ export async function prepareTelegramCommandDispatch(
   const storePath = nativeCommandRuntime.resolveStorePath(runtimeCfg.session?.store, {
     agentId: route.agentId,
   });
-  let transcriptSessionId = (
-    await nativeCommandRuntime.getSessionEntryAsync({
-      agentId: route.agentId,
-      sessionKey: auth.targetSessionKey,
-      storePath,
-    })
-  )?.sessionId;
+  const sessionKey = canonicalizeMainSessionAlias({
+    cfg: runtimeCfg,
+    agentId: route.agentId,
+    sessionKey: auth.targetSessionKey,
+  });
+  const entry = await nativeCommandRuntime.getSessionEntryAsync({
+    agentId: route.agentId,
+    sessionKey,
+    storePath,
+  });
+  let transcriptSessionId = entry?.sessionId?.trim() || undefined;
   return {
     ...params,
     runtimeCfg,
@@ -478,14 +477,19 @@ export async function prepareTelegramCommandDispatch(
     ...auth,
     nativeCommandRuntime,
     deliveryOptions,
+    transcript: {
+      storePath,
+      sessionKey,
+      sessionId: transcriptSessionId,
+      authProfileId: entry?.authProfileOverride,
+    },
     loadDeliveryRuntime: loadTelegramNativeCommandDeliveryRuntime,
     recordDeliveredReply: async (commandText, replyText, replyId) => {
       const result = await nativeCommandRuntime.recordDeliveredCommandExchange({
         config: runtimeCfg,
         agentId: route.agentId,
-        sessionKey: auth.targetSessionKey,
+        sessionKey,
         expectedSessionId: transcriptSessionId,
-        assertCurrent: auth.assertOwnerCurrent,
         commandText,
         replyText,
         commandId: `telegram:${route.accountId}:${auth.chatId}:${params.msg.message_id}`,

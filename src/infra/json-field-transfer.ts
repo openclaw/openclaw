@@ -1,7 +1,6 @@
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-// Transfer JSON fields without encoding a complete document, including keys and strings.
 export const JSON_FIELD_TRANSFER_BYTES = 64 * 1024;
 const STRING_CHARS = 8 * 1024;
 

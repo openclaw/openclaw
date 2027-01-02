@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, readFile, readdir, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { cp, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUNDLED_PLUGIN_ROOT_DIR } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it } from "vitest";
@@ -62,7 +62,6 @@ async function stageManifests(body: string, fixture: string, stage: string) {
         continue;
       }
       await mkdir(target, { recursive: true });
-      // The extraction stage reads only direct workspace manifests, not their source trees.
       const entries = await readdir(source, { withFileTypes: true });
       for (const entry of entries.filter((item) => item.isDirectory())) {
         const files = await readdir(join(source, entry.name));
@@ -78,7 +77,7 @@ async function stageManifests(body: string, fixture: string, stage: string) {
 }
 
 describe("Dockerfile", () => {
-  it.runIf(process.platform !== "win32").each(["", "matrix"])(
+  it.runIf(process.platform !== "win32").each(["", "amazon-bedrock,matrix"])(
     "stages locked manifests and optional plugin selection: %j",
     async (selection) => {
       const dockerfile = await readDockerfile("Dockerfile", true);
@@ -118,11 +117,88 @@ describe("Dockerfile", () => {
 
       const readPluginDirs = (kind: string) =>
         readFile(join(inputsRoot, `tmp/openclaw-${kind}-plugin-dirs`), "utf8");
-      expect(await readPluginDirs("selected")).toBe(selection ? `${selection}\n` : "");
+      expect(await readPluginDirs("selected")).toBe(selection ? "amazon-bedrock\nmatrix\n" : "");
       const installed = (await readPluginDirs("workspace")).trim().split("\n");
       expect(installed).toContain("telegram");
       expect(installed).not.toContain("facetime");
-      expect(installed.includes("matrix")).toBe(selection === "matrix");
+      expect(installed.includes("matrix")).toBe(Boolean(selection));
+
+      const example = join(appRoot, "examples", "shared-consumer");
+      await mkdir(example, { recursive: true });
+      await writeFile(
+        join(example, "package.json"),
+        JSON.stringify({
+          name: "shared-consumer",
+          dependencies: { "@openclaw/onnx": "workspace:*" },
+        }),
+      );
+      const build = stages.get("build");
+      assert(build, "Docker build stage is missing");
+      const install = build.match(/^RUN --mount=\S+ (.*pnpm install --frozen-lockfile .*)$/m)?.[1];
+      assert(install, "Docker build install is missing");
+      expect(build.slice(0, build.indexOf(install))).toMatch(/^ARG OPENCLAW_BUNDLED_PLUGIN_DIR$/m);
+      const command = install
+        .replace("pnpm install --frozen-lockfile", "pnpm -r list --depth -1 --parseable")
+        .replaceAll("/tmp/", `${inputsRoot}/tmp/`);
+      const projects = execFileSync("/bin/sh", ["-eu", "-c", command], {
+        cwd: appRoot,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          COREPACK_HOME: process.env.COREPACK_HOME,
+          COREPACK_ENABLE_NETWORK: "0",
+          OPENCLAW_BUNDLED_PLUGIN_DIR: BUNDLED_PLUGIN_ROOT_DIR,
+        },
+      });
+      const root = await realpath(appRoot);
+      const workspaces = new Set(
+        projects
+          .trim()
+          .split("\n")
+          .map((dir) => relative(root, dir) || "."),
+      );
+      for (const { key } of importers.items) {
+        const dir = String(key);
+        if (!selection || !dir.startsWith(`${BUNDLED_PLUGIN_ROOT_DIR}/`)) {
+          expect(workspaces.has(dir), dir).toBe(true);
+        }
+      }
+      expect(workspaces.has(`${BUNDLED_PLUGIN_ROOT_DIR}/anthropic-vertex`)).toBe(!selection);
+      for (const plugin of ["telegram", "amazon-bedrock", "matrix", "diffs", "feishu", "onnx"]) {
+        expect(workspaces.has(`${BUNDLED_PLUGIN_ROOT_DIR}/${plugin}`), plugin).toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    { pluginRoot: "extensions", privateQa: false },
+    { pluginRoot: "extensions", privateQa: true },
+    { pluginRoot: "bundled-plugins", privateQa: false },
+    { pluginRoot: "bundled-plugins", privateQa: true },
+  ])(
+    "stages $pluginRoot test sources with private QA=$privateQa",
+    async ({ pluginRoot, privateQa }) => {
+      const dockerfile = await readDockerfile("Dockerfile", true);
+      const stage = dockerfile.match(/^FROM build AS runtime-build-output\n([\s\S]*?)(?=^FROM )/m);
+      assert(stage?.[1], "Missing runtime build output stage");
+      const commands = Array.from(stage[1].matchAll(/^RUN (.+)$/gm), ([, command]) => command);
+      const fixture = tempDirs.make("docker-runtime-plugin-tests-");
+      const plugin = join(fixture, pluginRoot, "fixture");
+      await mkdir(plugin, { recursive: true });
+      await mkdir(join(fixture, "packages"));
+      await writeFile(join(fixture, "selected-plugin-dirs"), privateQa ? "qa-lab\n" : "");
+      await writeFile(join(plugin, "index.ts"), "runtime");
+      await writeFile(join(plugin, "index.test.ts"), "test");
+      await writeFile(join(fixture, "packages", "outside.test.ts"), "outside");
+
+      const script = commands
+        .join(" && ")
+        .replaceAll("/tmp/openclaw-selected-plugin-dirs", "selected-plugin-dirs");
+      run("/bin/sh", ["-eu", "-c", script], { OPENCLAW_BUNDLED_PLUGIN_DIR: pluginRoot }, fixture);
+
+      const expected = privateQa ? ["index.test.ts", "index.ts"] : ["index.ts"];
+      expect((await readdir(plugin)).toSorted()).toEqual(expected);
+      expect(await readFile(join(fixture, "packages", "outside.test.ts"), "utf8")).toBe("outside");
     },
   );
 
@@ -149,7 +225,6 @@ describe("Dockerfile", () => {
       const installIndex = dockerfile.indexOf("pnpm install --frozen-lockfile");
       expect(installIndex).toBeGreaterThan(-1);
       const fixture = tempDirs.make("openclaw-docker-lifecycle-");
-      // Execute lifecycle scripts using only actual pre-install COPY inputs.
       for (const [, sources, destination] of dockerfile
         .slice(0, installIndex)
         .matchAll(/^COPY (?!-{2})([^\n]+) (\.\/\S*)$/gm)) {
@@ -212,7 +287,6 @@ describe("Dockerfile", () => {
   it("keeps the home traversable for custom UIDs and named-volume mount points private", async () => {
     const dockerfile = await readDockerfile();
     const runtime = dockerfile.slice(dockerfile.lastIndexOf("FROM base-runtime"));
-    // #85968: the node-owned parent must precede the private leaf directories.
     expectInOrder(
       runtime,
       "FROM base-runtime",

@@ -1,4 +1,3 @@
-// Program test mocks provide shared CLI command doubles and typed Vitest helpers.
 import { vi, type Mock } from "vitest";
 
 type AnyMock = Mock<(...args: unknown[]) => unknown>;
@@ -51,7 +50,6 @@ export const runtime = programMocks.runtime as {
   writeJson: Mock<(...args: [unknown, number?]) => void>;
 };
 
-// Keep these mocks at top level so Vitest does not warn about hoisted nested mocks.
 vi.mock("../commands/message.js", () => ({ messageCommand: programMocks.messageCommand }));
 vi.mock("../commands/status.js", () => ({ statusCommand: programMocks.statusCommand }));
 vi.mock("../commands/setup.js", () => ({ setupCommand: programMocks.setupCommand }));

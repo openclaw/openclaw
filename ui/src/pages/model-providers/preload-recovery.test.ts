@@ -20,7 +20,7 @@ it("catches a catalog publication between route preload and page mount", async (
     providerOutcomes: [{ provider: "openai", status: "ready" }],
     models: [{ id: "fixture", name: "Fixture", provider: "openai", available: true }],
   };
-  publishCatalog(context, "main", { ...ready, pendingProviders: ["openai"] });
+  publishCatalog(context, "main", { models: [], pendingProviders: ["openai"] });
   const releaseAuth = deferNextAuthStatus();
   const originalRequest = request.getMockImplementation()!;
   request.mockImplementation(async (method: string) => {
@@ -37,6 +37,8 @@ it("catches a catalog publication between route preload and page mount", async (
   await waitForSolid(() =>
     expect(request).toHaveBeenCalledWith("models.authStatus", expect.anything()),
   );
+  const configReads = () => request.mock.calls.filter(([method]) => method === "config.get");
+  await waitForSolid(() => expect(configReads()).toHaveLength(1));
   publishEvent({
     type: "event",
     event: "chat.metadata.changed",
@@ -50,6 +52,7 @@ it("catches a catalog publication between route preload and page mount", async (
   try {
     mountPage(page);
     await expandProvider(page, "openai");
+    expect(configReads()).toHaveLength(1);
     await waitForSolid(() => {
       const provider = page.querySelector('[data-provider-id="openai"]');
       expect(provider?.querySelector('[data-profile-id="openai:one"] strong')?.textContent).toBe(

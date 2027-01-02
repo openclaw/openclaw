@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexNativeModelContext } from "./native-model-context.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 
-// Only the client registry is replaced; the rollout scan and config resolution are real.
 vi.mock("./client-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./client-runtime.js")>()),
   withCodexClientWorkspace: (_client: unknown, read: (state: unknown, max: number) => unknown) =>
@@ -33,17 +32,14 @@ async function nativeReport(action: "resumed" | "started", instructionsFile?: st
       line("world_state", { full: true, state: { agents_md: { directory: home, text: "Tabs." } } }),
   );
   const file = instructionsFile ?? path.join(home, "instructions.md");
-  // Edited after the thread was created; Codex reads it again when it loads the thread.
   await fs.writeFile(path.join(home, "instructions.md"), "\nEdited base instructions.\n");
   const resources = {
     state: {
-      // No request method: reporting must reuse the snapshot preflight already read.
       client: { getRuntimeIdentity: () => ({ codexHome: home }) },
       thread: {
         threadId: "thread",
         rolloutPath,
         lifecycle: { action },
-        // null: no authored base, so OpenClaw sent its own base on start and resume.
         preparedEffectiveConfig:
           instructionsFile === null
             ? { config: {}, origins: {} }
@@ -72,13 +68,11 @@ describe("readCodexNativeModelContext", () => {
       baseInstructionsEstimated: true,
       agentsMd: "Tabs.",
     });
-    // An unreadable override keeps the rollout result, AGENTS.md included.
     await expect(nativeReport("resumed", "/missing/instructions.md")).resolves.toEqual({
       baseInstructions: "Creation-time base.",
       baseInstructionsEstimated: true,
       agentsMd: "Tabs.",
     });
-    // A thread started this attempt recorded its live base text in session_meta.
     await expect(nativeReport("started")).resolves.toEqual({
       baseInstructions: "Creation-time base.",
       agentsMd: "Tabs.",
@@ -86,7 +80,6 @@ describe("readCodexNativeModelContext", () => {
   });
 
   it("leaves out session_meta's copy of the base OpenClaw sent itself", async () => {
-    // The report already counts OpenClaw's base with its instructions.
     for (const action of ["started", "resumed"] as const) {
       await expect(nativeReport(action, null)).resolves.toEqual({ agentsMd: "Tabs." });
     }

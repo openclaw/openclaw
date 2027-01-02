@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
 import type { CronDeliveryPreview, CronJob, CronJobCreate, CronJobPatch } from "../cron/types.js";
@@ -9,7 +10,7 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { registerCronCli } from "./cron-cli.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
-import { formatCliJsonFailure } from "./failure-output.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 
 const mocks = vi.hoisted(() => {
   const defaultRuntime = {
@@ -261,21 +262,60 @@ it("reduces each history RPC timeout after the system clock jumps backward", asy
   expect(pollTimeouts[1]).toBeLessThan(pollTimeouts[0] ?? 0);
 });
 
+it("reports the queued run ID only when the wait deadline limits a timed-out history poll", async () => {
+  const timeout = new Error("gateway timeout after 1ms");
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(timeout);
+  await expect(parse([...RUN_WAIT, "--wait-timeout", "1ms"])).rejects.toThrow(
+    "timed out waiting for cron run manual:job-1:123:0",
+  );
+
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(timeout);
+  expect(await parseExit([...RUN_WAIT, "--timeout", "1"])).toBe(1);
+  expectRuntimeErrorContaining(timeout.message);
+});
+
+it.each([
+  [["--port", "65267"], "--port"],
+  [["--port", "65267", "--password", "private-value"], "--port, --password"],
+  [["--url", "wss://private-value@localhost", "--token", "private-value"], "--url, --token"],
+  [["--token", "private-value"], "--token"],
+  [["--password", "private-value"], "--password"],
+  [["--url", " ", "--port", "65267", "--token", " "], "--port"],
+] as const)("keeps the Gateway selection in the wait hint for %j", async (options, hint) => {
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(new Error("gateway timeout after 1ms"));
+  const error = await parse([...RUN_WAIT, "--wait-timeout", "1ms", ...options]).catch(
+    (err: unknown) => err,
+  );
+  const lines = formatCliFailureLines({ title: "CLI failure", error }).map(stripAnsi);
+  expect(lines.join(" ")).toContain(`Reuse the same Gateway options: ${hint}.`);
+  expect(JSON.stringify([lines, formatCliJsonFailure(error)])).not.toContain("private-value");
+});
+
 it("bounds oversized poll intervals by the wait timeout", async () => {
   vi.useFakeTimers();
   mockQueuedRun();
-  const run = parseExit([
+  const run = parse([
     ...RUN_WAIT,
     "--wait-timeout",
     "10ms",
     "--poll-interval",
     "999999999999999ms",
-  ]);
+  ]).catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(0);
   expect(callGatewayFromCli.mock.calls.some(([method]) => method === "cron.runs")).toBe(true);
   await vi.advanceTimersByTimeAsync(10);
-  expect(await run).toBe(1);
-  expectRuntimeErrorContaining("timed out waiting for cron run");
+  const error = await run;
+  expect(formatCliFailureLines({ title: "CLI failure", error }).map(stripAnsi)).toEqual([
+    "OpenClaw stopped waiting, but didn’t cancel the automation run.",
+    "To check the result on the same Gateway, use `openclaw automations runs` with the automation ID and `--run-id manual:job-1:123:0`.",
+  ]);
+  expect(formatCliJsonFailure(error)).toEqual({
+    ok: false,
+    error: { type: "cli_error", message: "timed out waiting for cron run manual:job-1:123:0" },
+  });
 });
 
 it.each(["sleep", "completion"])("cancels cron wait during %s", async (phase) => {
@@ -327,7 +367,7 @@ it.each([
   });
   expect(callGatewayFromCli.mock.calls[0]?.[0]).toBe(method);
   expectRuntimeErrorContaining(
-    "Automation not found: missing. Run `openclaw cron list` to see recent automation ids.",
+    "OpenClaw couldn’t find the automation “missing”. Run `openclaw cron list --all` to see IDs for enabled and disabled automations.",
   );
 });
 
@@ -437,6 +477,15 @@ it("keeps the ambiguous cron show name error when a matching row has no schedule
   expectRuntimeErrorContaining("Multiple automations match this name.");
 });
 
+it("keeps both legacy wake modes and leaves unrelated edits alone", async () => {
+  expect((await namedAdd("--system-event", "tick")).wakeMode).toBe("now");
+  expect((await namedAdd("--system-event", "tick", "--wake", "next-heartbeat")).wakeMode).toBe(
+    "next-heartbeat",
+  );
+  expect(await edit("--wake", "now")).toMatchObject({ wakeMode: "now" });
+  expect(await edit("--name", "renamed")).not.toHaveProperty("wakeMode");
+});
+
 it("creates a configured agent job from a positional cron schedule and prompt", async () => {
   const params = await addOptions(
     {
@@ -476,6 +525,17 @@ it("creates a configured agent job from a positional cron schedule and prompt", 
   expect(defaultRuntime.error).not.toHaveBeenCalled();
 });
 
+it("prints an edit warning separately from the saved job JSON", async () => {
+  resetGatewayMock();
+  const warning = "Some waiting webhook notices may not be delivered.";
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.update" ? { id: "job-1", warning } : defaultGatewayMock(method, opts, params),
+  );
+  await parse([...EDIT, "--at", "+30m"]);
+  expectRuntimeErrorContaining(warning);
+  expect(JSON.parse(stdoutText())).toEqual({ id: "job-1" });
+});
+
 it("keeps the default-agent warning off JSON stdout and preserves an empty tool grant", async () => {
   const params = await namedAdd("--message", "    code\r\n    line\r\n", "--tools", "", "--json");
   expect(params).toMatchObject({
@@ -501,11 +561,13 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
       "--system-event": "hi",
       "--webhook": " https://example.invalid/openclaw ",
       "--keep-after-run": true,
+      "--lifetime": "lasting",
     },
     "Reminder",
   );
   expect(params).toMatchObject({
     name: "Reminder",
+    lifetime: "lasting",
     sessionTarget: "main",
     deleteAfterRun: false,
     schedule: { kind: "at", at: "2026-05-25T00:30:00.000Z" },
@@ -520,6 +582,27 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
     bestEffort: undefined,
   });
   expect(defaultRuntime.error).not.toHaveBeenCalled();
+});
+
+it("leaves main messages without delivery unless requested", async () => {
+  const job = await namedAdd("--session", "main", "--message", "report");
+  expect(job.delivery).toBeUndefined();
+});
+
+it.each([
+  ["announce", []],
+  ["none", ["--no-deliver"]],
+  ["webhook", ["--webhook", "https://example.invalid/hook"]],
+] as const)("uses %s for best-effort main messages with %j", async (mode, args) => {
+  const job = await namedAdd(
+    "--session",
+    "main",
+    "--message",
+    "report",
+    "--best-effort-deliver",
+    ...args,
+  );
+  expect(job.delivery).toEqual(expect.objectContaining({ mode, bestEffort: true }));
 });
 
 it("creates exact system events with a tool allowlist", async () => {
@@ -685,6 +768,7 @@ it("updates configured agent payload fields", async () => {
 });
 
 it.each([
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "sets agent routing",
     ["--agent", " Ops ", "--session", "SESSION:Project-Alpha"],
@@ -771,6 +855,20 @@ it("replaces a cron expression and stagger while retaining its timezone", async 
 });
 
 it.each([
+  { args: [], cwd: "/srv/project" },
+  { args: ["--on-exit-cwd", "/srv/other"], cwd: "/srv/other" },
+])("replaces an on-exit command with cwd $cwd from $args", async ({ args, cwd }) => {
+  expect(
+    await editSchedule(
+      { kind: "on-exit", command: "./watch.sh", cwd: "/srv/project" },
+      "--on-exit",
+      "./watch-v2.sh",
+      ...args,
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch-v2.sh", cwd } });
+});
+
+it.each([
   { args: ["--stream-match", "^updated:"], match: "^updated:" },
   { args: ["--stream-mode", "match"], match: "^ready:" },
 ])("merges stream replacement metadata $args", async ({ args, match }) => {
@@ -824,6 +922,15 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [
+    [...CREATE, "--every", "10m", "--command-argv", '["true"]', "--command-env", "FOO"],
+    "--command-env must be NAME=VALUE",
+  ],
+  [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
+  [[...EDIT, "--agent", "客服"], "openclaw agents list"],
+  [["automations", "list", "--agent", "客服"], "openclaw agents list"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [
@@ -833,6 +940,8 @@ it.each([
   [["cron", "show", "   "], "Missing job id"],
   [["cron", "run", "job-1", "--wait", "--poll-interval", "0ms"], "invalid --poll-interval"],
   [[...EVENT_ADD, "--stagger", "1m", "--exact"], "Choose either --stagger or --exact"],
+  [[...CREATE, "--at", "2031-01-05T09:00", "--tz", "", "--message", "hi"], "Invalid --tz"],
+  [[...EDIT, "--at", "2031-01-05T09:00", "--tz", "   "], "Invalid --tz"],
   [
     [...CREATE, "--every", "10m", "--stagger", "30s", "--system-event", "tick"],
     "--stagger/--exact are only valid for cron schedules",
@@ -850,7 +959,7 @@ it.each([
         "--message": "hello",
       }),
     ],
-    "Invalid --at",
+    "OpenClaw couldn’t use that run time.",
   ],
   [
     [...EDIT, "--webhook", "https://example.invalid/cron", "--announce"],

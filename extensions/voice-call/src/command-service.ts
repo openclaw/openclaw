@@ -1,4 +1,3 @@
-// Voice Call command service owns operations shared by gateway and model-tool adapters.
 import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
 import { CallBriefSchema } from "./call-brief.js";
 import type { VoiceCallRuntime } from "./runtime.js";
@@ -81,7 +80,6 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       params: Omit<OutboundCallOptions, "brief"> & {
         to?: string;
         sessionKey?: string;
-        /** Untrusted brief input; validated against the call brief schema below. */
         brief?: unknown;
       },
       missingToMessage = "to required",
@@ -98,7 +96,10 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         brief: parsedBrief.data,
         dtmfSequence: params.dtmfSequence,
         ...(params.requesterSessionKey ? { requesterSessionKey: params.requesterSessionKey } : {}),
+        ...(params.senderIsOwner === false ? { senderIsOwner: false } : {}),
+        ...(params.placingCallId ? { placingCallId: params.placingCallId } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
+        ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
       });
       requireSuccess(result, "initiate failed");
       return { callId: result.callId, initiated: true };
@@ -189,7 +190,11 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       const resolvedCallId = requireInput(callId, "callId and digits required");
       const resolvedDigits = requireInput(digits, "callId and digits required");
       const rt = await ensureRuntime();
-      const result = await rt.manager.sendDtmf(resolvedCallId, resolvedDigits);
+      const live = rt.manager.getCall(resolvedCallId) && rt.webhookServer.getRealtimeHandler();
+      const result =
+        (rt.config.realtime.enabled && rt.config.provider === "twilio"
+          ? await live?.sendDtmf(resolvedCallId, resolvedDigits)?.then(() => ({ success: true }))
+          : undefined) ?? (await rt.manager.sendDtmf(resolvedCallId, resolvedDigits));
       requireSuccess(result, "dtmf failed");
       return { success: true };
     },

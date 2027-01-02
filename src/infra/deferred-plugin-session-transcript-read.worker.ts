@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { transcriptEventJsonSql } from "../config/sessions/transcript-payload-read.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import type { DeferredSessionTranscriptReadOperations } from "./deferred-plugin-session-source-recovery.worker-contract.js";
-import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
+import { iterateSqliteQuerySync } from "./kysely-sync.js";
 import type { SqliteReadOnlyOperationContext } from "./sqlite-readonly-operation-types.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 
@@ -11,10 +12,9 @@ export const deferredSessionTranscriptReadOperations = {
     input: DeferredSessionTranscriptReadOperations["deferredSessionImport.verifyMissingTranscript"]["input"],
     context: SqliteReadOnlyOperationContext,
   ): boolean => {
-    // The read scope owns an artifact-preserving snapshot of the receipt-bound database.
     const db = openSqliteReadOnlyDatabase(context.path);
     try {
-      const query = getNodeSqliteKysely<Pick<DB, "transcript_events">>(db);
+      const query = getTranscriptKysely<Pick<DB, "transcript_events">>(db);
       const hash = createHash("sha256");
       let bytes = 0;
       for (const row of iterateSqliteQuerySync(

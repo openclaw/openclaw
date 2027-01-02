@@ -18,44 +18,35 @@ import type { WorkshopPluginAvailability } from "./plugin-availability.ts";
 export type WorkshopView = () => {
   context: ApplicationContext;
   agentId: string | null;
-  /** The sidebar shows all agents; only then does the page offer its agent picker. */
   allAgentsScope: boolean;
   access: ReturnType<typeof resolveWorkshopAccess>;
-  /** Set while the Gateway serves no Workshop methods. */
   plugin: WorkshopPluginAvailability | null;
   onEnablePlugin: () => void;
   onRetryPlugin: () => void;
-  /** Config sets `plugins.enabled: false`, so enabling one plugin cannot succeed. */
   pluginsDisabled: boolean;
   snapshot: WorkshopSnapshot | null;
   error: string | null;
   viewer: WorkshopViewer | null;
-  /** The URL names a skill or draft page (`?skill=` / `?draft=`). */
-  pageOpen: boolean;
+  pageTarget: { skill?: string; draft?: string };
   onOpenPage: () => void;
   onClosePage: () => void;
-  /** The start page's view: drafts waiting for a decision, what changed, or every skill. */
   startView: WorkshopStartView;
-  /** Drafts is offered in Propose mode, while drafts wait, or while it is the open view. */
   draftsShown: boolean;
   onStartView: (view: WorkshopStartView) => void;
-  /** Learned skills: the active or the archived list. */
   filter: WorkshopFilter;
+  membership: { name: string; destination: WorkshopFilter } | null;
   sort: WorkshopSort;
   tab: WorkshopTab;
   pendingAction: string | null;
-  actionError: string | null;
   mode: SkillWorkshopMode | null;
   modeBusy: boolean;
-  modeError: string | null;
   learningAccess: SessionMethodAccess;
   learningBusy: boolean;
-  learningError: string | null;
   onRetry: () => void;
   onSelectSkill: (name: string) => void;
   onSelectDraft: (draftId: string) => void;
   onOpen: (target: WorkshopViewerTarget) => void;
-  onMutate: (mutation: WorkshopMutation, key: string) => void;
+  onMutate: (mutation: WorkshopMutation, key: string, destination?: WorkshopFilter) => void;
   onModeChange: (mode: SkillWorkshopMode) => void;
   onLearn: () => void;
   onFilter: (filter: WorkshopFilter) => void;
@@ -84,10 +75,20 @@ export function MutationButton(props: {
   title?: string;
   mutation: WorkshopMutation;
   actionKey: string;
+  destination?: WorkshopFilter;
   variant?: "default" | "primary" | "danger" | "link";
   icon?: IconName;
 }) {
   const allowed = () => canRunWorkshopMutation(props.view().access, props.mutation.method);
+  const membership = () =>
+    props.view().pendingAction === props.actionKey && props.view().membership;
+  const label = () => {
+    if (props.view().pendingAction !== props.actionKey) {
+      return props.label;
+    }
+    const move = props.view().membership;
+    return move ? membershipLabel(move.destination) : t("skillWorkshop.viewer.loading");
+  };
   const icon = () => props.icon ?? (props.variant === "danger" ? "archive" : undefined);
   return (
     <Show when={allowed()}>
@@ -106,10 +107,14 @@ export function MutationButton(props: {
               ]
         }
         title={props.title}
-        disabled={props.view().pendingAction !== null}
+        disabled={props.view().pendingAction !== null && !membership()}
+        aria-disabled={membership() ? "true" : undefined}
+        aria-busy={membership() ? "true" : undefined}
         onClick={(event) => {
           event.stopPropagation();
-          props.view().onMutate(props.mutation, props.actionKey);
+          if (!props.view().pendingAction) {
+            props.view().onMutate(props.mutation, props.actionKey, props.destination);
+          }
         }}
       >
         <Show when={props.variant !== "link" && icon()}>
@@ -119,9 +124,7 @@ export function MutationButton(props: {
             </span>
           )}
         </Show>
-        {props.view().pendingAction === props.actionKey
-          ? t("skillWorkshop.viewer.loading")
-          : props.label}
+        {label()}
       </button>
     </Show>
   );
@@ -149,11 +152,9 @@ export function renderUses(count: number | undefined) {
 }
 
 const DAY_MS = 24 * 60 * 60_000;
-// Cleanup archives a learned skill after 30 idle days; flag it once half that has passed.
 export const UNUSED_ARCHIVE_DAYS = 30;
 const UNUSED_NOTICE_DAYS = 14;
 
-/** Newest change per skill; the feed is newest first. */
 function latestChanges(changes: readonly SkillWorkshopChange[]) {
   const latest = new Map<string, SkillWorkshopChange>();
   for (const change of changes) {
@@ -168,7 +169,6 @@ function lastActivityMs(skill: SkillWorkshopSkillSummary, change?: SkillWorkshop
   return Math.max(skill.updatedAtMs, skill.lastUsedAtMs ?? 0, change?.createdAtMs ?? 0);
 }
 
-/** `name` is the skill; `draftId` opens a waiting draft for it instead of the skill itself. */
 export type WorkshopViewerTarget = {
   name: string;
   filePath: string;
@@ -179,7 +179,6 @@ export type WorkshopViewerTarget = {
 export type WorkshopViewerResult = {
   target: WorkshopViewerTarget;
   result: SkillsWorkshopReadResult;
-  /** Live SKILL.md, loaded when a past version or a draft of a live skill is open, for the diff. */
   current?: string;
 };
 
@@ -192,10 +191,17 @@ export type WorkshopReads = {
   viewer: () => WorkshopViewerResult | null;
 };
 
-/** The start page lists skills; `open` shows the selected skill or draft as its own page. */
 export type WorkshopPage = { open: () => void; close: () => void };
 
 export type WorkshopFilter = "active" | "archived";
+
+export function membershipLabel(destination: WorkshopFilter) {
+  return t(
+    destination === "archived"
+      ? "skillWorkshop.viewer.archiving"
+      : "skillWorkshop.viewer.restoring",
+  );
+}
 export type WorkshopStartView = "drafts" | "history" | "skills";
 export type WorkshopSort = "uses" | "recent" | "name";
 export type WorkshopTab = "instructions" | "files" | "history";
@@ -225,7 +231,6 @@ export function archivedWorkshopSkills(list: SkillsWorkshopListResult) {
     .toSorted((a, b) => (b.versions[0]?.createdAtMs ?? 0) - (a.versions[0]?.createdAtMs ?? 0));
 }
 
-/** History: each skill's latest change, newest first, for skills whose page can open. */
 export function workshopHistory(snapshot: WorkshopSnapshot): SkillWorkshopChange[] {
   const { skills, archived } = snapshot.list;
   return [...latestChanges(snapshot.changes).values()]
@@ -237,7 +242,6 @@ export function workshopHistory(snapshot: WorkshopSnapshot): SkillWorkshopChange
     .toSorted((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
-/** The page opens on what needs the person: drafts, else what changed, else the skills. */
 export function defaultStartView(snapshot: WorkshopSnapshot): WorkshopStartView {
   if ((snapshot.list.drafts?.length ?? 0) > 0) {
     return "drafts";

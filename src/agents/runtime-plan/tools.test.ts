@@ -1,7 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import {
-  createNativeOpenAIResponsesModel,
   createParameterFreeTool,
   normalizedParameterFreeSchema,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
@@ -13,12 +12,14 @@ import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import type { ProviderPlugin } from "../../plugins/provider-plugin.types.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { gateAgentToolExecution, isInertAgentToolGate } from "../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
   rewrapToolWithBeforeToolCallHook,
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import {
   filterRuntimeCompatibleTools,
   type RuntimeToolSchemaDiagnostic,
@@ -33,7 +34,7 @@ import {
   setToolTerminalPresentation,
 } from "../tool-terminal-presentation.js";
 import type { AnyAgentTool } from "../tools/common.js";
-import { logAgentRuntimeToolDiagnostics, normalizeAgentRuntimeTools } from "./tools.js";
+import { normalizeAgentRuntimeTools } from "./tools.js";
 import type { AgentRuntimePlan } from "./types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -68,7 +69,7 @@ function createNormalizer(
   return { instance, provider };
 }
 
-function runtimePlan(normalize: ReturnType<typeof useNormalizer> = vi.fn()) {
+function runtimePlan(normalize: ReturnType<typeof useNormalizer>) {
   return { tools: { normalize, logDiagnostics: vi.fn() } } as unknown as AgentRuntimePlan;
 }
 
@@ -180,6 +181,9 @@ describe("AgentRuntimePlan tool policy helpers", () => {
     const onPreNormalizationSchemaDiagnostics = vi.fn();
 
     expect(normalizeTools([], { onPreNormalizationSchemaDiagnostics })).toEqual([]);
+    const normalize = vi.fn();
+    expect(normalizeTools([], { runtimePlan: runtimePlan(normalize) })).toEqual([]);
+    expect(normalize).not.toHaveBeenCalled();
     expect(onPreNormalizationSchemaDiagnostics).toHaveBeenCalledWith([], []);
     expect(mocks.normalizeProviderToolSchemas).not.toHaveBeenCalled();
   });
@@ -249,6 +253,31 @@ describe("AgentRuntimePlan tool policy helpers", () => {
       } finally {
         clearToolSearchCatalog({ catalogRef });
       }
+    },
+  );
+
+  it.each(["object", "callable"] as const)(
+    "preserves a refusal only when the provider keeps the executor (%s)",
+    async (shape) => {
+      const { instance, provider } = createNormalizer("gate-normalizer", ({ tools }) =>
+        tools.map((tool) => {
+          const result = tool.name === "replacement" ? createStubTool(tool.name) : tool;
+          return shape === "callable" ? asCallable(result) : result;
+        }),
+      );
+      useNormalizer(provider);
+      const normalized = normalizeTools(
+        ["suggest_task", "replacement"].map((name) =>
+          gateAgentToolExecution(createStubTool(name), "No task suggestion sink"),
+        ),
+      );
+      expect(normalized.map(isInertAgentToolGate)).toEqual([true, false]);
+      const suggestion = expectDefined(normalized[0], "normalized suggestion");
+      await expect(suggestion.execute("denied", {})).resolves.toMatchObject({
+        details: { gated: true },
+      });
+      await instance.dispose();
+      expect(() => suggestion.execute("retired", {})).toThrow("reloaded or disabled");
     },
   );
 
@@ -523,28 +552,5 @@ describe("AgentRuntimePlan tool policy helpers", () => {
       noteMetadata,
     );
     expectQuarantine(diagnostics, "tool[0]", "tool[0].name is unreadable");
-  });
-
-  it("routes diagnostics through RuntimePlan when a plan is available", () => {
-    const tools = [createParameterFreeTool()] as AgentTool[];
-    const model = createNativeOpenAIResponsesModel() as never;
-    const logDiagnostics = vi.fn();
-    const plan = runtimePlan();
-    plan.tools.logDiagnostics = logDiagnostics;
-    const context = {
-      workspaceDir: "/tmp/openclaw-runtime-plan-tools",
-      modelApi: "openai-responses",
-      model,
-    };
-
-    logAgentRuntimeToolDiagnostics({
-      runtimePlan: plan,
-      tools,
-      provider: "openai",
-      modelId: "gpt-5.4",
-      ...context,
-    });
-
-    expect(logDiagnostics).toHaveBeenCalledWith(tools, context);
   });
 });

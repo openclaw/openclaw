@@ -113,6 +113,25 @@ const option = (value: string, label: string, disabled?: true) => ({
   ...(disabled ? { disabled } : {}),
 });
 
+it("does not recreate a missing listing from a chat default or session override", () => {
+  const beta = "xai/grok-5-beta";
+  const entry = model("grok-5-beta", "Grok 5 Beta", "xai");
+  const state = modelState({ agentDefaultModel: beta, modelOverrides: { main: beta } });
+  for (const chatModelCatalog of [[], [entry], [{ ...entry, listingValidUntil: Date.now() }]]) {
+    expect(resolveChatModelSelectState({ ...state, chatModelCatalog })).toMatchObject({
+      currentOverride: "",
+      defaultModel: "",
+      options: [],
+    });
+  }
+  const chatModelCatalog = [{ ...entry, listingValidUntil: Date.now() + 60_000 }];
+  expect(resolveChatModelSelectState({ ...state, chatModelCatalog })).toMatchObject({
+    defaultModel: beta,
+    options: [{ value: beta }],
+  });
+  expect(state.modelOverrides.main).toBe(beta);
+});
+
 it("retains disabled legacy routes with provider-disambiguated names", () => {
   expectModel(
     {
@@ -218,6 +237,22 @@ it.each<[string, ModelCatalogEntry[], string]>([
   ).toEqual({ currentOverride: expected, defaultModel: expected });
 });
 
+it("keeps the selected model distinct from a ready default with a different ID case", () => {
+  const state = modelState({
+    chatModelCatalog: [
+      model("voice", "Default", "custom", { available: true }),
+      model("Voice", "Saved", "custom", { available: false, unavailableReason: "missing-auth" }),
+    ],
+    sessionsResult: session("Voice", "custom", { defaultsModel: "voice" }),
+  });
+  const selection = { currentOverride: "custom/Voice", defaultModel: "custom/voice" };
+  expect(resolveChatModelSelectValues(state)).toEqual(selection);
+  expect(resolveChatModelSelectState(state)).toMatchObject({
+    ...selection,
+    options: [{ value: "custom/voice" }, { value: "custom/Voice", disabled: true }],
+  });
+});
+
 it("preserves unknown value-only model identities instead of matching display aliases", () => {
   expect(
     resolveChatModelSelectValues(
@@ -282,6 +317,7 @@ it.each<[string, string[], boolean]>([
   ["codex", [], true],
   ["xai", ["xai", "proxy"], true],
   ["openrouter", ["proxy-a", "proxy-b"], false],
+  ["minimax", ["minimax", "proxy"], false],
 ])(
   "resolves Fast applicability for %s from the selected catalog",
   (provider, providers, supported) => {
@@ -376,7 +412,6 @@ it.each<[Partial<ModelCatalogEntry> | null, string, boolean | undefined]>([
 ])(
   "requires current runtime access before showing Ultrafast (%j, %s)",
   (fields, id, ultrafastSupported) => {
-    // Runtime alternatives are complete projections, not overlays on the base route.
     const input = fastRoute({
       agentRuntime: runtime(),
       serviceTiers: ["priority", "ultrafast"],
@@ -461,21 +496,54 @@ it("uses Standard for a model's authoritative Standard-only capability without c
   }
 });
 
-it.each<[string[], Partial<FastState>]>([
-  [
-    ["default", "priority"],
-    { active: true, currentOverride: "on", label: "Fast", disabled: false },
-  ],
-  [
-    ["default"],
-    { active: false, currentOverride: "off", label: "Standard", disabled: true, supported: false },
-  ],
-])("recovers saved Ultrafast with tiers %j", (serviceTiers, expected) => {
-  expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
-    ...expected,
-    ultrafastSupported: false,
-  });
-});
+it.each([
+  { serviceTiers: ["default", "priority"] },
+  { serviceTiers: ["default"] },
+  { serviceTiers: [] },
+])(
+  "keeps blocked Ultrafast saved without claiming another speed is selected (%j)",
+  ({ serviceTiers }) => {
+    expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
+      active: false,
+      currentOverride: "",
+      persistedOverride: "ultrafast",
+      disabled: false,
+      supported: true,
+      ultrafastSupported: false,
+    });
+  },
+);
+
+it.each([true, "auto"] as const)(
+  "runs saved %s at Standard without losing it when Fast returns",
+  (fastMode) => {
+    const selected = (serviceTiers: string[]) =>
+      fastRoute({ supportsServiceTierRecovery: true, serviceTiers }, { fastMode });
+    const saved = fastMode === true ? "on" : "auto";
+    expectFast(selected(["default"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: false,
+    });
+    expectFast(selected(["default", "ultrafast"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: true,
+      ultrafastSupported: true,
+      fastUnavailable: true,
+      nextValue: "off",
+    });
+    expectFast(selected(["default", "priority"]), {
+      active: true,
+      currentOverride: saved,
+      persistedOverride: saved,
+    });
+  },
+);
 
 it("preserves the wire preference without route recovery capability", () => {
   expectFast(

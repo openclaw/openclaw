@@ -1,12 +1,3 @@
-/**
- * Claude binding owner microbenchmark, 10k frozen synthetic session summaries.
- * node --import ./scripts/tsx.mjs scripts/perf/claude-session-catalog-measure.ts \
- *   --owner-file .local/buf290/base-session-catalog-runtime.ts --iterations 3000
- * Omit --owner-file for candidate; add --allocations for a separate sampled pass.
- * --unchanged measures a retained revision; default replaces it each call.
- * Alternate base/candidate runs. No Gateway, SQL, provider I/O or transport claim.
- * Owner and SDK enumeration are real; agent/config discovery is a fixed fixture.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -16,7 +7,7 @@ import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { SessionCatalogEntrySnapshot } from "../../src/plugins/session-catalog.js";
 import type { OpenClawPluginApi } from "../../src/plugins/types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -109,12 +100,7 @@ function run(count: number) {
 run(100);
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const cpu = process.threadCpuUsage();
 const start = performance.now();
