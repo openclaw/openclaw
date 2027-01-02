@@ -49,8 +49,8 @@ export function readConversationScribeScope(prompt: string) {
   }
   const lines = outsideFences(text.join("\n"));
   const fallback = indented.flatMap(outsideFences);
-  const start = lines.findIndex((line) => line.trim() === "Settings:");
-  const end = lines.findIndex((line, i) => i > start && line.trim() === "Steps:");
+  const start = lines.findIndex((line) => /^ {0,3}Settings:\s*$/.test(line));
+  const end = lines.findIndex((line, i) => i > start && /^ {0,3}Steps:\s*$/.test(line));
   const section = start < 0 ? lines : lines.slice(start + 1, end < 0 ? undefined : end);
   function entries(pattern: RegExp) {
     const matches = (line: string) => pattern.test(line.trimStart());
