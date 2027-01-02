@@ -57,7 +57,7 @@
         document.addEventListener("load", activateBootStyles, true);
         document.addEventListener("error", activateBootStyles, true);
         var root = document.documentElement;
-        var bootBase = root.getAttribute("data-openclaw-control-ui-base-path") || "";
+        var bootBase = root.dataset.openclawControlUiBasePath || "";
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
@@ -73,7 +73,7 @@
                       !new URLSearchParams(location.search).has("catalog")
                     ? "chat"
                     : "other";
-        root.setAttribute("data-openclaw-boot-route", bootRoute);
+        root.dataset.openclawBootRoute = bootRoute;
         if (
           /^\/settings\/(?:agents|devices|approvals|updates|lobsterdex|secrets)(?:\/|$)/.test(
             bootPath,
@@ -88,19 +88,19 @@
           nativeHost.platform === "ios" &&
           (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
         if (nativeIOS) root.classList.add("openclaw-native-ios");
-        var THEMES = {
-          claw: 1,
-          knot: 1,
-          dash: 1,
-          absolutely: 1,
-          tide: 1,
-          beacon: 1,
-          phosphor: 1,
-          crt: 1,
-          manuscript: 1,
-          rose: 1,
-          miami: 1,
-        };
+        var THEMES = [
+          "claw",
+          "knot",
+          "dash",
+          "absolutely",
+          "tide",
+          "beacon",
+          "phosphor",
+          "crt",
+          "manuscript",
+          "rose",
+          "miami",
+        ];
         var LEGACY = {
           dark: "claw:dark",
           light: "claw:light",
@@ -136,15 +136,13 @@
             (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
               localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
           ) {
-            root.setAttribute("data-openclaw-warm-frame", "holding");
+            root.dataset.openclawWarmFrame = "holding";
             var warmDeadline = performance.now() + 450;
-            function expireWarmFrame() {
-              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
-              if (performance.now() >= warmDeadline)
-                root.setAttribute("data-openclaw-warm-frame", "fallback");
+            requestAnimationFrame(function expireWarmFrame() {
+              if (root.dataset.openclawWarmFrame !== "holding") return;
+              if (performance.now() >= warmDeadline) root.dataset.openclawWarmFrame = "fallback";
               else requestAnimationFrame(expireWarmFrame);
-            }
-            requestAnimationFrame(expireWarmFrame);
+            });
           }
           if (selected) {
             var target = new URL(selected, location.href);
@@ -155,7 +153,7 @@
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
           if (s && s.chatSendShortcut === "modifier-enter") {
-            root.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
+            root.dataset.openclawBootSendShortcut = "modifier";
           }
         } catch (e) {
           if (!nativeIOS) return;
@@ -163,7 +161,7 @@
         try {
           var t = nativeIOS ? "claw" : s?.theme;
           var legacy = LEGACY[t]?.split(":");
-          var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
+          var theme = THEMES.includes(t) ? t : legacy?.[0] || "claw";
           var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
           if (mode !== "light" && mode !== "dark") {
             mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
@@ -854,13 +852,30 @@
           )
           .loading-skeleton__header {
           height: 82px;
-          margin-inline: max(50% - 420px, var(--hub-inset, 44px));
+          margin-inline: max(50% - 420px, var(--hub-inset, 44px) - var(--hub-out, 0px));
           justify-content: flex-start;
         }
 
         html[data-openclaw-boot-route="activity"] #openclaw-boot-shell,
         [data-route="activity"] {
           --hub-inset: 36px;
+        }
+      }
+
+      @media (min-width: 641px) {
+        :is(
+            html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
+            .connect-splash[data-route="cron"],
+            .content--cron .lazy-view-state--route
+          )
+          .loading-skeleton__header {
+          height: 86px;
+          margin-inline: max(50% - 364px, 36px);
+          justify-content: flex-start;
+
+          @media (max-width: 900px) {
+            height: 202px;
+          }
         }
       }
 

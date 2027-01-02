@@ -1,3 +1,5 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+
 export const SECTION_ORDER_CHANGED =
   "Section order changed. The complete current system prompt below replaces all earlier sections and their order.\n\n";
 
@@ -51,6 +53,65 @@ function promptSections(text: string) {
   return { sections, order };
 }
 
+const LINES_CHANGED =
+  "(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)";
+const CHANGES_END = "(End of changes.)";
+const REMOVED = "Removed: ";
+const ADDED_AFTER = "Added after: ";
+
+const lineBlocks = (text: string) => text.trimEnd().split(/\n(?=[^\n])/);
+
+const lineReference = (block: string) => {
+  const line = block.trimEnd();
+  return line.length > 80 ? `${truncateUtf16Safe(line, 80)}…` : line;
+};
+
+export const isPartialUpdate = (section: string) => lineBlocks(section)[1] === LINES_CHANGED;
+
+export function applyChangedLines(section: string, update: string): string | undefined {
+  const [heading, marker, ...changes] = lineBlocks(update);
+  const lines = lineBlocks(section);
+  if (marker !== LINES_CHANGED || changes.pop() !== CHANGES_END || lines[0] !== heading) {
+    return undefined;
+  }
+  while (changes.length) {
+    const change = changes.shift()!;
+    const removed = change.startsWith(REMOVED);
+    const reference = change.slice((removed ? REMOVED : ADDED_AFTER).length);
+    const matches = lines.filter((line) => lineReference(line) === reference);
+    if (matches.length > 1 || (!removed && !matches.length)) {
+      return undefined;
+    }
+    const index = lines.indexOf(matches[0]!);
+    const added = removed ? [] : changes.splice(0, 1);
+    if (removed ? index >= 0 : lines[index + 1] !== added[0]) {
+      lines.splice(index + added.length, removed ? 1 : 0, ...added);
+    }
+  }
+  return lines.join("\n");
+}
+
+function changedLines(previous: string, current: string): string | undefined {
+  const before = new Set(lineBlocks(previous));
+  const after = lineBlocks(current);
+  const update = [
+    after[0],
+    LINES_CHANGED,
+    ...[...before]
+      .filter((line) => !after.includes(line))
+      .map((line) => REMOVED + lineReference(line)),
+    ...after.flatMap((line, index) =>
+      before.has(line) ? [] : [ADDED_AFTER + lineReference(after[index - 1] ?? ""), line],
+    ),
+    CHANGES_END,
+  ].join("\n");
+  return update.length * 2 < current.length &&
+    !/`{3}|~{3}/.test(`${previous}\n${current}`) &&
+    [previous, current].every((text) => applyChangedLines(text, update) === current.trimEnd())
+    ? update
+    : undefined;
+}
+
 export function promptDelta(previous: string, current: string): string[] {
   const before = promptSections(previous);
   const after = promptSections(current);
@@ -72,8 +133,12 @@ export function promptDelta(previous: string, current: string): string[] {
       sections.push(
         `${section.trimEnd()}\n(Placed ${index ? `after ${headings[index - 1] || OPENING_TEXT}` : "first"}.)`,
       );
-    } else if (before.sections.get(heading)?.join("") !== section) {
-      sections.push(section);
+    } else {
+      const earlier = before.sections.get(heading) ?? [];
+      if (earlier.join("") !== section) {
+        const single = heading && earlier.length === 1 && group.length === 1;
+        sections.push((single && changedLines(earlier[0]!, section)) || section);
+      }
     }
     before.sections.delete(heading);
   }

@@ -285,6 +285,7 @@ export function registerDirectoryCli(program: Command) {
 
   const peers = directory.command("peers").description("Peer directory (contacts/users)");
   const groups = directory.command("groups").description("Group directory");
+  applyParentDefaultHelpAction(peers.helpCommand(true));
   applyParentDefaultHelpAction(groups.helpCommand(true));
   for (const [command, action, kind] of [
     [peers, "listPeers", "peers"],

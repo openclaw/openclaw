@@ -273,9 +273,11 @@ type SessionEntryCore = SessionEntryProvenance &
     archivedAt?: number;
     archivedBy?: SessionActor;
     archiveReason?: SessionEntryArchiveReason;
+    $archivedWithParentAt?: number;
     pinnedAt?: number;
     sidebarRoot?: boolean;
     $sidebarParentKey?: string;
+    $reportsToParent?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;

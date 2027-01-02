@@ -65,6 +65,34 @@ describe("openclaw path CLI", () => {
     expect(isPathMachineOutput({ argv: [...argv, "--human"], stdoutIsTTY: false })).toBe(false);
   });
 
+  it.each(["human", "json"] as const)("ends every %s result with one newline", async (mode) => {
+    const { workspaceDir, filePath } = fileFixture("config.jsonc");
+    writeFileSync(filePath, '{ "items": [{ "id": "a" }, { "id": "b" }] }\n');
+    const options = { cwd: workspaceDir, [mode]: true };
+    const item = "oc://config.jsonc/items/0/id";
+    const runs: ((rt: TestRuntime) => Promise<void>)[] = [
+      (rt) => pathFindCommand("oc://config.jsonc/items/*/id", options, rt),
+      (rt) => pathFindCommand("oc://config.jsonc/missing/*", options, rt),
+      (rt) => pathResolveCommand(item, options, rt),
+      (rt) => pathResolveCommand("oc://config.jsonc/items/9/id", options, rt),
+      (rt) => pathValidateCommand(item, { [mode]: true }, rt),
+      (rt) => pathValidateCommand("config.jsonc", { [mode]: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, diff: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, dryRun: true }, rt),
+      (rt) => pathSetCommand(item, "a", { ...options, dryRun: true, diff: true }, rt),
+      (rt) => pathSetCommand(item, "z", { ...options, dryRun: true, diff: true }, rt),
+      (rt) => pathSetCommand(item, "a", options, rt),
+      (rt) => pathEmitCommand("config.jsonc", options, rt),
+    ];
+    const outputs: string[] = [];
+    for (const run of runs) {
+      const rt = createTestRuntime();
+      await run(rt);
+      outputs.push(stdoutText(rt));
+    }
+    expect(outputs.filter((output) => !/[^\n]\n$/.test(output))).toEqual([]);
+  });
+
   describe("validate", () => {
     it("CLI-V02 rejects a malformed path with code 1", async () => {
       const rt = createTestRuntime();
@@ -688,7 +716,7 @@ describe("openclaw path CLI", () => {
       expect(rt.exitCode).toBe(1);
       expect(stderrText(rt)).toBe("");
       if (human) {
-        expect(stdoutText(rt)).toBe(testCase.expected);
+        expect(stdoutText(rt).split("\n")).toEqual([testCase.expected, ""]);
       } else {
         expect(JSON.parse(stdoutText(rt))).toEqual(testCase.expected);
       }

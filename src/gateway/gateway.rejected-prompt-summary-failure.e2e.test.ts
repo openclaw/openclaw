@@ -319,8 +319,22 @@ it("says that the key has expired when it fails the summary", async () => {
 
   expect(log).toContain("summary sign-in failed");
   expect(log.filter((entry) => entry !== "summary sign-in failed")).toEqual(["rejected"]);
-  expect(error).toContain("Your API key has expired. Create a new key");
+  expect(error).toContain(
+    "Your API key has expired. Create a new key with mock-openai and replace",
+  );
   expect(error).not.toMatch(/sign in again|context/iu);
+}, 240_000);
+
+it("names the provider whose key expired in a reply", async () => {
+  await chat.start();
+  signInFails = true;
+  replyFails = true;
+  signInError = { code: "api_key_expired", message: "Request denied" };
+
+  const error = await sendAndFail("agent:main:expired-key-reply", "Hello");
+
+  expect(log).toContain("reply sign-in failed");
+  expect(error).toContain("Create a new key with mock-openai and replace");
 }, 240_000);
 
 it.each(["summary", "reply"])(

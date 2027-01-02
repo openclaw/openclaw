@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { createInvalidConfigError } from "../config/io.invalid-config.js";
 import { ExitError } from "../runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { offerInvalidConfigRecovery } from "./invalid-config-recovery.js";
 
 const mocks = vi.hoisted(() => ({
@@ -74,6 +75,22 @@ describe("offerInvalidConfigRecovery", () => {
     await expect(recovery).resolves.toBe(false);
     expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
     expect(mocks.runDoctor).not.toHaveBeenCalled();
+  });
+
+  it("keeps an explicit default profile in the printed repair command", async () => {
+    const profile = await import("./profile.js");
+    using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
+    const runtime = createTestRuntime();
+    mocks.isInteractive.mockReturnValue(false);
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        await expect(offerInvalidConfigRecovery({ runtime, retry: vi.fn() })).resolves.toBe(false);
+      },
+    );
+    expect(runtime.error).toHaveBeenCalledWith(
+      'Run "openclaw --profile default doctor --fix" to repair the config, then retry.',
+    );
   });
 
   it("runs doctor when a launcher child answers before the deadline", async () => {

@@ -32,6 +32,28 @@ const fleetSkeletonBar = (width: string) => ({
   height: "1lh",
 });
 
+function FleetCaption(props: { controller: Systems }) {
+  return (
+    <span>
+      {t("systems.fleetLoadCaption", {
+        range: t(`systems.rangeLong.${props.controller.state.range}`),
+      })}
+    </span>
+  );
+}
+
+const peakWidth = "min(132px, 100%)";
+
+function PeakSlot(props: { loading: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      class={["systems-num", { "skeleton skeleton-line": props.loading }]}
+      style={fleetSkeletonBar(peakWidth)}
+    />
+  );
+}
+
 export function FleetSkeleton(props: { controller: Systems; compact?: boolean }) {
   return (
     <div class="systems-fleet" aria-busy="true">
@@ -56,19 +78,15 @@ export function FleetSkeleton(props: { controller: Systems; compact?: boolean })
           </dl>
           <div class="systems-band__chart">
             <div class="systems-band__caption" aria-hidden="true">
-              <span class="skeleton skeleton-line" style={fleetSkeletonBar("240px")} />
-              <span class="skeleton skeleton-line" style={fleetSkeletonBar("110px")} />
+              <FleetCaption controller={props.controller} />
+              <PeakSlot loading />
             </div>
             <div class="systems-chart skeleton" style={{ height: "56px" }} aria-hidden="true" />
             <HistoryError controller={props.controller} />
           </div>
         </div>
       </Show>
-      <div class="systems-cards">
-        <For each={[0, 1, 2, 3]}>
-          {() => <div class="systems-card systems-card--skeleton skeleton" aria-hidden="true" />}
-        </For>
-      </div>
+      <div class="systems-cards" aria-hidden="true" />
     </div>
   );
 }
@@ -193,14 +211,15 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
         </dl>
         <div class="systems-band__chart">
           <div class="systems-band__caption">
-            <span>
-              {t("systems.fleetLoadCaption", {
-                range: t(`systems.rangeLong.${controller().state.range}`),
-              })}
-            </span>
-            <Show when={peak()}>
+            <FleetCaption controller={controller()} />
+            <Show
+              when={peak()}
+              fallback={
+                <PeakSlot loading={online().some((row) => controller().telemetryLoading(row))} />
+              }
+            >
               {(point) => (
-                <span class="systems-num">
+                <span class="systems-num" style={{ "min-width": peakWidth, "text-align": "end" }}>
                   {t("systems.peak", {
                     value: point().value!.toFixed(1),
                     time: formatTimeAgo(props.now - point().at),
@@ -276,6 +295,7 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
   const facts = createMemo(() => systemFacts(props.row));
   const stats = () => systemMeasurements(props.row);
   const busy = () => busyPercent(props.row);
+  const pending = () => !stats() && props.controller.telemetryLoading(props.row);
   const from = () => props.now - rangeMs(props.controller);
   const load = createMemo(() =>
     metricSeries(props.controller.telemetryHistory(props.row.environment.id), "load", from()),
@@ -318,18 +338,20 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
             facts().chip ? systemPlatform(props.row) : undefined,
           ]
             .filter(Boolean)
-            .join(" · ")}
+            .join(" · ") || "\u00a0"}
         </p>
         <div class="systems-card__busy">
           <Show
-            when={busy() !== undefined}
-            fallback={<span class="systems-card__percent systems-num">—</span>}
+            when={!pending()}
+            fallback={<span class="skeleton skeleton-line" style={fleetSkeletonBar("150px")} />}
           >
-            <span class="systems-card__percent systems-num">{busy()}%</span>
+            <span class="systems-card__percent systems-num">
+              {busy() === undefined ? "—" : `${busy()}%`}
+            </span>
+            <span class="systems-num muted">
+              {t("systems.busyLoad", { load: formatLoad(stats()?.loadAverage?.[0]) })}
+            </span>
           </Show>
-          <span class="systems-num muted">
-            {t("systems.busyLoad", { load: formatLoad(stats()?.loadAverage?.[0]) })}
-          </span>
         </div>
         <SystemsChart
           label={t("systems.load")}
@@ -346,7 +368,11 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
             tone="memory"
             used={memoryUsed()}
             total={stats()?.memoryTotalBytes}
-            value={`${formatBytes(memoryUsed())} / ${formatBytes(stats()?.memoryTotalBytes)}`}
+            value={
+              pending()
+                ? ""
+                : `${formatBytes(memoryUsed())} / ${formatBytes(stats()?.memoryTotalBytes)}`
+            }
           />
           <Meter
             label={t("systems.diskShort")}
@@ -357,7 +383,11 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
                 : undefined
             }
             total={stats()?.diskTotalBytes}
-            value={t("systems.free", { value: formatBytes(stats()?.diskAvailableBytes) })}
+            value={
+              pending()
+                ? ""
+                : t("systems.free", { value: formatBytes(stats()?.diskAvailableBytes) })
+            }
           />
         </div>
       </Show>

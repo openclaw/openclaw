@@ -118,6 +118,10 @@ const FORMAT_REJECTION_COPY = {
 } satisfies RequestFailureCopy;
 
 /** Keep the legacy channel string and the desktop presentation with the same classified cause. */
+const API_KEY_EXPIRED_TITLE = "Your API key has expired.";
+const apiKeyExpiredDescription = (provider = "your model provider") =>
+  `Create a new key with ${provider} and replace the one OpenClaw uses.`;
+
 const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   auth: {
     title: "Couldn't sign in to the AI service.",
@@ -203,8 +207,8 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   [API_KEY_EXPIRED_ERROR_CODE]: {
     title: PROVIDER_MODELS_TITLES[API_KEY_EXPIRED_ERROR_CODE],
-    description: "Create a new key with your model provider and replace the one OpenClaw uses.",
-    legacyTitle: "Your API key has expired.",
+    description: apiKeyExpiredDescription(),
+    legacyTitle: API_KEY_EXPIRED_TITLE,
   },
   api_key_rejected: {
     title: PROVIDER_MODELS_TITLES.api_key_rejected,
@@ -259,9 +263,8 @@ function formatLegacyRequestFailureText(copy: RequestFailureCopy): string {
 
 export const PROVIDER_SCHEMA_REJECTION_USER_TEXT =
   formatLegacyRequestFailureText(FORMAT_REJECTION_COPY);
-export const API_KEY_EXPIRED_USER_TEXT = formatLegacyRequestFailureText(
-  REQUEST_FAILURE_COPY[API_KEY_EXPIRED_ERROR_CODE],
-);
+export const formatApiKeyExpiredText = (provider?: string) =>
+  `⚠️ ${API_KEY_EXPIRED_TITLE} ${apiKeyExpiredDescription(provider)}`;
 export const ITEM_CONFLICT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.item_conflict)}`;
 export const REQUEST_TIMEOUT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.timeout)}`;
 export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
@@ -407,6 +410,9 @@ export function readProviderRunFailurePresentation(
     legacyDescription: _legacyDescription,
     ...presentation
   } = REQUEST_FAILURE_COPY[id];
+  if (id === API_KEY_EXPIRED_ERROR_CODE && options?.names?.provider) {
+    presentation.description = apiKeyExpiredDescription(options.names.provider);
+  }
   return modelsTitle && presentation.description
     ? { ...presentation, recoveries: openModels }
     : presentation;

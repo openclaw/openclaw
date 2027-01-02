@@ -1,6 +1,14 @@
 #!/bin/bash
 
 
+installer_warn_blank_npm_version() {
+    local LC_ALL=C
+    local js_space=$'[[:space:]]|\xC2\xA0|\xE1\x9A\x80|\xE2\x80[\x80-\x8A\xA8\xA9\xAF]|\xE2\x81\x9F|\xE3\x80\x80|\xEF\xBB\xBF'
+    if [[ "$1" =~ ^($js_space)*$ ]]; then
+        echo "Warning: The OpenClaw version was blank. Using the default release. Pass --version latest or omit --version and unset OPENCLAW_VERSION to choose the default explicitly." >&2
+    fi
+}
+
 can_refresh_stopped_gateway() {
 
     if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
@@ -716,6 +724,26 @@ is_openclaw_source_package_install_spec() {
     [[ "$normalized_value" =~ ^git://github\.com/openclaw/openclaw(\.git)?($|[?#]) ]] && return 0
     [[ "$normalized_value" =~ ^git@github\.com:openclaw/openclaw(\.git)?($|[?#]) ]] && return 0
     return 1
+}
+
+has_controlling_tty() {
+    if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then
+        return 1
+    fi
+    if ! { : </dev/tty; } 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
+controlling_tty_path() {
+    local name=""
+    name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
+    if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
+        echo "/dev/$name"
+    else
+        echo "/dev/tty"
+    fi
 }
 
 is_root() {

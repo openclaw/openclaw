@@ -403,6 +403,13 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     return undefined;
   }
 
+  releaseRequesterTurn(entry: SubagentRunRecord): void {
+    const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(entry));
+    if (custody) {
+      custody.requesterCompletion = undefined;
+    }
+  }
+
   recordRequesterCompletion(sessionKey: string, agentId: string, runId: string): void {
     for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
       const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(child));

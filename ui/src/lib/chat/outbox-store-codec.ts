@@ -39,8 +39,6 @@ export type StoredComposerState = {
   gatewayOwner: string;
   sessions: Record<string, StoredComposerSession>;
   recovery: Record<string, StoredComposerRecovery>;
-  legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
-  recoveryBlocked?: true;
   retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
@@ -66,8 +64,14 @@ export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQu
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.routingSessionKey === right.routingSessionKey &&
-    left.sessionId === right.sessionId &&
-    left.retryLifecycleRevision === right.retryLifecycleRevision
+    left.sessionId === right.sessionId
+  );
+}
+
+export function namesQueuedConversation(item: ChatQueueItem): boolean {
+  return (
+    item.offlineTarget !== undefined ||
+    (Boolean(item.sessionId) && item.expectedLeafEntryId !== undefined)
   );
 }
 
@@ -87,10 +91,8 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
       JSON.stringify(recordingTarget(right.attachments)) &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.offlineTarget === right.offlineTarget &&
-    (!left.offlineTarget ||
-      (left.sessionId === right.sessionId &&
-        left.expectedLeafEntryId === right.expectedLeafEntryId &&
-        left.queueMode === right.queueMode)) &&
+    (!namesQueuedConversation(left) || left.expectedLeafEntryId === right.expectedLeafEntryId) &&
+    (!left.offlineTarget || left.queueMode === right.queueMode) &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
     sameQueuedDeliveryDestination(left, right) &&
@@ -266,12 +268,6 @@ export function normalizeStoredQueueItem(
     }
   }
   const sessionId = normalizeOptionalString(entry.sessionId);
-  if (
-    entry.retryLifecycleRevision === null ||
-    (sessionId && typeof entry.retryLifecycleRevision === "string")
-  ) {
-    item.retryLifecycleRevision = entry.retryLifecycleRevision;
-  }
   if (sessionId) {
     item.sessionId = sessionId;
     if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
@@ -315,7 +311,7 @@ export function normalizeStoredQueueItem(
     (entry.sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
   ) {
     item.sendState = "failed";
-    item.sendError = "Command was interrupted. Review the conversation before retrying.";
+    item.sendError = t("chat.sendErrors.commandInterrupted");
   } else if (entry.sendState === "steering") {
     item.sendState = "waiting-reconnect";
   } else if (entry.sendState === "submitting") {
@@ -387,19 +383,30 @@ export function normalizeStoredQueueItem(
     item.admissionPending = true;
   }
   if (
-    (item.intent || item.offlineTarget || item.admissionPending) &&
-    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
+    entry.expectedLeafEntryId === null ||
+    ((item.intent || item.sessionId || item.admissionPending) &&
+      typeof entry.expectedLeafEntryId === "string")
   ) {
     item.expectedLeafEntryId = entry.expectedLeafEntryId;
   }
+  if (
+    entry.retryLifecycleRevision !== undefined &&
+    !item.offlineTarget &&
+    item.sendState !== "failed"
+  ) {
+    item.sendState = "held";
+  }
   if (attempted && entry.offlineTarget === "guarded") {
     item.sendState = "held";
-    item.sendError ??= "Sending was interrupted. Check the conversation before retrying.";
+    item.sendError ??= t("chat.sendErrors.sendInterrupted");
   }
   if (
     attempted &&
     item.sendState !== "failed" &&
-    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
+    !(
+      entry.sendState === "waiting-idle" &&
+      (entry.expectedLeafEntryId === null || entry.retryLifecycleRevision === null)
+    ) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent
@@ -458,18 +465,11 @@ export function normalizeStoredSession(
   if (Array.isArray(entry.queue) && entry.queue.length > MAX_RETAINED_QUEUE_ITEMS) {
     return null;
   }
-  const normalizedQueue = Array.isArray(entry.queue)
+  const queue = Array.isArray(entry.queue)
     ? entry.queue
         .map((item) => normalizeStoredQueueItem(item, scope))
         .filter((item): item is ChatQueueItem => item !== null)
     : undefined;
-  const removedQueueItemIds = Array.isArray(entry.removedQueueItemIds)
-    ? entry.removedQueueItemIds
-        .map(normalizeOptionalString)
-        .filter((id): id is string => id !== undefined)
-    : undefined;
-  const removedIds = new Set(removedQueueItemIds ?? []);
-  const queue = normalizedQueue?.filter((item) => !removedIds.has(item.id));
   const updatedAt = asFiniteNumber(entry.updatedAt) ?? Date.now();
   const storedDraftRevision =
     typeof entry.draftRevision === "number" && Number.isSafeInteger(entry.draftRevision)

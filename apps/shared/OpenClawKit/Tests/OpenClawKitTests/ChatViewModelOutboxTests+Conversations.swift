@@ -291,14 +291,40 @@ extension ChatViewModelOutboxTests {
         #expect(await patches.value == 1)
     }
 
-    @Test(arguments: [nil, "openai/other"]) @MainActor
-    func `a new chat sends its second message only after the first is recorded`(nextModel: String?) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("first", nil), ("first", "openai/other"), ("/reset Plan", nil), ("/reset:Plan soft", nil),
+    ])
+    @MainActor
+    func `a new or reset chat sends its second message only after the first is recorded`(
+        first: String,
+        nextModel: String?) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
             try? FileManager.default.removeItem(at: directory)
         }
-        let key = try await self.queueNewChat(["first", "second"], in: store, nextModel: nextModel)
+        let key: String
+        if first == "first" {
+            key = try await self.queueNewChat([first, "second"], in: store, nextModel: nextModel)
+        } else {
+            key = "agent:main:main"
+            for (index, text) in [first, "second"].enumerated() {
+                try #require(await store.enqueueCommand(OpenClawChatOutboxCommand(
+                    id: text,
+                    sessionKey: text == first ? "main" : key,
+                    deliverySessionKey: key,
+                    routingContract: "per-sender|main|main",
+                    agentID: "main",
+                    text: text,
+                    thinking: "off",
+                    expectedSessionSettings: .init(permissionMode: nil, toolOverrides: nil),
+                    createdAt: Date().timeIntervalSince1970 + Double(index),
+                    status: .queued,
+                    retryCount: 0,
+                    lastError: nil)))
+            }
+        }
 
         let transport = OutboxTestTransport(healthy: true)
         transport.releaseModelPatch()
@@ -306,12 +332,65 @@ extension ChatViewModelOutboxTests {
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
         model.applyTransportHealth(true)
-        await transport.state.waitForState { $0.historyRequestSessionKeys.filter { $0 == key }.count >= 3 }
-        #expect(await transport.state.startedMessages == ["first"])
+        await transport.state.waitForState {
+            $0.startedMessages.count > 1 || $0.historyRequestSessionKeys.filter { $0 == key }.count >= 3
+        }
+        #expect(await transport.state.startedMessages == [first])
 
         await transport.state.update { $0.staleHistoryRows = nil }
         await transport.state.waitForState { $0.sentMessages.count == 2 }
-        #expect(await transport.state.sentMessages == ["first", "second"])
+        #expect(await transport.state.sentMessages == [first, "second"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor
+    func `a message in another chat does not postpone the next check of a reset chat`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let now = Date().timeIntervalSince1970
+        try #require(await store.enqueueCommand(outboxTestCommand(id: "reset", text: "/reset Plan", createdAt: now)))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "other", text: "other", createdAt: now + 1, sessionKey: "other")))
+        let transport = OutboxTestTransport(healthy: true)
+        transport.releaseModelPatch()
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.staleHistoryRows = []
+            $0.sendGatesByMessage = ["other": gate]
+        }
+        let model = await makeOutboxViewModel(
+            transport: transport, outbox: store, retryDelaysMs: [60000, 120_000])
+        defer { model.detachTransport() }
+        model.applyTransportHealth(true)
+        await gate.waitUntilStarted()
+        while model.heldOutboxScopes.isEmpty {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let held = model.heldOutboxScopes
+
+        await gate.release()
+        await transport.state.waitForState { $0.historyRequestSessionKeys.contains("agent:main:other") }
+        while model.outboxConfirmationTask != nil || model.outboxDeliveryTask != nil {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(model.heldOutboxScopes == held)
+    }
+
+    @Test(arguments: [
+        ("/reset Plan", true), (" /NEW: plan", true), ("/new soft", true), ("/reset@bot Plan", true),
+        ("/reset software", true), ("/reset:Plan soft", true), ("/reset soft", false), ("/reset: soft\nPlan", false),
+        ("/reset@bot soft Plan", false), ("/resets", false), ("Use /reset Plan", false),
+    ])
+    func `only a command that starts the chat over holds later messages`(text: String, resets: Bool) {
+        for status in [OpenClawChatOutboxCommand.Status.sending, .awaitingConfirmation, .failed] {
+            let command = OpenClawChatOutboxCommand(
+                id: "reset", sessionKey: "main", text: text, thinking: "off",
+                createdAt: 0, status: status, retryCount: 0, lastError: nil)
+            #expect(command.startsConversation == (resets && status != .failed))
+        }
     }
 
     @Test @MainActor func `a delivered message in another chat stops showing as failed`() async throws {

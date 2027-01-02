@@ -494,17 +494,14 @@ div.shell.shell--onboarding {
 }
 
 .shell:not(.shell--mobile-nav, .shell--settings)
-  .content:not(.content--chat)
+  .content:not(.content--chat, .content--cron)
   .lazy-view-state--route {
   margin-block-start: -16px;
 }
 
-.lazy-view-state--route[data-route="sessions"] {
-  --hub-inset: 24px;
-}
-
-.lazy-view-state--route[data-route="activity"] {
-  --hub-inset: 16px;
+.content--cron .lazy-view-state--route {
+  width: auto;
+  margin: calc(-16px - var(--shell-topbar-height)) -20px 0;
 }
 
 .shell--settings.shell--navigation-rail {

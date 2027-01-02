@@ -220,6 +220,19 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     }
 }
 
+extension OpenClawChatOutboxCommand {
+    var startsConversation: Bool {
+        self.newChatSettings != nil ||
+            ([.sending, .awaitingConfirmation].contains(self.status) && Self.resetsConversation(self.text))
+    }
+
+    static func resetsConversation(_ text: String) -> Bool {
+        text.range(
+            of: #"^\s*/(new|reset(?!(@[^\s:]+)?(\s*:)?\s*soft(\s|$)))(?![^\s:@])"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
 public enum OpenClawChatOutboxUpdateResult: Equatable, Sendable {
     case updated
     case confirmed
