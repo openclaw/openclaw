@@ -434,6 +434,7 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
             baseSessionKey,
             recipientSessionExact,
             peer,
+            ...(parsed.teamId && peerKind !== "direct" ? { nativeChannelId: apiTargetId } : {}),
             chatType: peerKind === "direct" ? ("direct" as const) : ("channel" as const),
             from:
               peerKind === "direct"

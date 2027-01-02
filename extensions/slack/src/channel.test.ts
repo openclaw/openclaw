@@ -318,6 +318,8 @@ describe("slackPlugin status", () => {
       baseSessionKey: "agent:main:slack:channel:team:t123:channel:c456",
       sessionKey: "agent:main:slack:channel:team:t123:channel:c456:thread:1712345678.123456",
       threadId: THREAD_TS,
+      peer: { kind: "channel", id: "team:T123:channel:C456" },
+      nativeChannelId: "C456",
       to: "team:T123:channel:C456",
     });
     expect(dmRoute).toMatchObject({

@@ -344,7 +344,10 @@ async function persistOutboundSessionEntry(
     OriginatingChannel: params.channel,
     OriginatingTo: params.route.to,
     NativeDirectUserId: params.route.peer.kind === "direct" ? params.route.peer.id : undefined,
-    NativeChannelId: params.route.peer.kind === "direct" ? undefined : params.route.peer.id,
+    NativeChannelId:
+      params.route.peer.kind === "direct"
+        ? undefined
+        : (params.route.nativeChannelId ?? params.route.peer.id),
     ConversationLabel: params.route.displayName,
     GroupSubject: params.route.peer.kind === "direct" ? undefined : params.route.displayName,
     SessionCreation: creation,

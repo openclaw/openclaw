@@ -253,6 +253,8 @@ export type ChannelOutboundSessionRoute = {
     kind: ChatType;
     id: string;
   };
+  /** Provider channel identity when the routing peer includes a separate scope. */
+  nativeChannelId?: string;
   chatType: ChatType;
   from: string;
   to: string;
