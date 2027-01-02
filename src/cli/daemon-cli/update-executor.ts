@@ -14,8 +14,6 @@ import { writeGatewayServiceUpdateCapability } from "./update-capability.js";
 
 type NativeUpdateAction = "install" | "restart" | "stop";
 
-/** Private stdin is withheld by the updater until the actual PID/start is bound.
- * A capability probe never loads the action implementation or consumes a grant. */
 export async function runGatewayServiceUpdateCommand(
   mode: string | undefined,
   action: NativeUpdateAction,
@@ -70,7 +68,6 @@ export async function runGatewayServiceUpdateCommand(
     ) {
       throw new Error("Native update receiver installation binding does not match its target.");
     }
-    // Destination admission never replaces the original installation's live authority.
     await withDelegatedUpdateCommandExecutor(grant, grant.runId, grant.root, async (fence) =>
       withGatewayServiceUpdateAuthority(
         fence.assertCurrent,
@@ -111,8 +108,6 @@ export async function runGatewayServiceUpdateCommand(
       ),
     );
   } catch (cause) {
-    // The action already reported its outcome. Authority loss is converted by
-    // withGatewayServiceUpdateAuthority before a bare ExitError can reach here.
     if (cause instanceof ExitError) {
       throw cause;
     }

@@ -105,7 +105,6 @@ it("retains management construction before late admission without granting anoth
   let construct: ReturnType<typeof bindCronManagementToolConstruction>;
   await runWithCronCreatorAuthorityCapability(scope, async () => {
     expect(bindCronManagementToolConstruction("other-run")).toBeUndefined();
-    // CLI preparation can precede the native runtime's delegated caller admission.
     construct = withoutGatewayToolCallerIdentity(() => bindCronManagementToolConstruction(runId));
     expect(construct).toBeTypeOf("function");
     await runInDetachedAsyncContext(async () => {
@@ -121,7 +120,6 @@ it("retains management construction before late admission without granting anoth
   const later = admittedFixture("later-owner");
   await later.run(() => {
     expect(bindCronManagementGrant(later.scope.runId)).toBeDefined();
-    // An expired callback cannot fall through to an unrelated ambient management scope.
     expect(construct!(() => bindCronManagementGrant(later.scope.runId))).toBeUndefined();
   });
 });
@@ -193,7 +191,7 @@ it.each([
           "Automation creation is not granted",
         );
       }
-      for (const method of ["cron.add", "cron.status", "cron.runs", "wake"]) {
+      for (const method of ["cron.add", "cron.status", "wake"]) {
         if (kind === "local" || callerScopedCreation) {
           expect(management.mint(method)).toBeUndefined();
         } else {
@@ -201,6 +199,11 @@ it.each([
             "Use the Automations page for other actions",
           );
         }
+      }
+      if (kind === "local" || callerScopedCreation) {
+        expect(management.mint("cron.runs")).toMatchObject({ runId });
+      } else {
+        expect(() => management.mint("cron.runs")).toThrow("management-only");
       }
       const requester = bindCronRequesterGrant(runId);
       if (kind === "unknown" && !callerScopedCreation) {

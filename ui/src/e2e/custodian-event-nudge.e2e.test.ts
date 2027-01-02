@@ -1,4 +1,3 @@
-// Control UI tests cover event-reactive custodian presence against a mocked Gateway.
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
@@ -51,7 +50,7 @@ async function disconnected(
 async function expectBlockedNudge(page: Page, gateway: Awaited<ReturnType<typeof install>>) {
   await disconnected(gateway, "discord");
   const nudge = page.getByRole("button", {
-    name: "Discord just disconnected — ask me what happened",
+    name: "Discord disconnected. Ask what happened.",
   });
   await nudge.waitFor();
   await expect.poll(() => nudge.isDisabled()).toBe(true);
@@ -148,7 +147,7 @@ suite.define(() => {
         await disconnected(gateway, "telegram");
 
         const nudge = page.getByRole("button", {
-          name: "Telegram just disconnected — ask me what happened",
+          name: "Telegram disconnected. Ask what happened.",
         });
         await nudge.waitFor();
 
@@ -376,8 +375,6 @@ suite.define(() => {
         ]) {
           await page.setViewportSize(viewport);
           await settleUi(page);
-          // Read both boxes in one browser frame so scroll anchoring during a
-          // viewport change cannot make two individually sampled boxes disagree.
           const [cancelBox, continueBox] = await page
             .locator(".wizard-step__actions--split")
             .evaluate((actions) =>
@@ -540,7 +537,6 @@ suite.define(() => {
 
       const response = await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
       expect(response?.status()).toBe(200);
-      // Onboarding chrome keeps only the header actions; no identity heading.
       await page.locator(".custodian__header--minimal").waitFor();
       await disconnected(gateway, "telegram");
       await settleUi(page);

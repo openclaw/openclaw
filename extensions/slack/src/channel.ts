@@ -60,7 +60,11 @@ import { resolveSlackAccountDirectTarget } from "./direct-target.js";
 import { resolveSlackEnterpriseUserTeamId } from "./enterprise-user-route.js";
 import { formatSlackError } from "./errors.js";
 import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js";
-import { resolveSlackGroupRequireMention, resolveSlackGroupToolPolicy } from "./group-policy.js";
+import {
+  resolveRegisteredSlackGroupToolPolicy,
+  resolveSlackGroupRequireMention,
+  resolveSlackGroupSystemPrompt,
+} from "./group-policy.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { slackMentionAdapter } from "./mention-adapter.js";
 import { SLACK_PRESENTATION_CAPABILITIES } from "./presentation.js";
@@ -220,7 +224,6 @@ const slackChannelOutbound: ChannelOutboundAdapter = {
     kind === "block" && typeof text === "string" && text.trim().length > 0,
   preferFinalAssistantVisibleText: true,
   shouldSuppressLocalPayloadPrompt: shouldSuppressLocalSlackExecApprovalPrompt,
-  // Core sees this facade, not its lazy owner; forward finalization or question cards stay live.
   afterDeliverPayload: bindSlackOutbound(({ slackOutbound }) => slackOutbound.afterDeliverPayload!),
   presentationCapabilities: SLACK_PRESENTATION_CAPABILITIES,
   ...createRuntimeOutboundDelegates({
@@ -300,7 +303,8 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
     approvalCapability: slackApprovalCapability,
     groups: {
       resolveRequireMention: resolveSlackGroupRequireMention,
-      resolveToolPolicy: resolveSlackGroupToolPolicy,
+      resolveToolPolicy: resolveRegisteredSlackGroupToolPolicy,
+      resolveSystemPrompt: resolveSlackGroupSystemPrompt,
     },
     bindings: {
       compileConfiguredBinding: ({ conversationId }) =>
@@ -342,7 +346,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
       resolveDirectTarget: resolveSlackAccountDirectTarget,
       resolveDeliveryTarget: resolveSlackDeliveryTarget,
       resolveSessionTarget: ({ id }) => {
-        // Session identities stay folded; send.ts restores unambiguous IDs at the API boundary.
         return normalizeSlackMessagingTarget(`channel:${id}`);
       },
       inferTargetChatType: ({ to }) => resolveSlackRouteTarget(to)?.chatType,
@@ -447,7 +450,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           replyToId: params.replyToId,
           threadId: params.threadId,
           currentSessionKey: params.currentSessionKey,
-          // Shared DM sessions do not encode the peer, so prior threads can belong to another DM.
           canRecoverCurrentThread: () =>
             peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
         });
@@ -652,7 +654,6 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           runtime: ctx.runtime,
           channelRuntime: ctx.channelRuntime,
           abortSignal: ctx.abortSignal,
-          mediaMaxMb: account.config.mediaMaxMb,
           slashCommand: account.config.slashCommand,
           setStatus: ctx.setStatus as (next: Record<string, unknown>) => void,
         });

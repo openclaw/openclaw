@@ -15,8 +15,6 @@ function redactWebhookTokenInPath(path: string): string {
   if (segments[0] !== "webhooks" || !segments[1] || !segments[2]) {
     return path;
   }
-  // Webhook tokens are route identity, but they are also credentials. Keep
-  // stable grouping without retaining the raw token in scheduler diagnostics.
   segments[2] = redactIdentifier(segments[2], {
     len: DISCORD_ROUTE_IDENTIFIER_HASH_LENGTH,
   });
@@ -26,6 +24,10 @@ function redactWebhookTokenInPath(path: string): string {
 export function createRouteKey(method: string, path: string): string {
   const pathname = path.split("?")[0] ?? path;
   return `${method.toUpperCase()} ${redactWebhookTokenInPath(pathname)}`;
+}
+
+export function isInteractionCallback(routeKey: string): boolean {
+  return /^POST \/interactions\/\d+\/[^/]+\/callback$/.test(routeKey);
 }
 
 function readTopLevelRouteKey(path: string): string {

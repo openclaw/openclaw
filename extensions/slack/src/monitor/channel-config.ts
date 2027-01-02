@@ -66,7 +66,6 @@ export function resolveSlackChannelConfig(params: {
   const match = buildSlackChannelPolicyScope({ channels: entries, candidates });
   const { entry: matched, wildcardEntry: fallback } = match;
 
-  // The monitor honors root channels.slack.requireMention; the adapter deliberately ignores it.
   const requireMentionDefault = defaultRequireMention ?? true;
   if (keys.length === 0) {
     return { allowed: true, requireMention: requireMentionDefault };
@@ -79,8 +78,6 @@ export function resolveSlackChannelConfig(params: {
   const users = resolveSlackUserAllowListForTeam({
     allowList: firstDefined(resolved.users, fallback?.users),
     teamId: params.teamId,
-    // Keeping unmatched entries preserves the configured allowlist gate;
-    // ingress treats differently scoped values as non-matching.
     preserveUnmatchedScopedEntries: true,
   });
   const result: SlackChannelConfigResolved = {

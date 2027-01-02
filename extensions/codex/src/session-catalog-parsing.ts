@@ -26,7 +26,6 @@ export const CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND = "codex.appServer.threa
 export const CODEX_CATALOG_TRANSCRIPT_READ_COMMAND = "codex.sessionCatalog.transcript.read.v1";
 export const CODEX_LOCAL_SESSION_HOST_ID = "gateway:local";
 export const CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT = 100;
-// Cold Codex state scans can outlive the Mac node's native 60-second deadline.
 export const NODE_INVOKE_TIMEOUT_MS = 65_000;
 const MAX_SEARCH_LENGTH = 500;
 export const MAX_CURSOR_LENGTH = 4096;
@@ -77,7 +76,6 @@ export function boundedCatalogString(
     : undefined;
 }
 
-/** Detach the small preview from V8's potentially large sliced-string backing store. */
 export function truncateCodexCatalogPreview(
   value: string,
   sanitize: typeof sanitizeTerminalText,
@@ -85,8 +83,6 @@ export function truncateCodexCatalogPreview(
   let normalized: string | undefined;
   if (value.length > SESSION_PREVIEW_PREFIX_LENGTH) {
     const prefix = value.slice(0, SESSION_PREVIEW_PREFIX_LENGTH).replace(/\s+/g, " ").trim();
-    // Without controls the canonical sanitizer is identity. This already-trimmed
-    // prefix also retains lookahead across the UTF-16 output boundary.
     if (prefix.length > MAX_SESSION_PREVIEW_LENGTH && !/\p{Cc}/u.test(prefix)) {
       normalized = prefix;
     }
@@ -141,8 +137,6 @@ export function toCatalogSession(
   thread: CodexCatalogNativeThread,
   preparedPreview: string | null | undefined,
 ): CodexSessionCatalogSession | undefined {
-  // Codex models Atlas and ChatGPT as custom sources but includes both in its
-  // interactive default. Normalize those objects for the string-only catalog.
   const source = normalizeInteractiveThreadSource(thread.source);
   if (!source) {
     return undefined;
@@ -480,8 +474,6 @@ export function catalogError(code: string, error: unknown): CodexSessionCatalogE
     NODE_LIST_FAILED: "Paired nodes could not be listed",
   };
   const summary = messages[code] ?? "Codex session catalog request failed";
-  // Node-list failures are operator diagnostics from the local Gateway. Other
-  // catalog errors may cross node/App Server boundaries and keep their bounded summary.
   const detail = code === "NODE_LIST_FAILED" ? catalogErrorDetail(error) : "";
   return { code, message: detail && detail !== summary ? `${summary}: ${detail}` : summary };
 }
@@ -508,16 +500,12 @@ export function parseTranscriptPage(value: unknown): CodexThreadTurnsListRespons
     ...(nextCursor ? { nextCursor } : {}),
     ...(backwardsCursor ? { backwardsCursor } : {}),
   };
-  // A bounded item count does not bound tool output embedded in one item. Keep
-  // the page below node.invoke and Gateway WebSocket payload ceilings.
   if (Buffer.byteLength(JSON.stringify(page), "utf8") > MAX_TRANSCRIPT_PAGE_BYTES) {
     throw new Error("Codex app-server chat history page exceeds the safe response size");
   }
   return page;
 }
 
-// Local adoptions always record a bound thread; a missing one means binding
-// resolution failed, so fail loud rather than baseline the wrong source thread.
 export function requireBoundThread(entry: { boundThreadId?: string }): string {
   if (!entry.boundThreadId) {
     throw new CatalogParamsError("Codex adoption is missing its bound thread. Retry.");

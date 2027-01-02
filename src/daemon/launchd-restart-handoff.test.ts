@@ -132,7 +132,6 @@ exec /usr/bin/plutil "$@"
       "gui/501",
       file("test.plist"),
     ];
-    // Hold only a disposable parent. Its fd 3 keeps the observer until the handoff finishes.
     const runArgs = stalledParent
       ? [
           "-c",
@@ -237,7 +236,6 @@ it("executes the generated reload handoff through a delayed launchd stop", async
 
   expectReload(result, { print: 21, bootstrap: 1 });
   expect(result.calls.at(-1)).toBe("kickstart gui/501/test.label");
-  // The executed handoff must outwait teardown and reload in order.
   expect(spawnCall()[1][1]).toContain('bootout_wait_count="345"');
   expect(result.log).toContain("mode=reload");
   expect(result.calls.slice(0, 2)).toEqual([
@@ -260,7 +258,6 @@ it("retries bootstrap when the label disappears between print and kickstart", as
 });
 
 it("reload retry exhaustion exits nonzero instead of reporting a successful restart", async () => {
-  // A completed false `if` leaves $? at 0; exhaustion must not report success.
   const result = await executeHandoff(
     "reload",
     'case "$1" in bootstrap) exit 5 ;; print) exit 113 ;; *) exit 0 ;; esac',

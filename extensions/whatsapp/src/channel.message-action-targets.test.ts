@@ -1,4 +1,3 @@
-// Whatsapp tests cover provider-owned message action target declarations.
 import { describe, expect, it } from "vitest";
 import { whatsappPlugin } from "./channel.js";
 

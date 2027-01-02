@@ -123,7 +123,6 @@ async function dispatch(
       toolResultAggregateMaxChars: 128_000,
       toolResultPromptProjectionState: promptStateLease.state.toolResults,
       trajectoryRecorder: null,
-      transcriptLeafId: null,
       onFinalPromptText: () => {},
       persistToolResultProjections: async () => {},
       promptActiveSession: async () => {
@@ -182,7 +181,9 @@ describe("fresh producer results through persistence and model guards", () => {
           expect(text(toolResult(sent, 0))).toBe(firstSent);
           const finalText = text(toolResult(sent, 2));
           if (fail) {
-            expect(JSON.parse(finalText)).toMatchObject({ status: "failed" });
+            expect(finalText).toMatch(
+              /^exec failed \(internal_error, guest phase, tools may have run\): Error: DIAGNOSTIC/u,
+            );
           } else {
             expect(finalText).not.toMatch(/^\{"status"/);
           }
@@ -251,6 +252,7 @@ describe("fresh producer results through persistence and model guards", () => {
 
   it.each([
     ["host ASCII", false, "0123456789".repeat(12_000), 128_000],
+    ["dense Chinese", false, "你".repeat(16_000), 128_000],
     ["sandbox resolved filename", true, "中é🦞0123456789".repeat(18_000), 128_000],
     ["effective raw-weight context", false, "é".repeat(16_000), 8000],
   ] as const)(
@@ -278,11 +280,15 @@ describe("fresh producer results through persistence and model guards", () => {
           expect(text(sent), "read bytes must not be clipped").toBe(text(page));
           continuation = resultDetails(page).continuation as ReadToolContinuation | undefined;
           const pageText = sandbox ? text(sent).slice(text(sent).indexOf("\n") + 1) : text(sent);
+          if (index === 0) {
+            expect(continuation).toBeDefined();
+          }
           if (!continuation) {
             collected += pageText;
             break;
           }
           expect(continuation.kind).toBe("cursor");
+          expect(pageText.slice(pageText.lastIndexOf("\n\n["))).not.toMatch(/\d+(?:\.\d+)?KB/);
           const chunk = pageText.slice(0, pageText.lastIndexOf("\n\n["));
           expect(chunk.length).toBeGreaterThan(0);
           collected += chunk;

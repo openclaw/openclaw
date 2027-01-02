@@ -1,6 +1,5 @@
 const TABLE_CONSTRAINT_KEYWORDS = new Set(["CHECK", "FOREIGN", "PRIMARY", "UNIQUE"]);
 
-/** Select canonical DDL without opening a database or changing its installation lifecycle. */
 export function extractSqliteTableSchema(
   schema: string,
   table: string,
@@ -65,7 +64,6 @@ export function normalizeSqlIdentifier(identifier: string): string {
   return identifier.toLowerCase();
 }
 
-/** SQLite folds only ASCII letters when comparing identifiers. */
 export function foldSqliteIdentifierCase(identifier: string): string {
   return identifier.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
@@ -109,7 +107,6 @@ export function findSqlCharacter(sql: string, character: string): number {
   return -1;
 }
 
-/** Match SQL keywords without treating quoted payloads, identifiers or comments as code. */
 export function hasUnquotedSqlKeyword(sql: string, keywords: RegExp): boolean {
   const starts = new Set<number>();
   for (const match of sql.matchAll(keywords)) {
@@ -145,7 +142,6 @@ export function findSqlClosingParenthesis(sql: string, open: number): number {
 export function normalizeSqlWhitespace(sql: string): string {
   let normalized = "";
   let pendingSpace = false;
-  // Ordinary spans have no quote, comment opener or whitespace to interpret.
   const segments = /[^\s'"`[/-]+|\s+|./gsu;
   let segment: RegExpExecArray | null;
   while ((segment = segments.exec(sql))) {

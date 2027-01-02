@@ -6,7 +6,6 @@ import { ChannelRunAuthorizationError } from "./run-authorization-error.js";
 const PUBLICATION = Symbol("openclaw.childSessionPublication");
 const runs = new WeakMap<OperationalRunInstanceRef, ChildSessionPublication>();
 
-/** Host-only, single-run intent for fresh immediate children; never serialized into a session. */
 export class ChildSessionPublication {
   #run?: OperationalRunInstanceRef;
   #assertRunCurrent?: () => void;
@@ -20,6 +19,18 @@ export class ChildSessionPublication {
 
   prepare(): Promise<void> {
     return (this.#preparation ??= this.prepareSourceAuthorization());
+  }
+
+  forRetry(): ChildSessionPublication {
+    if (this.#run) {
+      throw new Error("An admitted publication cannot renew its source authority");
+    }
+    return new ChildSessionPublication(
+      this.requesterSessionKey,
+      this.assertSourceCurrent,
+      this.prepareSource,
+      this.publicAudience,
+    );
   }
 
   private async prepareSourceAuthorization(): Promise<void> {
@@ -124,6 +135,13 @@ export function copyChildSessionPublication(source: object, destination: object)
   const publication: unknown = Reflect.get(source, PUBLICATION);
   if (publication instanceof ChildSessionPublication) {
     Object.assign(destination, { [PUBLICATION]: publication });
+  }
+}
+
+export function retryChildSessionPublication(context: object): void {
+  const publication: unknown = Reflect.get(context, PUBLICATION);
+  if (publication instanceof ChildSessionPublication) {
+    Object.assign(context, { [PUBLICATION]: publication.forRetry() });
   }
 }
 

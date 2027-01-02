@@ -245,6 +245,7 @@ extension OnboardingAISetupModel {
 
     struct UnavailableCandidate: Identifiable, Equatable, Decodable {
         let id: String
+        let brandId: String?
         let label: String
         let detail: String
         let reason: String
@@ -386,6 +387,18 @@ extension OnboardingAISetupModel {
         self.providerWizardKind == .prepare
     }
 
+    var isPreparingLlama: Bool {
+        self.isPreparingModel && self.activeAuthOption?.id == "llama-app"
+    }
+
+    struct LlamaSetupActions: Equatable {
+        let attempt: UUID
+        let stepID: String
+        let value: String
+        let title: String
+        let cancelTitle: String
+    }
+
     var authWizardOptions: [WizardOption] {
         parseWizardOptions(self.authStep?.options)
     }
@@ -434,7 +447,9 @@ extension OnboardingAISetupModel {
 
     @discardableResult
     func continueProviderAuth() -> Task<Void, Never>? {
-        guard let step = authStep, wizardStepExecutor(step) != "gateway" else { return nil }
+        guard let step = authStep, wizardStepExecutor(step) != "gateway", self.llamaSetupActions == nil else {
+            return nil
+        }
         let value: AnyCodable? = switch wizardStepType(step) {
         case "text": AnyCodable(self.authText)
         case "select": self.selectedAuthWizardOption?.value
@@ -628,6 +643,25 @@ extension OnboardingAISetupModel {
             detail: detail?.isEmpty == false ? detail : nil)
     }
 
+    static func llamaSetupSummary(reason: String?) -> String {
+        switch reason {
+        case "grant_rejected", "scope_missing", "account_unavailable", "admin_blocked", "consent_denied":
+            String(localized: "Check your API key and access to the Llama server, then try again.")
+        case "network", "timed_out", "host_network_blocked":
+            String(localized: "Check that Llama is open and the Gateway can reach it, then try again.")
+        case "provider_unavailable", "rate_limited":
+            String(localized: "Wait a moment for Llama to respond, then try again.")
+        default:
+            String(localized: "Check the Llama server address and your access, then try again.")
+        }
+    }
+
+    func llamaSetupDetail(_ error: String?) -> String? {
+        guard let detail = error?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty else { return nil }
+        guard self.authStep?.sensitive == true, !self.authText.isEmpty else { return detail }
+        return detail.replacingOccurrences(of: self.authText, with: "[redacted]")
+    }
+
     static func transportFailure(_ raw: String) -> Failure {
         let detail = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return Failure(
@@ -649,6 +683,9 @@ extension OnboardingAISetupModel {
             return "The provider rejected this API key. Check that you pasted the full key, then try again."
         case "auth":
             return "\(label) is installed, but the login didn’t work. Sign in again, then retry."
+        case "unknown" where kind == "codex-cli" && detail.contains("(no native Codex app-server binary is available;"):
+            return "OpenClaw can’t find the Codex executable on the computer running your Gateway. " +
+                "Reinstall OpenClaw there, or reinstall its Codex plugin if you added it separately."
         case "billing":
             return "\(label) responded, but the account has a billing problem."
         case "rate_limit":

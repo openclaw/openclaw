@@ -8,12 +8,6 @@ import { formatSourceDate } from "./temporal.js";
 
 const ROWS_PER_PAGE = 20;
 
-/**
- * The record page's Timeline for an entity, derived from records rather than
- * page prose: one row per dated source with its note and the entity's claim
- * count. The section is placed immediately with a placeholder so loading rows
- * never shifts the content below it; it shows a short line when nothing is dated.
- */
 export function recordTimeline(ui: Page, id: string, n: number, pending: Promise<unknown>[]) {
   const { feature, live, failure, open } = ui;
   const section = el("section", undefined, "knowledge-timeline"),
@@ -23,7 +17,6 @@ export function recordTimeline(ui: Page, id: string, n: number, pending: Promise
   let offset = 0,
     snapshot: string | undefined;
   const more = button(t("knowledge.timeline.earlier"), () => void page(), "knowledge-quiet");
-  // Each page continues the first page's snapshot; a changed vault asks for a reopen.
   async function page() {
     more.disabled = true;
     try {
@@ -80,7 +73,6 @@ export function recordTimeline(ui: Page, id: string, n: number, pending: Promise
 
 type Item = ChronicleOutput["items"][number];
 
-// One row: date, the source it came from, and what that source says about the entity.
 function timelineRow(item: Item, open: (id: string) => void) {
   const row = el("div", undefined, "knowledge-timeline-row"),
     source = button("", () => open(item.record.id), "knowledge-connection-link"),
@@ -92,7 +84,6 @@ function timelineRow(item: Item, open: (id: string) => void) {
   copy.append(el("small", meta.join(" · ")), el("span", item.record.title));
   source.append(tile(item.record.type, 24, item.record.kind), copy);
   row.append(source);
-  // Summaries are capped server-side, so drop an internal comment the cap cut open.
   const summary = item.summary.replace(/<!--[\s\S]*?(?:-->|$)/g, "").trim();
   if (summary && summary !== item.record.title) {
     const note = markdownView(

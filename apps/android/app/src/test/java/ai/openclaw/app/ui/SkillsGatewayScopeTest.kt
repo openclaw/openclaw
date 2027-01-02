@@ -56,7 +56,7 @@ class SkillsGatewayScopeTest {
     val viewModels = ViewModelStore()
     val mounted = mutableStateOf(true)
     val gatewayAName = AtomicReference("Gateway A skill")
-    val detailSubtitle = "Inspect and manage installed skill state."
+    val detailSubtitle = "Skill details"
 
     fun awaitSkills(name: String) {
       composeRule.waitUntil(timeoutMillis = 5_000) {

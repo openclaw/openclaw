@@ -1,3 +1,4 @@
+import { readImageOmissionSource } from "../../../../packages/agent-core/src/harness/session/image-omission.js";
 import { selectBoundedContextStart } from "../../../config/sessions/session-bounded-context-selection.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -9,7 +10,6 @@ import {
 } from "../../sessions/context-token-pressure.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
 
-// A model-view-only tag survives the replay pipeline's object spreads but not JSON/wire encoding.
 const copied = Symbol("fork-working-context");
 
 function isConversationRow(message: AgentMessage) {
@@ -25,7 +25,8 @@ export function projectCopiedForkMessages(
   inherited: WeakSet<AgentMessage>,
 ) {
   return messages.map((message, index) =>
-    inherited.has(message) && isConversationRow(message)
+    (inherited.has(message) || inherited.has(readImageOmissionSource(message))) &&
+    isConversationRow(message)
       ? {
           ...message,
           [copied]: index,
@@ -35,14 +36,12 @@ export function projectCopiedForkMessages(
   );
 }
 
-/** Spend only the request capacity left after the current child and required carriers. */
 export function boundForkWorkingContext(
   messages: AgentMessage[],
   budget: CompactionRequestBudget,
   outputTokens: number,
   projected = messages,
 ) {
-  // Summaries and custom instructions stay exactly where their owners projected them.
   const history = projected.filter(isConversationRow);
   const protectedStart = history.findIndex((message) => !(copied in message));
   if (protectedStart === 0 || !history.length) {
@@ -68,8 +67,6 @@ export function boundForkWorkingContext(
       tokens: copied in history[index]! ? estimateMessageTokenPressure(history[index]!) : 0,
     }),
   );
-  // The selection closes complete tool frames. Never split one to reach a cut, or
-  // discard a local turn if local work itself now needs ordinary semantic compaction.
   if (!cut || (protectedStart >= 0 && cut > protectedStart)) {
     return messages;
   }

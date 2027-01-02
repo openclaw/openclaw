@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -23,7 +24,6 @@ export type CodexServerRequestHandler = (
 
 type ServerRequest = Parameters<CodexServerRequestHandler>[0];
 
-/** Physical-client owner for inbound requests, cancellation, and response deadlines. */
 export class CodexServerRequests {
   readonly handlers = new Set<CodexServerRequestHandler>();
   private readonly refreshWork = new AsyncWorkScope();
@@ -31,7 +31,11 @@ export class CodexServerRequests {
   private closing: Promise<void> | undefined;
   private readonly active = new Map<
     string | number,
-    { threadId: JsonValue | undefined; controller: AbortController }
+    {
+      threadId: JsonValue | undefined;
+      controller: AbortController;
+      readRequest?: ServerRequest;
+    }
   >();
 
   constructor(private readonly respond: (response: RpcResponse) => void) {}
@@ -66,19 +70,27 @@ export class CodexServerRequests {
     if (this.closed) {
       return;
     }
+    const dynamicTool = request.method === "item/tool/call";
+    const previous = this.active.get(request.id);
+    const call = dynamicTool ? readCodexDynamicToolCallParams(request.params) : undefined;
+    if (previous?.readRequest && isDeepStrictEqual(previous.readRequest, request)) {
+      return;
+    }
     const controller = new AbortController();
     const entry = {
       threadId: isJsonObject(request.params) ? request.params.threadId : undefined,
       controller,
+      readRequest: call?.tool === "read" ? request : undefined,
     };
     this.active.set(request.id, entry);
+    if (previous?.readRequest) {
+      previous.controller.abort(new CodexServerRequestResolvedError());
+    }
     const deadline = createDeferred<JsonValue | undefined>();
     const onAbort = () => deadline.resolve(undefined);
     controller.signal.addEventListener("abort", onAbort, { once: true });
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    let timeoutMs = resolveDynamicToolServerRequestTimeoutMs(
-      readCodexDynamicToolCallParams(request.params),
-    );
+    let timeoutMs = resolveDynamicToolServerRequestTimeoutMs(call);
     let settled = false;
     let executionTimeoutResolved = false;
     const armTimeout = () => {
@@ -108,7 +120,6 @@ export class CodexServerRequests {
       ) {
         return;
       }
-      // The admitted owner sets one execution budget; later progress cannot reset it.
       executionTimeoutResolved = true;
       if (executionTimeoutMs === null) {
         clearTimeout(timeout);
@@ -117,7 +128,6 @@ export class CodexServerRequests {
       timeoutMs = addSafeTimeoutDelayGraceMs(executionTimeoutMs, 30_000);
       armTimeout();
     };
-    const dynamicTool = request.method === "item/tool/call";
     if (dynamicTool) {
       armTimeout();
     }
@@ -138,9 +148,6 @@ export class CodexServerRequests {
       return undefined;
     };
     try {
-      // Auth recovery belongs to the retained physical client, not the turn
-      // whose stdio handles delivered this request. Keep tool/approval work in
-      // its existing caller context and join admitted refresh tails at close.
       const work =
         request.method === "account/chatgptAuthTokens/refresh"
           ? this.refreshWork.track(run)
@@ -177,7 +184,6 @@ export class CodexServerRequests {
 
 function defaultServerRequestResponse(request: ServerRequest): JsonValue {
   if (request.method === "item/tool/call") {
-    // Native Codex children inherit OpenClaw tool schemas but have no OpenClaw executor.
     return failedToolResponse(
       "OpenClaw did not register a handler for this tool call. Native Codex subagents cannot run OpenClaw tools: ask the parent agent to call this tool, or ask it to use sessions_spawn for a worker that needs OpenClaw tools.",
     );

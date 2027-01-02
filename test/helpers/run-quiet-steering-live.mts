@@ -1,5 +1,3 @@
-// Run from the repository root with: node --import ./scripts/tsx.mjs test/helpers/run-quiet-steering-live.mts
-// Isolate the launch source BEFORE LIVE=1: live-aware test setup otherwise stages real-home auth.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,7 +54,6 @@ Object.assign(env, {
   LIVE: "1",
   OPENCLAW_LIVE_TEST_QUIET: "1",
 });
-// Preserve exec attribution and enforced proxy/broker environment; never copy auth files.
 console.error(
   "[quiet-live-launch] empty launch HOME/config/state; authorized OpenAI env credential only; attribution retained",
 );

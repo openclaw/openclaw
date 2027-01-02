@@ -42,6 +42,9 @@ export function registerSlackChannelEvents(params: {
           kind === "renamed" ? (channel?.name_normalized ?? channel?.name) : channel?.name;
         const eventId = body.event_id;
         const runtimeContext = await params.ctx.readRuntimeContext();
+        if (kind === "renamed" && channelId) {
+          await runtimeContext.resolveChannelName(channelId, eventScope, "fresh");
+        }
         if (
           !runtimeContext.isChannelAllowed({
             teamId: eventScope?.teamId ?? runtimeContext.teamId,
@@ -142,7 +145,6 @@ export function registerSlackChannelIdChangedEvent(params: {
               }),
           });
           if (persisted.result?.migrated) {
-            // The config write publishes the next snapshot; admitted turns retain the old one.
             ctx.runtime.log?.(warn("[slack] Channel config migrated and saved successfully."));
           }
         } else if (preview.skippedExisting) {

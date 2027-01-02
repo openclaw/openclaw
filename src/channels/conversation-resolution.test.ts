@@ -73,7 +73,6 @@ it.each<CommandCase>([
       messaging: {
         targetPrefixes: ["tg"],
         normalizeTarget: () => "telegram:group:-100123:topic:77",
-        // The channel owns its topic grammar; core asks it for the base conversation.
         resolveSessionConversation: () => ({
           id: "-100123:topic:77",
           baseConversationId: "-100123",

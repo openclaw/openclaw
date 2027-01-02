@@ -69,7 +69,6 @@ it(
       const defaults = expectDefined(config.agents?.defaults, "provider fixture agent defaults");
       defaults.workspace = process.cwd();
       defaults.models = { [modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } };
-      // This provider emits a direct call, not a Tool Search lookup.
       config.tools = { codeMode: { enabled: false }, toolSearch: false };
       instance = await createOpenClawTestInstance({
         name: "acp-abort-cause",
@@ -139,7 +138,6 @@ it(
       provider.closeAllConnections();
       if (acpProcess && acpProcess.exitCode === null && acpProcess.signalCode === null) {
         const child = acpProcess;
-        // EOF owns normal shutdown; an aborted test gets a signal-bound rescue.
         using _ = addAbortListener(signal, () => child.kill("SIGKILL"));
         child.stdin.end();
         await acpClosed;

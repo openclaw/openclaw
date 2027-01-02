@@ -70,7 +70,6 @@ export async function tool(
   caller?: Partial<NonNullable<Parameters<typeof withGatewayToolCallerIdentity>[0]>>,
 ) {
   const publisher = createGitHubPublishTool();
-  // Fixture precondition: supplied arguments satisfy the schema before direct execution.
   expect(Value.Check(publisher.parameters, input)).toBe(true);
   return withPluginRuntimeGatewayRequestScope(
     { context: f.context, client: f.client, isWebchatConnect: () => false },
@@ -86,7 +85,7 @@ export async function git(root: string, ...args: string[]) {
   assert(result.code === 0, result.stderr);
   return result.stdout.trim();
 }
-export async function bind(origin = githubOrigin) {
+export async function createReadinessRepository(origin = githubOrigin) {
   const root = await fs.realpath(temporary.make("readiness-git-"));
   await git(root, "init", "--initial-branch=feature");
   await git(root, "config", "user.name", "Publication Fixture");
@@ -96,6 +95,11 @@ export async function bind(origin = githubOrigin) {
   if (origin) {
     await git(root, "remote", "add", "origin", origin);
   }
+  return root;
+}
+
+export async function bind(origin = githubOrigin) {
+  const root = await createReadinessRepository(origin);
   const repository = await managedWorktrees.resolveRepositoryIdentity(root);
   const worktree = makeWorktreeRecord(repository.repoRoot, randomUUID(), {
     path: root,

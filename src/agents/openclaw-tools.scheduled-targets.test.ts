@@ -35,10 +35,7 @@ function scheduledChildTools(scheduledToolTargets?: {
   });
 }
 
-// Board writes for these targets are proven against the real board store in
-// src/cron/execution-context-board-effects.test.ts.
 it("offers pinned widget authoring to a scheduled child of a conversation", () => {
-  // Without a context the run key blocks pinned authoring (the observed empty-board failure).
   expect(scheduledChildTools().find((tool) => tool.name === "show_widget")).toBeUndefined();
   const widget = scheduledChildTools({
     boardSessionKey: PARENT_KEY,
@@ -47,8 +44,6 @@ it("offers pinned widget authoring to a scheduled child of a conversation", () =
   expect(widget?.parameters).toMatchObject({ properties: { pin: { const: true } } });
 });
 
-// A scheduled owner run carries no sender bit, so without the occurrence's bit its
-// children recorded a non-owner spawn and lost the run's owner-private memory.
 it.each([
   [true, undefined, true],
   [false, undefined, false],
@@ -68,7 +63,6 @@ it.each([
         ...(spawnSenderIsOwner === undefined ? {} : { spawnSenderIsOwner }),
       },
     });
-    expect(spawnToolOptions.length).toBeGreaterThan(0);
     expect(new Set(spawnToolOptions.map((options) => options.senderIsOwner))).toEqual(
       new Set([expected]),
     );

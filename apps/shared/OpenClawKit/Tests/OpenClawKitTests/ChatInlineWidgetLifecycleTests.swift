@@ -251,7 +251,6 @@ private final class WidgetLifecycleFixture {
             style: .standard,
             markdownVariant: .standard,
             displayOptions: [],
-            showsAssistantAvatar: false,
             contextWindowTokens: nil,
             userMessageExpanded: false,
             onToggleUserMessageExpanded: {},

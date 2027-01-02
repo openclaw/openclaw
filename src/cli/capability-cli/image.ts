@@ -9,8 +9,10 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
+import type { MediaInputFile } from "../media-output.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { collectOption } from "../program/helpers.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
@@ -27,6 +29,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
     .command("image")
     .description("Image generation and description")
     .option("--agent <id>", "Agent whose model and auth state should be used");
+  applyParentDefaultHelpAction(imageCommand.helpCommand(true));
 
   for (const [commandName, description] of [
     ["generate", "Generate images"],
@@ -107,7 +110,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { generateImage } = await import("../../image-generation/runtime.js");
           const { getImageMetadata } = await import("../../media/media-services.js");
-          const { writeOutputAsset } = await import("../media-output.js");
+          const { writeOutputAssets } = await import("../media-output.js");
           requireProviderModelOverride(model);
           const { cfg, agentDir, agentId } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
@@ -115,15 +118,16 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             agent,
           });
           const { realpath } = await import("node:fs/promises");
+          const protectedInputs: MediaInputFile[] = [];
           const inputImages =
             file && file.length > 0
               ? await Promise.all(
                   file.map(async (filePath) => {
                     const resolvedPath = resolveFilesystemPath(filePath);
                     const { readRegularFile } = await import("../../infra/fs-safe.js");
-                    const { buffer } = await readRegularFile({
-                      filePath: await realpath(resolvedPath),
-                    });
+                    const realPath = await realpath(resolvedPath);
+                    const { buffer, exactIdentity } = await readRegularFile({ filePath: realPath });
+                    protectedInputs.push({ path: resolvedPath, realPath, exactIdentity });
                     return {
                       buffer,
                       fileName: path.basename(resolvedPath),
@@ -160,22 +164,24 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             inputImages,
             signal,
           });
-          // Providers may return a result after cancellation; do not publish it late.
           signal?.throwIfAborted();
+          const written = await writeOutputAssets(
+            result.images.map((image, index) => ({
+              protectedInputs,
+              buffer: image.buffer,
+              mimeType: image.mimeType,
+              originalFilename: image.fileName,
+              outputPath: output,
+              outputIndex: index,
+              outputCount: result.images.length,
+              subdir: "generated",
+            })),
+          );
           const outputs = await Promise.all(
             result.images.map(async (image, index) => {
-              const written = await writeOutputAsset({
-                buffer: image.buffer,
-                mimeType: image.mimeType,
-                originalFilename: image.fileName,
-                outputPath: output,
-                outputIndex: index,
-                outputCount: result.images.length,
-                subdir: "generated",
-              });
               const metadata = await getImageMetadata(image.buffer).catch(() => undefined);
               return {
-                ...written,
+                ...written[index],
                 width: metadata?.width,
                 height: metadata?.height,
                 revisedPrompt: image.revisedPrompt,
@@ -252,6 +258,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             entry,
             headerNames,
             useBearer,
+            useHeader,
           ) => {
             const request = entry.request;
             const isImageDefault = request === cfg.tools?.media?.image?.request;
@@ -268,6 +275,9 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             if (useBearer) {
               allowedPaths.add(`${prefix}.auth.token`);
             }
+            if (useHeader) {
+              allowedPaths.add(`${prefix}.auth.value`);
+            }
             if (allowedPaths.size === 0) {
               return request;
             }
@@ -279,8 +289,10 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
               targetIds: new Set([
                 "tools.media.image.request.headers.*",
                 "tools.media.image.request.auth.token",
+                "tools.media.image.request.auth.value",
                 "tools.media.models[].request.headers.*",
                 "tools.media.models[].request.auth.token",
+                "tools.media.models[].request.auth.value",
               ]),
               allowedPaths,
             });
@@ -292,6 +304,11 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             );
           };
           const activeModel = requireProviderModelOverride(requestedModel);
+          if (cfg.tools?.media?.image?.enabled === false) {
+            throw new Error(
+              "Image understanding is disabled (tools.media.image.enabled is false). Set tools.media.image.enabled to true, or ask the person who manages this installation to enable it.",
+            );
+          }
           const modelOverride = activeModel
             ? `${activeModel.provider}/${activeModel.model}`
             : undefined;

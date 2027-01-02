@@ -29,10 +29,11 @@ import type {
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
+export const ComposerPlusMenuContent = lazy(() => import("./chat-composer-plus-menu-content.tsx"), {
+  export: "ChatComposerPlusMenuContent",
+});
+
 function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
-  const Content = lazy(() => import("./chat-composer-plus-menu-content.tsx"), {
-    export: "ChatComposerPlusMenuContent",
-  });
   const controls = createMenuControls();
   let handle!: MenuHandle;
   let host!: HTMLDivElement;
@@ -104,7 +105,6 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
     }
     return props.menu.capabilityMenu ? current : "root";
   });
-  // Native opening validates a row before the controlled open prop settles.
   const loadingItems = (): MenuEntry[] => [
     { id: "plus-menu-loading", label: t("common.loading"), disabled: true },
   ];
@@ -133,7 +133,7 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
           }}
         >
           <Loading fallback={renderItems(loadingItems)}>
-            <Content
+            <ComposerPlusMenuContent
               menu={props.menu}
               controls={controls}
               view={view()}

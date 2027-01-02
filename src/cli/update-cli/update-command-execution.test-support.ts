@@ -78,7 +78,6 @@ vi.mock("../../infra/update-candidate-check.js", () => ({
   checkUpdateCandidate: mocks.checkCandidate,
 }));
 
-// Like the candidate check above, the activated-release boot is a process boundary.
 vi.mock(import("../../infra/update-activated-gateway-check.js"), async (original) => ({
   ...(await original()),
   checkActivatedGatewayStartup: mocks.activatedCheck,
@@ -142,7 +141,6 @@ vi.mock(import("./update-command-package.js"), async (original) => ({
   runPackageInstallUpdate: mocks.runPackageUpdate,
 }));
 
-// Execution never inspects the host's real node service manager.
 vi.mock(import("../../daemon/node-service.js"), async (original) => {
   const actual = await original();
   return {

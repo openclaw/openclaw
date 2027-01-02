@@ -7,9 +7,9 @@ import {
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
-  DEFAULT_ACCOUNT_ID,
   isAcpSessionKey,
   normalizeAccountId,
+  resolveGroupAccountIsolationThreadId,
   resolveThreadSessionKeys,
   toAgentRequestSessionKey,
   toAgentStoreSessionKey,
@@ -102,7 +102,6 @@ function participantDispatcher(parent: ReplyDispatcher): ReplyDispatcher {
     getCancelledCounts: () => mapReplyDispatchCounts(counts, (value) => value.cancelled),
     getFailedCounts: () =>
       mapReplyDispatchCounts(counts, (value) => value.failedBeforeSend + value.failedAfterSend),
-    // The physical channel dispatcher belongs to the root, not an individual participant.
     markComplete: () => {},
   };
 }
@@ -145,7 +144,6 @@ function prepareParticipant(
           CommandInterpretationSuppressed: true,
           MessageSid: turn.messageId,
           MessageSidFull: params.ctx.MessageSidFull ?? params.ctx.MessageSid,
-          // Keep transport reply references anchored to the physical inbound message.
           ReplyToId: params.ctx.ReplyToId ?? params.ctx.MessageSid,
           ReplyToIdFull: params.ctx.ReplyToIdFull ?? params.ctx.MessageSidFull,
         }
@@ -218,7 +216,6 @@ function resolvePeer(ctx: FinalizedMsgContext, channel: string): string | undefi
   return unprefixed.replace(/^(?:group|channel):/, "");
 }
 
-/** Returns undefined for ordinary single-agent turns, including exclusively bound ACP rooms. */
 export async function dispatchGroupThread(
   params: DispatchFromConfigParams,
   dispatch: DispatchReplyFromConfig,
@@ -268,7 +265,6 @@ export async function dispatchGroupThread(
     formatReply: params.replyOptions?.groupThreadReplyFormatter,
     runTurn: async (turn) => {
       await adoptGroupThreadRoot(params.replyOptions?.turnAdoptionLifecycle);
-      // Direct-message routing may already isolate accounts and chat-qualified topics.
       const resolvedDirectKey = kind === "direct" ? ctx.SessionKey : undefined;
       let sessionKey = resolvedDirectKey
         ? toAgentStoreSessionKey({
@@ -283,10 +279,10 @@ export async function dispatchGroupThread(
             dmScope: ctx.DmScope ?? cfg.session?.dmScope,
             identityLinks: cfg.session?.identityLinks,
           });
-      if (kind !== "direct" && accountId !== DEFAULT_ACCOUNT_ID) {
+      if (kind !== "direct") {
         sessionKey = resolveThreadSessionKeys({
           baseSessionKey: sessionKey,
-          threadId: `${channel}-account-${accountId}`,
+          threadId: resolveGroupAccountIsolationThreadId({ channel, accountId }),
         }).sessionKey;
       }
       if (!resolvedDirectKey) {

@@ -20,8 +20,6 @@ export async function publishBootstrapFile(
 ): Promise<boolean> {
   const dir = await fs.realpath(path.dirname(filePath));
   const targetPath = path.join(dir, path.basename(filePath));
-  // Existing entries, including dangling symlinks, need no staging writes.
-  // Preserve the exclusive-create no-op on read-only established workspaces.
   const existing = await lstatIfExists(targetPath, "ENOENT");
   createWorkspaceFileMutationGuard(guard)?.();
   if (existing) {

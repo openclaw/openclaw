@@ -10,14 +10,14 @@ struct ChatHistoricalTextRowInputs: Equatable {
     let sources: [ChatSourcePreview]
     let calls: [OpenClawChatPendingToolCall]
     let reply: ChatReplyLine?
+    let forwarded: ChatForwardedPlacement?
+    let expanded: Bool
     let tokens: Int?
     let variant: ChatMarkdownVariant
     let options: OpenClawChatDisplayOptions
-    let showsAvatar: Bool
     let footerState: Bool?
     let speech: ObjectIdentifier?
     let onboarding: Bool
-    let showsActions: Bool
     let showsComposer: Bool
     let assistantName: String?
 

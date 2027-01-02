@@ -16,7 +16,6 @@ export class CompactionError extends Error {
   }
 }
 
-/** The provider failed the summary request; hosts classify the failed response, not this text. */
 export class SummaryProviderError extends CompactionError {
   constructor(
     message: string,
@@ -27,7 +26,6 @@ export class SummaryProviderError extends CompactionError {
   }
 }
 
-/** Recognizes the error by name: duplicated module copies break `instanceof`. */
 export function isSummaryProviderError(error: unknown): error is SummaryProviderError {
   return error instanceof Error && error.name === "SummaryProviderError" && "response" in error;
 }

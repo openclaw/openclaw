@@ -18,6 +18,55 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("accepts up to 100 ordinary children per parent", () => {
+    const subagents = { maxChildrenPerAgent: 100 };
+    expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);
+    expectSchemaFailurePath(
+      AgentDefaultsSchema.safeParse({ subagents: { maxChildrenPerAgent: 101 } }),
+      "subagents.maxChildrenPerAgent",
+    );
+  });
+
+  it("accepts only a positive integer for the optional CLI live-session cap", () => {
+    expect(AgentDefaultsSchema.parse({})?.cliLiveSessionMax).toBeUndefined();
+    expect(AgentDefaultsSchema.parse({ cliLiveSessionMax: 2 })?.cliLiveSessionMax).toBe(2);
+    for (const cliLiveSessionMax of [0, -1, 1.5, "2"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMax }),
+        "cliLiveSessionMax",
+      );
+    }
+  });
+
+  it("accepts only numeric CLI swap weights from zero through one", () => {
+    expect(AgentDefaultsSchema.parse({})?.cliLiveSessionSwapWeight).toBeUndefined();
+    for (const cliLiveSessionSwapWeight of [0, 0.5, 1]) {
+      expect(AgentDefaultsSchema.parse({ cliLiveSessionSwapWeight })).toMatchObject({
+        cliLiveSessionSwapWeight,
+      });
+    }
+    for (const cliLiveSessionSwapWeight of [-0.1, 1.5, "0.5"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionSwapWeight }),
+        "cliLiveSessionSwapWeight",
+      );
+    }
+  });
+
+  it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
+    for (const cliLiveSessionMinFreeMiB of [0, 512]) {
+      expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
+        cliLiveSessionMinFreeMiB,
+      });
+    }
+    for (const cliLiveSessionMinFreeMiB of [-1, 0.5, "512"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMinFreeMiB }),
+        "cliLiveSessionMinFreeMiB",
+      );
+    }
+  });
+
   it("accepts only a Boolean opt-in for the usage-ranked tool index without adding defaults", () => {
     expect(AgentDefaultsSchema.parse({})?.experimental).toBeUndefined();
     for (const usageRankedToolIndex of [true, false]) {
@@ -104,6 +153,34 @@ describe("agent defaults schema", () => {
     expect(result.issues).toContainEqual(
       expect.objectContaining({ path: "agents.entries.runner.modelPolicy.allow.0" }),
     );
+  });
+
+  it("validates contextHandoff byte-size and windowShare defaults", () => {
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: "256kb", windowShare: 0.25 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: 0 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: String(Number.MAX_SAFE_INTEGER + 1) },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 0 },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 1.1 },
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects unsafe byte-size strings in compaction defaults", () => {

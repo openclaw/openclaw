@@ -126,7 +126,6 @@ async function setup(
   await fs.writeFile(keyPath, key + "\n", { mode: 0o600 });
   const assertFilesPreserved = await preserveFiles(keyPath, configPath, preferences);
   const keyInode = (await fs.stat(keyPath)).ino;
-  // Real package relocation changes the bundle ID and removes the old entrypoint.
   const nextPackage = path.join(f.root, options.relocate === false ? "package" : "package-v2");
   if (options.relocate !== false) {
     await fs.rename(path.join(f.root, "package"), nextPackage);

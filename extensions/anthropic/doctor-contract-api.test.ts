@@ -7,7 +7,6 @@ const sonnet = "anthropic/claude-sonnet-5";
 const cli = { agentRuntime: { id: "claude-cli" } };
 const pinned = { [opus]: { ...cli, alias: "Opus" }, "openai/gpt-5.2": {} };
 type Defaults = NonNullable<NonNullable<Config["agents"]>["defaults"]>;
-// Native login seeded pinned rows but no wildcard or auth profile.
 function config(defaults: Partial<Defaults> = {}, extra: Partial<Config> = {}): Config {
   const model = { primary: opus, fallbacks: ["openai/gpt-5.2"] };
   return { agents: { defaults: { model, models: pinned, ...defaults } }, ...extra };
@@ -49,7 +48,6 @@ it.each<[string, Config, string?]>([
   ["authored wildcard runtime", models({ "anthropic/*": { agentRuntime: { id: "openclaw" } } })],
   ["authored wildcard alias", models({ "anthropic/*": { alias: "Claude" } })],
   ["empty config", {}],
-  // The API primary's credential may live only in the auth store, invisible to repair.
   [
     "API primary with CLI fallback",
     models({ [opus]: { alias: "Opus" }, [sonnet]: cli }, { primary: opus, fallbacks: [sonnet] }),

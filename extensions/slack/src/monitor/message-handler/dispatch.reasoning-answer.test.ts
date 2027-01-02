@@ -1,5 +1,11 @@
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { expect, it } from "vitest";
-import { planUpdate, taskUpdate, toolStart } from "./dispatch.compact-progress.test-support.js";
+import {
+  planUpdate,
+  preamble as preambleEvent,
+  taskUpdate,
+  toolStart,
+} from "./dispatch.compact-progress.test-support.js";
 import {
   appendSlackStreamMock,
   CARDS_PER_MESSAGE,
@@ -31,19 +37,13 @@ import {
 } from "./dispatch.native-stream.test-support.js";
 import { requireRecord } from "./dispatch.preview.test-support.js";
 
-// The closeout and the answer at the end of a reasoning-card chain.
-
 const bashStart = toolStart({ command: "pnpm test" }, { itemId: "tool-1" });
-/** `count` distinct tool rows started inside one throttle window. */
 const toolStarts = (count: number, pad = "") =>
   range(1, count).map((index) =>
     toolStart({ command: `pnpm test --filter case-${index}${pad}` }, { itemId: `tool-${index}` }),
   );
 
 it("drains tool rows the compositor admitted past the budget before an error closeout", async () => {
-  // 120 distinct tool rows inside one throttle window: the first message
-  // and each continuation take a budget's worth, so a fresh opening still
-  // has to defer rows.
   await dispatchCardsScenario({
     finalPayload: { text: "it broke", isError: true },
     events: toolStarts(120, ` ${"x".repeat(60)}`),
@@ -58,7 +58,6 @@ it("drains tool rows the compositor admitted past the budget before an error clo
       ),
     ),
   ];
-  // Every tool row reaches Slack once, on budgeted messages, with the error status at the end.
   expect(toolIdsOf(timeline).toSorted((a, b) => a - b)).toEqual(range(1, 120));
   expect(messages.length).toBeGreaterThanOrEqual(3);
   expect(messages.flatMap((message) => toolIdsOf(message))).toHaveLength(120);
@@ -90,8 +89,6 @@ it("leaves continuation capacity for queued cards behind a plan that fills the r
 
   const messages = expectStreamMessages();
   const perMessageIds = messages.map((message) => reasoningIdsOf(message));
-  // The plan alone fills the first message; every continuation carries cards,
-  // and the run converges with each card delivered once.
   expect(perMessageIds.flat()).toEqual(range(1, 30));
   expect(messages.length).toBeGreaterThanOrEqual(2);
   expect(messages.length).toBeLessThanOrEqual(4);
@@ -118,7 +115,6 @@ it("keeps plan progress visible across budgeted continuations and settles it at 
       { kind: "plan", phase: "update", steps: plan(1) },
       reasoningSnapshot(cardSegments(30).join(" ")),
       settle,
-      // Step 1 finishes and step 2 starts while the cards are still going out.
       { kind: "plan", phase: "update", steps: plan(2) },
       settle,
       { kind: "reasoning_end" },
@@ -132,10 +128,6 @@ it("keeps plan progress visible across budgeted continuations and settles it at 
     taskRowsOf(calls, new RegExp(`^plan_step_${step}$`, "u")).map((chunk) => chunk.status);
   const second = messages[1] ?? [];
   const last = messages.at(-1) ?? [];
-  // The running step opens every continuation while it runs. When step 1
-  // finishes and step 2 starts, both land on the current message (step 2
-  // does not open another one) and no later message repeats step 1; the
-  // completion settles step 2.
   expect(planStatuses(second, 1)[0]).toBe("in_progress");
   const stepTwoStarted = messages.findIndex((message) =>
     planStatuses(message, 2).includes("in_progress"),
@@ -155,10 +147,7 @@ it("delivers a later result for a running row frozen by an overflow roll", async
   await dispatchCardsScenario({
     events: [
       ...toolStarts(120),
-      // The burst rolls through several messages; the running rows of a
-      // rolled message are frozen there.
       settle,
-      // The first tool, on the first message, fails afterwards.
       { kind: "command_output", itemId: "tool-1", name: "bash", phase: "end", exitCode: 1 },
       settle,
     ],
@@ -169,9 +158,7 @@ it("delivers a later result for a running row frozen by an overflow roll", async
   const tool1 = (calls: NativeStreamCall[]) => taskRowsOf(calls, /^tool_1$/u);
   const first = messages[0] ?? [];
   const last = messages.at(-1) ?? [];
-  // The first message closed with the row painted complete (the message overflowed).
   expect(tool1(first).at(-1)?.status).toBe("complete");
-  // The failure reaches the current message and the completion settles it there.
   expect(tool1(last).map((chunk) => chunk.status)).toContain("error");
   expect(tool1(last).at(-1)).toEqual(
     taskUpdate(
@@ -187,7 +174,6 @@ it("delivers a later result for a running row frozen by an overflow roll", async
 it("keeps a tool row behind the reasoning cards queued before it", async () => {
   await dispatchCardsScenario({
     events: [
-      // 60 cards queue beyond the current message; the tool starts before the next paced send.
       reasoningSnapshot(cardSegments(60).join(" ")),
       bashStart,
       settle,
@@ -197,8 +183,6 @@ it("keeps a tool row behind the reasoning cards queued before it", async () => {
   });
 
   const timeline = collectNativeStreamTimeline();
-  // First appearance of every row, in transport order: the reasoning that
-  // preceded the tool call comes first, on every message it needs.
   const order: string[] = [];
   for (const call of timeline) {
     for (const chunk of chunksOf(call.params)) {
@@ -218,6 +202,42 @@ it("keeps a tool row behind the reasoning cards queued before it", async () => {
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
 
+it("flushes buffered commentary once with the answer after a foreground notice", async () => {
+  const note = "Checking the handler.";
+  const flushed: string[] = [];
+  appendSlackStreamMock.mockImplementation(async (input) => {
+    const params = requireRecord(input, "append");
+    const session = requireRecord(params.session, "session");
+    const text = typeof params.text === "string" ? params.text : "";
+    const pending = (typeof session.pendingText === "string" ? session.pendingText : "") + text;
+    if (params.chunks || pending.length >= 256) {
+      flushed.push(pending);
+      session.pendingText = "";
+    } else {
+      session.pendingText = pending;
+    }
+  });
+  await dispatchCardsScenario({
+    progress: { commentary: true, toolProgress: true },
+    events: [
+      reasoningSnapshot("Plan the fix."),
+      settle,
+      { kind: "reasoning_end" },
+      settle,
+      preambleEvent(note, "note", "end"),
+      settle,
+    ],
+    replies: [
+      {
+        kind: "final",
+        payload: setReplyPayloadMetadata({ text: "Context compacted" }, { hostNotice: true }),
+      },
+    ],
+  });
+  expectDeliverReplyCall(0, "Context compacted");
+  expect(flushed.join("").trim()).toBe(`${note}\n${FINAL_REPLY_TEXT}`);
+});
+
 it("sends commentary rejected together with a card update once, on the continuation", async () => {
   const commentary = "Let me check the handler.";
   let pendingTextAtRollStop: unknown = "unset";
@@ -230,8 +250,6 @@ it("sends commentary rejected together with a card update once, on the continuat
       {
         kind: "checkpoint",
         run: async () => {
-          // Slack rejects the batch; the SDK keeps its text in the buffer, as
-          // the real streamer does after a failed flush.
           appendSlackStreamMock.mockImplementationOnce(async (input) => {
             const params = requireRecord(input, "append");
             const text = typeof params.text === "string" ? params.text : "";
@@ -256,14 +274,11 @@ it("sends commentary rejected together with a card update once, on the continuat
   });
 
   const [first = [], second = []] = expectStreamMessages(2);
-  // The rolled message's stop flushes nothing the SDK retained from the rejected batch.
   expect(pendingTextAtRollStop).toBe("");
   expect(first.at(-1)?.kind).toBe("stop");
   expect(chunksOf(first.at(-1)?.params ?? {}).some((chunk) => chunk.type === "markdown_text")).toBe(
     false,
   );
-  // Apart from the rejected append, the commentary reaches Slack exactly
-  // once, on the continuation's start, and never on the rolled message.
   const carries = (call: NativeStreamCall) =>
     typeof call.params.text === "string" && call.params.text.includes(commentary);
   const rejectedAppend = first.at(-2);
@@ -285,7 +300,6 @@ it("does not open a continuation or post the answer after a Slack Stop lands dur
       {
         kind: "checkpoint",
         run: async () => {
-          // Slack's Stop for this message is admitted while the rollover stop is in flight.
           stopSlackStreamMock.mockImplementationOnce(async (input) => {
             const session = requireRecord(requireRecord(input, "stop").session, "session");
             session.stopped = true;
@@ -304,7 +318,6 @@ it("does not open a continuation or post the answer after a Slack Stop lands dur
   const timeline = collectNativeStreamTimeline();
   expect(startSlackStreamMock).toHaveBeenCalledTimes(1);
   expect(stopSlackStreamMock).toHaveBeenCalledTimes(1);
-  // Nothing is written after the stopped message: no continuation, no completion, no answer.
   expect(timeline.at(-1)?.kind).toBe("stop");
   expectNativeStreamText(`\n${FINAL_REPLY_TEXT}`, 0);
   expect(deliverRepliesMock).not.toHaveBeenCalled();
@@ -330,7 +343,6 @@ it("stops the stream and delivers the answer normally when the continuation is r
   expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
 });
 
-/** Slack rejects the answer appended to the card message with msg_too_long. */
 function rejectAnswerAppend(onlyFirst: boolean) {
   appendSlackStreamMock.mockImplementation(async (input?: unknown) => {
     const params = requireRecord(input, "append");
@@ -359,13 +371,11 @@ it("streams the answer as its own message when Slack rejects it with msg_too_lon
     "start",
     "stop",
   ]);
-  // The think closed normally on the first message before the answer was rejected.
   expect(chunksOf(timeline[1]?.params ?? {})[0]).toEqual(
     planUpdate(expect.stringMatching(/^Thought for \d+s$/u)),
   );
   expect(timeline[2]?.params.text).toBe(`\n${FINAL_REPLY_TEXT}`);
   expect(timeline[3]?.params.chunks).toBeUndefined();
-  // The retry is a text-only stream in the same thread.
   expect(timeline[4]?.params).toMatchObject({
     threadTs: THREAD_TS,
     text: FINAL_REPLY_TEXT,
@@ -381,7 +391,6 @@ it.each([
     error: () => new TestSlackStreamMessageTooLongError(FINAL_REPLY_TEXT),
   },
   {
-    // The retry's start never got a message ts, so there is no stream to stop.
     rejection: "a definite start rejection",
     error: () =>
       new TestSlackStreamNotDeliveredError(FINAL_REPLY_TEXT, "channel_type_not_supported"),
@@ -431,7 +440,6 @@ it("finishes the think and streams a long answer separately when both would not 
 
   const [think = [], reply = []] = expectStreamMessages(2);
   expect(reasoningIdsOf(think)).toEqual(range(1, CARDS_PER_MESSAGE));
-  // The think closes with its summary title; the answer is not squeezed under it.
   const stop = think.at(-1);
   expect(stop?.kind).toBe("stop");
   expect(chunksOf(stop?.params ?? {})).toContainEqual(
@@ -444,14 +452,10 @@ it("finishes the think and streams a long answer separately when both would not 
 });
 
 it("keeps a fitting answer on the card message when the draft boundary lands during final delivery", async () => {
-  // Real event order from a live model: thinking deltas, then the assistant text; core fires
-  // onReasoningEnd and onAssistantMessageStart best effort (not awaited) while the seal's
-  // append is still in flight, and the final reply is dispatched right behind them.
   const realSecond = {
     kind: "checkpoint" as const,
     run: () => sleepRealMs(1_050),
   };
-  // Slack round trips take time; a stop returns a little faster than an append.
   appendSlackStreamMock.mockImplementation(async () => {
     await sleepRealMs(10);
   });
@@ -469,7 +473,6 @@ it("keeps a fitting answer on the card message when the draft boundary lands dur
       {
         kind: "checkpoint",
         run: async () => {
-          // The seal's append is still in flight when the run ends.
           appendSlackStreamMock.mockImplementationOnce(async () => {
             await sleepRealMs(30);
           });
@@ -479,7 +482,6 @@ it("keeps a fitting answer on the card message when the draft boundary lands dur
       },
     ],
   });
-  // The late boundary settles after the dispatch returns.
   await sleepRealMs(60);
 
   const timeline = collectNativeStreamTimeline();
@@ -515,7 +517,6 @@ it("titles the finished think with its summary even when a preamble headline was
   });
 
   const titles = planTitlesOf(collectNativeStreamTimeline());
-  // The headline may show while the turn runs, but the finished card is the think's summary.
   expect(titles).toContain(preamble);
   expect(titles.at(-1)).toMatch(/^Thought for \d+s$/u);
   expect(startSlackStreamMock).toHaveBeenCalledTimes(1);
@@ -536,7 +537,6 @@ it("opens a text-only continuation with explicit empty chunks so Slack acknowled
     ],
   });
 
-  // Text alone would sit in the SDK buffer and Slack would never see the start.
   const opening = expectStreamMessages(2)[1]?.[0];
   expect(opening?.kind).toBe("start");
   expect(opening?.params.text).toContain(commentary);

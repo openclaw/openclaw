@@ -2,7 +2,7 @@ import "./attempt-selectors.test-support.js";
 import fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Tool as SdkTool } from "@github/copilot-sdk";
+import type { Tool as SdkTool } from "@microsoft/copilot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
 import * as agentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -33,7 +33,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
@@ -50,6 +50,7 @@ import {
   runCopilotAttempt,
   type FakeSdk,
   type FakeSession,
+  type SdkConfig,
   type SessionEventShape,
 } from "./attempt.test-support.js";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -90,7 +91,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
     call: async ({ method, params: rawParams, signal, authority }) => {
       const params = rawParams as { id?: string; answers?: unknown; cancel?: boolean } | undefined;
       const id = params?.id ?? "";
-      // No awaited preparation: this is the synthetic transport's dispatch boundary.
       signal?.throwIfAborted();
       if (authority.kind === "source-bound") {
         authority.assertCurrent();
@@ -151,7 +151,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
       gatewayQuestionMock.claimPendingAgentQuestionAnswer
         ? await gatewayQuestionMock.claimPendingAgentQuestionAnswer(...args)
         : await actual.claimPendingAgentQuestionAnswer(...args),
-    // Keep the real question owner; only its public transport override is synthetic.
     runAgentHarnessGatewayQuestion: (
       params: Parameters<typeof actual.runAgentHarnessGatewayQuestion>[0],
     ) =>
@@ -222,24 +221,14 @@ function createStubToolBridge(
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAsTAAALEwEAmpwYAAAADUlEQVR4nGP4////KwAJ5gPoxLp9owAAAABJRU5ErkJggg==";
 
-type TranscriptAppendParams = Parameters<
-  typeof import("openclaw/plugin-sdk/session-transcript-runtime").appendSessionTranscriptMessageByIdentityStrict
->[0];
+type Append = ReturnType<
+  typeof import("openclaw/plugin-sdk/session-transcript-runtime").createSessionTurnHistory
+>["append"];
+type SaveMessages = (...args: Parameters<Append>) => ReturnType<Append>;
 
 const transcriptRuntimeMock = vi.hoisted(() => ({
-  append: vi.fn(appendPreparedTranscriptMessage),
-  appendBatch: vi.fn(async (params: { messages: Array<Record<string, unknown>> }) =>
-    params.messages.map((message) => ({
-      appended: true,
-      message: message.message,
-      messageId: (message.eventId as string | undefined) ?? "transcript-message",
-    })),
-  ),
-  publish: vi.fn(async () => undefined),
-  appendStrict: vi.fn(async (params: TranscriptAppendParams) => {
-    const result = await transcriptRuntimeMock.append(params);
-    return result ? { kind: "result" as const, result } : { kind: "suppressed" as const };
-  }),
+  storageWaitSignal: undefined as AbortSignal | undefined,
+  append: vi.fn<SaveMessages>(saveMessages),
   readVisible: vi.fn(async () => []),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
@@ -247,23 +236,33 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
   return {
     ...actual,
-    appendSessionTranscriptMessageByIdentity: transcriptRuntimeMock.append,
-    appendSessionTranscriptMessageByIdentityStrict: transcriptRuntimeMock.appendStrict,
-    appendSessionTranscriptMessagesByIdentity: transcriptRuntimeMock.appendBatch,
-    publishSessionTranscriptUpdateByIdentity: transcriptRuntimeMock.publish,
+    createSessionTurnHistory: ({ signal }: { signal?: AbortSignal }) => {
+      transcriptRuntimeMock.storageWaitSignal = signal;
+      return {
+        append: transcriptRuntimeMock.append,
+        user: async (persist: () => Promise<unknown>) => void (await persist()),
+      };
+    },
     readVisibleSessionTranscriptMessageEntries: transcriptRuntimeMock.readVisible,
   };
 });
 
-async function appendPreparedTranscriptMessage(params: TranscriptAppendParams) {
-  const prepare = params.preparation?.prepareMessage;
-  const message = prepare ? await prepare(params.message) : params.message;
-  return message
-    ? { appended: true, message, messageId: params.eventId ?? "transcript-message" }
-    : undefined;
+async function saveMessages(
+  ...[messages, options]: Parameters<SaveMessages>
+): ReturnType<SaveMessages> {
+  const prepared = messages.flatMap((message) => {
+    const ready = options?.prepare ? options.prepare(message) : message;
+    return ready ? [ready] : [];
+  });
+  return prepared.length < messages.length
+    ? []
+    : prepared.map((message) => ({
+        appended: true,
+        message,
+        messageId: message.idempotencyKey,
+      }));
 }
 
-// The real bootstrap loader is covered in workspace-bootstrap.test.ts.
 const workspaceBootstrapMock = vi.hoisted(() => ({
   loadCopilotWorkspaceInstructions: vi.fn().mockResolvedValue(undefined),
 }));
@@ -280,11 +279,11 @@ function requireSession(sdk: FakeSdk): FakeSession {
   return expectDefined(sdk.sessions[0], "first Copilot SDK session");
 }
 
-function requireCreateSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+function requireCreateSessionConfig(sdk: FakeSdk): SdkConfig {
   return expectDefined(sdk.createSession.mock.calls[0]?.[0], "Copilot createSession config");
 }
 
-function requireResumeSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+function requireResumeSessionConfig(sdk: FakeSdk): SdkConfig {
   return expectDefined(sdk.resumeSession.mock.calls[0]?.[1], "Copilot resumeSession config");
 }
 
@@ -293,15 +292,14 @@ function requireSystemMessage(sdk: FakeSdk) {
   return expectDefined(systemMessage?.content, "SDK developer instructions");
 }
 
-function requirePermissionHandler(config: Record<string, unknown>) {
-  return config.onPermissionRequest as (
+function requirePermissionHandler(config: SdkConfig) {
+  return config.permissions?.onRequest as (
     request: { kind: string },
     invocation: { sessionId: string },
   ) => Promise<{ kind: string; feedback?: string }>;
 }
 
 function flushAsync() {
-  // Drain the in-flight delta and timeout continuations after SDK startup.
   const tick = () => Promise.resolve();
   return tick().then(tick).then(tick).then(tick).then(tick);
 }
@@ -417,10 +415,7 @@ function makeAttempt(options: Parameters<typeof makeFakeSdk>[0] = {}) {
 }
 
 function makeTurnAttempt(
-  turn: (
-    session: FakeSession,
-    config: Record<string, unknown>,
-  ) => ReturnType<FakeSession["sendAndWait"]>,
+  turn: (session: FakeSession, config: SdkConfig) => ReturnType<FakeSession["sendAndWait"]>,
 ) {
   return makeAttempt((session, config) => {
     session.sendAndWait.mockImplementationOnce(() => turn(session, config));
@@ -527,10 +522,58 @@ describe("runCopilotAttempt", () => {
         });
         expect(result.terminal).toEqual({ kind: "ok" });
         const config = resume ? requireResumeSessionConfig(sdk) : requireCreateSessionConfig(sdk);
-        expect(config).toMatchObject({ model: "fusion", capi: { fusionTier } });
+        expect(config).toMatchObject({ model: "fusion", github: { capi: { fusionTier } } });
       }
     },
   );
+
+  it("reuses Fusion's standard tier until the effective model tier changes", async () => {
+    const sdk = makeFakeSdk();
+    const harness = createCopilotAgentHarness({ pool: makeFakePool(sdk) });
+    const run = async (runId: string, modelTier?: string, configuredTier?: string) => {
+      const params = makeParams({
+        runId,
+        model: makeCopilotModel({
+          id: "fusion",
+          ...(modelTier ? { params: { fusionTier: modelTier } } : {}),
+        }),
+        config: configuredTier
+          ? {
+              agents: {
+                defaults: {
+                  models: { "github-copilot/fusion": { params: { fusionTier: configuredTier } } },
+                },
+              },
+            }
+          : {},
+      });
+      const result = await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
+        harness.runAttempt(admitted),
+      );
+      expect(result).toMatchObject({ terminal: { kind: "ok" } });
+    };
+
+    try {
+      await run("omitted");
+      expect(requireCreateSessionConfig(sdk)).toMatchObject({
+        model: "fusion",
+        github: { capi: { fusionTier: "standard" } },
+      });
+      await run("configured", "high", "standard");
+      expect(sdk.resumeSession).toHaveBeenCalledExactlyOnceWith(
+        "sess-1",
+        expect.objectContaining({ model: "fusion", github: { capi: { fusionTier: "standard" } } }),
+      );
+      await run("model-only", "high");
+      expect(sdk.resumeSession).toHaveBeenCalledOnce();
+      expect(sdk.createSession).toHaveBeenCalledTimes(2);
+      expect(sdk.createSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: "fusion", github: { capi: { fusionTier: "high" } } }),
+      );
+    } finally {
+      await harness.dispose?.();
+    }
+  });
 
   it.each(["provider headers", "prepared header auth", "token auth"] as const)(
     "preserves BYOK %s in the pool, session, and model request",
@@ -562,7 +605,10 @@ describe("runCopilotAttempt", () => {
         resolvedApiKey: mode === "prepared header auth" ? "header-secret" : "byok-token",
         authProfileId: `${model.provider}:main`,
       });
-      const provider = requireCreateSessionConfig(sdk).provider;
+      const config = requireCreateSessionConfig(sdk);
+      expect(config.github?.capi?.enabled).toBe(false);
+      expect(config.github?.token).toBeUndefined();
+      const provider = config.inference?.providers?.[0];
       if (mode === "token auth") {
         const [key, options] = expectDefined(pool.acquire.mock.calls[0], "pool acquisition");
         expect(key).toMatchObject({ authMode: "byok", authProfileId: "custom-openai:main" });
@@ -612,9 +658,9 @@ describe("runCopilotAttempt", () => {
       await run(overrides);
       const cfg = requireCreateSessionConfig(sdk);
       if (mode === "logged-in") {
-        expect(cfg).not.toHaveProperty("gitHubToken");
+        expect(cfg.github?.token).toBeUndefined();
       } else if (mode === "resolved token") {
-        expect(cfg.gitHubToken).toBe("contract-token-xyz");
+        expect(cfg.github?.token).toBe("contract-token-xyz");
       } else {
         const [key, options] = expectDefined(pool.acquire.mock.calls[0], "pool acquisition");
         expect(key).toMatchObject({
@@ -623,19 +669,32 @@ describe("runCopilotAttempt", () => {
           authProfileVersion: "v1",
         });
         expect(options).toMatchObject({ gitHubToken: "token", useLoggedInUser: false });
-        expect(cfg.gitHubToken).toBe("token");
+        expect(cfg.github?.token).toBe("token");
       }
     },
   );
 
-  it.each(["native Fusion", "BYOK"] as const)(
-    "prepares and resumes a %s session with the current reasoning effort",
-    async (route) => {
+  it.each([
+    { route: "native Fusion", source: "reasoningEffort" },
+    { route: "BYOK", source: "reasoningEffort" },
+    { route: "native Fusion", source: "thinkLevel" },
+    { route: "BYOK", source: "thinkLevel" },
+  ] as const)(
+    "prepares and resumes a $route session with the current effort from $source",
+    async ({ route, source }) => {
       const native = route === "native Fusion";
       const sdk = makeFakeSdk();
       const pool = makeFakePool(sdk);
       const harness = createCopilotAgentHarness({ pool });
+      const llmOutput = vi.fn();
+      installHooks({ llm_output: llmOutput });
       const run = async (runId: string, reasoningEffort: "low" | "high") => {
+        const support =
+          source === "reasoningEffort"
+            ? {}
+            : native
+              ? { baseUrl: "", compat: { supportsReasoningEffort: true } }
+              : { compat: { supportedReasoningEfforts: ["low", "high"] } };
         const params = makeParams({
           auth: {
             gitHubToken: "fixture-copilot-token",
@@ -650,16 +709,22 @@ describe("runCopilotAttempt", () => {
           },
           extraSystemPrompt: "Fixture conversation instructions.",
           model: native
-            ? makeCopilotModel({ id: "fusion" })
+            ? makeCopilotModel({ id: "fusion", ...support })
             : makeCopilotModel({
                 id: "Fusion",
                 provider: "custom-openai",
                 baseUrl: "https://api.example.test/v1",
+                ...support,
               }),
           ...(!native
             ? { resolvedApiKey: "fixture-byok-token", authProfileId: "custom-openai:fixture" }
             : {}),
-          reasoningEffort,
+          ...(source === "thinkLevel"
+            ? {
+                thinkLevel: reasoningEffort,
+                ...(runId === "resume" ? { requestedThinkLevel: "max" as const } : {}),
+              }
+            : { reasoningEffort }),
           runId,
         });
         return await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
@@ -678,8 +743,10 @@ describe("runCopilotAttempt", () => {
 
         const created = requireCreateSessionConfig(sdk);
         const resumed = requireResumeSessionConfig(sdk);
-        expect(created.reasoningEffort).toBe("low");
-        expect(resumed.reasoningEffort).toBe("high");
+        expect(created.inference?.reasoningEffort).toBe("low");
+        expect(resumed.inference?.reasoningEffort).toBe("high");
+        expectHook(llmOutput, { runId: "start", reasoningEffort: "low" });
+        expectHook(llmOutput, { runId: "resume", reasoningEffort: "high" });
         expect(created.systemMessage).toEqual({
           mode: "append",
           content: expect.stringContaining(
@@ -688,30 +755,116 @@ describe("runCopilotAttempt", () => {
         });
         expect(resumed.systemMessage).toEqual(created.systemMessage);
         for (const config of [created, resumed]) {
+          expect(config.events?.streaming).toBeUndefined();
           if (native) {
             expect(config).toMatchObject({
               model: "fusion",
-              capi: { fusionTier: "max" },
-              gitHubToken: "fixture-copilot-token",
+              github: { capi: { fusionTier: "max" }, token: "fixture-copilot-token" },
             });
-            expect(config).not.toHaveProperty("provider");
+            expect(config.inference?.providers).toBeUndefined();
           } else {
             expect(config).toMatchObject({
-              model: "Fusion",
-              provider: {
-                type: "openai",
-                modelId: "Fusion",
-                wireModel: "Fusion",
-                apiKey: "fixture-byok-token",
+              model: "openclaw/Fusion",
+              github: { capi: { enabled: false } },
+              inference: {
+                providers: [{ name: "openclaw", type: "openai", apiKey: "fixture-byok-token" }],
+                models: [
+                  { provider: "openclaw", id: "Fusion", modelId: "Fusion", wireModel: "Fusion" },
+                ],
               },
             });
-            expect(config).not.toHaveProperty("capi");
-            expect(config).not.toHaveProperty("gitHubToken");
+            expect(config.github?.token).toBeUndefined();
           }
         }
       } finally {
         await harness.dispose?.();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "applies the native model profile inside prompt hooks (replace=%s)",
+    async (replace) => {
+      const { sdk, run } = makeAttempt();
+      const llmInput = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({
+          prependSystemContext: "PRE-RULE",
+          appendSystemContext: "POST-RULE",
+          ...(replace ? { systemPrompt: "REPLACEMENT-RULE" } : {}),
+        }),
+        llm_input: llmInput,
+      });
+      const model = makeCopilotModel();
+      const runtimePlan = agentHarnessRuntime.buildAgentRuntimePlan({
+        config: {},
+        agentId: "agent-1",
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        harnessRuntime: "copilot",
+      });
+      expect(runtimePlan.modelProfile?.resolved.profileId).toBe("openclaw/gpt-5");
+      const result = await run({ model, runtimePlan, extraSystemPrompt: "CALLER-RULE" });
+      expect(result.terminal.kind).toBe("ok");
+      const content = requireSystemMessage(sdk);
+      expect(
+        content.match(/PRE-RULE|POST-RULE|REPLACEMENT-RULE|<persona_latch>|CALLER-RULE/gu),
+      ).toEqual([
+        "PRE-RULE",
+        ...(replace ? ["REPLACEMENT-RULE"] : ["<persona_latch>", "CALLER-RULE"]),
+        "POST-RULE",
+      ]);
+      expect(llmInput).toHaveBeenCalledWith(
+        expect.objectContaining({ systemPrompt: content }),
+        expect.any(Object),
+      );
+    },
+  );
+
+  it("keeps an explicit Copilot effort ahead of the host thinking level", async () => {
+    const { sdk, run } = makeAttempt();
+    await run({
+      model: makeCopilotModel({ compat: { supportsReasoningEffort: true } }),
+      reasoningEffort: "xhigh",
+      thinkLevel: "medium",
+    });
+    expect(requireCreateSessionConfig(sdk).inference?.reasoningEffort).toBe("xhigh");
+  });
+
+  const adjustable = { compat: { supportsReasoningEffort: true } };
+  it.each([
+    ["supported", "medium", adjustable, "medium"],
+    ["extended", "xhigh", adjustable, "xhigh"],
+    ["omitted", undefined, adjustable, undefined],
+    ["off", "off", adjustable, undefined],
+    ["unsupported", "max", adjustable, undefined],
+    ["unknown support", "high", {}, undefined],
+    [
+      "disabled",
+      "high",
+      { compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["high"] } },
+      undefined,
+    ],
+    [
+      "empty list",
+      "high",
+      { compat: { supportsReasoningEffort: true, supportedReasoningEfforts: [] } },
+      undefined,
+    ],
+    ["unlisted", "high", { compat: { supportedReasoningEfforts: ["low"] } }, undefined],
+    ["excluded", "high", { ...adjustable, thinkingLevelMap: { high: null } }, undefined],
+  ] satisfies [
+    string,
+    AgentHarnessAttemptParams["thinkLevel"] | undefined,
+    Parameters<typeof makeCopilotModel>[0],
+    AttemptParamsLike["reasoningEffort"],
+  ][])(
+    "respects SDK effort support for %s thinking",
+    async (_name, thinkLevel, model, expected) => {
+      const { sdk, run } = makeAttempt();
+      await run({ model: makeCopilotModel(model), thinkLevel });
+      expect(requireCreateSessionConfig(sdk).inference?.reasoningEffort).toBe(expected);
     },
   );
 
@@ -745,11 +898,15 @@ describe("runCopilotAttempt", () => {
 
     await vi.waitFor(() => {
       expect(requireSession(sdk).send).toHaveBeenCalledWith({ prompt: "change course" });
-      expect(transcriptRuntimeMock.appendStrict).toHaveBeenCalledWith(
-        expect.objectContaining({
-          eventId: "steered-user",
-          message: expect.objectContaining({ role: "user", content: "change course" }),
-        }),
+      expect(transcriptRuntimeMock.append).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            role: "user",
+            content: "change course",
+            idempotencyKey: "copilot-sdk:sess-1:steered-user",
+          }),
+        ],
+        expect.anything(),
       );
     });
 
@@ -943,7 +1100,7 @@ describe("runCopilotAttempt", () => {
     });
     installHooks({ llm_input: llmInput });
     const { sdk, run } = makeTurnAttempt(async (session, cfg) => {
-      const hooks = cfg.hooks as {
+      const hooks = cfg.hooks?.handlers as {
         onUserPromptSubmitted?: (
           input: { prompt: string },
           invocation: { sessionId: string },
@@ -956,7 +1113,7 @@ describe("runCopilotAttempt", () => {
     await run({ hooksConfig: { onPreToolUse, onUserPromptSubmitted } } as never);
     await waitForEventLoopTurn();
 
-    expect(requireCreateSessionConfig(sdk).hooks).toMatchObject({
+    expect(requireCreateSessionConfig(sdk).hooks?.handlers).toMatchObject({
       onPreToolUse: expect.any(Function),
     });
     expect(onUserPromptSubmitted).toHaveBeenCalledWith(
@@ -1105,11 +1262,20 @@ describe("runCopilotAttempt", () => {
       return makeAssistantMessageEvent("done");
     });
 
-    const result = await run({});
+    const storeDir = await fsp.mkdtemp(path.join(tmpdir(), "copilot-attempt-store-"));
+    onTestFinished(() => fsp.rm(storeDir, { recursive: true, force: true }));
+    const result = await run({
+      sessionTarget: {
+        sessionId: "session-1",
+        sessionKey: "agent:agent-1:session-1",
+        storePath: path.join(storeDir, "openclaw-agent.sqlite"),
+      },
+    });
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.toolMetas).toEqual([{ meta: "wrote file", toolName: "write", isError: false }]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(await fsp.readdir(storeDir)).toEqual([]);
   });
 
   it.each(["unsupported model", "request proxy override"] as const)(
@@ -1187,7 +1353,6 @@ describe("runCopilotAttempt", () => {
       const attempt =
         stage === "before start"
           ? runInHarnessToolAuthorityForTest(makeParams(params), "copilot", (admitted) => {
-              // Abort after host admission, before the plugin entry handles cancellation.
               controller.abort();
               return runCopilotAttemptEntry(admitted, { pool, ...deps });
             })
@@ -1256,11 +1421,18 @@ describe("runCopilotAttempt", () => {
     await run({ sourceReplyDeliveryMode: "message_tool_only" });
 
     expect(
-      ((requireCreateSessionConfig(sdk).tools as SdkTool[] | undefined) ?? []).map(
-        (tool) => tool.name,
-      ),
+      (requireCreateSessionConfig(sdk).tools?.definitions ?? []).map((tool) => tool.name),
     ).toEqual(["message"]);
     expect(requireSystemMessage(sdk)).toContain("This turn has no current conversation.");
+  });
+
+  it("passes served exec/process tool names after developerInstructions.build runs", async () => {
+    const spy = vi.spyOn(agentHarnessRuntime, "resolveAgentHarnessBeforePromptBuildResult");
+    const { run } = makeAttempt();
+    stubToolBridge(() => createStubToolBridge([makeSdkTool("exec"), makeSdkTool("process")]));
+    await run();
+    const call = spy.mock.calls.at(-1)?.[0];
+    expect(call?.execContext?.toolNames()).toEqual(["exec", "process"]);
   });
 
   it("F7: preserves an accepted session spawn when the tool bridge yields the attempt", async () => {
@@ -1282,7 +1454,6 @@ describe("runCopilotAttempt", () => {
         toolCallId: "spawn-1",
         toolName: "sessions_spawn",
       });
-      // Yield before settlement; the accepted spawn must survive in the final result.
       input.onYieldDetected?.("private continuation", "Research started; results will follow.");
       return createStubToolBridge();
     });
@@ -1384,7 +1555,7 @@ describe("runCopilotAttempt", () => {
     const onBlockReply = vi.fn();
     const { sdk, pool } = makeTurnAttempt(async (session, cfg) => {
       session.emit("user.message", { __eventId: "initial-user", content: "hello" });
-      const handler = cfg.onUserInputRequest;
+      const handler = cfg.interaction?.onUserInputRequest;
       if (typeof handler !== "function") {
         throw new Error("expected onUserInputRequest handler");
       }
@@ -1412,7 +1583,7 @@ describe("runCopilotAttempt", () => {
       const result = await vi.waitFor(() => attempt);
 
       const cfg = requireCreateSessionConfig(sdk);
-      expect(typeof cfg.onUserInputRequest).toBe("function");
+      expect(typeof cfg.interaction?.onUserInputRequest).toBe("function");
       expect(onBlockReply.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({ text: expect.stringContaining("Pick a mode") }),
       );
@@ -1468,6 +1639,7 @@ describe("runCopilotAttempt", () => {
       ).resolves.toEqual({
         transcriptCommit: "unconfirmed",
         errorMessage: "Copilot steering user write was suppressed",
+        cause: new Error("Copilot steering user write was suppressed"),
       });
 
       turn.resolve(makeAssistantMessageEvent("done"));
@@ -1528,7 +1700,12 @@ describe("runCopilotAttempt", () => {
     async ({ toolsAllow }) => {
       const { sdk, run } = makeAttempt();
       const llmInput = vi.fn();
-      installHooks({ before_prompt_build: () => ({ toolsAllow }), llm_input: llmInput });
+      const agentEnd = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({ toolsAllow }),
+        llm_input: llmInput,
+        agent_end: agentEnd,
+      });
       const makeTool = (name: string): AnyAgentTool => ({
         name,
         label: name,
@@ -1550,7 +1727,7 @@ describe("runCopilotAttempt", () => {
         ]),
       });
       expect(result.terminal).toEqual({ kind: "ok" });
-      const submitted = requireCreateSessionConfig(sdk) as { tools?: SdkTool[] };
+      const submitted = requireCreateSessionConfig(sdk).tools?.definitions;
       const content = requireSystemMessage(sdk);
       expect(content).toContain("Permission blocks:");
       await waitForEventLoopTurn();
@@ -1559,13 +1736,16 @@ describe("runCopilotAttempt", () => {
         expect.any(Object),
       );
       if (toolsAllow?.length === 0) {
-        expect(submitted.tools).toEqual([]);
+        expect(submitted).toEqual([]);
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toEqual([]);
         expect(content).not.toContain("Deferred tools:");
         expect(content).not.toContain("fixture_allowed");
       } else {
         expect(content).toContain("Deferred tools: fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toContain("fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).not.toContain("fixture_denied");
         expect(content).not.toContain("Allowed catalog capability.");
-        expect(submitted.tools?.map((tool) => tool.name)).not.toContain("fixture_allowed");
+        expect(submitted?.map((tool) => tool.name)).not.toContain("fixture_allowed");
         expect(content).toContain("Call dispatch_action");
         expect(content).not.toContain("Call a unique name directly");
         expect(content).not.toContain("fixture_denied");
@@ -1628,7 +1808,6 @@ describe("runCopilotAttempt", () => {
   });
 
   it("G1: SDK timeout flushes the in-flight delta chain before snapshot so assistant text is preserved", async () => {
-    // A timeout must drain a still-blocked delta consumer before taking the snapshot.
     const sendStarted = createDeferred<FakeSession>();
     const sendDeferred = createDeferred<SessionEventShape | undefined>();
     const release = createDeferred<void>();
@@ -1645,7 +1824,6 @@ describe("runCopilotAttempt", () => {
     const session = await sendStarted.promise;
     session.emit("assistant.message_delta", { deltaContent: "partial-", messageId: "msg-1" });
     await flushAsync();
-    // SDK timer fires before the slow delta consumer resolves.
     sendDeferred.reject(new Error("Timeout after 60000ms waiting for session.idle"));
     await flushAsync();
     release.resolve();
@@ -1679,10 +1857,7 @@ describe("runCopilotAttempt", () => {
 
   describe("canonical transcript journal", () => {
     afterEach(() => {
-      transcriptRuntimeMock.append.mockClear();
-      transcriptRuntimeMock.appendBatch.mockClear();
-      transcriptRuntimeMock.appendStrict.mockClear();
-      transcriptRuntimeMock.publish.mockClear();
+      transcriptRuntimeMock.append.mockReset().mockImplementation(saveMessages);
       transcriptRuntimeMock.readVisible.mockClear();
     });
 
@@ -1713,6 +1888,34 @@ describe("runCopilotAttempt", () => {
         }
       },
     );
+
+    it("hides a private completion and keeps only its final reply out of later context", async () => {
+      const { messagesSnapshot } = await makeAttempt((session) => {
+        session.sendAndWait.mockImplementationOnce(async () => {
+          session.emit("assistant.message", {
+            content: "checking",
+            messageId: "tools",
+            toolRequests: [{ name: "read", toolCallId: "call-1" }],
+          });
+          emitToolResult(session, "call-1", "done");
+          const final = makeAssistantMessageEvent("1. Retry 2. Cancel");
+          session.emit("assistant.message", { __eventId: "assistant-final", ...final.data });
+          return final;
+        });
+      }).run({ privateCompletion: true });
+      expect(
+        messagesSnapshot.map((message) => [
+          message.role,
+          Reflect.get(message, "display"),
+          Reflect.get(message, "excludeFromContext"),
+        ]),
+      ).toEqual([
+        ["user", false, undefined],
+        ["assistant", false, undefined],
+        ["toolResult", false, undefined],
+        ["assistant", false, true],
+      ]);
+    });
 
     it.each(["legacy key", "current key", "text blocks", "earlier key"] as const)(
       "reconciles the current user snapshot with %s",
@@ -1755,23 +1958,16 @@ describe("runCopilotAttempt", () => {
       },
     );
 
-    it.each(["initial append", "session rebind", "tool group"] as const)(
+    it.each(["initial append", "tool group"] as const)(
       "fails closed on transcript persistence failure: %s",
       async (stage) => {
         const appendError = new Error(
           stage === "tool group" ? "tool append failed" : "sqlite unavailable",
         );
-        if (stage === "initial append") {
-          transcriptRuntimeMock.append.mockRejectedValueOnce(appendError);
-        } else if (stage === "session rebind") {
-          transcriptRuntimeMock.appendStrict.mockResolvedValueOnce({
-            kind: "rejected",
-            reason: "session-rebound",
-          } as never);
-        } else {
-          transcriptRuntimeMock.append.mockImplementationOnce(appendPreparedTranscriptMessage);
-          transcriptRuntimeMock.appendBatch.mockRejectedValueOnce(appendError);
+        if (stage === "tool group") {
+          transcriptRuntimeMock.append.mockImplementationOnce(saveMessages);
         }
+        transcriptRuntimeMock.append.mockRejectedValueOnce(appendError);
         const { sdk, run } = makeAttempt((session) => {
           if (stage === "tool group") {
             session.sendAndWait.mockImplementationOnce(async () => {
@@ -1792,20 +1988,12 @@ describe("runCopilotAttempt", () => {
         const result = await run(stage === "initial append" ? { trigger: "memory" } : {});
         expect(promptError(result)).toMatchObject({
           code: "transcript_persistence_failed",
-          cause:
-            stage === "session rebind"
-              ? expect.objectContaining({
-                  message: "Transcript session changed before singleton append",
-                })
-              : appendError,
+          cause: appendError,
         });
-        if (stage !== "session rebind") {
-          expect(requireSession(sdk).abort).toHaveBeenCalledTimes(1);
-          expect(result.replayMetadata.replaySafe).toBe(false);
-        }
+        expect(requireSession(sdk).abort).toHaveBeenCalledTimes(1);
+        expect(result.replayMetadata.replaySafe).toBe(false);
         if (stage === "tool group") {
-          expect(transcriptRuntimeMock.append).toHaveBeenCalledOnce();
-          expect(transcriptRuntimeMock.appendBatch).toHaveBeenCalledOnce();
+          expect(transcriptRuntimeMock.append).toHaveBeenCalledTimes(2);
         } else {
           expect(requireSession(sdk).sendAndWait).not.toHaveBeenCalled();
         }
@@ -1819,37 +2007,42 @@ describe("runCopilotAttempt", () => {
       },
     );
 
+    it("stops waiting for storage at the time limit after the model has finished", async () => {
+      const storageError = new Error("database or disk is full");
+      transcriptRuntimeMock.append.mockImplementationOnce(saveMessages).mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            const signal = expectDefined(transcriptRuntimeMock.storageWaitSignal, "wait signal");
+            signal.addEventListener("abort", () => reject(storageError), { once: true });
+          }),
+      );
+      const { run } = makeTurnAttempt(async (session) => {
+        session.emit("assistant.message", { content: "finished", messageId: "final" });
+        return undefined;
+      });
+
+      const result = await run({ timeoutMs: 200 });
+
+      expect(promptError(result)).toMatchObject({
+        code: "transcript_persistence_failed",
+        cause: storageError,
+      });
+    });
+
     it.each(["singleton", "tool group"] as const)(
       "invalidates replay when storage rewrites a %s payload",
       async (mode) => {
-        if (mode === "singleton") {
-          transcriptRuntimeMock.appendStrict.mockImplementationOnce(async (params) => {
-            const stored = await appendPreparedTranscriptMessage(params);
-            return stored
-              ? {
-                  kind: "result" as const,
-                  result: {
-                    ...stored,
-                    message: { ...stored.message, content: "[storage-redacted]" },
-                  },
-                }
-              : { kind: "suppressed" as const };
-          });
-        } else {
-          transcriptRuntimeMock.appendBatch.mockImplementationOnce(async (params) =>
-            params.messages.map((message, index) => ({
-              appended: true,
-              message:
-                index === 1
-                  ? {
-                      ...(message.message as object),
-                      content: [{ type: "text", text: "[storage-redacted]" }],
-                    }
-                  : message.message,
-              messageId: (message.eventId as string | undefined) ?? "transcript-message",
-            })),
-          );
-        }
+        transcriptRuntimeMock.append.mockImplementation(async (messages) =>
+          saveMessages(
+            messages.map((message) =>
+              message.role === (mode === "singleton" ? "user" : "toolResult")
+                ? Object.assign({}, message, {
+                    content: [{ type: "text" as const, text: "[storage-redacted]" }],
+                  })
+                : message,
+            ),
+          ),
+        );
         const { run } = makeAttempt((session) => {
           if (mode === "tool group") {
             session.sendAndWait.mockImplementationOnce(async () => {
@@ -1870,7 +2063,7 @@ describe("runCopilotAttempt", () => {
         if (mode === "singleton") {
           expect(result.messagesSnapshot[0]).toMatchObject({
             role: "user",
-            content: "[storage-redacted]",
+            content: [{ type: "text", text: "[storage-redacted]" }],
           });
         } else {
           expect(result.terminal).toEqual({ kind: "ok" });
@@ -2183,6 +2376,8 @@ describe("runCopilotAttempt", () => {
           hooksConfig: { onPreToolUse: nativeHook },
           infiniteSessionConfig: { enabled: true },
           initialReplayState: { replayInvalid: true, sdkSessionId: "sdk-settled-session" },
+          model: makeCopilotModel({ compat: { supportsReasoningEffort: true } }),
+          thinkLevel: "high",
           onAgentEvent,
           onAssistantDelta,
           permissionPolicy: permissivePolicy,
@@ -2208,39 +2403,38 @@ describe("runCopilotAttempt", () => {
         expect.objectContaining({ mode: "empty" }),
       );
       const cfg = requireResumeSessionConfig(sdk);
+      expect(cfg.inference?.reasoningEffort).toBeUndefined();
       expect(cfg).toMatchObject({
-        availableTools: [],
-        coauthorEnabled: false,
         continuePendingWork: false,
-        customAgents: [],
         suppressResumeEvent: true,
-        customAgentsLocalOnly: true,
-        embeddingCacheStorage: "in-memory",
         enableConfigDiscovery: false,
-        enableFileHooks: false,
-        enableHostGitOperations: false,
-        enableOnDemandInstructionDiscovery: false,
-        enableSessionStore: false,
-        enableSkills: false,
-        excludedTools: ["builtin:*", "mcp:*", "custom:*"],
-        includeSubAgentStreamingEvents: false,
-        infiniteSessions: { enabled: false },
-        instructionDirectories: [],
-        manageScheduleEnabled: false,
-        mcpOAuthTokenStorage: "in-memory",
-        mcpServers: {},
-        memory: { enabled: false },
-        pluginDirectories: [],
-        requestCanvasRenderer: false,
-        requestExtensions: false,
-        skillDirectories: [],
-        skipCustomInstructions: true,
-        skipEmbeddingRetrieval: true,
-        tools: [],
+        agents: { definitions: [], localDiscoveryOnly: true },
+        canvases: { requestRenderer: false },
+        events: { includeSubAgentStreamingEvents: false },
+        extensions: { enabled: false },
+        git: { coauthorEnabled: false, enableHostGitOperations: false },
+        hooks: { enableRepositoryHooks: false, enableHostHooks: false },
+        instructions: { directories: [], onDemandDiscovery: false, skipCustomInstructions: true },
+        mcp: { servers: {}, oauthTokenStorage: "in-memory" },
+        plugins: { directories: [] },
+        skills: { enabled: false, directories: [] },
+        state: {
+          enableCrossSessionStore: false,
+          embeddingCacheStorage: "in-memory",
+          infiniteSessions: { enabled: false },
+          memory: { enabled: false },
+          skipEmbeddingRetrieval: true,
+        },
+        tools: {
+          definitions: [],
+          availableTools: [],
+          excludedTools: ["builtin:*", "mcp:*", "custom:*"],
+          manageScheduleEnabled: false,
+        },
       });
-      expect(cfg).not.toHaveProperty("hooks");
+      expect(cfg.hooks?.handlers).toBeUndefined();
       expect(sdk.sessions[0]?.rpc.remote.disable).toHaveBeenCalledOnce();
-      expect(cfg).not.toHaveProperty("onUserInputRequest");
+      expect(cfg.interaction?.onUserInputRequest).toBeUndefined();
       expect(cfg).toHaveProperty(
         "systemMessage",
         expect.objectContaining({
@@ -2271,7 +2465,6 @@ describe("runCopilotAttempt", () => {
     });
   });
 
-  // The SDK allowlist must match the host-filtered bridge catalog.
   it.each([
     ["unrestricted", ["read", "edit"], false, false, ["read", "edit", "builtin:ask_user"]],
     ["restricted without ask_user", ["read"], true, false, ["read"]],
@@ -2299,7 +2492,7 @@ describe("runCopilotAttempt", () => {
       ...(restricted ? { pluginHarnessToolPolicyRestricted: true } : {}),
       ...(host ? { toolsAllow: ["openclaw"] } : {}),
     });
-    expect(requireCreateSessionConfig(sdk).availableTools).toEqual(expected);
+    expect(requireCreateSessionConfig(sdk).tools?.availableTools).toEqual(expected);
   });
 
   it.each([false, true])(

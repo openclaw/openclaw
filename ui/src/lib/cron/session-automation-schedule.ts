@@ -37,7 +37,6 @@ function yearRanges(years: number[]): string[] {
   return ranges;
 }
 
-/** Presentation only. Croner owns the grammar, including named days and special dates. */
 export function sessionAutomationSchedule(schedule: CronJob["schedule"]): string {
   if (schedule.kind !== "cron") {
     return nonCronSessionAutomationSchedule(schedule);
@@ -46,7 +45,6 @@ export function sessionAutomationSchedule(schedule: CronJob["schedule"]): string
   try {
     pattern = new CronPattern(schedule.expr, schedule.tz);
   } catch {
-    // Invalid schedules remain inspectable in the native editor, never guessed here.
     return t("chat.sessionAutomation.scheduleUnavailable");
   }
   const locale = i18n.getLocale();
@@ -114,7 +112,6 @@ export function sessionAutomationSchedule(schedule: CronJob["schedule"]): string
   } else if (all(pattern.second) && all(pattern.minute) && all(pattern.hour)) {
     time = t("chat.sessionAutomation.everySecond");
   } else {
-    // Describe the actual selected clock fields; e.g. */7 is not a continuous 7-minute interval.
     time = t("chat.sessionAutomation.clockFields", {
       hours: all(pattern.hour) ? t("chat.sessionAutomation.everyHour") : list(hours),
       minutes: all(pattern.minute) ? t("chat.sessionAutomation.everyMinute") : list(minutes),

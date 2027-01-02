@@ -1,5 +1,5 @@
 import { sql, type UpdateQueryBuilder, type UpdateResult } from "kysely";
-import { getNodeSqliteKysely, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   sqliteSessionIdWriteScope,
@@ -17,6 +17,7 @@ import type {
 } from "./session-transcript-projection-append.js";
 import type { PreparedSessionTranscriptProjection } from "./session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type TranscriptWindowUpdate = UpdateQueryBuilder<
   DB,
@@ -27,7 +28,6 @@ export type TranscriptWindowUpdate = UpdateQueryBuilder<
 
 export type TranscriptWindowPostimage = { sessionKey: string; updatedAt: number | null };
 
-/** Writes each bounded PG projection chunk within the caller's existing transaction. */
 export function createPostgresProjectionFlusher(db: EngineConnection, sessionId: string) {
   type Chunk = {
     activeRows: PreparedSessionTranscriptProjection["activeRows"];
@@ -36,7 +36,7 @@ export function createPostgresProjectionFlusher(db: EngineConnection, sessionId:
     watermark?: SessionTranscriptProjectionState & { updatedAt: number };
   };
   const kysely =
-    getNodeSqliteKysely<
+    getTranscriptKysely<
       Pick<DB, "session_transcript_active_events" | "session_transcript_index_state">
     >(db);
   const prepare = (
@@ -125,8 +125,6 @@ export function createPostgresProjectionFlusher(db: EngineConnection, sessionId:
                       .returning("session_id");
               })
             : withFacts;
-        // All writes target distinct tables and use prepared values. Only FTS content
-        // depends on a sibling write, through the allocation owner's RETURNING rows.
         if (windowUpdate) {
           return withWatermark
             .with("projection_window", () =>
@@ -167,7 +165,6 @@ export function createPostgresProjectionFlusher(db: EngineConnection, sessionId:
       );
       const key = `${chunk.activeRows.length}:${chunk.ftsRows.length}:${chunk.factRows.length}:${finalizedFacts}:${mode}`;
       const finalWindow = offset + TRANSCRIPT_INSERT_BATCH_SIZE >= count ? windowUpdate : undefined;
-      // The supplied mutation contains this append's values; never cache those bindings.
       let write = finalWindow
         ? prepare(
             chunk.activeRows.length,

@@ -156,7 +156,6 @@ describe("createDiscordMessageHandler queue behavior", () => {
       await started.promise;
       await flushQueueWork();
       expect(admitted).toBe(false);
-      // Adoption releases the input lane, not the still-running dispatch.
       adopt.resolve();
       await handling;
       await dispatch(handler, "m-follower", createIngressLifecycle());

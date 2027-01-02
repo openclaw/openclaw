@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   cfg: {} as OpenClawConfig,
@@ -64,13 +64,11 @@ describe("persistStickyModelSelection", () => {
     const instance = createOwnedTestInstance("sticky-model-validation");
     const invocation = new PluginInvocationScope(instance.owner!.registry!, [instance]);
     const validatePluginConfig = instance.wrap(() => true);
-    const entered = createDeferredCore();
-    const proceed = createDeferredCore();
+    const gate = createEnteredGate();
     let write: Promise<unknown> | undefined;
     mocks.mutateConfigFileWithRetry.mockImplementation(({ mutate }) => {
       write = (async () => {
-        entered.resolve();
-        await proceed.promise;
+        await gate.hold();
         validatePluginConfig();
         const draft = structuredClone(mocks.cfg);
         const result = await mutate(draft, {});
@@ -81,9 +79,9 @@ describe("persistStickyModelSelection", () => {
     });
     try {
       expect(invocation.run(() => select("work", "openai/gpt-5.6-sol", "agent"))).toBe("requested");
-      await entered.promise;
+      await gate.entered;
       invocation.release();
-      proceed.resolve();
+      gate.release();
       await Promise.allSettled([write]);
       expect(mocks.warn).not.toHaveBeenCalled();
       expect(mocks.cfg).toEqual(
@@ -91,7 +89,7 @@ describe("persistStickyModelSelection", () => {
       );
     } finally {
       invocation.release();
-      proceed.resolve();
+      gate.release();
       await Promise.allSettled([write]);
     }
   });

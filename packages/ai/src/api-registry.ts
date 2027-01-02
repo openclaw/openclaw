@@ -6,26 +6,19 @@ import type {
   StreamOptions,
 } from "@openclaw/llm-core";
 
-/** Runtime stream adapter signature stored in the API provider registry. */
 export type ApiStreamFunction = StreamFunction;
 
-/** Runtime simple-stream adapter signature stored in the API provider registry. */
 export type ApiStreamSimpleFunction = StreamFunction<Api, SimpleStreamOptions>;
 
-/** Provider implementation registered by core or plugins for a specific model API. */
 export interface ApiProvider<
   TApi extends Api = Api,
   TOptions extends StreamOptions = StreamOptions,
 > {
-  /** Model API id this provider handles. */
   api: TApi;
-  /** Full streaming adapter for callers that already own structured options. */
   stream: StreamFunction<TApi, TOptions>;
-  /** Simple streaming adapter used by agent and plugin runtime defaults. */
   streamSimple: StreamFunction<TApi, SimpleStreamOptions>;
 }
 
-/** Type-erased provider returned by a registry after API guards are installed. */
 export interface RegisteredApiProvider {
   api: Api;
   stream: ApiStreamFunction;
@@ -44,13 +37,11 @@ function wrapStream<TApi extends Api, TOptions extends StreamOptions>(
   };
 }
 
-/** Creates an isolated provider registry for one runtime or tenant. */
 export function createApiRegistry() {
   const providers = new Map<string, { provider: RegisteredApiProvider; sourceId?: string }>();
 
   function registerApiProvider<TApi extends Api, TOptions extends StreamOptions>(
     provider: ApiProvider<TApi, TOptions>,
-    /** Optional source id used to unregister all providers owned by one plugin/runtime. */
     sourceId?: string,
   ): void {
     providers.set(provider.api, {

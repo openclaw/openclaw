@@ -4,8 +4,10 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -168,7 +170,6 @@ function readOrphanTranscriptMarkerSessionIds(params: {
             .orderBy("session_id", "asc")
             .orderBy("seq", "asc"),
         );
-        // Decode one row at a time; still visit later payloads to preserve decode errors.
         for (const row of payloadRows) {
           if (readTranscriptPayload(row).includes(params.transcriptContentMarker)) {
             markSessionId(row.session_id);
@@ -206,8 +207,6 @@ function readOrphanWindowPage(database: OpenClawAgentReadOnlyDatabase, afterSess
   ).rows;
 }
 
-// Plans orphan cleanup without file writes or row deletion; finalization
-// handles archive durability before removing rows.
 function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
   agentId?: string;
   archiveRemovedEntryTranscripts: boolean;
@@ -224,8 +223,6 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
 }): Generator<void, SessionStateDeletePlan[]> {
   let rows = params.firstPage;
   const deletePlans: SessionStateDeletePlan[] = [];
-  // Orphan transcript state is represented by a historical window that is no
-  // longer the node's current id. The marker scopes cleanup to this lifecycle.
   while (rows.length > 0) {
     if (params.diagnostics) {
       params.diagnostics.windowRows = (params.diagnostics.windowRows ?? 0) + rows.length;
@@ -273,7 +270,6 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
   return deletePlans;
 }
 
-/** Called inside the lifecycle writer FIFO; only candidate stores need writable preparation. */
 export async function prepareSessionLifecycleArtifactCleanupForMaintenance(
   databaseOptions: OpenClawAgentDatabaseOptions,
   params: Parameters<typeof planSessionLifecycleArtifactCleanup>[1],
@@ -285,9 +281,7 @@ export async function prepareSessionLifecycleArtifactCleanupForMaintenance(
         databaseOptions,
       );
       return plan.found ? plan.value : { entries: [], deletePlans: [] };
-    } catch {
-      // Uncertain sources retain writable admission's repair and integrity diagnosis.
-    }
+    } catch {}
   }
   return withSqliteSessionDatabase(
     databaseOptions,
@@ -324,6 +318,53 @@ export function planSessionLifecycleArtifactCleanup(
   }
 }
 
+function readScopedLifecycleNodes(
+  database: OpenClawAgentReadOnlyDatabase,
+  params: LifecycleArtifactCleanupInput,
+) {
+  const db = getSessionKysely(database.db);
+  const nodes = db.selectFrom("session_nodes");
+  const inventory = nodes.select(["session_key", "current_session_id", "updated_at"]);
+  const matches = (key: string) =>
+    sessionKeySegmentStartsWith(key, params.sessionKeySegmentPrefix) &&
+    sessionKeyBelongsToAgent(key, params.agentId);
+  const fullInventory = () => {
+    const { rows } = executeSqliteQuerySync(database.db, inventory);
+    if (params.diagnostics) {
+      params.diagnostics.nodeRows = rows.length;
+    }
+    return rows.filter((row) => matches(row.session_key));
+  };
+  if (isPostgresSqlConnection(database.db)) {
+    return fullInventory();
+  }
+
+  // The key index covers discovery. Only visit the wide rows for matching keys.
+  const keys: string[] = [];
+  let count = 0;
+  for (const { session_key } of iterateSqliteQuerySync(database.db, nodes.select("session_key"))) {
+    count++;
+    if (matches(session_key)) {
+      keys.push(session_key);
+      if (keys.length > SQLITE_BYTE_PAGE_ROWS) {
+        break;
+      }
+    }
+  }
+  if (keys.length > SQLITE_BYTE_PAGE_ROWS) {
+    return fullInventory();
+  }
+  if (params.diagnostics) {
+    params.diagnostics.nodeRows = count;
+  }
+  return keys.length === 0
+    ? []
+    : executeSqliteQuerySync(
+        database.db,
+        inventory.where("session_key", "in", sqliteStringSet(keys)),
+      ).rows;
+}
+
 function* planSessionLifecycleArtifactCleanupPages(
   database: OpenClawAgentReadOnlyDatabase,
   params: LifecycleArtifactCleanupInput,
@@ -351,26 +392,14 @@ function* planSessionLifecycleArtifactCleanupPages(
   };
   try {
     const db = getSessionKysely(database.db);
-    const rows = executeSqliteQuerySync(
-      database.db,
-      db.selectFrom("session_nodes").select(["session_key", "current_session_id", "updated_at"]),
-    ).rows;
-
-    if (diagnostics) {
-      diagnostics.nodeRows = rows.length;
-    }
-    const candidates = rows.filter(
-      (row) =>
-        sessionKeyBelongsToAgent(row.session_key, params.agentId) &&
-        sessionKeySegmentStartsWith(row.session_key, params.sessionKeySegmentPrefix) &&
-        sqliteTranscriptStateIsReclaimable({
-          database,
-          // Admission touches nodes even when a run has no new event.
-          sessionUpdatedAt: sqliteNumber(row.updated_at),
-          sessionId: row.current_session_id,
-          nowMs: params.nowMs,
-          orphanTranscriptMinAgeMs: params.orphanTranscriptMinAgeMs,
-        }),
+    const candidates = readScopedLifecycleNodes(database, params).filter((row) =>
+      sqliteTranscriptStateIsReclaimable({
+        database,
+        sessionUpdatedAt: sqliteNumber(row.updated_at),
+        sessionId: row.current_session_id,
+        nowMs: params.nowMs,
+        orphanTranscriptMinAgeMs: params.orphanTranscriptMinAgeMs,
+      }),
     );
     const removedSessionIds = new Set<string>();
     const entries: LifecycleArtifactCleanupPlan["entries"] = [];
@@ -396,8 +425,6 @@ function* planSessionLifecycleArtifactCleanupPages(
           row.current_session_id,
           ...(entry ? collectSessionStateIdsForEntry(entry) : []),
         ]);
-        // Window ownership survives placeholder nodes and ownerless row projections; preserve
-        // the entire node when any referenced generation belongs to another plugin.
         if (
           (params.pluginOwnerId &&
             entry?.pluginOwnerId &&
@@ -470,7 +497,6 @@ function* planSessionLifecycleArtifactCleanupPages(
   } finally {
     recordPhase();
     if (diagnostics?.orphanPlanningMs !== undefined) {
-      // Marker reads have their own timer; keep the emitted planning phases disjoint.
       diagnostics.orphanPlanningMs -= diagnostics.markerScanMs ?? 0;
     }
   }

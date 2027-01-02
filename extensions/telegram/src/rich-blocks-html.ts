@@ -1,8 +1,3 @@
-// HTML-fragment parsing and inline-island conversion for the Telegram rich
-// blocks emitter. Agents author rich content as markdown plus a documented set
-// of HTML islands (see agentPrompt.inboundFormattingHints "markdown_telegram_rich");
-// this module owns the tolerant parser and inline (RichText-level) mapping,
-// while rich-blocks-html-map.ts owns block-level island mapping.
 import type { MarkdownIR } from "openclaw/plugin-sdk/text-chunking";
 import { decodeTelegramHtmlEntities, TELEGRAM_TIME_TAG_ATTRS_PATTERN } from "./format-html.js";
 import { MAX_RICH_BLOCK_NESTING, richTextLink, type RichText } from "./rich-block-model.js";
@@ -38,10 +33,6 @@ const INLINE_STYLE_TAGS: Record<
 };
 
 type RichTextDateTimeFormat = Extract<RichText, { type: "date_time" }>["date_time_format"];
-// The Bot API cannot parse larger values (or millisecond timestamps), so those
-// keep only their text. Telegram also rejects dates about three years ahead or
-// later with RICH_MESSAGE_DATE_INVALID; the existing rich-to-plain fallback then
-// sends the message as plain text.
 const MAX_TELEGRAM_UNIX_TIME = 2 ** 31 - 1;
 
 const HTML_ATTR_RE = /([a-zA-Z][a-zA-Z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
@@ -58,7 +49,6 @@ export function parseHtmlAttrs(raw: string): Map<string, string> {
   return attrs;
 }
 
-/** Parse an HTML fragment into a light node tree; unmatched tags stay text. */
 export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
   const text = ir.text;
   const literalRanges = [
@@ -76,9 +66,6 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
   };
   for (const tag of ir.htmlTags ?? []) {
     const parent = stack.at(-1);
-    // Code examples are text, including tag-shaped examples inside a disclosure.
-    // Keep them out of matching so they cannot close or create an authored container.
-    // Telegram's `<pre><code class="language-x">` wrapper is the one tag a <pre> opens.
     if (
       literalRanges.some((range) => tag.start >= range.start && tag.start < range.end) ||
       ((parent?.name === "code" || parent?.name === "pre") &&
@@ -118,11 +105,6 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
     }
   }
   pushText(cursor, text.length);
-  // Retain unmatched parents: extracting their children as islands would hide
-  // malformed authored markup. Both inline and block rendering keep them literal.
-  // Bound the tree before inline, island, and literal-subtree walkers see it.
-  // The parser itself uses an explicit stack, so even the fallback can retain
-  // all descendant text without first recursing through the hostile input.
   const pending = [{ nodes: root, depth: 0 }];
   while (pending.length > 0) {
     const frame = pending.pop()!;
@@ -181,7 +163,6 @@ export function nodeText(
   return parts.join("");
 }
 
-// Raw round-trip of a subtree; keeps unsupported wrappers fully literal.
 function serializeHtmlNodes(nodes: readonly HtmlNode[]): string {
   return nodes
     .map((node) => {
@@ -214,7 +195,6 @@ const defaultHtmlRenderer: HtmlRichTextRenderer = {
   atom: (_range, value) => value,
 };
 
-/** The same tag mapping serves standalone HTML and Markdown source-range composition. */
 export function htmlNodesToRichText(
   nodes: readonly HtmlNode[],
   renderer: HtmlRichTextRenderer = defaultHtmlRenderer,
@@ -241,7 +221,6 @@ export function htmlNodesToRichText(
     if (node.name === "a") {
       const href = parseHtmlAttrs(node.raw).get("href");
       if (href?.startsWith("#")) {
-        // In-message fragments are RichTextAnchorLink, not RichTextUrl.
         return wrap((text) => ({ type: "anchor_link", text, anchor_name: href.slice(1) }));
       }
       return href ? wrap((text) => richTextLink(text, href)) : emit(children);
@@ -252,8 +231,6 @@ export function htmlNodesToRichText(
     if (node.name === "tg-emoji") {
       const emojiId = parseHtmlAttrs(node.raw).get("emoji-id");
       const alternative = nodeText(node.children).replace(/\s+/g, " ").trim();
-      // Wire contract: custom_emoji_id must be a valid Number (live-verified
-      // 400 otherwise); unknown-but-numeric IDs degrade server-side.
       if (emojiId && /^\d+$/.test(emojiId) && alternative) {
         return atom({
           type: "custom_emoji",
@@ -264,12 +241,8 @@ export function htmlNodesToRichText(
       return atom(alternative);
     }
     if (node.name === "tg-time") {
-      // Legacy HTML attribute contract plus a 32-bit time; the text is the
-      // old-client fallback, so it stays plain. Invalid tags keep only their
-      // text, never the markup.
       const match = TELEGRAM_TIME_TAG_ATTRS_PATTERN.exec(node.raw.slice(node.name.length + 1, -1));
       const unixTime = Number(match?.[1]);
-      // MarkdownIR already decoded entities in the label's text nodes.
       const text = nodeText(node.children, { decodeEntities: false }).replace(/\s+/g, " ");
       if (!match || unixTime > MAX_TELEGRAM_UNIX_TIME || !text.trim()) {
         return emit(children);
@@ -288,8 +261,6 @@ export function htmlNodesToRichText(
     if (node.name === "p" || node.name === "span" || node.name === "div") {
       return emit(children);
     }
-    // Unsupported HTML and its HTML descendants stay literal, but independently
-    // authored Markdown spans must still apply inside that text range.
     return renderer.literal(node, () => serializeHtmlNodes([node]));
   };
   const parts: RichText[] = [];

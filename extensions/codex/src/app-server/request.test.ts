@@ -172,11 +172,17 @@ describe("requestCodexAppServerJson sandbox guard", () => {
 
   it.each([
     ["thread/list", { limit: 10 }, true],
+    ["thread/read", { threadId: "history", includeTurns: false }, true],
+    ["thread/turns/list", { threadId: "history", itemsView: "notLoaded" }, true],
+    ["thread/items/list", { threadId: "history", turnId: "turn" }, true],
+    ["plugin/search", { searchTerm: "calendar", limit: 16 }, true],
     ["thread/start", sandboxEnvironment, false],
   ] as const)("allows %s under its execution policies", async (method, requestParams, alsoNode) => {
     const response = { ok: true };
     shared.acquire.mockResolvedValue({ request: vi.fn(async () => response) });
-    const policies = alsoNode ? [sandboxPolicy, nodePolicy] : [sandboxPolicy];
+    const policies = alsoNode
+      ? [sandboxPolicy, nodePolicy, { config: nodePolicy.config }]
+      : [sandboxPolicy];
     for (const policy of policies) {
       await expect(
         requestCodexAppServerJson({ method, requestParams, ...policy }),
@@ -594,8 +600,6 @@ describe("requestCodexAppServerJson sandbox guard", () => {
   });
 });
 
-// Native ESM resolution is outside Vitest's module cache: exercise the request
-// owner in a subprocess so repeated import() work remains observable.
 it("reuses loaded request modules across warm requests", async ({ signal }) => {
   await promisify(execFile)(
     process.execPath,

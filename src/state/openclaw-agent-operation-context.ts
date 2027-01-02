@@ -8,6 +8,7 @@ import type {
 import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
 
 export type AgentWorkerOperationContext = {
+  postgresWriter?: number;
   open: () => OpenClawAgentDatabase;
   options: OpenClawAgentDatabaseOptions & { path: string };
   admit: (
@@ -20,10 +21,9 @@ export type AgentWorkerOperationContext = {
     owner: string,
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
-    /** The owner prepared its receipt and final admission before one terminal statement. */
     singleStatement?: boolean,
+    postgresSessionKey?: string | readonly string[],
   ) => T;
-  /** Durable executors lend their exact admitted shared owner to native binding settlement. */
   writeSharedTransaction?: <T>(
     source: DatabasePathIdentity,
     write: (current: OpenClawStateDatabase) => T,

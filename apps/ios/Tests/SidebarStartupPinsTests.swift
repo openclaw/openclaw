@@ -266,6 +266,50 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(retained?.roster.pinKeys, [pin.key])
     }
 
+    func testConnectedGatewaySwitchRestoresConfirmedRowsUntilLiveReplacement() async {
+        let atlas = UUID().uuidString
+        let birch = UUID().uuidString
+        let app = NodeAppModel()
+        let device = DeviceIdentityStore.loadOrCreate()
+        for gateway in [atlas, birch] {
+            DeviceAuthStore.storeToken(
+                deviceId: device.deviceId,
+                role: "operator",
+                token: UUID().uuidString,
+                gatewayID: gateway)
+        }
+        defer {
+            for gateway in [atlas, birch] {
+                DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway)
+            }
+        }
+        app.connectedGatewayID = atlas
+        app.gatewayDefaultAgentId = "main"
+        app.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let drawer = RootSidebarModel()
+        let old = OpenClawChatSessionEntry(key: "agent:main:notes", kind: "direct", label: "Atlas notes")
+        drawer.testRosterLoad = { .init(sessions: [old], isCached: false) }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        app.connectedGatewayID = birch
+        let other = OpenClawChatSessionEntry(key: old.key, kind: "direct", label: "Birch notes")
+        drawer.testRosterLoad = {
+            XCTAssertTrue(drawer.isPreparingDrawerSessions(appModel: app))
+            XCTAssertTrue(drawer.sessions.isEmpty)
+            return .init(sessions: [other], isCached: false)
+        }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        app.connectedGatewayID = atlas
+        let updated = OpenClawChatSessionEntry(key: old.key, kind: "direct", label: "Atlas revised notes")
+        drawer.testRosterLoad = {
+            XCTAssertFalse(drawer.isPreparingDrawerSessions(appModel: app))
+            XCTAssertEqual(drawer.sessions.map(\.label), [old.label])
+            return .init(sessions: [updated], isCached: false)
+        }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
+        XCTAssertEqual(drawer.sessions.map(\.key), [updated.key])
+        XCTAssertEqual(drawer.sessions.map(\.label), [updated.label])
+    }
+
     func testAgentSwitchRestoresCachedPinsOfflineAndShowsPartialResultsOnline() async throws {
         let gateway = UUID().uuidString
         let model = NodeAppModel()
@@ -325,7 +369,12 @@ final class SidebarStartupPinsTests: XCTestCase {
         let account = GatewaySessionInfo(profileID: "viewer")
         app.apply(.connected(account), to: .operator, route: nil)
         let rows = (0..<53).map { index in
-            OpenClawChatSessionEntry(key: "agent:main:c\(index)", kind: "direct", updatedAt: Double(index))
+            var row = OpenClawChatSessionEntry(key: "agent:main:c\(index)", kind: "direct", updatedAt: Double(index))
+            if index == 1 {
+                row.sessionId = "pinned"
+                row.lifecycleRevision = "original"
+            }
+            return row
         }
         let old = rows[0].key
         let added = rows[1].key
@@ -395,6 +444,33 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
         await app.refreshPersonalSidebarPins()
         await checkRelaunch(pins: [added])
+        let cache = try XCTUnwrap(app.makeChatOfflineStore())
+        let owner = try XCTUnwrap(app.sidebarOwner)
+        func history(_ text: String) throws -> OpenClawChatHistoryPayload {
+            try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+            {"sessionKey":"agent:main:c1","sessionId":"pinned","messages":[{"role":"assistant","content":"\#(text)"}]}
+            """#.utf8))
+        }
+        func savedText() async throws -> String? {
+            let offline = await app.confirmedRecentPage(for: added, ownerID: app.chatViewModelOwnerID)
+            let preview = try await cache.recentSelection(XCTUnwrap(offline))
+            return preview.first?.content.first?.text
+        }
+        let previous = try XCTUnwrap(drawer.recentPage(for: added, app: app))
+        try await cache.saveRecentPage(previous, history: history("Original"))
+        var updated = rows
+        updated[1].lastActivityAt = 2
+        drawer.applyRoster(.init(sessions: updated, isCached: false), activeAgentID: owner.agentID)
+        let pages = try await drawer.pendingRecentPages(
+            .init(owner: owner, authority: app.operatorAuthorityGeneration, chat: "agent:main:main"),
+            app: app,
+            store: cache)
+        let page = try XCTUnwrap(pages.first { $0.key == added })
+        let interrupted = try await savedText()
+        XCTAssertEqual(interrupted, "Original")
+        try await cache.saveRecentPage(page, history: history("Updated"))
+        let refreshed = try await savedText()
+        XCTAssertEqual(refreshed, "Updated")
         drawer.testRosterLoad = { .init(sessions: [], isCached: false, isComplete: false) }
         await drawer.refresh(appModel: app) { _ in IOSSidebarPins() }
         await checkRelaunch(pins: [])
@@ -503,14 +579,23 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(cold.cachedSidebarOwner?.profileID, "viewer")
         XCTAssertEqual(cold.displayedSidebarPins?.orderedKeys, [pin.key])
         XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
+        cold.chatPresentation.sync(appModel: cold)
+        let chat = try XCTUnwrap(cold.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+        XCTAssertEqual(chat.transcriptViewerProfileID, "viewer", "Saved messages keep their side while offline")
     }
 
     func testDrawerShowsOpenClawBrandBeforeFirstRoster() throws {
         let app = NodeAppModel()
         app.connectedGatewayID = UUID().uuidString
         let sidebar = RootSidebar(
-            model: RootSidebarModel(), selectedDestination: .chat, isSidebarVisible: true,
-            selectDestination: { _ in }, selectSession: { _ in }, openPagesEditor: {}, openSearch: {})
+            model: RootSidebarModel(),
+            selectedDestination: .chat,
+            isSidebarVisible: true,
+            selectDestination: { _ in },
+            selectSession: { _ in },
+            openPagesEditor: {},
+            openSearch: {})
             .environment(app)
             .environment(GatewayConnectionController(appModel: app, startDiscovery: false))
         let host = UIHostingController(rootView: sidebar)

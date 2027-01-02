@@ -7,11 +7,16 @@ import { resolveStateDir, stateDirectoryEnvironmentKeys } from "../state-dir.js"
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 
+export const sessionModelContextMemoryOwner = Symbol.for(
+  "openclaw.session-model-context.memory-owner",
+);
+
 type StorageEnvironment = Readonly<SqliteWorkerStateContext["environment"]>;
 
 const storageEnvironmentKeys = [...stateDirectoryEnvironmentKeys, "OPENCLAW_SUPERVISOR_MODE"];
 
 export type SessionTranscriptTargetBinding = SessionTranscriptRuntimeTarget & {
+  [sessionModelContextMemoryOwner]?: string;
   env?: StorageEnvironment;
 };
 
@@ -19,7 +24,6 @@ export type CapturedSessionTranscriptTargetBinding = SessionTranscriptRuntimeTar
   env: StorageEnvironment;
 };
 
-/** Retain storage routing facts without retaining caller credentials. */
 export function captureSessionTranscriptStorageEnvironment(
   source: NodeJS.ProcessEnv,
 ): StorageEnvironment {
@@ -30,7 +34,6 @@ export function captureSessionTranscriptStorageEnvironment(
   };
 }
 
-/** Bind the locator and its storage namespace before reads or caller callbacks. */
 export function captureSessionTranscriptTargetBinding<
   T extends { storePath: string; agentId?: string; env?: NodeJS.ProcessEnv },
 >(source: T): Omit<T, "storePath" | "env"> & { storePath: string; env: StorageEnvironment } {

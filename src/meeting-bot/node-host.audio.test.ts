@@ -26,7 +26,6 @@ import { createStdin, type TestStdin } from "./audio-backend.test-support.js";
 import { createMeetingNodeHost, type MeetingNodeHostOptions } from "./node-host.js";
 
 const TEST_UUID = "00000000-0000-4000-8000-000000000001";
-// Mirrors the node-host's private retention limits.
 const MAX_QUEUED_INPUT_CHUNKS = 200;
 const MAX_QUEUED_INPUT_BYTES = 1024 * 1024;
 const AUDIO_START_PARAMS = {

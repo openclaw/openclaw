@@ -9,6 +9,7 @@ import {
 } from "../../plugins/provider-manifest-defaults.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
+import { readGeneratedPluginModelCatalogProviders } from "./model-registry-sources.js";
 import { ModelRegistry } from "./model-registry.js";
 
 vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
@@ -31,7 +32,6 @@ describe("ModelRegistry generated catalog description", () => {
   const provider = "listing-example";
   const pluginId = "listing-owner";
   const baseUrl = "https://listing.example.test/v1";
-  // Live discovery's defaults for an ID the plugin's own rows do not describe.
   const discovered = (id: string) => ({
     id,
     name: id,
@@ -45,6 +45,8 @@ describe("ModelRegistry generated catalog description", () => {
   const hostedRow = (id: string) => ({
     id,
     name: `Hosted ${id}`,
+    parameterCount: 4_000_000_000,
+    family: "meta",
     reasoning: true,
     input: ["text" as const, "image" as const],
     cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
@@ -172,11 +174,15 @@ describe("ModelRegistry generated catalog description", () => {
   ])(
     "describes listed IDs while preserving reported efforts $efforts (catalog compat: $catalogCompat)",
     ({ efforts, catalogCompat }) => {
+      const regionalUrl = "https://region.example.test/v1";
       const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
         plugins: [
           {
             id: pluginId,
             providers: [provider],
+            providerEndpoints: [
+              { endpointClass: "modelstudio-native", baseUrls: [baseUrl, regionalUrl] },
+            ],
             modelCatalog: {
               providers: { [provider]: { baseUrl, api: "openai-completions", models: [] } },
               discovery: { [provider]: "refreshable" },
@@ -197,14 +203,35 @@ describe("ModelRegistry generated catalog description", () => {
               models: [
                 { ...hostedRow("hosted-listed"), ...(!catalogCompat ? { compat: undefined } : {}) },
                 hostedRow("hosted-unlisted"),
+                hostedRow("saved-host"),
+                hostedRow("saved-api"),
+                hostedRow("same-host"),
+                { ...hostedRow("same-region-class"), inference: { chat: true, audioInput: false } },
               ],
             },
           },
           pricing: {},
           upstreamPricing: {},
         },
-        () =>
-          ModelRegistry.fromCapturedSources(
+        () => {
+          for (const endpoint of [regionalUrl, baseUrl]) {
+            const rows = readGeneratedPluginModelCatalogProviders({
+              catalogPluginId: pluginId,
+              pluginMetadataSnapshot,
+              isProviderAvailable: () => true,
+              config: {},
+              providers: {
+                [provider]: {
+                  baseUrl: endpoint,
+                  api: "openai-completions",
+                  models: [{ ...discovered("same-region-class"), input: ["text", "audio"] }],
+                },
+              },
+            });
+            expect(rows[provider]?.models[0]).toMatchObject({ input: ["text", "image", "audio"] });
+            expect(rows[provider]?.models[0]).not.toHaveProperty("inference.audioInput");
+          }
+          return ModelRegistry.fromCapturedSources(
             AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
             "/unused/models.json",
             {
@@ -216,11 +243,12 @@ describe("ModelRegistry generated catalog description", () => {
                     generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
                     providers: {
                       [provider]: {
-                        baseUrl,
+                        baseUrl: "https://manual.example.test/v1",
                         api: "openai-completions",
                         models: [
                           {
                             ...discovered("hosted-listed"),
+                            baseUrl,
                             ...(efforts === undefined
                               ? {}
                               : {
@@ -229,6 +257,20 @@ describe("ModelRegistry generated catalog description", () => {
                                     supportsTemperature: false,
                                   },
                                 }),
+                          },
+                          discovered("saved-host"),
+                          {
+                            ...discovered("saved-api"),
+                            baseUrl,
+                            api: "openai-responses",
+                            parameterCount: 42_000_000_000,
+                            family: "local",
+                          },
+                          { ...discovered("same-host"), baseUrl: baseUrl + "/" },
+                          {
+                            ...discovered("same-region-class"),
+                            baseUrl: regionalUrl,
+                            input: ["text", "audio"],
                           },
                           discovered("unknown-listed"),
                         ],
@@ -239,11 +281,14 @@ describe("ModelRegistry generated catalog description", () => {
               ],
               pluginMetadataSnapshot,
             },
-          ),
+          );
+        },
       );
 
       expect(registry.find(provider, "hosted-listed")).toMatchObject({
         name: "Hosted hosted-listed",
+        parameterCount: 4_000_000_000,
+        family: "meta",
         input: ["text", "image"],
         cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
         contextWindow: 1_048_576,
@@ -257,6 +302,25 @@ describe("ModelRegistry generated catalog description", () => {
       });
       expect(registry.find(provider, "hosted-listed")).not.toHaveProperty("inference.chatEvidence");
       expect(registry.find(provider, "hosted-unlisted")).toBeUndefined();
+      const moved = registry.find(provider, "saved-host");
+      expect(moved?.baseUrl).toBe("https://manual.example.test/v1");
+      expect(moved?.parameterCount).toBeUndefined();
+      expect(moved?.family).toBeUndefined();
+      expect(registry.find(provider, "saved-api")).toMatchObject({
+        api: "openai-responses",
+        parameterCount: 42_000_000_000,
+        family: "local",
+      });
+      expect(registry.find(provider, "same-region-class")).toMatchObject({
+        baseUrl: regionalUrl,
+        input: ["text", "image"],
+        parameterCount: 4_000_000_000,
+        family: "meta",
+      });
+      expect(registry.find(provider, "same-host")).toMatchObject({
+        parameterCount: 4_000_000_000,
+        family: "meta",
+      });
       expect(registry.find(provider, "unknown-listed")).toMatchObject({
         contextWindow: 128_000,
         maxTokens: 32_768,

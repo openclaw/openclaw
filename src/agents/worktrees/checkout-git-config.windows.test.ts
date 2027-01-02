@@ -3,7 +3,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 
 type ProcessOptions = { env?: NodeJS.ProcessEnv; beforeRun?: () => void };
@@ -89,8 +89,7 @@ it("isolates copied metadata per Windows process and keeps views until in-flight
   await fs.writeFile(path.join(fixture.common, "packed-refs"), "first");
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const links = vi.spyOn(fs, "symlink");
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   let saved: WorktreeGitPolicy | undefined;
   let finished = false;
   try {
@@ -104,20 +103,19 @@ it("isolates copied metadata per Windows process and keeps views until in-flight
       expect(await fs.readFile(path.join(fixture.views[0]!, "packed-refs"), "utf8")).toBe("first");
       expect(await fs.readFile(path.join(fixture.views[1]!, "packed-refs"), "utf8")).toBe("second");
       fixture.beforeProcess = async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       };
       void git.run(root, ["status"]);
-      await entered.promise;
+      await gate.entered;
     }).then(() => {
       finished = true;
     });
-    await entered.promise;
+    await gate.entered;
     await setImmediate();
     expect(finished).toBe(false);
     expect((await fs.stat(fixture.views.at(-1)!)).isDirectory()).toBe(true);
     expect(links.mock.calls.every((call) => call[2] === "junction")).toBe(true);
-    release.resolve();
+    gate.release();
     await scope;
     for (const view of fixture.views) {
       await expect(fs.stat(view)).rejects.toMatchObject({ code: "ENOENT" });
@@ -126,7 +124,7 @@ it("isolates copied metadata per Windows process and keeps views until in-flight
     expect((await fs.stat(path.join(fixture.common, "refs"))).isDirectory()).toBe(true);
     expect(() => saved!.run(root, ["status"])).toThrow("scope closed");
   } finally {
-    release.resolve();
+    gate.release();
     Object.defineProperty(process, "platform", platform);
     links.mockRestore();
   }

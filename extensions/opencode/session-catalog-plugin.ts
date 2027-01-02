@@ -93,7 +93,6 @@ function createOpenCodeNodeHostBindings() {
     Boolean(
       resolveNodeHostExecutable("opencode", {
         env: { ...env, PATHEXT: env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM" },
-        // An explicit empty PATHEXT suffix also allowed bare executables before consolidation.
         includeExtensionless: env.PATHEXT?.split(";").includes("") ?? false,
         strategy: "direct",
       }),
@@ -241,7 +240,6 @@ export function registerOpenCodeSessionCatalog(api: OpenClawPluginApi): void {
     label: "OpenCode",
     supportsProcessHomeIsolation: true,
     ...provider,
-    sessionEntryScope: { pluginOwnerId: api.id },
   });
   const nodeHost = createOpenCodeNodeHostBindings();
   for (const command of nodeHost.commands) {

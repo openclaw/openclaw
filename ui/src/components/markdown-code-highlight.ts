@@ -1,7 +1,6 @@
 import DOMPurify from "dompurify";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeIntersection } from "../lib/reactive/observers.ts";
-import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
 import type { CodeHighlightReply, CodeHighlightRequest } from "./markdown-code-highlight-chunks.ts";
 
 let worker: Worker | undefined;
@@ -16,7 +15,6 @@ type HighlightResult = {
   readonly highlighted: boolean;
 };
 
-// Windowed rows release their DOM; keep only bounded syntax strings for a return visit.
 const HIGHLIGHT_CACHE_LIMIT = 32;
 const HIGHLIGHT_CACHE_CHARS = 2_000_000;
 const highlightCache = new Map<string, { result: HighlightResult; chars: number }>();
@@ -105,7 +103,6 @@ type Block = {
   stopSelection?: () => void;
 };
 
-/** Long fences keep their full plain text while visible syntax arrives in bounded pieces. */
 export class MarkdownCodeHighlights {
   readonly #blocks = new Map<HTMLElement, Block>();
   #active = true;
@@ -120,7 +117,6 @@ export class MarkdownCodeHighlights {
 
   sync(wrapper: HTMLElement, viewport: HTMLElement, code: HTMLElement): void {
     const current = this.#blocks.get(wrapper);
-    // The reconciler replaces this opaque code node whenever its source changes.
     if (current?.code === code) {
       this.#observe(current);
       this.#schedule(current);
@@ -157,8 +153,6 @@ export class MarkdownCodeHighlights {
       if (!this.#root.contains(block.code)) {
         this.#retire(block);
         this.#blocks.delete(block.wrapper);
-      } else if (isMarkdownBlockParked(block.wrapper)) {
-        this.#retire(block);
       }
     }
   }
@@ -202,7 +196,6 @@ export class MarkdownCodeHighlights {
     if (!result?.chunks) {
       return;
     }
-    // Publish only when leaving a row; first paint does not build or budget cache entries.
     const key = `${block.language.length}:${block.language}${block.source}`;
     const chars = key.length + result.chunks.reduce((total, chunk) => total + chunk.html.length, 0);
     if (chars > HIGHLIGHT_CACHE_CHARS) {
@@ -236,19 +229,14 @@ export class MarkdownCodeHighlights {
   }
 
   #observe(block: Block): void {
-    if (
-      !this.#active ||
-      block.stopObserving ||
-      block.complete ||
-      isMarkdownBlockParked(block.wrapper)
-    ) {
+    if (!this.#active || block.stopObserving || block.complete) {
       return;
     }
     block.stopObserving = observeIntersection(
       [block.viewport],
       (entries) => {
         block.visible = entries.at(-1)?.isIntersecting === true;
-        if (!block.visible || isMarkdownBlockParked(block.wrapper)) {
+        if (!block.visible) {
           this.#cancel(block);
         } else if (block.reply) {
           this.#schedule(block);
@@ -262,7 +250,6 @@ export class MarkdownCodeHighlights {
               if (!this.#current(block)) {
                 return;
               }
-              // Keep completed data after its application cursor is exhausted; failures retry.
               block.result = reply.chunks === null ? undefined : reply;
               if (!reply.highlighted || !reply.chunks?.length) {
                 this.#finish(block);
@@ -290,7 +277,6 @@ export class MarkdownCodeHighlights {
     return (
       this.#active &&
       block.visible &&
-      !isMarkdownBlockParked(block.wrapper) &&
       this.#blocks.get(block.wrapper) === block &&
       this.#root.contains(block.code)
     );
@@ -322,7 +308,6 @@ export class MarkdownCodeHighlights {
       if (selection && !selection.isCollapsed) {
         for (let index = 0; index < selection.rangeCount; index += 1) {
           if (selection.getRangeAt(index).intersectsNode(block.code)) {
-            // Moving selected text into syntax spans would collapse its live Range.
             block.stopSelection ??= listen(this.#root.ownerDocument, "selectionchange", () => {
               block.stopSelection?.();
               block.stopSelection = undefined;
@@ -332,11 +317,9 @@ export class MarkdownCodeHighlights {
           }
         }
       }
-      // Group writes so the full block is not laid out after every small fragment.
       const deadline = performance.now() + 8;
       do {
         const chunk = reply.chunks![block.next]!;
-        // Solid's delegated disclosure handler runs after the root click listener.
         if (!block.wrapper.classList.contains("is-expanded") && chunk.to > reply.previewEnd) {
           return;
         }

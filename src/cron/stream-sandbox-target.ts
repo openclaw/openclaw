@@ -1,10 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  decodeQueuedOperatorRecoverySource,
-  type QueuedOperatorRecoverySource,
-} from "../gateway/operator-run-recovery-source.codec.js";
 
-/** Creator-owned logical target; physical process custody belongs to the sandbox registry. */
 export type CronStreamSandboxTarget = {
   version: 1;
   backendId: "docker";
@@ -19,7 +14,6 @@ export type CronStreamSandboxTarget = {
   containerWorkdir: string;
   workspaceSource?: "managed-worktree";
   configLabel: string;
-  operatorSource: QueuedOperatorRecoverySource;
 };
 
 const TARGET_FIELDS = new Set([
@@ -37,7 +31,6 @@ const TARGET_FIELDS = new Set([
   "workspaceSource",
   "configLabel",
   "operatorSource",
-  // Legacy targets retain their location, but profile attribution cannot authorize recovery.
   "operator",
 ]);
 
@@ -45,7 +38,6 @@ function isTargetString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && !value.includes("\0");
 }
 
-/** Invalid or incomplete authority is never normalized into an unrestricted target. */
 export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxTarget | undefined {
   if (
     !isRecord(value) ||
@@ -68,17 +60,6 @@ export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxT
   ) {
     return undefined;
   }
-  let operatorSource: QueuedOperatorRecoverySource;
-  try {
-    operatorSource = decodeQueuedOperatorRecoverySource(
-      value.operatorSource === undefined
-        ? { kind: "unavailable", reason: "no-source" }
-        : value.operatorSource,
-    );
-  } catch {
-    return undefined;
-  }
-
   return {
     version: 1,
     backendId: "docker",
@@ -95,6 +76,5 @@ export function parseCronStreamSandboxTarget(value: unknown): CronStreamSandboxT
     containerWorkdir: value.containerWorkdir,
     ...(value.workspaceSource !== undefined ? { workspaceSource: value.workspaceSource } : {}),
     configLabel: value.configLabel,
-    operatorSource,
   };
 }

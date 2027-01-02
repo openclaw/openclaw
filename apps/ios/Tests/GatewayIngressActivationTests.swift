@@ -1092,8 +1092,25 @@ extension GatewayIngressControllerTests {
         }
         let forgotten = Task { await controller.forgetGateway(stableID: fixture.stableID) }
         defer { forgotten.cancel() }
+        if !cleanupSucceeds {
+            mediaGate.release()
+            #expect(await forgotten.value == false)
+            #expect(firstAuthorization.isCurrent())
+            #expect(siblingAuthorization.isCurrent())
+            #expect(!controller.hasPendingForgetCleanup(stableID: fixture.stableID))
+            #expect(GatewaySettingsStore.loadGatewayRegistry().entries.contains { $0.stableID == fixture.stableID })
+            controller.setScenePhase(.active)
+            discovery.gateways = [discoveredGateway]
+            try await waitForIngress { controller.operatorFleet._test_runtimeStableIDs().contains(fixture.stableID) }
+            try await ingress.forget(origin: fixture.application.origin)
+            return
+        }
         try await waitForIngress { !firstAuthorization.isCurrent() }
         #expect(controller.hasPendingForgetCleanup(stableID: fixture.stableID))
+        let databases = try #require(await model.prepareClientDatabases())
+        #expect(databases.hasPendingGatewayRemoval(gatewayID: fixture.stableID))
+        model.setScenePhase(.active)
+        #expect(databases.hasPendingGatewayRemoval(gatewayID: fixture.stableID))
         let priorRequests = fixture.requestRoutes.filter { $0.stableID == fixture.stableID }.count
         controller.setScenePhase(.active)
         controller.restartDiscovery()
@@ -1106,17 +1123,8 @@ extension GatewayIngressControllerTests {
         #expect(controller.operatorFleet._test_runtimeStableIDs().isEmpty)
         #expect(siblingAuthorization.isCurrent())
         mediaGate.release()
-        #expect(await forgotten.value == cleanupSucceeds)
+        #expect(await forgotten.value)
         await #expect(throws: CancellationError.self) { try await download.value }
-        if !cleanupSucceeds {
-            await controller.operatorFleetReconcileTask?.value
-            #expect(!controller.hasPendingForgetCleanup(stableID: fixture.stableID))
-            #expect(GatewaySettingsStore.loadGatewayRegistry().entries.contains { $0.stableID == fixture.stableID })
-            #expect(controller.operatorFleet._test_runtimeStableIDs().contains(fixture.stableID))
-            #expect(siblingAuthorization.isCurrent())
-            try await ingress.forget(origin: fixture.application.origin)
-            return
-        }
         #expect(!GatewaySettingsStore.loadGatewayRegistry().entries.contains { $0.stableID == fixture.stableID })
         #expect(!firstAuthorization.isCurrent())
         #expect(siblingAuthorization.isCurrent())
@@ -1181,6 +1189,7 @@ extension GatewayIngressControllerTests {
         fixture.browser.cancel?()
         gate.release()
         try await waitForIngress { !controller._test_pendingAutoConnectState().pending }
+        #expect(!model.isManualGatewayConnectPending)
         #expect(model.activeGatewayConnectConfig == nil)
         #expect(model.lastGatewayProblem == nil)
         #expect(GatewayStatusBuilder.build(appModel: model) == .disconnected)
@@ -1382,6 +1391,8 @@ extension GatewayIngressControllerTests {
             #expect(model.activeGatewayConnectConfig == nil)
             #expect(!model._test_hasGatewayLoopTasks().node)
             #expect(fixture.requests.count == 1)
+            #expect(!controller.hasPendingHandoff(awayFrom: fixture.stableID))
+            #expect(controller.hasPendingHandoff(awayFrom: "manual|other.example.test|443"))
             controller._test_triggerAutoConnect()
             #expect(model.gatewayConnectGeneration == generation)
             #expect(delays == [.seconds(1)])
@@ -1454,6 +1465,7 @@ extension GatewayIngressControllerTests {
         let controller = GatewayConnectionController(
             appModel: model, startDiscovery: false,
             autoConnectRetryDelay: { duration in
+                #expect(!model.isManualGatewayConnectPending)
                 delays.append(duration)
                 fixture.now.addTimeInterval(Double(duration.components.seconds))
                 if delays.count == 7 { model.disconnectGateway() }

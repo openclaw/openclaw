@@ -1,30 +1,3 @@
-// Real dist Gateway turn-start phases: sessions.create with an initial message defers
-// default-branch worktree preparation into chat.send; warm turns call chat.send directly.
-// Build the revision first; run each arm into a new directory:
-// node --import ./scripts/tsx.mjs scripts/perf/turn-start-phases.ts --output .local/turn-start-base --port 41920
-// Uses canonical Team-shaped fixtures (10,800 sessions), 40 bundled plugins, 65 clients,
-// eight exact subscribers, sidebar/list/search churn, four simultaneous turns, an origin README change before each fresh burst, and a
-// 200 ms mock first-token delay. --unchanged-origin keeps the remote fixed; --cpu-profile
-// records a separate diagnostic CPU/Git-trace pass; --git-trace records Git Trace2 alone.
-// --state-dir reuses an existing
-// synthetic fixture after a setup failure; --output must always be new.
-// --now <epoch-ms> shares a fresh fixture clock between arms; otherwise use startup time.
-// Subscriber waterfalls include provider delay; server scope totals are overlapping stage aggregates.
-// Fresh bursts are separated by 31s to expire the base-refresh TTL. Tails at 40 samples are descriptive, not regression gates. All state is synthetic.
-// See docs/reference/session-start-measurement.md for receipts, outputs, and comparison rules.
-// --sandbox-image openclaw-sandbox:bookworm-slim exercises Docker workspace projection,
-// 40 synthetic skills with companion files, and real /workspace read/exec tool calls.
-// --rich-context measures warm turns over 100 seeded tool-call turns per session, two
-// loopback MCP servers with 40 tools each (in addition to core tools), and memory-core
-// among the 40 plugins. Memory search stays disabled; no embedding provider is called.
-// --history-turns overrides the seed length; seeded histories require --cold-rounds 0.
-// Warm-only fixtures omit the local origin clone; they exercise existing session workspaces.
-// --worktree-files and --worktree-file-bytes select a bounded synthetic workspace;
-// an existing --state-dir supplies its recorded shape unless explicitly matched.
-// --workspace-mutations cycles host edits, guest edits and guest deletions before
-// warm rounds, then verifies both workspaces converge after every measured turn.
-// --sandbox-turn-timeout-ms raises the harness deadline for large cold fixtures
-// (default 170000, maximum 600000); it does not change Gateway agent timeouts.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -353,7 +326,6 @@ const previousProbeDirs = new Set(readdirSync(stateDir));
 try {
   runProbe();
 } finally {
-  // The child has drained its Gateway; exact immutable IDs and fixture mounts bind teardown.
   if (values["sandbox-image"]) {
     removeFixtureSandboxes();
   }

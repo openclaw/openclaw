@@ -37,16 +37,14 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
 import {
   mountComposerEditor,
+  type ComposerEditorHistory,
   type ComposerEditorOptions,
   type ComposerEditorSnapshot,
 } from "./composer-editor-view.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-// Style modules live for the document lifetime, not an individual editor mount.
 const mentionTheme = EditorView.theme({
-  // One box per chip: it moves to the next line whole, and only a name wider than
-  // the line wraps inside it. A normal line height keeps the sent-reference shape.
   ".chat-composer-mention": {
     display: "inline-block",
     boxSizing: "border-box",
@@ -60,8 +58,6 @@ const mentionTheme = EditorView.theme({
 });
 
 const chipDisposers = new WeakMap<HTMLElement, () => void>();
-/** The whole selected mention renders as one atomic chip, exactly like a sent
- * reference. Its raw @Name text stays in the document for submission/clipboard. */
 class MentionChip extends WidgetType {
   constructor(
     readonly profileId: string,
@@ -82,7 +78,6 @@ class MentionChip extends WidgetType {
     const node = document.createElement("span");
     node.className = "markdown-person-reference chat-composer-mention";
     node.dataset.profileId = this.profileId;
-    // Provide the capability in this separate root; CM owns its lifetime.
     const label = () => {
       spread(node, () => ({ title: t("chat.mentions.invite") }), true);
       return (
@@ -148,7 +143,6 @@ function createMentionDecorations(
 }
 
 const setMentionDecorations = StateEffect.define<DecorationSet>();
-/** History carries complete recipient identity, including same-text selection changes. */
 const restoreMentions = StateEffect.define<readonly HumanMention[]>({
   map: (mentions, mapping) =>
     mentions.flatMap((mention) => {
@@ -170,31 +164,62 @@ function readEditorMentions(state: EditorState, changes?: ChangeDesc) {
   return mentions;
 }
 
-const rememberMentionHistory = invertedEffects.of((transaction) => {
-  const chips = transaction.startState.field(mentionDecorations, false);
-  if (
-    !chips ||
-    (!transaction.docChanged && !transaction.effects.some((effect) => effect.is(restoreMentions)))
-  ) {
-    return [];
+function withCurrentAccess(
+  restored: readonly HumanMention[],
+  current: readonly HumanMention[],
+): HumanMention[] {
+  const mentions: HumanMention[] = [];
+  for (const mention of restored) {
+    const access = (
+      current.find((entry) => entry.profileId === mention.profileId && entry.access) ??
+      restored.find((entry) => entry.profileId === mention.profileId && entry.access)
+    )?.access;
+    mentions.push(access ? { ...mention, access } : mention);
   }
-  const previous = readEditorMentions(transaction.startState);
-  const removed = previous.some(
-    ({ start, end }) =>
-      transaction.changes.mapPos(start, 1, MapMode.TrackAfter) === null ||
-      transaction.changes.mapPos(end, -1, MapMode.TrackBefore) === null,
-  );
-  // Plain text and cancellable composition padding need no identity history.
-  return removed || transaction.effects.some((effect) => effect.is(restoreMentions))
-    ? [restoreMentions.of(previous)]
-    : [];
-});
-/** Mapped through every change so atomic boundaries never lag the document. */
+  return mentions;
+}
+
+function rememberMentionHistory(
+  draft: HTMLTextAreaElement,
+  selected: () => readonly HumanMention[],
+) {
+  return invertedEffects.of((transaction) => {
+    const chips = transaction.startState.field(mentionDecorations, false);
+    if (
+      !chips ||
+      (!transaction.docChanged && !transaction.effects.some((effect) => effect.is(restoreMentions)))
+    ) {
+      return [];
+    }
+    const { changes, startState } = transaction;
+    const previous = readEditorMentions(startState);
+    const removed = previous.some(
+      ({ start, end }) =>
+        changes.mapPos(start, 1, MapMode.TrackAfter) === null ||
+        changes.mapPos(end, -1, MapMode.TrackBefore) === null,
+    );
+    if (!removed && !transaction.effects.some((effect) => effect.is(restoreMentions))) {
+      return [];
+    }
+    const current = draft.value === startState.doc.toString();
+    const draftMentions = selected();
+    for (const mention of previous) {
+      const start = current ? mention.start : changes.mapPos(mention.start, 1);
+      const end = current ? mention.end : changes.mapPos(mention.end, -1);
+      const access = draftMentions.find(
+        (entry) =>
+          entry.profileId === mention.profileId && entry.start === start && entry.end === end,
+      )?.access;
+      if (access) {
+        mention.access = access;
+      }
+    }
+    return [restoreMentions.of(previous)];
+  });
+}
 const mentionDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
-    // Restore identity in the same transaction as the document. Waiting for
-    // the controller echo would make redo observe stale recipient ranges.
     const restored = transaction.effects.findLast((effect) => effect.is(restoreMentions));
     if (restored) {
       return createMentionDecorations(
@@ -212,7 +237,6 @@ const mentionDecorations = StateField.define<DecorationSet>({
   },
   provide: (field) => [
     EditorView.decorations.from(field),
-    // The caret, selection and deletion treat each mention as one character.
     EditorView.atomicRanges.of((view) => view.state.field(field)),
   ],
 });
@@ -221,11 +245,21 @@ export type ComposerMentionSnapshot = ComposerEditorSnapshot & {
   mentions: readonly HumanMention[];
 };
 
-/** Whether the native snapshot is what this selection replaced: one @token,
- * $token, or nothing. The owner clears a sent draft without an input event, so an older
- * snapshot may hold unrelated text that undo must never restore. Accepted edge:
- * a sent draft ending in a plain "@word" or "$word" still passes. */
-function precedesSelection(before: string, after: string) {
+type MentionHistoryStep = ComposerEditorSnapshot & { mentions?: readonly HumanMention[] };
+type MentionHistory = ComposerMentionSnapshot & ComposerEditorHistory<MentionHistoryStep>;
+
+function matchesNativeHistory({ value: before, selection, steps }: MentionHistory, after: string) {
+  if (steps?.length) {
+    return steps.at(-1)?.value === after;
+  }
+  if (
+    selection.start < selection.end &&
+    after.length >= before.length - (selection.end - selection.start) &&
+    after.startsWith(before.slice(0, selection.start)) &&
+    after.endsWith(before.slice(selection.end))
+  ) {
+    return true;
+  }
   let start = 0;
   while (start < before.length && before[start] === after[start]) {
     start += 1;
@@ -239,22 +273,23 @@ function precedesSelection(before: string, after: string) {
     end -= 1;
   }
   const token = Math.max(before.lastIndexOf("@", start), before.lastIndexOf("$", start));
-  return end === start || (token >= 0 && !before.slice(token, end).includes("\n"));
+  return (
+    end === start ||
+    (selection.start <= start && end <= selection.end) ||
+    (token >= 0 && !before.slice(token, end).includes("\n"))
+  );
 }
 
-/** Person identity and its protocol rules are one feature of the shared editor. */
 export function mountMentionComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
   application?: ApplicationContext,
-  nativeHistory?: ComposerMentionSnapshot,
+  nativeHistory?: MentionHistory,
   avatarUrls?: ReadonlyMap<string, string>,
   extensions: Extension = [],
 ) {
   const initialHistory =
-    nativeHistory && precedesSelection(nativeHistory.value, input.value)
-      ? nativeHistory
-      : undefined;
+    nativeHistory && matchesNativeHistory(nativeHistory, input.value) ? nativeHistory : undefined;
   const canEdit = () => !input.disabled && !input.readOnly;
 
   let pendingTransfer: HumanMentionTransfer | undefined;
@@ -293,7 +328,6 @@ export function mountMentionComposerEditor(
     }
     return true;
   }
-  /** The one insertion path for recipient transfers the browser did not perform. */
   function insertTransfer(view: EditorView, copied: HumanMentionTransfer, userEvent: string) {
     const { from, to } = view.state.selection.main;
     pendingTransfer = prepareHumanMentionPaste(view.state.doc.toString(), from, to, copied);
@@ -315,7 +349,6 @@ export function mountMentionComposerEditor(
     const restored: HumanMention[] = [];
     transaction.changes.iterChanges((_fromA, _toA, fromB, _toB, inserted) => {
       const text = inserted.toString();
-      // The atomic boundary filter may pad either side with one separator.
       const offset = text.startsWith(paste.text) ? 0 : text.startsWith(" " + paste.text) ? 1 : -1;
       if (offset < 0 || !["", " "].includes(text.slice(offset + paste.text.length))) {
         return;
@@ -332,7 +365,8 @@ export function mountMentionComposerEditor(
   }
 
   const admittedMentions = readHumanMentions(input.value, mentions()) ?? [];
-  const options: ComposerEditorOptions = {
+  const options: ComposerEditorOptions<MentionHistoryStep> = {
+    replayEffects: (step) => (step.mentions ? [restoreMentions.of(step.mentions)] : []),
     extensions: [
       extensions,
       mentionWidgetContext.of({ application, avatarUrls }),
@@ -345,7 +379,7 @@ export function mountMentionComposerEditor(
         MENTION_AFTER,
         canEdit,
       ),
-      rememberMentionHistory,
+      rememberMentionHistory(input, mentions),
       EditorState.transactionFilter.of((transaction) => {
         const copied = pendingTransfer;
         if (
@@ -359,8 +393,6 @@ export function mountMentionComposerEditor(
           if (inserted.toString() !== copied.text) {
             return;
           }
-          // The native move has removed its source. Resolve boundaries against
-          // that resulting document, including drops back onto the selection.
           pendingTransfer = prepareHumanMentionPaste(
             transaction.newDoc.toString(),
             fromB,
@@ -379,16 +411,15 @@ export function mountMentionComposerEditor(
           return null;
         }
         const kept = readEditorMentions(transaction.startState, transaction.changes);
-        // Over the protocol limit every recipient would fail validation; paste the
-        // excess as plain text instead of discarding the existing bindings.
         const admitted = pasted.slice(0, Math.max(0, MAX_HUMAN_MENTIONS - kept.length));
         return {
           effects: restoreMentions.of(
-            [...kept, ...admitted].toSorted((left, right) => left.start - right.start),
+            withCurrentAccess([...kept, ...admitted], mentions()).toSorted(
+              (left, right) => left.start - right.start,
+            ),
           ),
         };
       }),
-      // The host's higher-priority paste handler gives attachments first refusal.
       Prec.high(
         EditorView.domEventHandlers({
           copy(event, view) {
@@ -429,8 +460,6 @@ export function mountMentionComposerEditor(
       if (next !== previous || chips.size !== nextMentions.length) {
         return [restoreMentions.of(nextMentions)];
       }
-      // CM already maps chips through edits. Compare that state, not a stale
-      // offset signature that rebuilds decorations after every owner echo.
       const cursor = chips.iter();
       let avatarsChanged = false;
       for (const mention of nextMentions) {
@@ -455,16 +484,22 @@ export function mountMentionComposerEditor(
         .flatMap((transaction) => transaction.effects)
         .findLast((effect) => effect.is(restoreMentions));
       if (update.docChanged || historical) {
-        // Grouped undo stores its earliest identity snapshot last.
-        publish((edit, emit, next) => withHumanMentionEdit(next, historical?.value, edit, emit));
+        const replayed = update.transactions.some(
+          (transaction) => transaction.isUserEvent("undo") || transaction.isUserEvent("redo"),
+        );
+        const restored =
+          historical && replayed
+            ? withCurrentAccess(historical.value, mentions())
+            : historical?.value;
+        publish((edit, emit, next) => withHumanMentionEdit(next, restored, edit, emit));
       }
     },
   };
   const editor = mountComposerEditor(input, options, initialHistory);
   return {
+    view: editor.view,
     sync: editor.sync,
     destroy: editor.destroy,
-    /** Replays a paste or drop the native field received before this editor existed. */
     transfer(text: string, raw: string, drop: boolean) {
       if (!canEdit()) {
         return;

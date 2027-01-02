@@ -3,7 +3,10 @@ import type { resolveGatewayClientBootstrap } from "../gateway/client-bootstrap.
 import { OpenClawChannelBridge } from "./channel-bridge.js";
 import type { QueueEvent, SessionMessagePayload } from "./channel-shared.js";
 
-const startup = vi.hoisted(() => ({ options: null as Record<string, unknown> | null }));
+const startup = vi.hoisted(() => ({
+  options: null as Record<string, unknown> | null,
+  request: vi.fn(async (_method: string, _params: unknown) => ({ ok: true })),
+}));
 // mock-isolation: Startup owns endpoint facts and hello delivery without real Gateway IO.
 vi.mock("../gateway/client-bootstrap.js", () => ({
   resolveGatewayClientBootstrap: vi.fn<typeof resolveGatewayClientBootstrap>(async () => ({
@@ -25,7 +28,7 @@ vi.mock("../gateway/client.js", () => ({
       startup.options = options;
     }
     start(): void {}
-    async request(): Promise<void> {}
+    request = startup.request;
     async stopAndWait(): Promise<void> {}
   },
 }));
@@ -50,7 +53,13 @@ const APPROVAL_DEFAULT_TTL_MS = 30 * ONE_MINUTE_MS;
 
 type BridgeInternals = Pick<
   OpenClawChannelBridge,
-  "handleClaudePermissionRequest" | "listPendingApprovals" | "close" | "start"
+  | "handleClaudePermissionRequest"
+  | "listPendingApprovals"
+  | "respondToApproval"
+  | "close"
+  | "start"
+  | "waitUntilReady"
+  | "listConversations"
 > & {
   queue: QueueEvent[];
   pendingClaudePermissions: Map<string, unknown>;
@@ -62,6 +71,11 @@ type BridgeInternals = Pick<
   server: { server: { notification: (n: unknown) => Promise<void> } } | null;
 };
 type GatewayEvent = { event: string; payload?: Record<string, unknown> };
+
+beforeEach(() => {
+  startup.options = null;
+  startup.request.mockClear();
+});
 
 const bridges: BridgeInternals[] = [];
 let subject: BridgeInternals;
@@ -102,23 +116,92 @@ function requestApproval(bridge: BridgeInternals, payload: Record<string, unknow
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
-test("passes resolved TLS identity and waits for Gateway hello before completing startup", async () => {
+test.each([
+  { kind: "exec", decision: "allow-once" },
+  { kind: "plugin", decision: "deny" },
+] as const)(
+  "waits for subscription before resolving $kind approvals",
+  async ({ kind, decision }) => {
+    const bridge = makeBridge();
+    const result = bridge
+      .respondToApproval({ kind, id: "pending-approval", decision })
+      .catch((error: unknown) => error);
+    const onStarted = vi.fn();
+    const started = bridge.start().then(onStarted);
+    await vi.waitFor(() => expect(startup.options).not.toBeNull());
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(startup.options).toMatchObject({ tlsFingerprint: "sha256:local" });
+    expect(startup.options?.notifyOnStartupRetry).not.toBe(true);
+    expect(startup.request).not.toHaveBeenCalled();
+    const onHelloOk = startup.options?.onHelloOk;
+    if (typeof onHelloOk !== "function") {
+      throw new Error("Expected Gateway hello callback");
+    }
+    onHelloOk();
+    await started;
+    expect(await result).toEqual({ ok: true });
+    expect(startup.request.mock.calls).toEqual([
+      ["sessions.subscribe", { includeMessageBodies: true }],
+      [`${kind}.approval.resolve`, { id: "pending-approval", decision }],
+    ]);
+  },
+);
+
+test.each(["authentication", "shutdown"] as const)(
+  "does not send an approval when readiness ends with %s",
+  async (outcome) => {
+    const bridge = makeBridge();
+    const result = bridge
+      .respondToApproval({ kind: "exec", id: "pending-approval", decision: "allow-once" })
+      .catch((error: unknown) => error);
+    const started = bridge.start().catch((error: unknown) => error);
+    await vi.waitFor(() => expect(startup.options).not.toBeNull());
+    if (outcome === "authentication") {
+      const onConnectError = startup.options?.onConnectError;
+      if (typeof onConnectError !== "function") {
+        throw new Error("Expected Gateway connection-error callback");
+      }
+      onConnectError(new Error("unauthorized: invalid token"));
+    } else {
+      await bridge.close();
+    }
+    await started;
+    expect(await result).toEqual(
+      new Error(
+        outcome === "authentication"
+          ? "unauthorized: invalid token"
+          : "Gateway client is not ready",
+      ),
+    );
+    expect(startup.request).not.toHaveBeenCalled();
+  },
+);
+
+test("fails a tool call loudly when the Gateway accepts the connection but never answers", async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("OPENCLAW_CONNECT_CHALLENGE_TIMEOUT_MS", "45000");
   const bridge = makeBridge();
-  const onStarted = vi.fn();
-  const started = bridge.start().then(onStarted);
+  const started = bridge.start();
   await vi.waitFor(() => expect(startup.options).not.toBeNull());
-  expect(onStarted).not.toHaveBeenCalled();
-  expect(startup.options).toMatchObject({ tlsFingerprint: "sha256:local" });
-  expect(startup.options?.notifyOnStartupRetry).not.toBe(true);
+
+  const call = bridge.listConversations({ limit: 1 });
+  const rejected = expect(call).rejects.toThrow(
+    /did not complete its handshake.*within 240s.*never answered/,
+  );
+  await vi.advanceTimersByTimeAsync(240_000);
+  await rejected;
+
   const onHelloOk = startup.options?.onHelloOk;
   if (typeof onHelloOk !== "function") {
     throw new Error("Expected Gateway hello callback");
   }
   onHelloOk();
   await expect(started).resolves.toBeUndefined();
+  await expect(bridge.waitUntilReady()).resolves.toBeUndefined();
 });
 
 describe("OpenClawChannelBridge", () => {

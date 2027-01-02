@@ -183,8 +183,6 @@ try {
   );
 
   it("ignores lazy .cjs edges and non-doctor contract surfaces", () => {
-    // A function-local require is never paid at enumeration time, and the general contract
-    // surface may legitimately spawn commands (matrix probes its SDK packages).
     const rootDir = makeRoot(".cjs", {
       "doctor-contract-api": 'exports.load = () => require("execa");',
       "contract-api": 'require("execa"); exports.a = 1;',

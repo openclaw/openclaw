@@ -41,7 +41,6 @@ type SearchSettingsProps = {
   secretFields: ConfigSecretFields;
 };
 
-/** Leaf rows for one config object; nested objects become labeled rows, never a row control. */
 function searchConfigFields(
   props: Pick<SearchSettingsProps, "state" | "canEdit" | "busy" | "secretFields">,
   object: {
@@ -76,7 +75,6 @@ function SearchConfigField(props: { field: ConfigLeafField; nested?: boolean }) 
   const params = createMemo(() => ({
     ...props.field,
     showLabel: false,
-    // The control's accessible name carries the full nested label, like its row title.
     hints: {
       ...props.field.hints,
       [pathKey(props.field.path)]: {
@@ -106,7 +104,7 @@ function searchCredentialFeedback(report: ConfigFieldFailureReporter): ConfigFie
   };
 }
 
-export function SearchSetup(
+function SearchSetup(
   props: SearchSettingsProps & {
     context: ApplicationContext;
     gateway: Pick<GatewayPageBinding, "capture" | "isCurrent" | "epoch" | "connected" | "client">;
@@ -143,7 +141,7 @@ export function SearchSetup(
   );
   return (
     <>
-      {/* The list row carries the status; a missing key shows as its empty field. */}
+      {}
       <Show when={props.provider.credentialSource !== "missing" || !credential()}>
         <SettingsRow
           info
@@ -218,11 +216,9 @@ export function SearchSetup(
   );
 }
 
-/** One provider in the setup list: its status at a glance, its setup in place when opened. */
 export function SearchProviderRow(
   props: Parameters<typeof SearchSetup>[0] & {
     open: boolean;
-    /** Only a provider in use warns, so unused providers don't read as a wall of problems. */
     inUse: boolean;
     onToggle: () => void;
   },

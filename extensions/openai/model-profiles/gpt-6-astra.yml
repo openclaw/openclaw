@@ -1,0 +1,11 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-gpt-6-astra
+extends: openclaw/openai
+appliesTo:
+  providers: [openai]
+  classes: [openclaw:openai-gpt-6-astra]
+  tasks: [chat]
+spec: {}

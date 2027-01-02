@@ -783,6 +783,7 @@ struct ChatGatewayRequestTests {
             fallbackAgentID: "fallback")
         #expect(scoped.params["scope"]?.value as? String == "text")
         #expect(scoped.params["includeArgs"]?.value as? Bool == true)
+        #expect(scoped.params["provider"]?.value as? String == "webchat")
         #expect(scoped.params["agentId"]?.value as? String == "reviewer")
 
         let global = OpenClawChatGatewayRequests.commandsList(
@@ -1221,7 +1222,7 @@ struct ChatGatewayPayloadCodecTests {
             return
         }
         #expect(event.sessionkey == "agent:main:main")
-        #expect(event.revision.value as? Int == 7)
+        #expect(event.revision == 7)
 
         guard case .chatMetadataChanged = OpenClawChatGatewayPayloadCodec.event(from: EventFrame(
             type: "event",

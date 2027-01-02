@@ -3499,7 +3499,6 @@ button.evidence-matrix-cell {
     border-bottom: 1px solid var(--border);
   }
 
-  /* Width-only collapse still occupies space in the vertical mobile layout. */
   .app-shell--sidebar-collapsed .sidebar,
   .app-shell--evidence-focus .sidebar {
     display: none;

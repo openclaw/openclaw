@@ -20,15 +20,12 @@ const skillLibrary = {
   SkillsLibraryUploadParamsSchema,
 };
 
-// Keep namespace references named so declaration emission does not expand every schema.
 const schemaSources: typeof schemaModules & typeof skillLibrary = {
   ...schemaModules,
   ...skillLibrary,
 };
 type SchemaExportName = Extract<keyof typeof schemaSources, `${string}Schema`>;
 
-// Exported helpers stay outside the generated protocol. Placement and migration
-// schemas retain their existing owner registries, including private schema members.
 const EXCLUDED_SCHEMA_EXPORTS = [
   "AgentOwnershipSchema",
   "ApprovalChannelReviewerSchema",
@@ -69,6 +66,8 @@ const EXCLUDED_SCHEMA_EXPORTS = [
   "MigrationsMemoryApplyParamsSchema",
   "MigrationsMemoryPlanParamsSchema",
   "ModelCatalogProviderOutcomeSchema",
+  "ModelCatalogRevisionSchema",
+  "ModelCatalogTargetSchema",
   "PersonalGitHubAccountSchema",
   "PersonalGitHubGenerationSchema",
   "PlacedSessionsSendSchema",
@@ -126,6 +125,8 @@ const EXCLUDED_SCHEMA_EXPORTS = [
   "UsersListChannelIdentitiesResultSchema",
   "UsersLinkEmailParamsSchema",
   "UsersLinkEmailResultSchema",
+  "UsersCreateParamsSchema",
+  "UsersCreateResultSchema",
   "UsersMergeParamsSchema",
   "UsersMergeResultSchema",
   "UsersListParamsSchema",

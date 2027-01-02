@@ -1,4 +1,3 @@
-// Publishes internal mutation notifications after Gateway session patch calls.
 import type {
   SessionPatchHookContext,
   SessionPatchHookEvent,
@@ -9,8 +8,6 @@ import {
   triggerInternalHook,
 } from "../hooks/internal-hooks.js";
 
-// Session patch hooks are fire-and-forget internal hooks. The context is cloned
-// so hook listeners cannot mutate the live session entry or patch object.
 export function triggerSessionPatchHook(
   params: SessionPatchHookContext & Pick<SessionPatchHookEvent, "sessionKey">,
 ): void {

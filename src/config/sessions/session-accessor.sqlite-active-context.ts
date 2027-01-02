@@ -16,7 +16,6 @@ type ActiveContextReadOptions = SessionTranscriptActiveContextReadOptions & {
   transaction?: CurrentTranscriptProjection["database"];
 };
 
-/** Read an active branch bounded by replay limits or the complete compaction window. */
 export function readSessionTranscriptBoundedActiveContextCore(
   scope: SessionTranscriptReadScope,
   options: ActiveContextReadOptions,

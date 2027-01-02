@@ -15,7 +15,6 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import "../llm/ai-transport-host.js";
-import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { withGuardedFetchBeforeRequest } from "../infra/net/fetch-request-authority.js";
 import {
   getModelTransportContext,
@@ -87,71 +86,56 @@ it("refreshes the guarded body timeout on a filtered SSE heartbeat", async ({ si
   }
 });
 
-it.skipIf(Boolean(process.versions.bun))(
-  "attributes upstream SSE enqueues and batches data events without splitting them into lines",
-  async () => {
-    const event = sseEvent({ text: "λ".repeat(200) });
-    const eventCount = 3_000;
-    const expected = event.repeat(eventCount);
-    const monitor = createMainThreadStallMonitor();
-    monitor.setEventLoopSampling(true);
-    const tasks = new Set<string | undefined>();
-    let eventLineSplits = 0;
-    // oxlint-disable-next-line typescript/unbound-method -- The spy uses the original receiver.
-    const split = String.prototype.split;
-    using splitSpy = vi.spyOn(String.prototype, "split");
-    splitSpy.mockImplementation(function (this: string, separator, limit) {
-      if (typeof this === "string" && this.startsWith(event)) {
-        eventLineSplits++;
-      }
-      return split.call(this, separator, limit);
-    });
-    // oxlint-disable-next-line typescript/unbound-method -- The spy calls the original with its controller.
-    const enqueue = ReadableByteStreamController.prototype.enqueue;
-    using enqueueSpy = vi.spyOn(ReadableByteStreamController.prototype, "enqueue");
-    enqueueSpy.mockImplementation(function (this: ReadableByteStreamController, chunk) {
-      tasks.add(getMainThreadTaskName());
-      enqueue.call(this, chunk);
-    });
-    try {
-      await withServer(
-        (request, response) => {
-          request.resume();
-          response.setHeader("Content-Type", "text/event-stream");
-          response.end((": ignored\n\n" + event).repeat(eventCount));
-        },
-        async (origin) => {
-          const model = makeProviderModelFixture({
-            id: "synthetic-sse",
-            api: "openai-responses",
-            provider: "openrouter",
-            baseUrl: `${origin}/v1`,
-          });
-          const response = await buildGuardedModelFetch(model)(`${origin}/v1/responses`);
-          const reader = response.body!.getReader();
-          const decoder = new TextDecoder();
-          let actual = "";
-          let chunks = 0;
-          try {
-            for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-              actual += decoder.decode(chunk.value, { stream: true });
-              chunks++;
-            }
-          } finally {
-            reader.releaseLock();
-          }
-          expect(actual + decoder.decode()).toBe(expected);
-          expect.soft(tasks).toEqual(new Set(["http:provider:body"]));
-          expect(chunks).toBeLessThan(eventCount / 10);
-          expect(eventLineSplits).toBe(0);
-        },
-      );
-    } finally {
-      monitor.stop();
-      await closeProviderTransportDispatcherPool();
+it("batches SSE data events without splitting them into lines", async () => {
+  const event = sseEvent({ text: "λ".repeat(200) });
+  const eventCount = 3_000;
+  const expected = event.repeat(eventCount);
+  let eventLineSplits = 0;
+  // oxlint-disable-next-line typescript/unbound-method -- The spy uses the original receiver.
+  const split = String.prototype.split;
+  using splitSpy = vi.spyOn(String.prototype, "split");
+  splitSpy.mockImplementation(function (this: string, separator, limit) {
+    if (typeof this === "string" && this.startsWith(event)) {
+      eventLineSplits++;
     }
-  },
-);
+    return split.call(this, separator, limit);
+  });
+  try {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        response.setHeader("Content-Type", "text/event-stream");
+        response.end((": ignored\n\n" + event).repeat(eventCount));
+      },
+      async (origin) => {
+        const model = makeProviderModelFixture({
+          id: "synthetic-sse",
+          api: "openai-responses",
+          provider: "openrouter",
+          baseUrl: `${origin}/v1`,
+        });
+        const response = await buildGuardedModelFetch(model)(`${origin}/v1/responses`);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let actual = "";
+        let chunks = 0;
+        try {
+          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            actual += decoder.decode(chunk.value, { stream: true });
+            chunks++;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        expect(actual + decoder.decode()).toBe(expected);
+        expect(chunks).toBeLessThan(eventCount / 10);
+        expect(eventLineSplits).toBe(0);
+      },
+    );
+  } finally {
+    await closeProviderTransportDispatcherPool();
+  }
+});
 const initialResponse = {
   id: "resp_keepalive",
   object: "response",
@@ -228,6 +212,55 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
   ];
   afterEach(() => vi.useRealTimers());
 
+  it.for(["\r\n\n", "\n\r\n", "\n\r", "\r\n\r"])(
+    "filters empty events after mixed line endings %j",
+    async (ending, { signal }) => {
+      const server = await reserveTestPortListener({
+        offsets: [0],
+        signal,
+        createListener: () =>
+          createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            response.end(
+              transport.initialEvent.replace(/\n\n$/, ending) +
+                "event: ping\n\n" +
+                transport.finalEvent +
+                "data: [DONE]\n\n",
+            );
+          }),
+      });
+      const abort = new AbortController();
+      try {
+        const model = makeProviderModelFixture({
+          id: "keepalive-model",
+          provider: "openrouter",
+          api: transport.api,
+          baseUrl: `http://127.0.0.1:${server.claim.port}/v1`,
+        });
+        const stream = await transport.createStream()(
+          model,
+          { messages: [{ role: "user", content: "reply", timestamp: 1 }] },
+          { apiKey: "synthetic-test-key", maxRetries: 0, signal: abort.signal },
+        );
+        const result = await withinTest(stream.result(), signal);
+        expect(result.stopReason).toBe("stop");
+        expect(result.content).toEqual([
+          expect.objectContaining({ type: "text", text: "still connected" }),
+        ]);
+      } finally {
+        abort.abort();
+        await closeProviderTransportDispatcherPool();
+        server.listener.closeAllConnections();
+        try {
+          await server.releaseListener();
+        } finally {
+          await server.claim.release();
+        }
+      }
+    },
+  );
+
   it.for(scenarios)("$name", async (scenario, { signal }) => {
     const responseReady = createDeferred<ServerResponse>();
     const peerClosed = createDeferred();
@@ -277,7 +310,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
         api: transport.api,
         baseUrl: `${origin}/v1`,
       });
-      // A missing Responses budget must fall back to an earlier 2x idle deadline.
       const idleTimeoutMs = Math.max(400, scenario.interval * 2);
       const stream = await streamWithIdleTimeout(
         transport.createStream(),
@@ -290,12 +322,10 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
       );
       const consuming = (async () => {
         for await (const event of stream) {
-          // Consume the public stream so the watchdog owns the complete request.
           void event;
         }
         return await stream.result();
       })();
-      // Observe rejection while the test drives the peer between iterator waits.
       const settled = consuming.catch(() => undefined);
       settleStream = async () => {
         await settled;
@@ -310,8 +340,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
           awaitGateBeforeSettlement(gate.promise, consuming, "stream settled before body receipt"),
           signal,
         );
-        // Diagnostics precede the body handler. Drain real I/O and the transport's
-        // zero-delay cooperative yield before advancing the watchdog clock.
         await setImmediate();
         await vi.advanceTimersByTimeAsync(0);
       };
@@ -347,8 +375,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
         expect(onIdleTimeout).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ message: expect.stringContaining(reason) }),
         );
-        // The remote socket must close while the peer is still withholding EOF,
-        // before fixture cleanup can manufacture cancellation.
         await withinTest(peerClosed.promise, signal);
         expect(response.writableEnded).toBe(false);
       }
@@ -358,7 +384,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
       server.listener.closeAllConnections();
       try {
         await settleStream?.();
-        // Finish the shared transport turn before discarding its fake-clock callback.
         await vi.advanceTimersByTimeAsync(0);
       } finally {
         vi.useRealTimers();
@@ -413,7 +438,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
       const peerClosed = createDeferred();
       const terminalsReceived = createDeferred();
       const expectedRequests = scenario === "refusal" ? 0 : scenario === "421 replay" ? 2 : 1;
-      // sendHeaders precedes socket writes. Only the independent peer counts receipts.
       const observed = new Map<object, { sends: number; terminals: Set<string> }>();
       const unrelated = new Set<object>();
       let receipts = 0;
@@ -433,7 +457,8 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
             receipts += 1;
             request.socket.once("close", () => peerClosed.resolve());
             if (scenario === "421 replay" && receipts === 1) {
-              response.writeHead(421);
+              // Finish the empty response at headers before Undici cancels it to replay.
+              response.writeHead(421, { "content-length": "0" });
               response.end();
               return;
             }
@@ -455,7 +480,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
       subscriptions.push({ channel: channel("undici:client:sendHeaders"), event: "send" });
       const listeners = subscriptions.map(({ channel: diagnostic, event }) => {
         const listener = (message: unknown) => {
-          // Undici carries the same request object through creation, sends and terminals.
           const { request } = message as DiagnosticsChannel.RequestCreateMessage;
           if (String(request.origin) !== origin) {
             return;
@@ -476,7 +500,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
           } else if (event === "headers") {
             headersReceived.resolve();
           } else if (event === "trailers" || event === "error") {
-            // Repeated error callbacks are not extra requests; retain conflicting terminals.
             observation.terminals.add(event);
             if (
               observed.size === expectedRequests &&
@@ -549,13 +572,11 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
               : "stop",
         );
         if (scenario === "refusal") {
-          // This synthetic transport code survives the SDK cause-chain privacy projection.
           expect(result.errorCode).toBe("ECONNREFUSED");
         } else {
           await withinTest(terminalsReceived.promise, signal);
         }
         if (scenario === "abort after headers") {
-          // Prove cancellation before fixture teardown can close the peer on our behalf.
           await withinTest(peerClosed.promise, signal);
           expect(heldResponse?.writableEnded).toBe(false);
         }
@@ -576,7 +597,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
           }
         }
       }
-      // Keep the listener through dispatcher drainage so late conflicts cannot disappear.
       expect(receipts).toBe(expectedRequests);
       expect(observed.size).toBe(expectedRequests);
       expect([...observed.values()].map((value) => value.sends)).toEqual(

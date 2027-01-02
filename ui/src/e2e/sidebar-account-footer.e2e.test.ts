@@ -159,7 +159,6 @@ suite.define(() => {
       authMethod: "token",
       authMode: "token",
       subscriptionInitialHistory: false,
-      // Warm reload deliberately holds hello; observe cached chrome before roster readiness.
       awaitInitialRoster: false,
       methodResponses: {
         "chat.startup": {
@@ -250,7 +249,6 @@ suite.define(() => {
       await page.waitForFunction(
         () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
       );
-      // The grace window suppresses feedback, not the fixed connection slot.
       expect.soft(await readChrome()).toEqual(connected);
       await waitForControlUiGatewayReconnecting(page);
       await capture("reconnecting");

@@ -54,21 +54,26 @@ export function renderWorkSessionsPage(
   result: PersonWorkSessions,
   offset: number,
   login?: string,
+  hasPersonPage = false,
 ): string {
   const page = href(ctx.basePath, "sessions");
   const personQuery = login ? `person=${encodeURIComponent(login)}&` : "";
+  const personLink =
+    login && hasPersonPage
+      ? `<div class="breadcrumbs"><a data-report-nav="return" href="${escapeHtml(href(ctx.basePath, "people", login))}">Back to @${escapeHtml(login)}</a></div>`
+      : "";
   const previous =
     offset > 0
-      ? `<a class="oc-action oc-action-ghost" href="${escapeHtml(page)}?${personQuery}offset=${Math.max(0, offset - WORK_SESSIONS_PAGE_SIZE)}">Newer sessions</a>`
+      ? `<a data-report-nav="page" class="oc-action oc-action-ghost" href="${escapeHtml(page)}?${personQuery}offset=${Math.max(0, offset - WORK_SESSIONS_PAGE_SIZE)}">Newer sessions</a>`
       : "";
   const next =
     result.available && result.nextOffset !== undefined
-      ? `<a class="oc-action" href="${escapeHtml(page)}?${personQuery}offset=${result.nextOffset}">Older sessions</a>`
+      ? `<a data-report-nav="page" class="oc-action" href="${escapeHtml(page)}?${personQuery}offset=${result.nextOffset}">Older sessions</a>`
       : "";
   return shell(
     ctx,
     "Work sessions",
-    `<header class="people-header"><div><div class="oc-eyebrow">on this server</div><h1>${login ? `Current work / owned sessions for @${escapeHtml(login)}` : "Work sessions"}</h1><p>Open a conversation to see the work behind it. Owners and status come from the current session, not GitHub activity counts.</p><p class="muted">Most recent activity first. Archived, incognito, automated, and hidden subagent sessions are excluded. Access follows your session permissions.</p></div><a class="oc-action oc-action-ghost" href="${escapeHtml(page)}${login ? `?person=${encodeURIComponent(login)}` : ""}">Refresh</a></header><section class="oc-card" aria-label="Work sessions">${workSessionList(ctx, result)}</section><nav class="actions" aria-label="Session pages">${previous}${next}</nav>`,
+    `<header class="people-header"><div>${personLink}<div class="oc-eyebrow">on this server</div><h1>${login ? `Current work / owned sessions for @${escapeHtml(login)}` : "Work sessions"}</h1><p>Open a conversation to see the work behind it. Owners and status come from the current session, not GitHub activity counts.</p><p class="muted">Most recent activity first. Archived, incognito, automated, and hidden subagent sessions are excluded. Access follows your session permissions.</p></div><a class="oc-action oc-action-ghost" href="" data-report-refresh>Refresh</a></header><section class="oc-card" aria-label="Work sessions">${workSessionList(ctx, result)}</section><nav class="actions" aria-label="Session pages">${previous}${next}</nav>`,
     "sessions",
   );
 }
@@ -77,10 +82,12 @@ export function renderPersonWorkSessions(
   ctx: PageContext,
   login: string,
   result: PersonWorkSessions,
+  fromPersonPage = false,
 ): string {
+  const opener = fromPersonPage ? ' id="report-owned-sessions" data-report-nav="open"' : "";
   const all =
     result.available && result.nextOffset !== undefined
-      ? `<a class="oc-action oc-action-ghost" href="${escapeHtml(href(ctx.basePath, "sessions"))}?person=${encodeURIComponent(login)}">All owned sessions <span aria-hidden="true">→</span></a>`
+      ? `<a${opener} class="oc-action oc-action-ghost" href="${escapeHtml(href(ctx.basePath, "sessions"))}?person=${encodeURIComponent(login)}">All owned sessions <span aria-hidden="true">→</span></a>`
       : "";
   return `<section class="person-work-sessions" aria-label="Current work / owned sessions"><h3>Current work / owned sessions</h3><p class="section-note">Visible to you now, not activity from this report period.</p>${workSessionList(ctx, result)}${all}</section>`;
 }

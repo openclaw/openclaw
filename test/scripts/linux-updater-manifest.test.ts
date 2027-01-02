@@ -684,7 +684,6 @@ it.each(["present", "withdrawn", "replaced", "changed-digest", "missing-appimage
     const exe = "OpenClaw-2026.9.4-windows-x86_64.exe";
     const exeSha256 = "e".repeat(64);
     const remote = fixture({}, (state) => {
-      // The immutable checksum file keeps the withdrawn companion's row.
       const source = publishedRelease({ name: exe, sha256: exeSha256 });
       const removed = {
         withdrawn: exe,

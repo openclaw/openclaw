@@ -16,7 +16,6 @@ import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { i18n, isSupportedLocale, type Locale } from "../../i18n/index.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 
-/** Resolves preference provenance and delegates changes to the canonical preference owners. */
 export function createConfigPagePreferences(context: ApplicationContext, invalidate: () => void) {
   const settings = () => context.theme.settings;
 

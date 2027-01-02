@@ -7,7 +7,7 @@ import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/
 import { isShallowEqualSessionRow } from "../../lib/sessions/session-row-equality.ts";
 import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 
-type ChildQuery = ReturnType<typeof childSessionListQuery> & { agentId?: string };
+type ChildQuery = ReturnType<typeof childSessionListQuery> & { subagentRequesterAgentId?: string };
 export type ChildView = "working" | "finished";
 type ChildList = {
   query: ChildQuery & { subagentView: ChildView };
@@ -18,7 +18,7 @@ type ChildList = {
   verifyThrough?: number;
   requestedRows?: number;
   previousPrefix?: readonly GatewaySessionRow[];
-  handoff?: { after: number; visible: Set<string>; departed?: GatewaySessionRow[] };
+  handoff?: { after: number; visible: Set<string>; departed: GatewaySessionRow[] };
   covering?: Promise<void>;
   retryCoverage?: boolean;
 };
@@ -51,15 +51,33 @@ function rememberDepth(branch: Branch, saved: Map<string, RevealedDepth>): void 
   }
 }
 
-// Windows can publish opposite sides of a transition in either order. Never
-// merge run fields across session generations or draw Stop from an ambiguous row.
+function settledTransfer(list: ChildList, row: GatewaySessionRow): boolean {
+  return (
+    list.query.subagentView === "finished" &&
+    !list.error &&
+    !list.retryCoverage &&
+    !row.archived &&
+    Boolean(row.status) &&
+    row.status !== "queued" &&
+    row.status !== "running" &&
+    !isUnfinishedSubagent(row)
+  );
+}
+
 function branchRows(branch: Branch): { rows: readonly GatewaySessionRow[]; conflict: boolean } {
   const visible = (list?: ChildList) => {
     const result = list?.snapshot?.result;
     const handoff = list?.handoff;
-    return result && handoff
-      ? { ...result, sessions: result.sessions.filter((row) => handoff.visible.has(row.key)) }
-      : result;
+    if (!list || !result || !handoff) {
+      return result;
+    }
+    const sessions = handoff.departed.filter((row) => settledTransfer(list, row));
+    for (const row of result.sessions) {
+      if (handoff.visible.has(row.key)) {
+        sessions.push(row);
+      }
+    }
+    return { ...result, sessions };
   };
   const working = visible(branch.windows.working);
   const finished = visible(branch.windows.finished);
@@ -122,25 +140,25 @@ function nextOffset(list: ChildList) {
   if (page.hasMore) {
     return page.nextOffset ?? page.count;
   }
-  // A row can move ahead of the preceding offset while the user pages.
   return page.totalCount !== undefined && page.count < page.totalCount ? 0 : null;
 }
 
-function completeWindow(list: ChildList): boolean {
+function hasFullPage(list: ChildList): boolean {
   return (
     Boolean(list.snapshot?.result) &&
     list.snapshot?.readSucceeded !== false &&
-    !list.snapshot?.loading &&
     !list.error &&
     list.verifyThrough === undefined &&
     nextOffset(list) == null
   );
 }
 
-/** Observe working families first; each explicit continuation extends one managed window. */
+function completeWindow(list: ChildList): boolean {
+  return !list.snapshot?.loading && hasFullPage(list);
+}
+
 export class SubagentsPanelChildren {
   private readonly branches = new Map<string, Branch>();
-  // Only explicit page depth survives an off-page handoff; dormant rows keep no observers.
   private readonly revealed: Map<string, RevealedDepth>;
   private presented = new Set<string>();
   private applying = false;
@@ -148,6 +166,7 @@ export class SubagentsPanelChildren {
   private more: Partial<Record<ChildView, ChildList>> = {};
   private appending?: { list: ChildList; done: Promise<void> };
   private retry?: ChildList;
+  private readonly unsubscribe: () => void;
 
   constructor(
     private readonly sessions: SessionCapability,
@@ -160,6 +179,27 @@ export class SubagentsPanelChildren {
     },
   ) {
     this.revealed = new Map(options.revealedDepths);
+    this.unsubscribe = sessions.subscribe(({ deletedSessions }) => {
+      if (!deletedSessions.length) {
+        return;
+      }
+      let changed = false;
+      for (const branch of this.branches.values()) {
+        const handoff = branch.windows.finished?.handoff;
+        if (handoff) {
+          const kept = handoff.departed.filter((row) => !this.deleted(row));
+          changed ||= kept.length !== handoff.departed.length;
+          handoff.departed = kept;
+        }
+      }
+      if (changed) {
+        this.publish();
+      }
+    });
+  }
+
+  private deleted(row: GatewaySessionRow): boolean {
+    return this.sessions.deletionState(row.key, row.agentId, row.sessionId) !== undefined;
   }
 
   revealedDepths(): SubagentsPanelDepths {
@@ -242,9 +282,7 @@ export class SubagentsPanelChildren {
       return;
     }
     if (sample === handoff.after) {
-      // A replay cannot establish absence or revive a previously held run. A
-      // newly returned row in the other group positively identifies its move.
-      if (!list.previousPrefix || !handoff.departed) {
+      if (!list.previousPrefix || !handoff.departed.length) {
         return;
       }
       const held = new Set(list.previousPrefix.map((row) => row.key));
@@ -284,20 +322,20 @@ export class SubagentsPanelChildren {
       return;
     }
     const present = new Set(after.sessions.map((row) => row.key));
-    const departed = before.sessions.filter((row) => !present.has(row.key));
+    const departed = before.sessions.filter((row) => !present.has(row.key) && !this.deleted(row));
     if (!departed.length) {
       return;
-    }
-    // One source window bounds the evidence retained for equal-time replies.
-    // Overlapping departures instead require a newer covering prefix.
-    if (other.handoff) {
-      other.handoff.departed = undefined;
     }
     const handoff = (other.handoff ??= {
       after: after.ts,
       visible: new Set(other.snapshot?.result?.sessions.map((session) => session.key)),
-      departed,
+      departed: [],
     });
+    const leaving = new Set(departed.map((row) => row.key));
+    handoff.departed = [
+      ...departed,
+      ...handoff.departed.filter((row) => !present.has(row.key) && !leaving.has(row.key)),
+    ];
     handoff.after = Math.max(handoff.after, after.ts);
     for (const row of departed) {
       handoff.visible.delete(row.key);
@@ -310,8 +348,6 @@ export class SubagentsPanelChildren {
     void this.coverDepartures(other);
   }
 
-  // A departure gets one automatic offset-zero read of the held window. Only
-  // its Gateway sample can confirm the held window; an older reply exposes Retry.
   private coverDepartures(list: ChildList, retry = false): Promise<void> | undefined {
     if (
       list.covering ||
@@ -327,13 +363,15 @@ export class SubagentsPanelChildren {
     list.covering = Promise.resolve()
       .then(async () => {
         if (this.current(list) && list.handoff && !list.snapshot?.loading) {
+          const after = list.handoff.after;
           await this.read(list, undefined, list.requestedRows);
-          list.retryCoverage = Boolean(list.handoff);
+          list.retryCoverage = list.handoff?.after === after;
         }
       })
       .finally(() => {
         list.covering = undefined;
         if (this.current(list)) {
+          void this.coverDepartures(list);
           this.publish();
         }
       });
@@ -375,7 +413,6 @@ export class SubagentsPanelChildren {
   }
 
   private refreshBranch(branch: Branch): Promise<void> {
-    // Siblings disappearing in one publication share one covering read.
     return (branch.refreshing ??= Promise.resolve()
       .then(async () => {
         if (this.current() && this.branches.get(branch.key) === branch) {
@@ -433,8 +470,6 @@ export class SubagentsPanelChildren {
       void this.refreshBranch(branch);
       return true;
     }
-    // A previously childless coordinator has no child observations. Its own
-    // containing window can publish the new links that establish this branch.
     const containing = containingParent ? this.branches.get(containingParent) : undefined;
     const list = Object.values(containing?.windows ?? {}).find((window) =>
       window.snapshot?.result?.sessions.some((row) => row.key === parentKey),
@@ -484,8 +519,6 @@ export class SubagentsPanelChildren {
           return;
         }
         if (list.verifyThrough !== undefined) {
-          // The append may have consumed the last cursor before its covering
-          // read failed. Retry that demand even when the cursor is now null.
           await this.read(list, undefined, list.verifyThrough);
           return;
         }
@@ -499,8 +532,6 @@ export class SubagentsPanelChildren {
           list.requestedRows ?? 0,
           Math.min(wanted, before?.totalCount ?? wanted),
         );
-        // Equal counts can mask a replacement before the cursor. Read the last
-        // requested window as one authoritative prefix before declaring it complete.
         if (
           offset === 0 ||
           (before?.totalCount !== undefined && offset + list.query.limit >= before.totalCount)
@@ -559,7 +590,6 @@ export class SubagentsPanelChildren {
       branch.absence = undefined;
       this.branches.set(parent, branch);
       const working = this.observe(query, "working", branch);
-      // The first finished page is a bounded preview. It never holds up known working rows.
       if (working.snapshot?.result && !working.error) {
         this.observe(query, "finished", branch);
       }
@@ -578,11 +608,8 @@ export class SubagentsPanelChildren {
         if (!isSubagentsPanelSession(session) || seen.has(session.key)) {
           continue;
         }
-        // Accepted rows can settle before the working and finished windows revalidate.
         seen.add(session.key);
         rows.push({ session, depth, parentKey: parent });
-        // A live worker sets the activity flag for its own run. An idle
-        // coordinator can still announce a working child before links arrive.
         if (
           this.options.includeDescendants &&
           (session.childSessions?.length ||
@@ -637,9 +664,12 @@ export class SubagentsPanelChildren {
       !pageable.length &&
       !this.appending &&
       this.branches.size === retained.size &&
-      !covering &&
-      lists.every(completeWindow);
-    if (complete) {
+      lists.every(
+        (list) =>
+          hasFullPage(list) &&
+          (!list.handoff || list.handoff.departed.every((row) => settledTransfer(list, row))),
+      );
+    if (complete && !covering && lists.every((list) => !list.snapshot?.loading)) {
       this.revealed.clear();
     }
     this.options.changed({
@@ -682,8 +712,6 @@ export class SubagentsPanelChildren {
         branch.absence.confirmed = true;
       }
       if (!failed.length && !branch.absence?.confirmed) {
-        // Working and finished can replace their windows in either order.
-        // Keep expanded descendants until the parent confirms their absence.
         if (!branch.absence) {
           const absence = { confirmed: false };
           branch.absence = absence;
@@ -729,6 +757,7 @@ export class SubagentsPanelChildren {
 
   dispose(): void {
     this.disposed = true;
+    this.unsubscribe();
     for (const branch of this.branches.values()) {
       this.release(branch);
     }

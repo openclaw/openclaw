@@ -19,12 +19,10 @@ function addFilePaths(target: Set<string>, value: unknown): void {
   }
 }
 
-/** Create an empty file-operation accumulator. */
 export function createFileOps(): FileOperations {
   return { read: new Set(), written: new Set(), edited: new Set() };
 }
 
-/** Restore file metadata recorded by an earlier compaction or branch summary. */
 export function mergeSummaryFileOperations(
   fileOps: FileOperations,
   details: { readFiles: string[]; modifiedFiles: string[] },
@@ -46,7 +44,6 @@ export type FileOperationMessageFact =
     }
   | { role: "other" };
 
-/** Row-local paths and outcome facts; arguments and result payloads never escape. */
 export function collectFileOperationMessageFact(
   message: AgentMessage,
   identities?: WeakMap<ToolCall, FileOperationCallFact>,
@@ -87,7 +84,6 @@ export function collectFileOperationMessageFact(
       addFilePaths(edited, summary?.modified);
     }
   }
-  // Deleted paths no longer exist for a continuation to inspect, so omit them.
   return {
     role: "toolResult",
     id: copyString(message.toolCallId),
@@ -98,7 +94,6 @@ export function collectFileOperationMessageFact(
   };
 }
 
-/** Recompute outcomes over this exact selection, preserving repeated call occurrences. */
 export function extractFileOpsFromFacts(
   messages: readonly FileOperationMessageFact[],
   fileOps: FileOperations,
@@ -153,7 +148,6 @@ export function extractFileOpsFromFacts(
   }
 }
 
-/** Array callers preserve object-alias outcomes while sharing the fact reducer. */
 export function extractFileOpsFromMessages(
   messages: readonly AgentMessage[],
   fileOps: FileOperations,
@@ -165,7 +159,6 @@ export function extractFileOpsFromMessages(
   );
 }
 
-/** Compute sorted read-only and modified file lists from accumulated operations. */
 export function computeFileLists(fileOps: FileOperations): {
   readFiles: string[];
   modifiedFiles: string[];
@@ -176,10 +169,6 @@ export function computeFileLists(fileOps: FileOperations): {
   return { readFiles: readOnly, modifiedFiles };
 }
 
-// File lists ratchet across compactions (prior summary entries merge into the
-// next accumulation), so an unbounded join grows without limit in long
-// sessions. Hard caps keep the model-visible section bounded per the
-// context-budget invariant; overflow collapses to a "...and N more" line.
 const MAX_FILE_OPS_LIST_CHARS = 900;
 
 function formatBoundedFileList(tag: string, files: string[], maxChars: number): string {
@@ -210,12 +199,10 @@ function formatBoundedFileList(tag: string, files: string[], maxChars: number): 
   return lines.length > 0 ? `${openTag}${lines.join("").trimEnd()}${closeTag}` : "";
 }
 
-/** Format file lists as bounded summary metadata tags. */
 export function formatFileOperations(readFiles: string[], modifiedFiles: string[]): string {
   const sections = [
     formatBoundedFileList("read-files", readFiles, MAX_FILE_OPS_LIST_CHARS),
     formatBoundedFileList("modified-files", modifiedFiles, MAX_FILE_OPS_LIST_CHARS),
   ].filter(Boolean);
-  // Both 900-character lists and their separators fit the 2,000-character section cap.
   return sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "";
 }

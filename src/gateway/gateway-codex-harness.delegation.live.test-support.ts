@@ -4,14 +4,12 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { bundledPluginFileAt } from "openclaw/plugin-sdk/test-fixtures";
 import { expect } from "vitest";
 import { z } from "zod";
-import type {
-  EventFrame,
-  SessionsResolveResult,
-} from "../../packages/gateway-protocol/src/index.js";
+import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import {
   finalizeManagedChild,
   loadManagedChildSpawner,
@@ -24,8 +22,13 @@ import {
   parseCodexHarnessModelKey as parseModelKey,
   extractAssistantTexts,
 } from "../../test/helpers/gateway-codex-harness.js";
+import {
+  normalizeAcceptedSessionSpawnResult,
+  type AcceptedSessionSpawn,
+} from "../agents/accepted-session-spawn.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import type { GatewayClient } from "./client.js";
 import {
   connectTestGatewayClient,
@@ -42,40 +45,97 @@ type Command = (params: {
   expectedText: string | string[];
 }) => Promise<string>;
 type Log = (step: string, details?: Record<string, unknown>) => void;
+type ParentRun = {
+  runId: string;
+  yielded: boolean;
+  acceptedSessionSpawns?: AcceptedSessionSpawn[];
+};
+
 export async function verifyManagedCodexDelegation(params: {
   client: GatewayClient;
   sessionKey: string;
-  runParent: (message: string) => Promise<void>;
+  runParent: (message: string) => Promise<ParentRun>;
   timeoutMs: number;
 }): Promise<void> {
   const label = `bridge-${randomBytes(4).toString("hex")}`;
-  await params.runParent(
+  const parent = await params.runParent(
     [
       `Use sessions_spawn exactly once with label ${label}, mode run, and cleanup keep.`,
       "Ask the child to choose a fresh UUID and reply with just that UUID.",
       "Wait for the child's result, then reply with just the UUID it returned. Do not generate it yourself.",
     ].join("\n"),
   );
-  const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
-    label,
-    spawnedBy: params.sessionKey,
-  });
-  if (!child.ok) {
-    throw new Error(`No unique managed child for ${label}`);
-  }
-  expect(child.key).toContain(":subagent:");
-  const replies = async (sessionKey: string) => {
-    const history = await params.client.request<{ messages: unknown[] }>("chat.history", {
-      sessionKey,
-      limit: 30,
+  const history = async (sessionKey: string) =>
+    (
+      await params.client.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey,
+        limit: 30,
+      })
+    ).messages;
+  const readSpawnReceipts = async () => {
+    const messages = (await history(params.sessionKey)).map(asOptionalRecord);
+    const promptIndex = messages.findLastIndex(
+      (entry) => entry?.role === "user" && extractFirstTextBlock(entry)?.includes(label),
+    );
+    if (promptIndex < 0) {
+      return [];
+    }
+    return messages.slice(promptIndex + 1).flatMap((entry) => {
+      if (entry?.role !== "toolResult" || entry.toolName !== "sessions_spawn") {
+        return [];
+      }
+      const text = extractFirstTextBlock(entry);
+      if (!text) {
+        return [];
+      }
+      try {
+        const receipt = normalizeAcceptedSessionSpawnResult({ details: JSON.parse(text) });
+        return receipt ? [receipt] : [];
+      } catch {
+        return [];
+      }
     });
-    return extractAssistantTexts(history.messages).map((text) => text.trim());
   };
+  const deadline = Date.now() + params.timeoutMs;
+  let receipts = parent.acceptedSessionSpawns ?? [];
+  if (parent.yielded && receipts.length === 0) {
+    await expect
+      .poll(
+        async () => {
+          receipts = await readSpawnReceipts();
+          return receipts.length;
+        },
+        {
+          message: `No accepted sessions_spawn receipt for yielded parent run ${parent.runId} (expected label ${label})`,
+          timeout: params.timeoutMs,
+          interval: 1_000,
+        },
+      )
+      .toBeGreaterThan(0);
+  }
+  if (receipts.length === 0) {
+    receipts = await readSpawnReceipts();
+  }
+  const [receipt] = receipts;
+  if (receipts.length !== 1 || !receipt) {
+    throw new Error(
+      `Expected one accepted sessions_spawn receipt for parent run ${parent.runId}; received ${receipts.length}`,
+    );
+  }
+  const childKey = receipt.childSessionKey;
+  expect(childKey).toContain(":subagent:");
+  const { session } = await params.client.request<{
+    session: { label?: string; spawnedBy?: string } | null;
+  }>("sessions.describe", { key: childKey });
+  expect(session?.spawnedBy).toBe(params.sessionKey);
+  expect(session?.label).toBe(receipt.label);
+  const replies = async (sessionKey: string) =>
+    extractAssistantTexts(await history(sessionKey)).map((text) => text.trim());
   await expect
     .poll(
       async () => {
         const [childReplies, parentReplies] = await Promise.all([
-          replies(child.key),
+          replies(childKey),
           replies(params.sessionKey),
         ]);
         return childReplies.some(
@@ -84,7 +144,7 @@ export async function verifyManagedCodexDelegation(params: {
             parentReplies.includes(text),
         );
       },
-      { timeout: params.timeoutMs, interval: 1_000 },
+      { timeout: Math.max(1, deadline - Date.now()), interval: 1_000 },
     )
     .toBe(true);
 }
@@ -155,7 +215,6 @@ async function seedNativeChildResults(params: {
   } = params;
   const token = randomBytes(4).toString("hex");
   const results = [`FIRST-${token}`, `SECOND-${token}`];
-  // Seed an existing V2 family natively. Gateway turns must keep their managed delegation policy.
   const seed = await runCommandWithTimeout(
     [
       process.execPath,
@@ -184,6 +243,8 @@ async function seedNativeChildResults(params: {
     ],
     {
       ...nativeOptions,
+      // The prompt is in argv; close stdin so Codex does not wait for extra context.
+      input: "",
       baseEnv: { ...nativeOptions.baseEnv, CODEX_API_KEY: instance.env.OPENAI_API_KEY },
     },
   );
@@ -284,7 +345,6 @@ async function verifyNativeChildTakeoverRefusal(params: {
         "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
       ],
     });
-    // No thread ID is supplied: only the retained parent binding can route this native turn.
     await params.command({
       client,
       events,
@@ -316,8 +376,16 @@ async function verifyNativeChildTakeoverRefusal(params: {
   });
 }
 
+export function resolveNativeTakeoverModel(requested: string) {
+  const { provider, modelId } = parseModelKey(requested);
+  const key = `${normalizeProviderId(provider)}/${modelId}`;
+  return key === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : key;
+}
+
 export async function runNativeChildTakeoverProbe({
   modelKey,
+  assertSessionSelection,
+  assertTurnStart,
   authMode,
   timeoutMs,
   thinking,
@@ -328,6 +396,16 @@ export async function runNativeChildTakeoverProbe({
   log,
 }: {
   modelKey: string;
+  assertSessionSelection: (params: {
+    client: GatewayClient;
+    modelKey: string;
+    sessionKey: string;
+  }) => Promise<void>;
+  assertTurnStart: (params: {
+    lifecycle: (Record<string, unknown> | undefined)[];
+    modelId: string;
+    sessionKey: string;
+  }) => void;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -366,7 +444,6 @@ export async function runNativeChildTakeoverProbe({
     const socket = instance.state.path("codex.sock");
     const url = `unix://${socket}`;
     await configure({ ...config, nativeControl: { transport: "unix", url, homeScope: "user" } });
-    // Both Gateway clients need the same writer, including when an ordinary turn follows review.
     const spawn = await loadManagedChildSpawner();
     const startNativeServer = async () => {
       const child = spawn(process.execPath, [nativeHome.codex, "app-server", "--listen", url], {
@@ -414,7 +491,8 @@ export async function runNativeChildTakeoverProbe({
       command: `/model ${modelKey} --runtime codex`,
       expectedText: "Runtime set to codex",
     });
-    const sendParentTurn = async (active: GatewayClient, reply: string) => {
+    const { modelId } = parseModelKey(modelKey);
+    const sendParentTurn = async (active: GatewayClient, reply: string, initial = false) => {
       const runId = randomUUID();
       const result = await active.request(
         "agent",
@@ -423,16 +501,16 @@ export async function runNativeChildTakeoverProbe({
       );
       expect(result.status).toBe("ok");
       expect(extractPayloadText(result.result).trim()).toBe(reply);
-      const ready = events
+      const lifecycle = events
         .filter((event) => event.event === "agent")
         .map((event) => asOptionalRecord(event.payload))
-        .find(
-          (event) =>
-            event?.runId === runId &&
-            event.stream === "codex_app_server.lifecycle" &&
-            asOptionalRecord(event.data)?.phase === "thread_ready",
-        );
-      const parentId = asOptionalRecord(ready?.data)?.threadId;
+        .filter((event) => event?.runId === runId && event.stream === "codex_app_server.lifecycle")
+        .map((event) => asOptionalRecord(event?.data));
+      if (initial) {
+        await assertSessionSelection({ client: active, modelKey, sessionKey });
+        assertTurnStart({ lifecycle, modelId, sessionKey });
+      }
+      const parentId = lifecycle.find((data) => data?.phase === "thread_ready")?.threadId;
       if (typeof parentId !== "string") {
         throw new Error("No native Gateway parent was observed");
       }
@@ -448,7 +526,7 @@ export async function runNativeChildTakeoverProbe({
     const nonce = randomBytes(4).toString("hex");
     const first = `PARENT-FIRST-${nonce}`;
     const second = `PARENT-SECOND-${nonce}`;
-    const parentId = await sendParentTurn(client, first);
+    const parentId = await sendParentTurn(client, first, true);
     expect(await sendParentTurn(client, second)).toBe(parentId);
     const earlierReplies = await replies(client);
     expect(earlierReplies).toEqual(expect.arrayContaining([first, second]));

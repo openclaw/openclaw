@@ -298,7 +298,6 @@ it.each(["unregister", "owner-close", "abort"] as const)(
         const expectedError =
           closure === "owner-close" ? "fixture native owner closed" : "registration is inactive";
         await expect(preparation).rejects.toThrow(expectedError);
-        // Invocation cancellation stops its wait before preparation rechecks the owner.
         expectInvalidRequest(await invocation, closure === "abort" ? "aborted" : expectedError);
         expect(requester.mock.calls.length).toBe(0);
       } finally {

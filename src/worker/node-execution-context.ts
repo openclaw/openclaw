@@ -1,8 +1,6 @@
 import path from "node:path";
 import { z } from "zod";
 
-// The dedicated launcher selects its installed paths and public tool data. Dynamic
-// data is serialized under one name and cannot define environment variables.
 const absolutePath = z
   .string()
   .min(1)
@@ -26,7 +24,6 @@ export function parseNodeExecutionContext(
   try {
     return NodeExecutionContextSchema.parse(JSON.parse(value));
   } catch {
-    // The launcher may have supplied invalid private input. Keep its contents out of logs.
     throw new Error("Invalid dedicated node worker execution configuration");
   }
 }

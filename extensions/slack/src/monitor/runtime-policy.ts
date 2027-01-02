@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/allow-from";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeMainKey } from "openclaw/plugin-sdk/routing";
@@ -25,6 +26,7 @@ import {
 } from "../accounts.js";
 import {
   mergeSlackBoundChannelEntries,
+  parseSlackChannelMention,
   setSlackChannelPolicyBindings,
 } from "../channel-policy-state.js";
 import { formatSlackError } from "../errors.js";
@@ -51,6 +53,11 @@ type SlackRuntimePolicyContext = ReturnType<typeof resolveSlackMonitorPolicy> & 
     eventScope?: SlackEventScope,
   ) => SlackMessageEvent["channel_type"] | undefined;
   resolveSlackSystemEventRoute: ReturnType<typeof createSlackSystemEventRouteResolver>;
+  resolveChannelName: (
+    channelId: string,
+    eventScope?: SlackEventScope,
+    mode?: "fresh",
+  ) => Promise<{ name?: string }>;
   readRuntimeContext: () => Promise<unknown>;
   isRuntimePolicyCurrent: () => boolean;
 };
@@ -97,6 +104,8 @@ export function resolveSlackMonitorPolicy(
     threadInheritParent: slack.thread?.inheritParent ?? false,
     textLimit: resolveTextChunkLimit(cfg, "slack", accountId, { fallbackLimit: SLACK_TEXT_LIMIT }),
     typingReaction: slack.typingReaction?.trim() ?? "",
+    mediaMaxBytes: (slack.mediaMaxMb ?? 20) * 1024 * 1024,
+    mediaLimit: resolveChannelMediaLimit({ cfg, channel: "slack", accountId }),
   };
 }
 
@@ -117,8 +126,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
       const cfg = readConfig();
       const identity = ctx.installationIdentity;
       if (!current || current.cfg !== cfg || current.identity !== identity) {
-        // Identity and transport caches stay monitor-owned; policy and name resolution
-        // finish on an unpublished snapshot so later reloads cannot rewrite admitted work.
         // SAFETY: The prototype supplies the complete typed monitor; only policy fields are replaced.
         const next = Object.create(ctx) as T;
         const mutableNext: SlackRuntimePolicyContext = next;
@@ -150,7 +157,6 @@ export function createSlackRuntimeContextReader<T extends SlackRuntimePolicyCont
           throw error;
         }
       }
-      // A lookup does not admit work; resolve again if its policy changed while waiting.
     }
   };
 }
@@ -174,7 +180,6 @@ function resolveStableSlackUserIdEntry(raw: string): string | undefined {
 async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveToken: string) {
   const channelBindings = new Map<string, string>();
   if (ctx.installationIdentity.kind !== "workspace") {
-    // Only workspace installs resolve channel names; drop bindings from an earlier identity.
     setSlackChannelPolicyBindings(ctx.accountId, channelBindings);
   }
   if (ctx.installationIdentity.kind === "enterprise") {
@@ -191,34 +196,29 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
   if (ctx.installationIdentity.kind !== "workspace") {
     return;
   }
-  if (channelsConfig && Object.keys(channelsConfig).length > 0) {
+  const channelEntries = Object.keys(channelsConfig ?? {}).filter((key) => key !== "*");
+  if (channelEntries.length > 0) {
     try {
-      const entries = Object.keys(channelsConfig).filter((key) => key !== "*");
-      if (entries.length > 0) {
-        const resolved = await resolveSlackChannelAllowlist({ token: resolveToken, entries });
-        const mapping: string[] = [];
-        const unresolved: string[] = [];
-        for (const entry of resolved) {
-          const source = channelsConfig?.[entry.input];
-          if (!source) {
-            continue;
-          }
-          if (!entry.resolved || !entry.id) {
-            unresolved.push(entry.input);
-            continue;
-          }
-          const resolvedLabel = formatSlackChannelResolved(entry);
-          if (resolvedLabel) {
-            mapping.push(resolvedLabel);
-          }
-          channelBindings.set(entry.input, entry.id);
+      const resolved = await resolveSlackChannelAllowlist({
+        token: resolveToken,
+        entries: channelEntries,
+      });
+      const mapping: string[] = [];
+      for (const entry of resolved) {
+        if (!channelsConfig?.[entry.input] || !entry.resolved || !entry.id) {
+          continue;
         }
-        channelsConfig = mergeSlackBoundChannelEntries(channelsConfig, channelBindings);
-        ctx.channelsConfig = channelsConfig;
-        summarizeMapping("slack channels", mapping, unresolved, runtime);
+        const resolvedLabel = formatSlackChannelResolved(entry);
+        if (resolvedLabel) {
+          mapping.push(resolvedLabel);
+        }
+        channelBindings.set(entry.input, entry.id);
       }
+      channelsConfig = mergeSlackBoundChannelEntries(channelsConfig, channelBindings);
+      ctx.channelsConfig = channelsConfig;
+      summarizeMapping("slack channels", mapping, [], runtime);
     } catch (err) {
-      runtime.log?.(`slack channel resolve failed; using config entries. ${formatSlackError(err)}`);
+      runtime.log?.(`slack channel lookup failed. ${formatSlackError(err)}`);
     }
   }
 
@@ -259,4 +259,53 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
   }
   summarizeMapping("slack users", mapping, unresolved, runtime);
   ctx.channelsConfigKeys = Object.keys(ctx.channelsConfig ?? {});
+  bindChannelNamesWhenSeen(ctx, channelEntries, channelBindings);
+}
+
+function bindChannelNamesWhenSeen(
+  ctx: SlackRuntimePolicyContext,
+  entries: string[],
+  bindings: Map<string, string>,
+) {
+  const nameOf = (key: string) => {
+    const { id, name } = parseSlackChannelMention(key);
+    return id || bindings.has(key) || /^team:/i.test(key) ? undefined : name;
+  };
+  const unresolved = entries.filter(nameOf);
+  if (unresolved.length === 0) {
+    return;
+  }
+  ctx.runtime.log?.(
+    warn(
+      `slack settings for ${unresolved.join(", ")} do not apply, tool limits included, until Slack returns a channel with that name. Use the channel ID, or give the app channels:read (groups:read for private channels).`,
+    ),
+  );
+  for (const key of entries) {
+    const { id } = parseSlackChannelMention(key);
+    if (id) {
+      bindings.set(key, id);
+    }
+  }
+  const resolveChannelName = ctx.resolveChannelName;
+  ctx.resolveChannelName = async (channelId, eventScope, mode) => {
+    const keysFor = ({ name }: { name?: string }) =>
+      unresolved.filter((key) => name && nameOf(key) === name.trim().toLowerCase());
+    const info = await resolveChannelName(channelId, eventScope, mode);
+    if (keysFor(info).length === 0) {
+      return info;
+    }
+    const current =
+      mode === "fresh" ? info : await resolveChannelName(channelId, eventScope, "fresh");
+    if (!current.name || !ctx.isRuntimePolicyCurrent()) {
+      return info;
+    }
+    const keys = keysFor(current);
+    if (keys.length > 0) {
+      keys.forEach((key) => bindings.set(key, channelId));
+      ctx.channelsConfig = mergeSlackBoundChannelEntries(ctx.channelsConfig, bindings);
+      ctx.channelsConfigKeys = Object.keys(ctx.channelsConfig ?? {});
+      setSlackChannelPolicyBindings(ctx.accountId, bindings);
+    }
+    return current;
+  };
 }

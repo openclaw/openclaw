@@ -1,4 +1,3 @@
-// Parse JSON compat tests cover strict-then-JSON5 fallback parsing.
 import JSON5 from "json5";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseJsonWithJson5Fallback } from "./parse-json-compat.js";

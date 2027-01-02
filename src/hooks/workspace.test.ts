@@ -128,5 +128,6 @@ describe("hooks workspace", () => {
     }
     writePlainHook(hookDir, "unlisted");
     expect(loadNames()).toEqual([]);
+    expect(warnMock).toHaveBeenCalledWith(`Skipping hard-linked hook file: ${linkedFile}`);
   });
 });

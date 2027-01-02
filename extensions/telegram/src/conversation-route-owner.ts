@@ -120,8 +120,6 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   });
 }
 
-// Keys are private to Telegram. The host persists the decisions and tries the
-// keys in order without loading config or asking the live binding store again.
 const topicDefaultKey = (chatId: string) => `${chatId}:topic:*`;
 
 export const captureTelegramBoundConversationPermissions: NonNullable<
@@ -162,7 +160,6 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
   ] as const) {
     const wildcardTopics = wildcardKinds.has(kind) && section?.["*"]?.topics;
     for (const [id, settings] of Object.entries(section ?? {})) {
-      // An exact chat entry also shadows topics configured under the wildcard chat.
       if (settings.topics || wildcardTopics) {
         include(id);
       }
@@ -172,8 +169,6 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
     include(binding.conversationId);
   }
 
-  // Ask the same binding owner about an unnamed peer of each configured wildcard
-  // kind. An unused numeric ID lets Telegram apply its normal group and topic rules.
   for (const kind of wildcardKinds) {
     const step = kind === "group" ? -1 : 1;
     let id = step;
@@ -195,8 +190,6 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
         }
       }
     }
-    // Resolve the ordinary inherited topic with the same route owner as every
-    // explicit exception. Pick an unused ID so no exact binding can match it.
     let unassigned = TELEGRAM_GENERAL_TOPIC_ID + 1;
     while (topics.has(`${chatId}:topic:${unassigned}`)) {
       unassigned++;
@@ -244,8 +237,6 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
         (owner?.kind === "plugin" &&
           owner.fallbackAgentId === agentId &&
           !hasActivePluginClaimOwner(owner.pluginId));
-      // Keep a concrete chat's root and topic defaults even when they deny a
-      // broader wildcard. Exact topic exceptions still inherit these defaults.
       const shadowsWildcard =
         fallback === undefined && wildcardKinds.has(inputs[i]!.conversation.kind);
       if (
@@ -280,14 +271,11 @@ export const prepareTelegramOutboundConversationPermissionKeys: NonNullable<
     messageThreadId: override,
     chatType: target.chatType,
   });
-  // A bare forum post lands in General. Its specific binding precedes the chat.
   let keys =
     target.chatType === "group"
       ? [`${target.chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`, target.chatId]
       : [target.chatId];
   if (thread?.id !== undefined) {
-    // Core durable sends and native actions read different thread aliases.
-    // Pin the selected thread so the transport uses the destination checked here.
     params.threadId = String(thread.id);
     if (thread.scope !== "forum" || thread.id !== TELEGRAM_GENERAL_TOPIC_ID) {
       keys = [

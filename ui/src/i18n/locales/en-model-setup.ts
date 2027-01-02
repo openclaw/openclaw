@@ -61,6 +61,8 @@ const enModelSetup = {
       title: "Run a model locally",
       intro:
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
+      addWithoutSwitching:
+        "Set up a local model without changing this agent’s primary. To switch, choose Test & use for this agent after setup.",
       ollamaButton: "Check & set up",
       providerNotReady:
         "Couldn’t find a usable local model from {provider}. Close this dialog and choose Check again.",
@@ -155,7 +157,7 @@ const enModelSetup = {
       browserOpenedContinue:
         "{provider} is open in a new tab. Approve access there, then choose Continue.",
       deviceCodeOpened:
-        "{provider} is open in a new tab. Make sure it shows the same code before you approve.",
+        "{provider} is open in a new tab. Enter the code shown here if prompted, or check that the codes match. After approving, return to this OpenClaw window to see the result.",
       deviceCodeEnter: "Enter this code on the provider’s sign-in page.",
       waitingForProvider: "Waiting for {provider}…",
       reopenSignIn: "Reopen browser tab",

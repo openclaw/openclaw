@@ -1,4 +1,3 @@
-/** Effect-free replay transforms shared by the host and transcript preparation worker. */
 import { withoutAnthropicProgressUpdateSignature } from "@openclaw/ai/internal/anthropic";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -73,37 +72,41 @@ function withoutThinking<T, B>(
   return changed ? adapter.replace(message, filtered, OMITTED_ASSISTANT_REASONING_TEXT) : message;
 }
 
-/**
- * Drop thinking from assistant turns generated before the latest compaction. Their signatures
- * bind the replaced prompt prefix, so every request replays those turns without thinking,
- * including the in-flight tool turn; a turn's replay never changes after it was sent.
- */
+function readImagesOmittedAt(message: unknown): number | undefined {
+  const at = asOptionalObjectRecord(message)?.imagesOmittedAt;
+  return typeof at === "number" ? at : undefined;
+}
+
 function dropStaleThinkingWithAdapter<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   timestamp: (message: T) => number | undefined,
+  keepSigned: boolean,
 ): T[] {
-  let latestCompaction: number | undefined;
+  let latestRewrite: number | undefined;
   for (const message of messages) {
-    const at = adapter.role(message) === "compactionSummary" ? timestamp(message) : undefined;
-    if (at !== undefined && (latestCompaction === undefined || at > latestCompaction)) {
-      latestCompaction = at;
+    const at =
+      adapter.role(message) === "compactionSummary"
+        ? timestamp(message)
+        : readImagesOmittedAt(message);
+    if (at !== undefined && (latestRewrite === undefined || at > latestRewrite)) {
+      latestRewrite = at;
     }
   }
-  if (latestCompaction === undefined) {
+  if (latestRewrite === undefined) {
     return messages;
   }
-  const compactedAt = latestCompaction;
+  const rewrittenAt = latestRewrite;
   let touched = false;
   const result = messages.map((message) => {
     if (adapter.role(message) !== "assistant" || adapter.content(message) === undefined) {
       return message;
     }
     const at = timestamp(message);
-    if (at === undefined || at >= compactedAt) {
+    if (at === undefined || at >= rewrittenAt) {
       return message;
     }
-    const next = withoutThinking(message, adapter, false);
+    const next = withoutThinking(message, adapter, keepSigned);
     touched ||= next !== message;
     return next;
   });
@@ -157,10 +160,6 @@ function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
   );
 }
 
-/**
- * Providers decide opaque signature validity; only missing or blank signatures are stripped.
- * Preserve the latest assistant turn for provider recovery unless the caller appends a user turn.
- */
 export function stripInvalidThinkingSignatures(
   messages: AgentMessage[],
   options: { preserveLatestAssistant?: boolean } = {},
@@ -173,7 +172,6 @@ export function stripInvalidThinkingSignatures(
   );
 }
 
-/** Keep the latest assistant thinking; historical empty turns receive an omission marker. */
 export function dropThinkingBlocks(messages: AgentMessage[]): AgentMessage[] {
   return transformThinkingReplay(messages, thinkingArrayAdapter, "drop-thinking");
 }
@@ -187,9 +185,15 @@ export function shouldPreserveLatestAssistantThinking(messages: AgentMessage[]):
   );
 }
 
-export function dropStaleThinking(messages: AgentMessage[]): AgentMessage[] {
-  return dropStaleThinkingWithAdapter(messages, thinkingArrayAdapter, (message) =>
-    parseDateFirstTimestampMs(message.timestamp),
+export function dropStaleThinking(
+  messages: AgentMessage[],
+  options?: { preserveSigned?: boolean },
+): AgentMessage[] {
+  return dropStaleThinkingWithAdapter(
+    messages,
+    thinkingArrayAdapter,
+    (message) => parseDateFirstTimestampMs(message.timestamp),
+    options?.preserveSigned === true,
   );
 }
 

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { createToolUsageTranscriptAccumulator } from "./tool-usage-import.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 
 it("does not attribute copied parent or rewind history to the executing child", () => {
   const scan = createToolUsageTranscriptAccumulator({
@@ -10,43 +11,28 @@ it("does not attribute copied parent or rewind history to the executing child", 
   });
   scan.append({ type: "session", id: "child", inheritedThrough: ["copied-result"] }, 100);
   scan.append(
-    {
-      type: "message",
-      id: "copied-call",
-      parentId: null,
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "parent-call", name: "lookup", arguments: {} }],
-      },
-    },
+    messageEvent("copied-call", null, {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "parent-call", name: "lookup", arguments: {} }],
+    }),
     50,
   );
   scan.append(
-    {
-      type: "message",
-      id: "copied-result",
-      parentId: "copied-call",
-      message: {
-        role: "toolResult",
-        toolCallId: "parent-call",
-        toolName: "lookup",
-        isError: false,
-      },
-    },
+    messageEvent("copied-result", "copied-call", {
+      role: "toolResult",
+      toolCallId: "parent-call",
+      toolName: "lookup",
+      isError: false,
+    }),
     60,
   );
   scan.append(
-    {
-      type: "message",
-      id: "owned-result",
-      parentId: "copied-result",
-      message: {
-        role: "toolResult",
-        toolCallId: "child-call",
-        toolName: "lookup",
-        isError: false,
-      },
-    },
+    messageEvent("owned-result", "copied-result", {
+      role: "toolResult",
+      toolCallId: "child-call",
+      toolName: "lookup",
+      isError: false,
+    }),
     150,
   );
   expect(scan.result()).toMatchObject({
@@ -97,11 +83,10 @@ it("refuses ambiguous historical names but accepts the exact catalog target", ()
     100,
   );
   scan.append(
-    {
-      type: "message",
-      id: "nested",
-      parentId: "call",
-      message: createNestedToolActivity({
+    messageEvent(
+      "nested",
+      "call",
+      createNestedToolActivity({
         runId: "synthetic",
         scopeId: "synthetic",
         afterEntryId: null,
@@ -115,21 +100,16 @@ it("refuses ambiguous historical names but accepts the exact catalog target", ()
         startedAt: 120,
         timestamp: 150,
       }),
-    },
+    ),
     150,
   );
   scan.append(
-    {
-      type: "message",
-      id: "result",
-      parentId: "call",
-      message: {
-        role: "toolResult",
-        toolCallId: "exact",
-        toolName: "dispatch_action",
-        isError: false,
-      },
-    },
+    messageEvent("result", "call", {
+      role: "toolResult",
+      toolCallId: "exact",
+      toolName: "dispatch_action",
+      isError: false,
+    }),
     150,
   );
   expect(scan.result()).toMatchObject({
@@ -321,7 +301,6 @@ it("backfills direct, bare-name dispatch, and Code Mode MCP calls from server ev
   append(result("unproven", "granola__get_notes"));
   append(nested("n-bare", "bare", "granola__list_meetings"));
   append(nested("n-code", "code", "granola__list_meetings"));
-  // MCP evidence for a name a native catalog entry owns stays uncounted, direct or nested.
   append(nested("n-shadow", "code", "granola__shadow"));
   const shadow = { id: "granola__shadow" };
   const calls = [call("shadow", "granola__shadow"), call("d-nested", "dispatch_action", shadow)];
@@ -332,7 +311,6 @@ it("backfills direct, bare-name dispatch, and Code Mode MCP calls from server ev
   append(result("shadow", "granola__shadow", mcp));
   append(nested("n-d-nested", "d-nested", "granola__shadow"));
   append({ ...result("d-wrap", "dispatch_action"), details: { result: { details: mcp } } });
-  // A failed MCP call is excluded even with server evidence.
   append(nested("n-failed", "code", "granola__list_meetings", { ...mcp, status: "error" }));
   append(result("bare", "dispatch_action"), 130);
   append(result("code", "exec"), 130);

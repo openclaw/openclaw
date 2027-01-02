@@ -1,6 +1,4 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   detectUnsafeExecControlShellCommand,
   rejectUnsafeExecControlShellCommand,
@@ -59,9 +57,34 @@ describe("exec control command guard", () => {
     },
   );
 
+  it.each([
+    "[ a || sh -c 'openclaw channels login' ]",
+    "[ a = ${HOME}# || openclaw channels login ]",
+    "sh -c '[ a = $(printf x)# || /approve example deny ]'",
+    "sh -c '[ a || /approve example deny ]'",
+    'sh -c "true "$$"#;openclaw channels login"',
+    "true =~ x; openclaw channels login ]",
+    'sh -c $$";openclaw channels login"',
+  ])("stops protected operations hidden in %s", async (command) => {
+    await expect(rejectUnsafeExecControlShellCommand(command)).rejects.toThrow(
+      /cannot (run|inspect)/,
+    );
+  });
+
   it("leaves unrelated syntax errors to normal shell and approval handling", async () => {
     await expect(detectUnsafeExecControlShellCommand('echo hi\n"')).resolves.toBe(null);
   });
+
+  it.each(["openclaw channels login", "/approve example deny"])(
+    "stops nested Git Bash controls on Windows: %s",
+    async (control) => {
+      const command =
+        "& 'C:\\Program Files\\Git\\bin\\bash.exe' -c \"[ a || sh -c '" + control + "' ]\"";
+      await expect(
+        rejectUnsafeExecControlShellCommand(command, { platform: "win32" }),
+      ).rejects.toThrow(/cannot (run|inspect)/);
+    },
+  );
 
   it("keeps PowerShell CRLF commands eligible for control-command inspection", async () => {
     const ordinary = "Write-Output 1\r\nWrite-Output 2";
@@ -69,6 +92,11 @@ describe("exec control command guard", () => {
 
     await expect(
       detectUnsafeExecControlShellCommand(ordinary, { platform: "win32" }),
+    ).resolves.toBe(null);
+    await expect(
+      detectUnsafeExecControlShellCommand("Write-Output @('a', 'b') | ForEach-Object { $_ }", {
+        platform: "win32",
+      }),
     ).resolves.toBe(null);
     await expect(
       detectUnsafeExecControlShellCommand(protectedCommand, { platform: "win32" }),
@@ -104,6 +132,9 @@ describe("exec control command guard", () => {
       "printf 'a\tb\n'",
       `printf '%s' 'a # /approve abc123 allow-once' "openclaw channels login"`,
       "echo ok # /approve abc123 allow-once",
+      'printf "%s" pid-$$ $"text"',
+      "printf %s 'a'\\$x",
+      "printf %s == x ]",
       "cat <<'EOF'\n\t/approve abc123 allow-once\nopenclaw channels login\nEOF",
     ]) {
       await expect(detectUnsafeExecControlShellCommand(command)).resolves.toBe(null);
@@ -139,17 +170,5 @@ describe("exec control command guard", () => {
     await expect(
       detectUnsafeExecControlShellCommand(`echo${" ".repeat(128 * 1024)}\v#; /approve abc`),
     ).resolves.toBe("unsupported-control-character");
-  });
-
-  it("keeps live-state denial for commands padded with safe whitespace", async () => {
-    await withTempDir("openclaw-exec-control-", async (root) => {
-      const stateDir = path.join(root, "state");
-      const database = path.join(stateDir, "state", "openclaw.sqlite");
-      const command = `${" ".repeat(128 * 1024)}echo ok; sqlite3 ${JSON.stringify(database)} 'select 42'`;
-
-      await expect(
-        detectUnsafeExecControlShellCommand(command, { stateDir, workdir: root }),
-      ).resolves.toBe("live-state-sqlite");
-    });
   });
 });

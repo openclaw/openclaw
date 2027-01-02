@@ -1,14 +1,15 @@
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isDiscordThreadChannelType } from "../channel-type.js";
 import { ChannelType, type Client } from "../internal/discord.js";
-import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
 import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
-import { resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
+import { loadVoiceChannelName, resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
 import type { DiscordVoiceMembershipTracker } from "./membership.js";
 import { DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS } from "./receive-recovery.js";
 import {
@@ -23,6 +24,7 @@ import {
   type VoiceJoinOptions,
   type VoiceAgentSessionContext,
   type VoiceOperationResult,
+  type VoiceRealtimeSession,
   type VoiceSessionGeneration,
   type VoiceSessionEntry,
 } from "./session.js";
@@ -43,8 +45,6 @@ export class DiscordVoiceSessions {
     if (!audio) {
       return;
     }
-    // Keep the retiring owner discoverable until its final gateway leave and
-    // worker exit settle; a replacement must not overtake physical shutdown.
     await audio.stop();
     if (this.transports.get(guildId) === audio) {
       this.transports.delete(guildId);
@@ -67,7 +67,7 @@ export class DiscordVoiceSessions {
       discordConfig: DiscordAccountConfig;
       membership: DiscordVoiceMembershipTracker;
       onLeaveFollowState: (guildId: string) => void;
-      onSessionStopped: (entry: VoiceSessionEntry, reason: string) => void;
+      onSessionStopped: (entry: VoiceSessionEntry, reason: string, selfStopped: boolean) => void;
       receive: DiscordVoiceReceive;
       sessions: Map<string, VoiceSessionEntry>;
     },
@@ -176,7 +176,6 @@ export class DiscordVoiceSessions {
     }
 
     const resolved = await this.resolveChannel(params);
-    // Leave or replacement wins over a lookup that failed after this join lost ownership.
     if (authority && !authority.isCurrent()) {
       return failedJoinResult("Discord voice join was cancelled.");
     }
@@ -207,8 +206,6 @@ export class DiscordVoiceSessions {
       } connectTimeout=${connectReadyTimeoutMs}ms reconnectGrace=${reconnectGraceMs}ms`,
     );
     await this.stopTransport(guildId);
-    // Leave/destroy can win while the previous worker is releasing its sockets.
-    // Revalidate before a replacement can send a new voice-state update.
     if (this.params.destroyed() || authority?.isCurrent() === false) {
       return failedJoinResult("Discord voice join was cancelled.");
     }
@@ -241,8 +238,6 @@ export class DiscordVoiceSessions {
     }
 
     const sessionChannelId = channelInfo.id;
-    // Use the voice channel id as the session channel so text chat in the voice channel
-    // shares the same session as spoken audio.
     if (sessionChannelId !== channelId) {
       logVoiceVerbose(
         `join: using session channel ${sessionChannelId} for voice channel ${channelId}`,
@@ -250,11 +245,10 @@ export class DiscordVoiceSessions {
     }
     let route: ReturnType<typeof resolveAgentRoute>;
     let voiceRoute: ReturnType<typeof resolveAgentRoute>;
-    const voiceChannelSlug = normalizeDiscordSlug(channelInfo.name ?? "");
     let agentSessionContext: VoiceAgentSessionContext = {
       groupId: sessionChannelId,
       groupSpace: guildId,
-      groupChannel: voiceChannelSlug ? `#${voiceChannelSlug}` : undefined,
+      groupChannel: channelInfo.name ?? undefined,
     };
     let agentSessionMode: "voice" | "target" = "voice";
     let agentSessionTarget: string | undefined;
@@ -311,13 +305,16 @@ export class DiscordVoiceSessions {
             directUserId,
             conversationId: targetChannel.id,
           });
-          const targetSlug = normalizeDiscordSlug(targetChannel.name ?? "");
+          const { client } = this.params;
+          const isThread = isDiscordThreadChannelType(targetChannel.type);
+          const groupParentId = isThread ? (targetChannel.parentId ?? "") : undefined;
           agentSessionContext = isDirectMessage
             ? {}
             : {
                 groupId: targetChannel.id,
+                groupParentId,
                 groupSpace: targetChannel.guildId,
-                groupChannel: targetSlug ? `#${targetSlug}` : undefined,
+                groupChannel: await loadVoiceChannelName(client, groupParentId ?? targetChannel.id),
               };
         }
         route = resolveAgentRoute({
@@ -340,19 +337,23 @@ export class DiscordVoiceSessions {
     );
 
     let stopCompletion: Promise<void> | undefined;
+    let resolveRealtimeStartup: ((session: VoiceRealtimeSession | null) => void) | undefined;
     const stopEntry = (
       reason: string,
       disposition: "abort" | "text-fallback" = "abort",
+      selfStopped = false,
     ): void | Promise<void> => {
       if (entry.sessionLifecycle.status === "stopped") {
         return stopCompletion;
       }
       entry.sessionLifecycle = { status: "stopped", reason };
-      // A late callback from an old connection must not remove its replacement.
       if (this.params.sessions.get(guildId) === entry) {
         this.params.sessions.delete(guildId);
       }
       this.params.membership.deactivate(entry);
+      entry.pendingRealtime = undefined;
+      resolveRealtimeStartup?.(null);
+      resolveRealtimeStartup = undefined;
       audio.off("speaking", speakingHandler);
       stopVoiceCaptureState(entry.capture);
       audio.off("stopped", destroyedHandler);
@@ -372,7 +373,7 @@ export class DiscordVoiceSessions {
       const audioCompletion = this.stopTransport(guildId, audio);
       stopCompletion = Promise.allSettled([realtimeCompletion, audioCompletion]).then(() => {
         entry.conversations.close();
-        this.params.onSessionStopped(entry, reason);
+        this.params.onSessionStopped(entry, reason, selfStopped);
       });
       const completion = stopCompletion;
       this.pendingStops.add(completion);
@@ -429,13 +430,27 @@ export class DiscordVoiceSessions {
       }
     };
     const destroyedHandler = () => {
-      void stopEntry("audio worker stopped", "text-fallback");
+      void stopEntry("voice connection or audio worker stopped", "text-fallback", true);
     };
     audio.on("stopped", destroyedHandler);
+    entry.audio.enablePassthrough(
+      "post-join warmup",
+      DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
+    );
+    audio.on("speaking", speakingHandler);
     if (!entry.captureOnly && isDiscordRealtimeVoiceMode(voiceMode)) {
-      const realtimeError = await this.attachRealtimeSession(entry, voiceMode, {
-        isCurrent: authority?.isCurrent,
-      });
+      const realtimeStartup = createDeferred<VoiceRealtimeSession | null>();
+      resolveRealtimeStartup = realtimeStartup.resolve;
+      entry.pendingRealtime = realtimeStartup.promise;
+      let realtimeError: string | undefined;
+      try {
+        realtimeError = await this.attachRealtimeSession(entry, voiceMode, {
+          isCurrent: authority?.isCurrent,
+        });
+      } catch (error) {
+        await entry.stop(`realtime setup failed guild ${guildId} channel ${channelId}`);
+        throw error;
+      }
       if (realtimeError) {
         await entry.stop(`realtime setup failed guild ${guildId} channel ${channelId}`);
         return failedJoinResult(realtimeError);
@@ -456,14 +471,13 @@ export class DiscordVoiceSessions {
       );
     }
 
-    entry.audio.enablePassthrough(
-      "post-join warmup",
-      DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
-    );
-    audio.on("speaking", speakingHandler);
-
     this.params.sessions.set(guildId, entry);
     this.params.membership.activate(entry, this.params.botUserId);
+    entry.pendingRealtime = undefined;
+    resolveRealtimeStartup?.(
+      entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : null,
+    );
+    resolveRealtimeStartup = undefined;
     logger.info(
       `discord voice: joined guild=${guildId} channel=${channelId} mode=${voiceMode} agent=${route.agentId} voiceSession=${voiceRoute.sessionKey} supervisorSession=${route.sessionKey} voiceModel=${voiceConfig?.model ?? "route-default"}`,
     );
@@ -541,8 +555,6 @@ export class DiscordVoiceSessions {
           lifecycle.status === "starting" &&
           lifecycle.instance === realtime
         ) {
-          // Failed promotion retires only its realtime attempt. The already-ready
-          // receiver still belongs to the previous capture or conversation owner.
           entry.realtimeLifecycle = {
             status: "stopped",
             reason: "realtime terminal error",

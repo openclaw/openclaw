@@ -23,7 +23,6 @@ export type GitHubPublicationMobileProps = {
   onDismissBranch?: (branch: ControlUiSessionBranch) => void;
 };
 
-/** Sheet body only. The mobile host owns its header, history, focus and scrollport. */
 export function GitHubPublicationMobile(props: GitHubPublicationMobileProps) {
   const context = createMemo<
     | {
@@ -45,8 +44,6 @@ export function GitHubPublicationMobile(props: GitHubPublicationMobileProps) {
         baseBranch: confirmation.baseBranch,
       };
     }
-    // A retained attempt need not describe today's checkout. Never attach a new
-    // branch or live diff to an accepted request whose snapshot is unavailable.
     if (locked || result) {
       return undefined;
     }
