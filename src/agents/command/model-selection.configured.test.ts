@@ -22,7 +22,10 @@ import { createTestOperatorAuthority } from "../admitted-run-context.test-suppor
 import * as authProfiles from "../auth-profiles/store-runtime.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
 import { loadManifestModelCatalog } from "../model-catalog.js";
-import { loadProviderScopedThinkingCatalog } from "../model-catalog.runtime.js";
+import {
+  getAdmittedOrPublishedModelCatalogEntries,
+  loadProviderScopedThinkingCatalog,
+} from "../model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import * as modelProfiles from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
@@ -42,6 +45,7 @@ vi.mock("../model-catalog.runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../model-catalog.runtime.js")>();
   return {
     ...actual,
+    getAdmittedOrPublishedModelCatalogEntries: vi.fn().mockReturnValue([]),
     loadProviderScopedThinkingCatalog: vi.fn().mockResolvedValue([]),
   };
 });
@@ -562,6 +566,35 @@ describe("command selection with configured model facts", () => {
       expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: "demo" });
     },
   );
+
+  it("preserves an exact published catalog ID when config declares a case-only sibling", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.custom.models = [configuredModel("Team-Model")];
+    fixture.inventory.mockReturnValue([]);
+    vi.mocked(getAdmittedOrPublishedModelCatalogEntries).mockReturnValueOnce(
+      customCatalog("team-model"),
+    );
+    const exactOpts = {
+      message: "Run",
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model: "team-model",
+    };
+    expect(await fixture.select({ opts: exactOpts })).toMatchObject({
+      provider: "custom",
+      model: "team-model",
+    });
+
+    vi.mocked(getAdmittedOrPublishedModelCatalogEntries).mockReturnValueOnce(
+      customCatalog("team-model"),
+    );
+    expect(await fixture.select({ opts: { ...exactOpts, model: "TEAM-MODEL" } })).toMatchObject({
+      provider: "custom",
+      model: "TEAM-MODEL",
+    });
+  });
 
   it("rejects an exact disallowed one-shot model ID even when a case-only sibling is allowed", async () => {
     const fixture = createFixture();

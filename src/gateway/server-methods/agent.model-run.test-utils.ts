@@ -153,7 +153,7 @@ describe("one-shot Gateway inference", () => {
     }
   });
 
-  it("expands configured bare aliases on the Gateway for one-shot model runs and rejects unknown bare names", async () => {
+  it("expands configured bare aliases on the Gateway for one-shot model runs and passes through non-alias bare models", async () => {
     const cfg = {
       agents: {
         defaults: {
@@ -178,9 +178,10 @@ describe("one-shot Gateway inference", () => {
       },
     };
 
-    for (const [rawModel, expectedModel] of [
-      ["quick", "demo@home"],
-      ["quick@work", "demo@work"],
+    for (const [rawModel, expectedProvider, expectedModel] of [
+      ["quick", "vllm", "demo@home"],
+      ["quick@work", "vllm", "demo@work"],
+      ["demo", undefined, "demo"],
     ] as const) {
       const sessionId = `model-run-${rawModel}`;
       const sessionKey = `agent:work:explicit:${sessionId}`;
@@ -208,30 +209,11 @@ describe("one-shot Gateway inference", () => {
         { reqId: `alias-${rawModel}`, client: adminClient, context },
       );
       expectRecordFields(await waitForAgentCommandCall(), {
-        provider: "vllm",
+        provider: expectedProvider,
         model: expectedModel,
         modelRun: true,
       });
       mocks.agentCommand.mockClear();
     }
-
-    const unknownRespond = await invokeAgent(
-      {
-        message: "hi",
-        agentId: "work",
-        sessionId: "model-run-unknown",
-        sessionKey: "agent:work:explicit:model-run-unknown",
-        model: "sonnet",
-        modelRun: true,
-        promptMode: "none",
-        idempotencyKey: "alias-unknown",
-      },
-      { reqId: "alias-unknown", client: adminClient, context },
-    );
-    expect(mockCallArg(unknownRespond, 0, 0)).toBe(false);
-    expect(mockCallArg(unknownRespond, 0, 2)).toMatchObject({
-      message: "Model overrides must use the form <provider/model>.",
-    });
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
   });
 });

@@ -419,18 +419,34 @@ export async function resolveEmbeddedModelSelection(params: {
     let explicitRef = requestedRef;
     if (params.opts.modelRun) {
       const candidates: Array<{ provider: string; id: string }> = [...visibilityPolicy.catalog];
+      const seen = new Set(candidates.map((entry) => modelKey(entry.provider, entry.id)));
+      const addCandidate = (candidateProvider: string, candidateId: string) => {
+        const key = modelKey(candidateProvider, candidateId);
+        if (seen.has(key)) {
+          return;
+        }
+        seen.add(key);
+        candidates.push({ provider: candidateProvider, id: candidateId });
+      };
+      const { getAdmittedOrPublishedModelCatalogEntries } =
+        await import("../model-catalog.runtime.js");
+      for (const entry of getAdmittedOrPublishedModelCatalogEntries({
+        config: params.cfg,
+        agentId: params.sessionAgentId,
+        workspaceDir: params.workspaceDir,
+      })) {
+        addCandidate(entry.provider, entry.id);
+      }
       if (!visibilityPolicy.allowAny) {
-        const seen = new Set(candidates.map((entry) => modelKey(entry.provider, entry.id)));
         for (const key of visibilityPolicy.allowedKeys) {
           if (key.endsWith("*")) {
             continue;
           }
           const slash = key.indexOf("/");
-          if (slash <= 0 || slash === key.length - 1 || seen.has(key)) {
+          if (slash <= 0 || slash === key.length - 1) {
             continue;
           }
-          seen.add(key);
-          candidates.push({ provider: key.slice(0, slash), id: key.slice(slash + 1) });
+          addCandidate(key.slice(0, slash), key.slice(slash + 1));
         }
       }
       const matched = findModelInCatalog(candidates, requestedRef.provider, requestedRef.model);

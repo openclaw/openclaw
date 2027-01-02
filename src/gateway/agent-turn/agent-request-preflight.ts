@@ -342,10 +342,7 @@ export async function prepareAgentRequestPreflight(params: {
   ) {
     const raw = modelOverride.trim();
     const { model, profile } = splitTrailingAuthProfile(raw);
-    if (!model) {
-      return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
-    }
-    if (!model.includes("/")) {
+    if (model && !model.includes("/")) {
       const defaultProvider =
         resolveDefaultModelForAgent({
           cfg,
@@ -358,13 +355,12 @@ export async function prepareAgentRequestPreflight(params: {
         raw: model,
         defaultProvider,
       });
-      if (!resolved?.alias) {
-        return rejectInvalidRequest("Model overrides must use the form <provider/model>.");
+      if (resolved?.alias) {
+        providerOverride = resolved.ref.provider;
+        modelOverride = profile
+          ? `${splitTrailingAuthProfile(resolved.ref.model).model}@${profile}`
+          : resolved.ref.model;
       }
-      providerOverride = resolved.ref.provider;
-      modelOverride = profile
-        ? `${splitTrailingAuthProfile(resolved.ref.model).model}@${profile}`
-        : resolved.ref.model;
     }
   }
   return {
