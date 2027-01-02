@@ -244,6 +244,7 @@ const catalog = {
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The conversation changed. Check the current branch and try again.",
+      conversationChanged: "The conversation changed. Review this message before retrying.",
       commandInterrupted: "Command was interrupted. Review the conversation before retrying.",
       sendInterrupted: "Sending was interrupted. Check the conversation before retrying.",
     },
