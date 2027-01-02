@@ -966,6 +966,94 @@ describe("terminal resolution", () => {
   });
 
   it.each([
+    { chatType: "group", silent: true },
+    { chatType: "channel", silent: true },
+    { chatType: "direct", silent: false },
+  ] as const)(
+    "scopes a required heartbeat acknowledgement by chat type ($chatType)",
+    async ({ chatType, silent }) => {
+      const text = "HEARTBEAT_OK";
+      const input = makeTerminalInput({
+        ...replaySafeTextInput(text),
+        payloadsWithToolMedia: [{ text }],
+        payloadsForVisibleCompletion: [],
+        finalAssistantVisibleText: text,
+        runParams: {
+          chatType,
+          terminalReplyExpectation: "required",
+          trigger: "user",
+          inputProvenance: { kind: "external_user" },
+        },
+      });
+
+      const resolved = await resolveEmbeddedRunTerminal(input);
+
+      if (silent) {
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toBeUndefined();
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+        expect(resolved.result.meta.finalAssistantVisibleText).toBeUndefined();
+        expect(resolved.result.meta.finalAssistantRawText).toBe(text);
+        expect(resolved.result.payloads).toBeUndefined();
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      } else {
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toMatchObject({
+          kind: "incomplete_turn",
+          message: "No answer was returned. Ask again if you still need one.",
+        });
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "empty" });
+        expect(resolved.result.payloads?.[0]?.text).toBe(
+          "No answer was returned. Ask again if you still need one.",
+        );
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "an output-limit stop",
+      assistant: { stopReason: "length" as const },
+      runParams: {},
+      payloadText:
+        "⚠️ The model reached its output token limit before generating an answer. Please try again.",
+    },
+    {
+      name: "an authorized command turn",
+      assistant: {},
+      runParams: { explicitCommandTurn: true as const },
+      payloadText: "No answer was returned. Ask again if you still need one.",
+    },
+  ])(
+    "keeps a required group heartbeat acknowledgement out of silence for $name",
+    async ({ assistant, runParams, payloadText }) => {
+      const text = "HEARTBEAT_OK";
+      const input = makeTerminalInput({
+        ...replaySafeTextInput(text),
+        assistant: textAssistant(text, assistant),
+        payloadsWithToolMedia: [{ text }],
+        payloadsForVisibleCompletion: [],
+        finalAssistantVisibleText: text,
+        runParams: {
+          chatType: "group",
+          terminalReplyExpectation: "required",
+          trigger: "user",
+          inputProvenance: { kind: "external_user" },
+          ...runParams,
+        },
+      });
+
+      const resolved = await resolveEmbeddedRunTerminal(input);
+
+      expectComplete(resolved);
+      expect(resolved.result.meta.error?.kind).toBe("incomplete_turn");
+      expect(resolved.result.meta.terminalReply).not.toEqual({ disposition: "silent" });
+      expect(resolved.result.payloads?.[0]?.text).toBe(payloadText);
+    },
+  );
+
+  it.each([
     { name: "an optional turn", terminalReplyExpectation: "optional", delivered: false },
     {
       name: "a delivered required result",

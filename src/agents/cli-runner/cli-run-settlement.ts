@@ -1,4 +1,7 @@
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  retainSilentFinalPayloads,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -11,6 +14,7 @@ import {
 } from "../accepted-session-spawn.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
+  isHeartbeatOnlyReplyText,
   sanitizeAgentRunTerminalReply,
 } from "../agent-run-terminal-reply.js";
 import {
@@ -39,6 +43,7 @@ import { resolveCyberAccessProgramForProvider } from "../model-catalog-access-pr
 import { resolveConfiguredCyberAccessProgram } from "../model-extra-params.js";
 import {
   createMissingReplyNotice,
+  isExternalGroupHeartbeatSilenceEligible,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyCompletion,
   resolveReplyExpectation,
@@ -625,10 +630,29 @@ export function buildCliRunResult(params: {
     !terminalInterruption &&
     !yielded &&
     preparedReply.terminalReply.disposition === "silent" &&
+    (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
     !hasAcceptedSessionSpawn(output.acceptedSessionSpawns) &&
     !hasVisibleOutboundDeliveryEvidence(output) &&
     resolveReplyCompletion(replyExpectation, "silent").outcome === "missing";
+  const groupHeartbeatAcknowledgementIsSilent =
+    !terminalInterruption &&
+    !yielded &&
+    !hasCompletionMessageSessionSpawn(output.acceptedSessionSpawns) &&
+    (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
+    !hasCompletedSourceReplyDeliveryEvidence(output) &&
+    !hasVisibleOutboundDeliveryEvidence(output) &&
+    isExternalGroupHeartbeatSilenceEligible({
+      chatType: runParams.chatType ?? runParams.sessionEntry?.chatType,
+      replyExpectation,
+      inputProvenance: runParams.inputProvenance,
+      trigger: runParams.trigger,
+      explicitCommandTurn: runParams.explicitCommandTurn,
+    }) &&
+    (isHeartbeatOnlyReplyText(rawFinalText ?? rawText) ||
+      isHeartbeatOnlyReplyText(preparedReply.text) ||
+      isHeartbeatOnlyReplyText(finalAssistantVisibleText));
   const presentationHiddenRequiredReply =
+    !groupHeartbeatAcknowledgementIsSilent &&
     !terminalInterruption &&
     !yielded &&
     !hasCompletionMessageSessionSpawn(output.acceptedSessionSpawns) &&
@@ -640,11 +664,18 @@ export function buildCliRunResult(params: {
   const stopReason = requiredReplyIncomplete
     ? "error"
     : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "completed"));
+  const silentResultPayloads = groupHeartbeatAcknowledgementIsSilent
+    ? retainSilentFinalPayloads(payloadsWithToolMedia ?? [])
+    : undefined;
   const resultPayloads = presentationHiddenRequiredReply
     ? shouldDeliverMissingReplyNotice(runParams)
       ? [createMissingReplyNotice()]
       : undefined
-    : payloadsWithToolMedia;
+    : groupHeartbeatAcknowledgementIsSilent
+      ? silentResultPayloads?.length
+        ? silentResultPayloads
+        : undefined
+      : payloadsWithToolMedia;
 
   try {
     if (!terminalInterruption && runParams.onSuccessfulAuthBinding) {
@@ -691,13 +722,17 @@ export function buildCliRunResult(params: {
     meta: {
       durationMs: Date.now() - context.started,
       ...(output.finalPromptText ? { finalPromptText: output.finalPromptText } : {}),
-      ...(!requiredReplyIncomplete && finalAssistantVisibleText
+      ...(!requiredReplyIncomplete &&
+      !groupHeartbeatAcknowledgementIsSilent &&
+      finalAssistantVisibleText
         ? { finalAssistantVisibleText }
         : {}),
       ...(rawText ? { finalAssistantRawText: rawText } : {}),
       terminalReply: requiredReplyIncomplete
         ? { disposition: "empty" as const }
-        : preparedReply.terminalReply,
+        : groupHeartbeatAcknowledgementIsSilent
+          ? { disposition: "silent" as const }
+          : preparedReply.terminalReply,
       terminalReplyExpectation: replyExpectation,
       ...(rawFinalText !== undefined && rawFinalText !== rawText
         ? { finalAssistantMessageRawText: rawFinalText }

@@ -1373,6 +1373,58 @@ describe("runCliAgent reliability", () => {
     },
   );
 
+  it("settles a result-required heartbeat acknowledgement with an accepted completion child", async () => {
+    const { dir, sessionFile, sessionTarget, storePath } = createSessionFixture();
+    const childRunId = "run-cli-heartbeat-child";
+    const childSessionKey = "agent:main:subagent:cli-heartbeat-child";
+    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
+      const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
+      completeCapturedToolCall(
+        {
+          captureKey: input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY,
+          toolName: "sessions_spawn",
+          args: { task: "review" },
+        },
+        {
+          details: {
+            status: "accepted",
+            runId: childRunId,
+            childSessionKey,
+            expectsCompletionMessage: true,
+          },
+        },
+      );
+      const captureHandle = markMcpLoopbackRequestStarted(input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY);
+      markMcpLoopbackRequestFinished(captureHandle);
+      input.onStdout?.("HEARTBEAT_OK");
+      return makeManagedRun();
+    });
+    const context = buildPreparedContext({
+      sessionKey: "agent:main:main",
+      runId: "run-cli-heartbeat",
+    });
+    context.mcpDeliveryCapture = true;
+    Object.assign(context.params, {
+      messageChannel: "telegram",
+      sessionFile,
+      sessionTarget,
+      storePath,
+      workspaceDir: dir,
+      terminalReplyExpectation: "result-required",
+    });
+
+    const result = await runPreparedCliAgent(context);
+
+    expect(result.meta.error).toBeUndefined();
+    expect(result.meta.terminalReply).toEqual({
+      disposition: "visible",
+      text: "HEARTBEAT_OK",
+    });
+    expect(result.acceptedSessionSpawns).toEqual([
+      { runId: childRunId, childSessionKey, expectsCompletionMessage: true },
+    ]);
+  });
+
   it("keeps raw assistant output separate from transformed visible CLI output", async () => {
     supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "hello from cli" }));
 

@@ -46,6 +46,7 @@ import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
 import { readChannelCommandSource } from "../command-source.js";
+import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
@@ -770,6 +771,9 @@ export async function executePreparedReplyRun(
       cliSessionBindingFacts,
       skipProviderRuntimeHints: useFastReplyRuntime,
       terminalReplyExpectation,
+      ...(isExplicitCommandTurnContext(promptSessionCtx, cfg)
+        ? { explicitCommandTurn: true as const }
+        : {}),
       suppressTranscriptOnlyAssistantPersistence: isRoomEvent,
       ...(opts?.skillLibraryAuthoring ? { skillLibraryAuthoring: opts.skillLibraryAuthoring } : {}),
       ...(!useFastReplyRuntime &&

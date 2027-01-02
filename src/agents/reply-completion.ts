@@ -37,6 +37,23 @@ export type {
 export function isRequiredReplyExpectation(expectation: ReplyExpectation | undefined): boolean {
   return expectation === "required" || expectation === "result-required";
 }
+
+export function isExternalGroupHeartbeatSilenceEligible(params: {
+  chatType?: string;
+  replyExpectation: ReplyExpectation;
+  inputProvenance?: InputProvenance;
+  trigger?: EmbeddedRunTrigger;
+  explicitCommandTurn?: boolean;
+}): boolean {
+  const chatType = normalizeChatType(params.chatType);
+  return (
+    params.explicitCommandTurn !== true &&
+    (chatType === "group" || chatType === "channel") &&
+    params.replyExpectation === "required" &&
+    (params.inputProvenance === undefined || params.inputProvenance.kind === "external_user") &&
+    (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual")
+  );
+}
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
   refusedAssistantMessageIndex?: number,

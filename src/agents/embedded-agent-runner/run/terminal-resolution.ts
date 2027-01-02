@@ -27,6 +27,7 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import {
   endsWithSilentReplyLine,
+  isHeartbeatOnlyReplyText,
   sanitizeAgentRunTerminalReply,
 } from "../../agent-run-terminal-reply.js";
 import {
@@ -44,6 +45,7 @@ import {
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
+  isExternalGroupHeartbeatSilenceEligible,
   isHostMissingReplyNoticeText,
   isOptionalTopLevelSettleWake,
   MISSING_REPLY_NOTICE_TEXT,
@@ -200,15 +202,10 @@ export async function resolveEmbeddedRunTerminal(input: {
   const quietSettleWake =
     isOptionalTopLevelSettleWake(runParams) &&
     (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
-  const emptyAssistantReplyIsSilent =
-    quietSettleWake ||
-    shouldTreatEmptyAssistantReplyAsSilent({
-      terminalReplyExpectation: replyExpectation,
-      ...terminalFacts,
-    });
   const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
     replyExpectation === "result-required" &&
+    terminalFacts.payloadCount === 0 &&
     !collectorResultRecorded &&
     classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =
@@ -217,6 +214,33 @@ export async function resolveEmbeddedRunTerminal(input: {
   const toolUseWithoutCall =
     input.attemptAssistant?.stopReason === "toolUse" &&
     !input.attemptAssistant.content.some((block) => block.type === "toolCall");
+  const groupHeartbeatAcknowledgementIsSilent =
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !toolUseWithoutCall &&
+    input.attemptAssistant?.stopReason !== "length" &&
+    !collectorResultRecorded &&
+    !continuationPending &&
+    terminalFacts.payloadCount === 0 &&
+    input.prepared.replyDeliveryState === "missing" &&
+    input.prepared.sourceReplyDeliveryState === "missing" &&
+    isExternalGroupHeartbeatSilenceEligible({
+      chatType: runParams.chatType,
+      replyExpectation,
+      inputProvenance: runParams.inputProvenance,
+      trigger: runParams.trigger,
+      explicitCommandTurn: runParams.explicitCommandTurn,
+    }) &&
+    (isHeartbeatOnlyReplyText(input.prepared.finalAssistantRawText) ||
+      isHeartbeatOnlyReplyText(input.prepared.preparedTerminalReply.text) ||
+      isHeartbeatOnlyReplyText(input.prepared.finalAssistantVisibleText));
+  const emptyAssistantReplyIsSilent =
+    quietSettleWake ||
+    groupHeartbeatAcknowledgementIsSilent ||
+    shouldTreatEmptyAssistantReplyAsSilent({
+      terminalReplyExpectation: replyExpectation,
+      ...terminalFacts,
+    });
   const replyRecoverySuppressed =
     continuationPending ||
     input.prepared.replyDeliveryState !== "missing" ||
@@ -431,6 +455,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
+    suppressFinalAssistantVisibleText: groupHeartbeatAcknowledgementIsSilent,
     intentionalTerminalCompletion: intentionalTerminalCompletion
       ? terminalPendingYield && !quietSettleWake
         ? "pending-yield"
@@ -446,6 +471,7 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
+    suppressFinalAssistantVisibleText?: boolean;
     intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
@@ -728,7 +754,9 @@ async function completeEmbeddedRun(
         finalPromptText: input.attempt.finalPromptText,
         finalAssistantVisibleText:
           sourceFinal?.text ??
-          (isMissingReplyNotice ? undefined : input.prepared.finalAssistantVisibleText),
+          (isMissingReplyNotice || input.suppressFinalAssistantVisibleText
+            ? undefined
+            : input.prepared.finalAssistantVisibleText),
         finalAssistantRawText: isMissingReplyNotice
           ? undefined
           : input.prepared.finalAssistantRawText,

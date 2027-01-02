@@ -195,7 +195,7 @@ Errors, voice messages, and generated audio are still delivered. Messages alread
 
 **Error detail.** Missing sign-in, rate-limit, and overload messages are always delivered. Other errors in direct chats are short. Turn on `/verbose full` to see the details.
 
-The old `HEARTBEAT_OK` marker does not make a reply silent.
+The old `HEARTBEAT_OK` marker is honored only as a legacy acknowledgement in an external group or channel turn that would otherwise owe a reply: acknowledgement-only output ends that turn silently instead of posting the missing-answer notice. It does not make direct replies, private or result-required runs, or literal cron command and script announcements silent. Use `NO_REPLY` in new workspace instructions.
 
 ## Related
 

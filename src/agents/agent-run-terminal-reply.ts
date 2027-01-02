@@ -74,6 +74,30 @@ export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
   );
 }
 
+function isHeartbeatOnlyText(text: string): boolean {
+  const stripped = stripHeartbeatToken(text, { mode: "message" });
+  return stripped.didStrip && stripped.shouldSkip;
+}
+
+export function isHeartbeatOnlyReplyText(rawText: string | undefined): boolean {
+  if (!rawText) {
+    return false;
+  }
+  const tagged = readTaggedReplyControl(rawText);
+  if (tagged) {
+    return tagged.text !== undefined && isHeartbeatOnlyText(tagged.text);
+  }
+  if (isHeartbeatOnlyText(rawText)) {
+    return true;
+  }
+  const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
+  return (
+    lastClose !== undefined &&
+    isHeartbeatOnlyReplyText(rawText.slice(lastClose.index + lastClose.text.length)) &&
+    isHeartbeatOnlyText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
+  );
+}
+
 function isSilentAfterClosedReasoning(rawText: string): boolean {
   const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
   return (

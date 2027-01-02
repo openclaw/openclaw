@@ -292,6 +292,56 @@ it.each([
   },
 );
 
+it.each([
+  { chatType: "group", silent: true },
+  { chatType: "channel", silent: true },
+  { chatType: "direct", silent: false },
+] as const)(
+  "scopes a required CLI heartbeat acknowledgement by chat type ($chatType)",
+  ({ chatType, silent }) => {
+    const context = replyContext("required");
+    context.params.trigger = "user";
+    context.params.chatType = chatType;
+    context.params.inputProvenance = { kind: "external_user" };
+    const result = testRunResult({ context, output: { text: "HEARTBEAT_OK" } });
+
+    if (silent) {
+      expect(result.meta.error).toBeUndefined();
+      expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+      expect(result.meta.finalAssistantVisibleText).toBeUndefined();
+      expect(result.meta.finalAssistantRawText).toBe("HEARTBEAT_OK");
+      expect(result.payloads).toBeUndefined();
+    } else {
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: "No answer was returned. Ask again if you still need one.",
+      });
+      expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+      expect(result.payloads?.[0]?.text).toBe(
+        "No answer was returned. Ask again if you still need one.",
+      );
+    }
+  },
+);
+
+it("keeps an authorized group command heartbeat acknowledgement out of CLI silence", () => {
+  const context = replyContext("required");
+  context.params.trigger = "user";
+  context.params.chatType = "group";
+  context.params.inputProvenance = { kind: "external_user" };
+  context.params.explicitCommandTurn = true;
+  const result = testRunResult({ context, output: { text: "HEARTBEAT_OK" } });
+
+  expect(result.meta.error).toMatchObject({
+    kind: "incomplete_turn",
+    message: "No answer was returned. Ask again if you still need one.",
+  });
+  expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+  expect(result.payloads?.[0]?.text).toBe(
+    "No answer was returned. Ask again if you still need one.",
+  );
+});
+
 it("preserves confirmed final delivery of an acknowledgement-only CLI result", () => {
   const context = replyContext("result-required");
   const result = testRunResult({
@@ -307,6 +357,31 @@ it("preserves confirmed final delivery of an acknowledgement-only CLI result", (
   expect(result.meta.error).toBeUndefined();
   expect(result.didDeliverSourceReplyViaMessageTool).toBe(true);
   expect(result.payloads).toEqual([{ text: "HEARTBEAT_OK" }]);
+});
+
+it("preserves CLI settlement when a required group turn accepted a completion-message child", () => {
+  const context = replyContext("required");
+  context.params.trigger = "user";
+  context.params.chatType = "group";
+  context.params.inputProvenance = { kind: "external_user" };
+  const acceptedSessionSpawns = [
+    {
+      runId: "child-run",
+      childSessionKey: "agent:main:subagent:child-run",
+      expectsCompletionMessage: true,
+    },
+  ];
+  const result = testRunResult({
+    context,
+    output: { text: "HEARTBEAT_OK", acceptedSessionSpawns },
+  });
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.terminalReply).toEqual({
+    disposition: "visible",
+    text: "HEARTBEAT_OK",
+  });
+  expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
 });
 
 it("preserves an accepted completion-message child over a hidden CLI acknowledgement", () => {

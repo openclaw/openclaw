@@ -110,6 +110,35 @@ describe("terminal resolution for a tool-use stop without a tool call", () => {
     }
   });
 
+  it("keeps a call-less tool-use heartbeat acknowledgement eligible for recovery in a required group turn", async () => {
+    const text = "HEARTBEAT_OK";
+    const input = makeTerminalInput({
+      assistant: textAssistant(text, { stopReason: "toolUse" }),
+      attemptOverrides: {
+        assistantTexts: [text],
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      },
+      payloadsWithToolMedia: [{ text }],
+      payloadsForVisibleCompletion: [],
+      finalAssistantRawText: text,
+      finalAssistantVisibleText: text,
+      runParams: {
+        chatType: "group",
+        terminalReplyExpectation: "required",
+        trigger: "user",
+        inputProvenance: { kind: "external_user" },
+      },
+    });
+
+    expect(await resolveEmbeddedRunTerminal(input)).toEqual({ action: "retry" });
+    expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledOnce();
+
+    const resolved = await resolveEmbeddedRunTerminal(input);
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(resolved.result.meta.terminalReply).toEqual({ disposition: "empty" });
+  });
+
   it.each(["pseudo", "toolUse", "length"] as const)("recovers %s", async (kind) => {
     const pseudo = kind === "pseudo";
     const sessionKey = "agent:main:telegram:direct:user";

@@ -79,6 +79,7 @@ export type QueuedAgentRunParams = {
   enforceFinalTag?: boolean;
   silentExpected?: boolean;
   terminalReplyExpectation?: ReplyExpectation;
+  explicitCommandTurn?: true;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
 };
