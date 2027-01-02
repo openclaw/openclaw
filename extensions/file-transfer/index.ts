@@ -158,24 +158,28 @@ export default definePluginEntry({
         const { createFileFetchTool } = await import("./src/tools/file-fetch-tool.js");
         return createFileFetchTool();
       }),
+      { nodeToolOffer: { commands: ["file.fetch"] } },
     );
     api.registerTool(
       createLazyTool(DIR_LIST_TOOL_DESCRIPTOR, async () => {
         const { createDirListTool } = await import("./src/tools/dir-list-tool.js");
         return createDirListTool();
       }),
+      { nodeToolOffer: { commands: ["dir.list"] } },
     );
     api.registerTool(
       createLazyTool(DIR_FETCH_TOOL_DESCRIPTOR, async () => {
         const { createDirFetchTool } = await import("./src/tools/dir-fetch-tool.js");
         return createDirFetchTool();
       }),
+      { nodeToolOffer: { commands: ["dir.fetch"] } },
     );
     api.registerTool(
       createLazyTool(FILE_WRITE_TOOL_DESCRIPTOR, async () => {
         const { createFileWriteTool } = await import("./src/tools/file-write-tool.js");
         return createFileWriteTool();
       }),
+      { nodeToolOffer: { commands: ["file.write"] } },
     );
   },
 });

@@ -14,6 +14,8 @@ import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-na
 import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
   readCurrentProjectionSnapshot,
+  readProjectionTranscriptPayload,
+  readSnapshotEventRows,
   readTranscriptIdentityByEventId,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
@@ -26,6 +28,7 @@ import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import { validateCanonicalSessionRowEntry } from "./session-canonical-row.js";
+import { isConversationClear } from "./session-reset-boundary-event.js";
 import {
   retainTranscriptAppendPostimage,
   type TranscriptAppendPostimage,
@@ -132,6 +135,38 @@ export function stampCommittedTranscriptEntryAnchor(
     ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
     ...(displaySeq !== undefined ? { displaySeq } : {}),
   });
+}
+
+export function isClearedAfterInProjection(
+  projection: CurrentTranscriptProjection,
+  entryId: string | null,
+): boolean {
+  const entry =
+    entryId === null || entryId === projection.state.leafEventId
+      ? undefined
+      : readActiveTranscriptEntryIdentityInSnapshot(projection, entryId);
+  if (!entry) {
+    return false;
+  }
+  const resets = executeSqliteQuerySync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select("identity.seq")
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "=", "reset")
+      .where("identity.seq", ">", entry.seq),
+  ).rows;
+  return (
+    resets.length > 0 &&
+    readSnapshotEventRows(
+      projection,
+      resets.map((row) => row.seq),
+    ).some((row) =>
+      isConversationClear(
+        JSON.parse(readProjectionTranscriptPayload(projection, row, row.seq)) as unknown,
+      ),
+    )
+  );
 }
 
 export function isOnActivePathInProjection(

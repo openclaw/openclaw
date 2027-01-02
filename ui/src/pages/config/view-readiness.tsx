@@ -101,7 +101,13 @@ export function ConfigReadBoundary(props: {
     >
       <Show
         when={props.displayReady || props.config.connected || props.config.configLoaded}
-        fallback={<SettingsUnavailable message={t("configView.readDisconnected")} />}
+        fallback={
+          props.config.configReadAccess === "connecting" ? (
+            (props.fallback ?? <ConfigReadLoading message={t("common.loading")} />)
+          ) : (
+            <SettingsUnavailable message={t("configView.readDisconnected")} />
+          )
+        }
       >
         <Show
           when={props.displayReady}

@@ -50,14 +50,39 @@ openclaw logs --url wss://gateway-host:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
 - With `--follow`, it reconnects up to 8 times after a dropped connection and prints
   `[logs] gateway reconnected` when it succeeds. On Linux it can switch to the
   systemd journal of the Gateway, and prints the source it uses.
-- If your config cannot be read, it shows the local log file and suggests
-  `openclaw doctor --fix`.
+- If your config cannot be read, `openclaw logs` suggests `openclaw doctor --fix`.
+  With `--port` and `--token` or `--password`, with `--url`, or with
+  `OPENCLAW_GATEWAY_URL`, it still attempts that Gateway over RPC. For other
+  local targets, it reads the local log file immediately.
 
 Log files are in `logs/` in the state directory: `openclaw-YYYY-MM-DD.log`, or
 `openclaw-<profile>-YYYY-MM-DD.log` for a named profile. See
 [Where logs live](/gateway/logging#where-logs-live).
 
+## When credentials are missing
+
+If the Gateway created a temporary token at startup, `openclaw health` can work
+while `openclaw logs` reports `requires credentials before opening a websocket`.
+For the default local connection, `logs` doesn't use the CLI's device pairing.
+Supply a configured token or password with the options above to read logs through
+the Gateway.
+
+During config recovery, read the foreground Gateway's console output or open the
+path shown in its `log file:` startup line. See
+[Where logs live](/gateway/logging#where-logs-live) for default paths.
+The automatic local-file fallback doesn't handle this missing-credentials error.
+
 ## JSON output
+
+`--json` prints one JSON object per line on stdout. Check `type` first:
+
+- `log`: a parsed record with `message` and `raw`, plus optional `time`, `level`,
+  `subsystem`, `module`, and `plugin`.
+- `raw`: a line that was not a JSON object, kept in `raw`.
+- `meta`: the log source, sent first and whenever it changes.
+- `notice`: a tail warning such as truncation or a cursor reset, in `message`.
+
+To keep only log lines: `openclaw logs --json | jq -c 'select(.type == "log" or .type == "raw")'`.
 
 With `--follow --json`:
 

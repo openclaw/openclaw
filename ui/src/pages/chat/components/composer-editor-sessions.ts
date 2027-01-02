@@ -3,6 +3,7 @@ import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { pathForRoute } from "../../../app-route-paths.ts";
 import { stampSessionTitleLabel } from "../../../components/markdown-link-display.ts";
+import { unescapeMarkdownText } from "../../../components/markdown.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
 
 const namedLink = /\[((?:\\[^\r\n]|[^[\]\\\r\n])+)\]\((\/[^()<\s?]*\?session=[^()<>\s&#]+)\)/gu;
@@ -20,7 +21,7 @@ class SessionChip extends WidgetType {
     const doc = view.dom.ownerDocument;
     const chip = doc.createElement("span");
     stampSessionTitleLabel(chip, doc.createElement("span"), this.title);
-    chip.classList.add("markdown-session-link");
+    chip.classList.add("markdown-session-link", "chat-composer-link");
     chip.title = this.title;
     return chip;
   }
@@ -49,7 +50,7 @@ export function sessionLinkDecorations(text: string, basePath: string) {
       }
       return [
         Decoration.replace({
-          widget: new SessionChip(label.replace(/\\([!-/:-@[-`{-~])/gu, "$1")),
+          widget: new SessionChip(unescapeMarkdownText(label)),
         }).range(match.index, match.index + token.length),
       ];
     }),

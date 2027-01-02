@@ -27,7 +27,8 @@ export OLLAMA_API_KEY="<your-ollama-cloud-api-key>" # pragma: allowlist secret
 Non-interactive onboarding accepts the key directly:
 
 ```bash
-openclaw onboard --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
+openclaw onboard --non-interactive --accept-risk --skip-health \
+  --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
 ```
 
 Onboarding selects the first recommended Ollama Cloud model your key can use, or
@@ -64,6 +65,12 @@ Hosted ids include `deepseek-v4-pro`, `glm-5.2`, `gpt-oss:20b`, `kimi-k3`, and
 Ollama retired `minimax-m2.7`, `mistral-large-3:675b`, and `nemotron-3-nano:30b` on
 2026-11-09. A config that still names one fails on `https://ollama.com`. Switch with
 `openclaw models set`.
+
+## Context pruning
+
+With `agents.defaults.contextPruning.mode: "cache-ttl"`, the `ollama-cloud` provider can
+prune old tool results after `ttl` passes since the last request, using the same
+thresholds as other eligible routes. See [session pruning](/concepts/session-pruning).
 
 ## Troubleshooting
 

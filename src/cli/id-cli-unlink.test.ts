@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { callGatewayFromCli } from "./gateway-rpc.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { describePendingUnlinks, runUnlink } from "./id-cli-unlink.js";
-import { promptYesNo } from "./prompt.js";
+import { PromptInputClosedError, promptYesNo } from "./prompt.js";
+
+const { callGatewayMock } = vi.hoisted(() => ({
+  callGatewayMock:
+    vi.fn<(method: string, opts: unknown, params?: unknown, extra?: unknown) => Promise<unknown>>(),
+}));
 
 vi.mock(import("./gateway-rpc.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  callGatewayFromCli: vi.fn(),
+  callGatewayFromCli: (method: string, opts: unknown, params?: unknown, extra?: unknown) =>
+    callGatewayMock(method, opts, params, extra) as Promise<Record<string, unknown>>,
 }));
 vi.mock(import("./prompt.js"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -25,17 +31,20 @@ const preview = {
 let output: string;
 let actions: unknown[];
 let discovery: string;
+let stdinTty: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   output = "";
   actions = [];
   discovery = "pending";
+  stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   vi.mocked(promptYesNo).mockReset();
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     output += String(chunk);
     return true;
   });
-  vi.mocked(callGatewayFromCli).mockImplementation(async (_method, _opts, raw) => {
+  callGatewayMock.mockImplementation(async (_method, _opts, raw) => {
     // SAFETY: runUnlink sends only { action, clawId? } to openclawId.authority.
     const params = raw as { action?: string; clawId?: string } | undefined;
     actions.push(params?.action === "unlink" ? `unlink:${String(params.clawId)}` : params?.action);
@@ -46,6 +55,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (stdinTty) {
+    Object.defineProperty(process.stdin, "isTTY", stdinTty);
+  } else {
+    Reflect.deleteProperty(process.stdin, "isTTY");
+  }
   vi.restoreAllMocks();
   process.exitCode = undefined;
 });
@@ -57,9 +71,9 @@ const write = (json: unknown, text: string) => {
 describe("openclaw id unlink", () => {
   it("directs v2 owners to fresh account confirmation even with --yes", async () => {
     const accountUnlinkUrl = "https://claws.example.test/?unlink=example";
-    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({ accountUnlinkUrl });
+    callGatewayMock.mockResolvedValueOnce({ accountUnlinkUrl });
     await runUnlink({ yes: true }, write);
-    expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+    expect(callGatewayMock).toHaveBeenCalledTimes(1);
     expect(promptYesNo).not.toHaveBeenCalled();
     expect(output).toContain(accountUnlinkUrl);
     expect(output).not.toContain("Unlinked");
@@ -118,4 +132,96 @@ describe("openclaw id unlink", () => {
     expect(actions).toEqual(["unlink_preview", `unlink:${"c".repeat(32)}`]);
     await expect(runUnlink({ json: true }, write)).rejects.toThrow("--json needs --yes");
   });
+
+  it.each([
+    { piped: "an unanswered close", confirm: null },
+    { piped: "a piped decline", confirm: false },
+    { piped: "a piped confirmation", confirm: true },
+  ])("keeps asking over non-terminal stdin, refusing only $piped", async ({ confirm }) => {
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
+    if (confirm === null) {
+      vi.mocked(promptYesNo).mockRejectedValue(new PromptInputClosedError());
+    } else {
+      vi.mocked(promptYesNo).mockResolvedValue(confirm);
+    }
+    const error = await runUnlink({}, write).catch((caught: unknown) => caught);
+    if (confirm === null) {
+      expect(error).toBeInstanceOf(ExpectedCliError);
+      expect((error as Error).message).toContain("stdin closed before an answer was received");
+      expect((error as Error).message).toContain("add `--yes` to your original command");
+      expect((error as Error).message).not.toContain("openclaw id unlink");
+    } else {
+      expect(error).toBeUndefined();
+    }
+    expect(promptYesNo).toHaveBeenCalledTimes(1);
+    expect(actions).toEqual(
+      confirm === true ? ["unlink_preview", `unlink:${"c".repeat(32)}`] : ["unlink_preview"],
+    );
+    expect(output).toContain("lose access now");
+    if (confirm === false) {
+      expect(output).toContain("Not unlinked. Nothing changed.");
+    }
+  });
+
+  const badUnlinkReplies: Array<[string, unknown]> = [
+    ["unlink_preview", null],
+    ["unlink_preview", {}],
+    ["unlink_preview", { claw_id: "c".repeat(32) }],
+    ["unlink_preview", { ...preview, claw_id: undefined }],
+    ["unlink_preview", { ...preview, claw_id: "invalid" }],
+    ["unlink_preview", { ...preview, people: Number.NaN }],
+    ["unlink_preview", { accountUnlinkUrl: 42 }],
+    ["unlink_preview", { accountUnlinkUrl: "" }],
+    ["unlink_preview", { accountUnlinkUrl: "   " }],
+    ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/" }],
+    ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/?unlink=" }],
+    ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/?unlink=%20" }],
+    ["unlink_preview", { accountUnlinkUrl: "http://claws.example.test/?unlink=example" }],
+    ["unlink", null],
+    ["unlink", {}],
+    ["unlink", { unlinked: true }],
+    ["unlink", { ok: true, unlinked: false, hostname: preview.hostname, discovery: "pending" }],
+    ["unlink", { ok: true, unlinked: true, hostname: preview.hostname, discovery: "unknown" }],
+    [
+      "unlink",
+      {
+        ok: true,
+        unlinked: true,
+        hostname: preview.hostname,
+        discovery: "pending",
+        followUpError: 42,
+      },
+    ],
+  ];
+  it.each(badUnlinkReplies)(
+    "rejects malformed %s reply %j before writing text or JSON",
+    async (action, reply) => {
+      callGatewayMock.mockImplementation(async (_method, _opts, raw) => {
+        const params = raw as { action?: string };
+        actions.push(params.action ?? "unknown");
+        if (params.action === action) {
+          return reply;
+        }
+        return params.action === "unlink_preview"
+          ? preview
+          : { ok: true, unlinked: true, hostname: preview.hostname, discovery: "pending" };
+      });
+      const jsonWrite = (data: unknown, text: string) => {
+        output += `${JSON.stringify(data)}\n${text}\n`;
+      };
+      const expectedActions =
+        action === "unlink_preview" ? ["unlink_preview"] : ["unlink_preview", "unlink"];
+      await expect(runUnlink({ yes: true }, write)).rejects.toThrow("Invalid openclawId.authority");
+      expect(actions).toEqual(expectedActions);
+      expect(output).not.toContain("Unlinked ");
+      expect(output).not.toContain("Sign in to OpenClaw ID");
+      output = "";
+      actions = [];
+      await expect(runUnlink({ yes: true, json: true }, jsonWrite)).rejects.toThrow(
+        "Invalid openclawId.authority",
+      );
+      expect(actions).toEqual(expectedActions);
+      expect(output).toBe("");
+    },
+  );
 });

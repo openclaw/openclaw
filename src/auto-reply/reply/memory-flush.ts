@@ -42,20 +42,3 @@ export function shouldRunPreflightCompaction(params: {
       : Math.floor(projectedTokens);
   return totalTokens !== undefined && params.threshold > 0 && totalTokens >= params.threshold;
 }
-
-export function hasAlreadyFlushedForCurrentCompaction(
-  entry: Pick<SessionEntry, "compactionCount" | "memoryFlush">,
-): boolean {
-  const compactionCount = entry.compactionCount ?? 0;
-  return entry.memoryFlush?.compactionCount === compactionCount;
-}
-
-export function isCheckpointBlockedForCurrentCompaction(
-  entry: Pick<SessionEntry, "compactionCount" | "memoryFlush">,
-): boolean {
-  return (
-    hasAlreadyFlushedForCurrentCompaction(entry) &&
-    entry.memoryFlush?.kind === "succeeded" &&
-    !entry.memoryFlush.confirmed
-  );
-}

@@ -88,6 +88,13 @@ Files are read once when the plugin loads. After editing one, reload the plugin:
 openclaw plugins reload agent-guidance
 ```
 
+If no loaded channel needs a restart, the reload does not wait for running turns. They finish with the
+instructions they started with, and new turns get the new files.
+
+Discord, Mattermost, Slack and Telegram need one while they are loaded and a plugin command such as
+`/pair` is available there, even if their account is stopped. The reload then waits for running turns
+first, and can time out on a busy Gateway.
+
 Existing conversations can see the new instructions after a reload. To stop adding them, run
 `openclaw plugins disable agent-guidance`.
 
@@ -97,7 +104,11 @@ If any file cannot be loaded, the plugin adds nothing, and OpenClaw can continue
 guidance. Do not use it as a security policy: it does not control tool access or guarantee that a
 model obeys.
 
-After a bad edit, the previous instructions may not stay active. Keep a known-good copy. Restore
-valid files, reload, and check the plugin before you continue.
+After a bad edit, the reload fails. If a file cannot be loaded, the error identifies its position.
+If the files together exceed 64 KiB including separators, the error reports the combined limit. If
+no loaded channel needs a restart, as described above, the loaded instructions stay active until the
+Gateway restarts. Otherwise they may not stay active. Keep a known-good copy. Restore valid files,
+reload, and check the plugin before you continue. When you upgrade from a release without this
+protection, it starts after the Gateway restarts on the new release.
 
 See [Managing plugins](/plugins/manage-plugins).

@@ -9,7 +9,7 @@ import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { SystemsInventoryRow } from "./systems-data.ts";
-import { busyPercent, isMachine, workerHostId } from "./systems-fleet.ts";
+import { busyPercent, formatFleetCores, isMachine, workerHostId } from "./systems-fleet.ts";
 import { createSystemsRead } from "./systems-read.ts";
 import "../../styles/systems.css";
 import {
@@ -18,7 +18,6 @@ import {
   type SystemsSortMode,
   type SystemsStatusFilter,
 } from "./systems-state.ts";
-import { systemMeasurements } from "./systems-telemetry.ts";
 
 registerEnglishCatalog(registerSystemsEnglish);
 
@@ -110,7 +109,7 @@ function SystemsSidebarContent(props: SystemsSidebarProps) {
     </Show>
   );
 }
-function SystemsInventory(props: { controller: Systems }) {
+export function SystemsInventory(props: { controller: Systems; inPage?: boolean }) {
   const menuId = createUniqueId();
   const controller = () => props.controller;
   const inventoryRead = createSystemsRead(() => controller().inventoryRead);
@@ -296,11 +295,10 @@ function SystemsInventory(props: { controller: Systems }) {
     const online = controller().state.rows.filter(
       (row) => isMachine(row) && row.environment.status === "available" && !isSshMachine(row),
     );
-    const cores = online.reduce(
-      (total, row) => total + (systemMeasurements(row)?.cpuCount ?? 0),
-      0,
-    );
-    return t("systems.overviewMeta", { online: String(online.length), cores: String(cores) });
+    return t("systems.overviewMeta", {
+      online: String(online.length),
+      cores: formatFleetCores(online),
+    });
   });
   const offlineFirst = () => controller().state.sortMode === "offline-first";
   const offlineGroup = () => (
@@ -325,7 +323,10 @@ function SystemsInventory(props: { controller: Systems }) {
     </Show>
   );
   return (
-    <section class="systems-sidebar" aria-label={t("systems.inventory")}>
+    <section
+      class={["systems-sidebar", { "systems-sidebar--page": props.inPage }]}
+      aria-label={t("systems.inventory")}
+    >
       <div class="systems-filter">
         <span aria-hidden="true">
           <Icon name="search" />
@@ -383,15 +384,16 @@ function SystemsInventory(props: { controller: Systems }) {
         class="systems-sidebar__list"
         aria-busy={inventoryRead.pending() ? "true" : "false"}
       >
-        {inventoryRead.pending() && !controller().state.inventory ? (
-          <p class="systems-sidebar__empty" role="status">
-            {t("systems.loading")}
-          </p>
-        ) : null}
-        <Show when={controller().state.inventory !== null}>
+        <Show
+          when={
+            !props.inPage &&
+            (controller().state.inventory || inventoryRead.pending() || controller().connecting())
+          }
+        >
           <button
             class="systems-machine systems-machine--overview systems-focus"
             type="button"
+            disabled={!controller().state.inventory}
             aria-pressed={controller().state.selectedId === SYSTEMS_OVERVIEW_ID ? "true" : "false"}
             onClick={() => controller().select(SYSTEMS_OVERVIEW_ID)}
           >
@@ -400,7 +402,9 @@ function SystemsInventory(props: { controller: Systems }) {
             </span>
             <span class="systems-machine__text sidebar-recent-session__text">
               <span class="systems-machine__name text-ellipsis">{t("systems.overview")}</span>
-              <span class="systems-machine__meta text-ellipsis">{fleetSummary()}</span>
+              <span class="systems-machine__meta text-ellipsis" role="status">
+                {controller().state.inventory ? fleetSummary() : t("systems.loading")}
+              </span>
             </span>
           </button>
         </Show>

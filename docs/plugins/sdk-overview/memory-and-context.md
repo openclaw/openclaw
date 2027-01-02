@@ -102,10 +102,11 @@ scope depends on when the flush runs:
 | After a reply                | One compaction cycle of the session          |
 | Checkpoint before compaction | One source turn within that compaction cycle |
 
-A retry in the same scope keeps its ID. A later cycle, a session reset, or a later
-turn's checkpoint gets a new ID, so treat it as a new write even when the cycle already
-had a flush. Combine the ID with your mutation's identity to deduplicate retries. It
-grants no authority.
+Each compaction or session reset starts a new cycle, so a turn that compacts twice gets a new
+ID for its second checkpoint. A retry in the same scope keeps its ID. A later turn's
+checkpoint gets a new ID, so treat it as a new write even when the cycle already had a
+flush. Combine the ID with your mutation's identity to deduplicate retries. It grants no
+authority.
 
 ### Completion evidence
 

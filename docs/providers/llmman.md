@@ -70,7 +70,7 @@ another host, use the manual config below.
 
     `llmman serve` listens on `127.0.0.1:17434` (an optional model argument preloads it), loads a model on its first request, and unloads it after five idle minutes. GPU acceleration is auto-detected. Tune the daemon with `LLMMAN_HOST`, `LLMMAN_CONTEXT_LENGTH`, and `LLMMAN_KEEP_ALIVE` (see [Advanced configuration](#advanced-configuration)).
 
-    llmman uses up to 262,144 tokens of context, capped to the model's trained context. `llmman ps` shows the context a loaded model got; keep OpenClaw's `contextWindow` at or below it.
+    llmman uses up to 262,144 tokens of context, capped to the model's trained context. `llmman ps` shows the context a loaded model got. Discovered models follow it; for a model you declare, keep `contextWindow` at or below it.
 
   </Step>
   <Step title="Verify the server">
@@ -160,7 +160,7 @@ provider-local `id` (no `llmman/` prefix).
 | Default tag  | `:latest` when omitted                                                                                                                      |
 | Capabilities | `llmman show <model>` reports `vision` when a companion `mmproj` projector is present; mark such models `input: ["text", "image"]`          |
 | Reasoning    | Set `reasoning: true` for thinking models such as Qwen3.8; llmman returns thinking as `reasoning_content`                                   |
-| Context      | `llmman show <model>` prints the trained context; `llmman ps` prints the running context                                                    |
+| Context      | Discovery reads the trained and served context from `/v1/models`; `llmman show <model>` and `llmman ps` print the same                      |
 | Costs        | All `0`; the hosted half of a hybrid or `llmman.provider/...` ref is billed by that provider (`llmman list --provider openai` shows prices) |
 
 ```bash
@@ -682,7 +682,7 @@ default image-understanding model:
     | `LLMMAN_PEERS`              | Peer daemons for aggregation                                                                         |
     | `LLMMAN_DEBUG`              | `1` prints the GPU check result                                                                      |
 
-    When `LLMMAN_CONTEXT_LENGTH` is unset for GGUF, llmman uses `262144` or the trained context if smaller, and on out-of-memory halves it down to 16,384. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` shows loaded models; `llmman stop <model>` unloads one.
+    Without `LLMMAN_CONTEXT_LENGTH`, GGUF uses the trained context (maximum `262144`), halving it on out-of-memory errors (minimum 16,384). On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` lists loaded models. Default threads derive from the CPU quota. With [`api: "ollama"`](#ollama-compatible-api), run `llmman stop <model>` after changing `params.num_thread`.
 
     In OpenClaw, `contextWindow` declares the model window and `contextTokens` caps active input; keep both at or below the server context.
 

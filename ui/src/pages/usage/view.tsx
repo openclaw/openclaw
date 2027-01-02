@@ -283,18 +283,31 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             </div>
           )}
         </Show>
+        <Show
+          when={
+            keepAnalytics() || props.data.creatorModelScope || props.data.retainedCreators?.length
+          }
+        >
+          <UsageCreators
+            analyticsVisible={showAnalytics() || Boolean(props.data.retainedCreators?.length)}
+            retainingRanking={Boolean(props.data.retainedCreators)}
+            groups={props.data.retainedCreators ?? activeAggregates().byCreator ?? []}
+            models={activeAggregates().byModel}
+            modelScope={props.data.creatorModelScope}
+            breakdown={props.data.creatorBreakdown}
+            onToggleBreakdown={props.callbacks.display.onToggleCreatorBreakdown}
+            onModelChange={props.callbacks.display.onCreatorModelChange}
+            selectedKey={props.filters.creatorKey}
+            mode={props.display.chartMode}
+            onSelect={(creatorKey) => props.callbacks.filters.onScopeChange({ creatorKey })}
+          />
+        </Show>
         <Show when={keepAnalytics()}>
           <div
             hidden={!showAnalytics()}
             inert={!showAnalytics()}
             style={{ display: showAnalytics() ? "contents" : "none" }}
           >
-            <UsageCreators
-              groups={activeAggregates().byCreator ?? []}
-              selectedKey={props.filters.creatorKey}
-              mode={props.display.chartMode}
-              onSelect={(creatorKey) => props.callbacks.filters.onScopeChange({ creatorKey })}
-            />
             <UsageInsights
               totals={analyticsTotals()}
               aggregates={activeAggregates()}

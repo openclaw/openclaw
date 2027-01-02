@@ -25,10 +25,7 @@ import {
 } from "openclaw/plugin-sdk/session-visibility";
 import { normalizeOptionalLowercaseString as normalizeAgentIdForCompare } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isActiveMemoryRecallSessionKey } from "./active-memory-recall-session.js";
-import {
-  readSessionArchiveReasonFromHitPath,
-  type SessionResetRecallCutoff,
-} from "./session-reset-recall-metadata.js";
+import type { SessionResetRecallCutoff } from "./session-reset-recall-metadata.js";
 
 function isGlobalSessionKeyForSharedScope(cfg: OpenClawConfig, key: string): boolean {
   return cfg.session?.scope === "global" && key.trim().toLowerCase() === "global";
@@ -349,8 +346,11 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     if (!identity) {
       continue;
     }
-    const archiveReason = readSessionArchiveReasonFromHitPath(hit.path);
-    if (conversationRecall && archiveReason === "deleted") {
+    const archiveName = identity.archived
+      ? hit.path.replace(/\\/g, "/").split("/").at(-1)
+      : undefined;
+    let allowResetAnchor = archiveName?.startsWith(`${identity.stem}.jsonl.reset.`) ?? false;
+    if (conversationRecall && identity.archived && !allowResetAnchor) {
       continue;
     }
     const normalizedScopedAgentId = normalizeAgentIdForCompare(scopedAgentId);
@@ -378,9 +378,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     const archivedOwnerAgentId = archivedOwnerMatchesScope
       ? (identity.ownerAgentId ?? scopedAgentId)
       : undefined;
-    const canonicalArchive = identity.archived
-      ? archivedSessionsByName.get(hit.path.replace(/\\/g, "/").split("/").at(-1) ?? "")
-      : undefined;
+    const canonicalArchive = archiveName ? archivedSessionsByName.get(archiveName) : undefined;
     const resolvedKeys = canonicalArchive?.sessionKey
       ? [canonicalArchive.sessionKey]
       : resolveTranscriptStemToSessionKeys({
@@ -400,7 +398,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       }
       continue;
     }
-    let allowResetAnchor = false;
     const anchorSessionId = anchorEntry?.sessionId?.trim();
     if (
       conversationRecall &&
@@ -413,8 +410,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       const cutoff = await resolveAnchorResetCutoff();
       allowResetAnchor = cutoff?.state === "valid" && hit.endLine < cutoff.cutoffLine;
     }
-    const allowed = areSessionKeysAllowed(keys, archiveReason === "reset" || allowResetAnchor);
-    if (!allowed) {
+    if (!areSessionKeysAllowed(keys, allowResetAnchor)) {
       continue;
     }
     next.push(hit);

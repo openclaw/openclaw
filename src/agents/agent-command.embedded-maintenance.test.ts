@@ -29,6 +29,46 @@ const {
 
 registerAgentCommandCompactionTestHooks();
 
+it.each([
+  { deliver: true, notices: 1 },
+  { deliver: false, notices: 0 },
+])("tells the chat about a silent model (deliver=$deliver)", async ({ deliver, notices }) => {
+  const sessionId = "silent-model-notice";
+  if (notices > 0) {
+    state.deliverAgentCommandResultMock.mockImplementationOnce(() => new Promise(() => {}));
+  }
+  state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+    const data = { phase: "retrying", reason: "silent" };
+    await params.onAgentEvent({ stream: "run_status", data });
+    await params.onAgentEvent({ stream: "run_status", data: { ...data, tellPerson: true } });
+    await vi.waitFor(() =>
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledTimes(notices),
+    );
+    return makeResult({ sessionId, text: "answer", runner: "embedded" });
+  });
+
+  await agentCommand({
+    message: "continue",
+    sessionId,
+    sessionKey: `agent:main:explicit:${sessionId}`,
+    channel: "discord",
+    to: "discord:dm:123",
+    accountId: "main",
+    deliver,
+  });
+
+  const sent = state.deliverAgentCommandResultMock.mock.calls.flatMap(
+    ([params]) => params.payloads as Array<{ text?: string }>,
+  );
+  expect(sent.filter(({ text }) => text?.includes("I'm still trying"))).toHaveLength(notices);
+  expect(sent.at(-1)?.text).toBe("answer");
+  if (notices > 0) {
+    const [notice] = state.deliverAgentCommandResultMock.mock.calls[0]!;
+    expect(notice.liveOnly).toBe(true);
+    expect(notice.opts.abortSignal?.aborted).toBe(true);
+  }
+});
+
 describe("agentCommand embedded maintenance", () => {
   const checkpointSessionId = "10000000-0000-4000-8000-000000000001";
   it.each([
@@ -76,15 +116,15 @@ describe("agentCommand embedded maintenance", () => {
     });
     const outcomes: Array<string | undefined> = [];
     state.runAgentAttemptMock.mockImplementation(async (params) => {
-      outcomes.push(
-        await params.beforeRecoveryCompaction?.({
-          sessionId: params.sessionId,
-          provider: params.providerOverride,
-          model: params.modelOverride,
-          authProfileIdSource: "auto",
-          contextTokenBudget: 64_000,
-        }),
-      );
+      const recovery = {
+        sessionId: params.sessionId,
+        provider: params.providerOverride,
+        model: params.modelOverride,
+        authProfileIdSource: "auto" as const,
+        contextTokenBudget: 64_000,
+      };
+      outcomes.push(await params.beforeRecoveryCompaction?.(recovery));
+      outcomes.push(await params.beforeRecoveryCompaction?.(recovery));
       return makeResult({ sessionId, text: "answer", runner: "embedded" });
     });
     try {
@@ -110,7 +150,7 @@ describe("agentCommand embedded maintenance", () => {
       clearMemoryPluginState();
     }
 
-    expect(outcomes).toEqual(["completed", "completed"]);
+    expect(outcomes).toEqual(["completed", "skipped", "completed", "skipped"]);
     expect(flush).toHaveBeenCalledTimes(2);
     expect(flushIds).toEqual([expect.any(String), expect.any(String)]);
     expect(new Set(flushIds).size).toBe(scenario.distinct);

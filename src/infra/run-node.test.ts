@@ -297,6 +297,7 @@ describe("run-node script", () => {
         expect(runRuntimePostBuild).toHaveBeenCalledExactlyOnceWith({
           cwd: tmp,
           env: expect.objectContaining(expectedEnv),
+          signal: expect.any(AbortSignal),
         });
       } else {
         expect(runRuntimePostBuild).not.toHaveBeenCalled();

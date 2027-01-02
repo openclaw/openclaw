@@ -2,6 +2,11 @@ import { FAILOVER_REASONS as PROTOCOL_FAILOVER_REASONS } from "../../../packages
 
 export const FAILOVER_REASONS = PROTOCOL_FAILOVER_REASONS;
 export type FailoverReason = (typeof FAILOVER_REASONS)[number];
+
+export function isTemporaryProviderFailure(reason: string | null | undefined): boolean {
+  return reason === "overloaded" || reason === "server_error" || reason === "timeout";
+}
+
 export type ProviderFailoverReason =
   | FailoverReason
   | { reason: FailoverReason; retryDelaysMs?: readonly number[] };
@@ -45,6 +50,11 @@ export type FailoverSignal = {
   message?: string;
   provider?: string;
   details?: readonly string[];
+  messageVerdict?: ProviderMessageVerdict;
+};
+export type ProviderMessageVerdict = {
+  classification: FailoverClassification;
+  transportCopy: string;
 };
 export type FailoverClassification =
   | {

@@ -47,9 +47,20 @@ function isMissingMatrixCryptoRuntimeError(error: unknown): boolean {
   );
 }
 
+function withoutReportNetwork<T>(run: () => T): T {
+  const report: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+  const { excludeNetwork } = report;
+  report.excludeNetwork = true;
+  try {
+    return run();
+  } finally {
+    report.excludeNetwork = excludeNetwork;
+  }
+}
+
 function isMuslRuntime(): boolean {
   try {
-    const report = process.report?.getReport?.() as
+    const report = withoutReportNetwork(() => process.report.getReport()) as
       | { header?: { glibcVersionRuntime?: string } }
       | undefined;
     return !report?.header?.glibcVersionRuntime;
@@ -133,11 +144,15 @@ export async function ensureMatrixCryptoRuntime(): Promise<void> {
   await defaultMatrixCryptoRuntimeEnsurePromise;
 }
 
+function loadMatrixCryptoRuntime(): void {
+  withoutReportNetwork(() => defaultRequireFn("@matrix-org/matrix-sdk-crypto-nodejs"));
+}
+
 async function ensureMatrixCryptoRuntimeOnce(): Promise<void> {
   const nativeBindingPath = resolveMatrixCryptoNativeBindingPath();
   removeIncompleteMatrixCryptoNativeBinding(nativeBindingPath);
   try {
-    defaultRequireFn("@matrix-org/matrix-sdk-crypto-nodejs");
+    loadMatrixCryptoRuntime();
     return;
   } catch (err) {
     if (!isMissingMatrixCryptoRuntimeError(err)) {
@@ -170,7 +185,7 @@ async function ensureMatrixCryptoRuntimeOnce(): Promise<void> {
   if (failure !== undefined) {
     throw new Error(failure || "Matrix crypto runtime bootstrap failed.");
   }
-  defaultRequireFn("@matrix-org/matrix-sdk-crypto-nodejs");
+  loadMatrixCryptoRuntime();
 }
 
 export async function ensureMatrixSdkInstalled(params?: {

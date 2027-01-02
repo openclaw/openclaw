@@ -82,18 +82,28 @@ async function requester(state: OpenClawTestState) {
   );
 }
 
-async function decide(params: {
-  action: "review" | "deliver" | "supersede";
-  taskId?: string;
-  sessionKey: string;
-  agentId: string;
-}) {
+async function decide(action: "review" | "deliver" | "supersede", taskId?: string) {
   const tool = createImageGenerateTool(
-    { agentSessionKey: params.sessionKey, requesterAgentId: params.agentId },
+    { agentSessionKey: sessionKey, requesterAgentId: "main" },
     true,
   );
   assert(tool);
-  return tool.execute("review-decision", { action: params.action, taskId: params.taskId });
+  return tool.execute("review-decision", { action, taskId });
+}
+
+async function writeCandidate(state: OpenClawTestState, name = "candidate.png", red = 17) {
+  const file = state.statePath("media", name);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, createSolidPngBuffer(1, 1, { r: red, g: 34, b: 51 }));
+  return file;
+}
+
+function observeRequesterMessages(messages: string[]) {
+  return onInternalSessionTranscriptUpdate((update) => {
+    if (update.target?.sessionId === "creative-review-session" && update.messageId) {
+      messages.push(update.messageId);
+    }
+  });
 }
 
 async function task(
@@ -238,16 +248,14 @@ it.each([
         inputProvenance: { kind: "external_user" },
       });
       assert(handle?.detach);
-      const file = state.statePath("media", "candidate.png");
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }));
+      const file = failure ? undefined : await writeCandidate(state);
       await expect(
         lifecycle.wakeTaskCompletion({
           handle,
           status: failure ? "error" : "ok",
           statusLabel: failure ? "failed" : "completed successfully",
           result: failure ? "synthetic generation failure" : "synthetic candidate",
-          ...(failure
+          ...(file === undefined
             ? {}
             : { attachments: [{ type: "image" as const, path: file, mimeType: "image/png" }] }),
         }),
@@ -303,9 +311,7 @@ it.each([
 it("pages candidate summaries without losing exact private inspection or a deleted cursor", async () => {
   await withOpenClawTestState({ label: "review-candidate-pages" }, async (state) => {
     await requester(state);
-    const source = state.statePath("media", "candidate.png");
-    await fs.mkdir(path.dirname(source), { recursive: true });
-    await fs.writeFile(source, createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }));
+    const source = await writeCandidate(state);
     const context = captureOpenClawStateWorkerContext();
     const ids = Array.from(
       { length: 25 },
@@ -362,15 +368,13 @@ it("pages candidate summaries without losing exact private inspection or a delet
         expect(details.nextCursor).toBeNull();
       }
       if (page === 0) {
-        await expect(
-          decide({ action: "deliver", taskId: ids[7], sessionKey, agentId: "main" }),
-        ).resolves.toMatchObject({ details: { status: "approved" } });
+        await expect(decide("deliver", ids[7])).resolves.toMatchObject({
+          details: { status: "approved" },
+        });
       }
     }
     expect(seen).toEqual(ids);
-    await expect(
-      decide({ action: "review", taskId: ids[24], sessionKey, agentId: "main" }),
-    ).resolves.toMatchObject({
+    await expect(decide("review", ids[24])).resolves.toMatchObject({
       details: {
         candidates: [{ taskId: ids[24], files: [source], inspectionFiles: [expect.any(String)] }],
       },
@@ -459,9 +463,9 @@ it.each(["review", "automatic-retired"] as const)(
       assert(work);
       const generation = work();
       await providerEntered.promise;
-      await expect(
-        decide({ action: "supersede", taskId: older.taskId, sessionKey, agentId: "main" }),
-      ).resolves.toMatchObject({ details: { status: "superseded" } });
+      await expect(decide("supersede", older.taskId)).resolves.toMatchObject({
+        details: { status: "superseded" },
+      });
       expect(
         await findDuplicateGuardImageGenerationTaskForSession(sessionKey, {
           prompt: "A reference-aware creative candidate",
@@ -548,9 +552,7 @@ it.each(["review", "automatic-retired"] as const)(
       );
       await recoverPendingSessionDeliveries({ queueContext: context, deliver, log });
       expect(deliver).not.toHaveBeenCalled();
-      await expect(
-        decide({ action: "review", sessionKey, agentId: "main" }),
-      ).resolves.toMatchObject({
+      await expect(decide("review")).resolves.toMatchObject({
         details: {
           candidates: expect.arrayContaining([
             { taskId: older.taskId, disposition: "superseded", imageCount: 1 },
@@ -558,12 +560,7 @@ it.each(["review", "automatic-retired"] as const)(
           ]),
         },
       });
-      const inspected = await decide({
-        action: "review",
-        taskId: sibling.taskId,
-        sessionKey,
-        agentId: "main",
-      });
+      const inspected = await decide("review", sibling.taskId);
       const candidates = asRecord(inspected.details).candidates;
       assert(Array.isArray(candidates));
       const references = asRecord(candidates[0]).inspectionFiles ?? asRecord(candidates[0]).files;
@@ -586,12 +583,12 @@ it.each(["review", "automatic-retired"] as const)(
           message: expect.objectContaining({ role: "assistant" }),
         }),
       );
-      await expect(
-        decide({ action: "deliver", taskId: older.taskId, sessionKey, agentId: "main" }),
-      ).resolves.toMatchObject({ details: { status: "superseded" } });
-      await expect(
-        decide({ action: "deliver", taskId: sibling.taskId, sessionKey, agentId: "main" }),
-      ).resolves.toMatchObject({ details: { status: "approved" } });
+      await expect(decide("deliver", older.taskId)).resolves.toMatchObject({
+        details: { status: "superseded" },
+      });
+      await expect(decide("deliver", sibling.taskId)).resolves.toMatchObject({
+        details: { status: "approved" },
+      });
 
       const automatic = await task();
       await fs.writeFile(
@@ -608,11 +605,7 @@ it.each(["review", "automatic-retired"] as const)(
         }),
       ).resolves.toEqual({ status: "queued" });
       const messages: string[] = [];
-      const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-        if (update.target?.sessionId === "creative-review-session" && update.messageId) {
-          messages.push(update.messageId);
-        }
-      });
+      const unsubscribe = observeRequesterMessages(messages);
       try {
         for (const entry of await queue.loadPendingSessionDeliveries(context)) {
           await drainPendingSessionDelivery({
@@ -660,9 +653,7 @@ it.each([
   async (scenario) => {
     await withOpenClawTestState({ label: "creative-review-authority" }, async (state) => {
       await requester(state);
-      const source = state.statePath("media", "candidate.png");
-      await fs.mkdir(path.dirname(source), { recursive: true });
-      await fs.writeFile(source, createSolidPngBuffer(1, 1, { r: 17, g: 34, b: 51 }));
+      const source = await writeCandidate(state);
       vi.spyOn(direct, "sendSubagentAnnounceDirectly").mockRejectedValue(
         new Error("synthetic reviewer unavailable"),
       );
@@ -707,13 +698,13 @@ it.each([
       lifecycle.completeTaskRun({ handle, count: 1 });
       const context = captureOpenClawStateWorkerContext();
       if (scenario === "started") {
-        await decide({ action: "deliver", taskId: handle.taskId, sessionKey, agentId: "main" });
+        await decide("deliver", handle.taskId);
         const [approved] = await queue.loadPendingSessionDeliveries(context);
         assert(approved?.kind === "agentTurn");
         await queue.markSessionDeliveryAttemptStarted(approved, context);
-        await expect(
-          decide({ action: "supersede", taskId: handle.taskId, sessionKey, agentId: "main" }),
-        ).resolves.toMatchObject({ details: { status: "delivery_started" } });
+        await expect(decide("supersede", handle.taskId)).resolves.toMatchObject({
+          details: { status: "delivery_started" },
+        });
       } else if (scenario !== "retired-before-completion") {
         if (scenario !== "store-before-completion") {
           await replaceSessionEntry(
@@ -725,17 +716,15 @@ it.each([
             { sessionId: "replacement", updatedAt: 2 },
           );
         }
-        await expect(
-          decide({ action: "review", sessionKey, agentId: "main" }),
-        ).resolves.toMatchObject({ details: { candidates: [] } });
-        await expect(
-          decide({ action: "deliver", taskId: handle.taskId, sessionKey, agentId: "main" }),
-        ).resolves.toMatchObject({ details: { status: "not_found" } });
+        await expect(decide("review")).resolves.toMatchObject({ details: { candidates: [] } });
+        await expect(decide("deliver", handle.taskId)).resolves.toMatchObject({
+          details: { status: "not_found" },
+        });
       }
       if (scenario === "store-before-completion") {
-        await expect(
-          decide({ action: "supersede", taskId: handle.taskId, sessionKey, agentId: "main" }),
-        ).resolves.toMatchObject({ details: { status: "not_found" } });
+        await expect(decide("supersede", handle.taskId)).resolves.toMatchObject({
+          details: { status: "not_found" },
+        });
       }
       const deliver = vi.fn(
         async (entry: Parameters<typeof deliverQueuedSessionDelivery>[0]["entry"]) => {
@@ -788,11 +777,7 @@ it.each(["queued", "delivery-started", "delivered"] as const)(
         );
       }
       const updates: string[] = [];
-      const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-        if (update.target?.sessionId === "creative-review-session" && update.messageId) {
-          updates.push(update.messageId);
-        }
-      });
+      const unsubscribe = observeRequesterMessages(updates);
       const deliver = vi.fn(
         async (entry: Parameters<typeof deliverQueuedSessionDelivery>[0]["entry"]) => {
           await deliverQueuedSessionDelivery({ deps: {}, entry, queueContext: context });
@@ -809,9 +794,7 @@ it.each(["queued", "delivery-started", "delivered"] as const)(
         if (phase === "delivered") {
           await recoverPendingSessionDeliveries({ queueContext: context, deliver, log });
         }
-        await expect(
-          decide({ action: "supersede", taskId: handle.taskId, sessionKey, agentId: "main" }),
-        ).resolves.toMatchObject({
+        await expect(decide("supersede", handle.taskId)).resolves.toMatchObject({
           details: { status: phase === "queued" ? "superseded" : "delivery_started" },
         });
         if (phase === "queued") {
@@ -843,9 +826,7 @@ it.each(["queued", "delivery-started", "delivered"] as const)(
 it("honors a correction that arrives during automatic completion handoff", async () => {
   await withOpenClawTestState({ label: "automatic-handoff-correction" }, async (state) => {
     await requester(state);
-    const source = state.statePath("media", "handoff.png");
-    await fs.mkdir(path.dirname(source), { recursive: true });
-    await fs.writeFile(source, createSolidPngBuffer(1, 1, { r: 91, g: 34, b: 51 }));
+    const source = await writeCandidate(state, "handoff.png", 91);
     const handle = await task();
     const entered = createDeferred();
     const release = createDeferred();
@@ -866,9 +847,9 @@ it("honors a correction that arrives during automatic completion handoff", async
     });
     try {
       await entered.promise;
-      await expect(
-        decide({ action: "supersede", taskId: handle.taskId, sessionKey, agentId: "main" }),
-      ).resolves.toMatchObject({ details: { status: "superseded" } });
+      await expect(decide("supersede", handle.taskId)).resolves.toMatchObject({
+        details: { status: "superseded" },
+      });
       const context = captureOpenClawStateWorkerContext();
       expect(await queue.loadPendingSessionDeliveries(context)).toMatchObject([
         { kind: "mediaCandidate", taskId: handle.taskId, disposition: "superseded" },
@@ -893,9 +874,7 @@ it("manages review in the durable requester when the tool policy key is differen
   await withOpenClawTestState({ label: "review-requester-alias" }, async (state) => {
     await requester(state);
     const policyKey = "agent:main:tool-policy";
-    const source = state.statePath("media", "alias.png");
-    await fs.mkdir(path.dirname(source), { recursive: true });
-    await fs.writeFile(source, createSolidPngBuffer(1, 1, { r: 91, g: 34, b: 51 }));
+    const source = await writeCandidate(state, "alias.png", 91);
     const handle = await lifecycle.createTaskRun({
       sessionKey: policyKey,
       requesterRunSessionKey: sessionKey,
@@ -934,11 +913,7 @@ it("manages review in the durable requester when the tool policy key is differen
     ).resolves.toMatchObject({ details: { status: "approved" } });
     const context = captureOpenClawStateWorkerContext();
     const delivered: string[] = [];
-    const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-      if (update.target?.sessionId === "creative-review-session" && update.messageId) {
-        delivered.push(update.messageId);
-      }
-    });
+    const unsubscribe = observeRequesterMessages(delivered);
     try {
       await recoverPendingSessionDeliveries({
         queueContext: context,

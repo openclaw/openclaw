@@ -41,6 +41,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     ),
     doctorDatabaseBloat: runtimeProcessEntrypoint("commands/doctor-db-bloat.worker"),
     backupDatabaseDiscovery: runtimeProcessEntrypoint("infra/backup-database-discovery.worker"),
+    backupScratchProbe: runtimeProcessEntrypoint("infra/backup-scratch-probe.worker"),
     sqliteHeaderProbe: runtimeProcessEntrypoint("infra/sqlite-header-probe.worker"),
     databaseBackup: runtimeProcessEntrypoint("snapshot/database-backup.worker"),
     backupGzip: runtimeProcessEntrypoint("infra/backup-gzip.worker"),
@@ -162,6 +163,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       "agents/harness/context-engine-turn-outbox.worker",
     ),
     sqliteStore: runtimeProcessEntrypoint("infra/sqlite-store.worker"),
+    sqliteWalTick: runtimeProcessEntrypoint("infra/sqlite-wal-tick.worker"),
     sqliteWriterAdmission: runtimeProcessEntrypoint("infra/sqlite-writer-admission.worker"),
     agentSchemaInspection: runtimeProcessEntrypoint(
       "state/openclaw-agent-schema-inspection.worker",

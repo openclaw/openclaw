@@ -13,6 +13,7 @@ import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtim
 import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   createProviderHttpError,
+  ProviderHttpError,
   providerOperationRetryConfig,
   readResponseTextLimited,
   resolveGoogleVertexOrigin,
@@ -58,7 +59,11 @@ import { readGooglePlanAuthError } from "./plan-errors.js";
 import { GOOGLE_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
-import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
+import {
+  normalizeGoogleVertexEndpointBaseUrl,
+  resolveGoogleVertexLocationId,
+  resolveGoogleVertexProjectId,
+} from "./src/google-api-base-url.js";
 import {
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
@@ -200,10 +205,9 @@ function resolveGoogleModelPath(modelId: string): string {
 }
 
 function resolveGoogleVertexProject(options: GoogleTransportOptions | undefined): string {
-  const project =
-    normalizeOptionalString((options as { project?: unknown } | undefined)?.project) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_PROJECT) ||
-    normalizeOptionalString(process.env.GCLOUD_PROJECT);
+  const project = resolveGoogleVertexProjectId({
+    project: (options as { project?: unknown } | undefined)?.project,
+  });
   if (!project) {
     throw new Error(
       "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
@@ -216,10 +220,10 @@ function resolveGoogleVertexLocation(
   model: GoogleTransportModel,
   options: GoogleTransportOptions | undefined,
 ): string {
-  const location =
-    normalizeOptionalString((options as { location?: unknown } | undefined)?.location) ||
-    resolveGoogleVertexBaseUrlLocation(model.baseUrl) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_LOCATION);
+  const location = resolveGoogleVertexLocationId({
+    location: (options as { location?: unknown } | undefined)?.location,
+    baseUrl: model.baseUrl,
+  });
   if (!location) {
     throw new Error(
       "Vertex AI requires a location. Set a Vertex model baseUrl, GOOGLE_CLOUD_LOCATION, or pass location in options.",
@@ -231,15 +235,7 @@ function resolveGoogleVertexLocation(
 function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: string): string {
   const configured = normalizeOptionalString(model.baseUrl);
   if (configured && !configured.includes("{location}")) {
-    try {
-      const url = new URL(configured);
-      url.pathname = "";
-      url.search = "";
-      url.hash = "";
-      return url.toString().replace(/\/$/u, "");
-    } catch {
-      return configured.replace(/\/+$/u, "");
-    }
+    return normalizeGoogleVertexEndpointBaseUrl(configured, { preserveProxyPath: false });
   }
   return resolveGoogleVertexOrigin(location);
 }
@@ -410,11 +406,14 @@ async function fetchGooglePreStreamResponse(params: {
   url: string;
   headers: Record<string, string>;
   body: BodyInit;
-  maxRetryDelayMs?: number;
+  options: GoogleSseAttemptParams["options"];
   signal?: AbortSignal;
 }): Promise<Response> {
-  const maxRetries = params.kind === "google-vertex" ? GOOGLE_VERTEX_STREAM_MAX_RETRIES : 0;
-  const requestedMaxDelayMs = params.maxRetryDelayMs;
+  const maxRetries =
+    params.kind === "google-vertex" && !params.options?.openclawProviderRetryManaged
+      ? GOOGLE_VERTEX_STREAM_MAX_RETRIES
+      : 0;
+  const requestedMaxDelayMs = params.options?.maxRetryDelayMs;
   const maxDelayMs =
     requestedMaxDelayMs !== undefined &&
     Number.isFinite(requestedMaxDelayMs) &&
@@ -461,6 +460,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       params.request,
       params.videoSlots,
       params.historicalAudio,
+      params.originalContents,
     );
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
@@ -473,7 +473,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       url: params.url,
       headers: params.headers,
       body,
-      maxRetryDelayMs: params.options?.maxRetryDelayMs,
+      options: params.options,
       signal,
     });
     await notifyProviderHttpResponse({
@@ -484,7 +484,12 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     });
     if (!response.ok) {
       attemptSignal?.clearDeadline();
-      throw await createProviderHttpError(response, params.errorPrefix);
+      throw await createProviderHttpError(response, params.errorPrefix, {
+        includeRetryFloor:
+          params.kind === "google-vertex" &&
+          params.options?.openclawProviderRetryManaged &&
+          (response.status === 429 || response.status === 503),
+      });
     }
     if (
       params.requireEof &&
@@ -510,13 +515,12 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     return {
       type: "ready",
       chunks: (async function* () {
-        try {
-          yield* prefetched;
-          yield* chunks;
-        } finally {
-          await chunks.return(undefined);
-        }
+        yield* prefetched;
+        yield* chunks;
       })(),
+      async [Symbol.asyncDispose]() {
+        await chunks.return(undefined);
+      },
     };
   } catch (error) {
     attemptSignal?.clearDeadline();
@@ -555,7 +559,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         const requestModel = input === model.input ? model : { ...model, input };
         const providerContext =
           supportsGoogleNativeVideo(requestModel) ||
-          (kind === "google-generative-ai" && input.includes("audio"))
+          ((kind === "google-generative-ai" || kind === "google-vertex") && input.includes("audio"))
             ? await resolveProviderContext(context, options)
             : context;
         const videoSlots: GoogleVideoSlots = new Map();
@@ -582,6 +586,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               }
             : undefined,
         );
+        const originalContents = params.contents;
         const nextParams = await applyProviderPayloadHook(options, params, canonicalModel);
         params = nextParams as GoogleGenerateContentRequest;
         const trustedVideoSlots: Record<string, unknown>[] = [];
@@ -684,6 +689,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             request,
             videoSlots: trustedVideoSlots,
             historicalAudio,
+            originalContents,
             finalJson,
             requireEof: routedContinuation,
           };
@@ -692,6 +698,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               ? "Google Vertex AI API error"
               : "Google Generative AI API error";
           const retryMs =
+            !options?.openclawProviderRetryManaged &&
             kind === "google-generative-ai" &&
             isOfficialGoogleAiStudioBaseUrl(model.baseUrl) &&
             (isGoogleGemini3ProModel(model.id) || isGoogleGemini3FlashModel(model.id))
@@ -740,12 +747,14 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           kind === "google-generative-ai"
             ? collectGoogleTransportApiKeys(model, options, apiKey)
             : [];
-        const sse =
+        await using sse =
           apiKeys.length > 0
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
-                transientRetry: providerOperationRetryConfig("read"),
+                transientRetry: options?.openclawProviderRetryManaged
+                  ? false
+                  : providerOperationRetryConfig("read"),
                 execute: openSse,
               })
             : await openGoogleVertexSseWithAdcRefresh(apiKey);
@@ -764,7 +773,19 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         });
       } catch (error) {
         delete output.providerReplay;
-        failTransportStream({ stream, output, signal: options?.signal, error });
+        failTransportStream({
+          stream,
+          output,
+          signal: options?.signal,
+          error,
+          retryAfterMs:
+            kind === "google-vertex" &&
+            options?.openclawProviderRetryManaged &&
+            error instanceof ProviderHttpError &&
+            (error.status === 429 || error.status === 503)
+              ? error.retryAfterMs
+              : undefined,
+        });
       }
     })();
     return eventStream;
@@ -833,7 +854,12 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           }
           if (!first.done && first.value.type === "error" && !perUserQuota) {
             await iterator.return?.();
-            throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
+            const failure = new Error(
+              first.value.error.errorMessage ?? "Google Interactions request failed",
+            );
+            throw first.value.error.errorCode === "openclaw.provider_headers_timeout"
+              ? Object.assign(failure, { code: Symbol.for("openclaw.provider_headers_timeout") })
+              : failure;
           }
           return { first, iterator };
         };
@@ -843,7 +869,9 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
-                transientRetry: providerOperationRetryConfig("read"),
+                transientRetry: options?.openclawProviderRetryManaged
+                  ? false
+                  : providerOperationRetryConfig("read"),
                 execute: openStream,
               })
             : await openStream(apiKey);

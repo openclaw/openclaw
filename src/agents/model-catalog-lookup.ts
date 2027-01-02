@@ -15,7 +15,6 @@ import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import type { ModelCatalogEntry, ModelInputType } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import { canonicalizeProviderModelId } from "./provider-model-route.js";
 
 type ModelThinkingCompat = {
@@ -132,15 +131,15 @@ export function resolvePreparedModelThinkingCompat(params: {
   };
 }
 
-export function prepareModelRunCapabilities(
-  [catalog, configuredCatalog]: readonly [
-    readonly ModelRunCapabilityEntry[] | undefined,
-    readonly ModelRunCapabilityEntry[],
-  ],
-  [provider, modelId, agentRuntime]: readonly [string, string, string],
-) {
-  const entry = findModelInCatalog(catalog ?? [], provider, modelId);
-  const configuredEntry = findModelInCatalog(configuredCatalog, provider, modelId);
+export function prepareModelRunCapabilities({
+  entry,
+  configuredEntry,
+  agentRuntime,
+}: {
+  entry: ModelRunCapabilityEntry | undefined;
+  configuredEntry?: ModelRunCapabilityEntry;
+  agentRuntime: string;
+}) {
   const route = agentRuntime === "openclaw" ? configuredEntry : undefined;
   // Visibility can retain a discovered variant even when the provider selects another endpoint.
   // Never attach that variant's thinking controls to the configured transport.
@@ -161,6 +160,38 @@ export function modelSupportsInput(
   input: ModelInputType,
 ): boolean {
   return entry?.input?.includes(input) ?? false;
+}
+
+export function resolveModelCatalogIdentityKey(
+  entry: Pick<ModelCatalogEntry, "provider" | "id">,
+): string {
+  return resolveModelCatalogIdentityKeyWithPolicies(entry);
+}
+
+export function createModelCatalogIdentityKeyResolver() {
+  const policies = new Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>();
+  return (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
+    resolveModelCatalogIdentityKeyWithPolicies(entry, policies);
+}
+
+function resolveModelCatalogIdentityKeyWithPolicies(
+  entry: Pick<ModelCatalogEntry, "provider" | "id">,
+  policies?: Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>,
+): string {
+  const provider = normalizeProviderId(entry.provider);
+  const modelId = splitTrailingAuthProfile(entry.id).model;
+  let surface = policies?.get(provider);
+  if (policies && surface === undefined) {
+    surface = resolveProviderModelPolicySurface(provider);
+    policies.set(provider, surface);
+  }
+  const id =
+    resolveProviderModelCatalogId({
+      provider,
+      modelId,
+      surface,
+    }) ?? entry.id;
+  return JSON.stringify([provider, id]);
 }
 
 export function createCapturedModelLookup(

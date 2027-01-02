@@ -28,6 +28,11 @@ const discoveryKey: SqliteDatabaseAdmissionKey<PreparedDeletionDiscovery | null>
   read: (value) => (isRecord(value) ? (value as PreparedDeletionDiscovery) : undefined),
 };
 
+const unfinishedKey: SqliteDatabaseAdmissionKey<ReadonlySet<string> | null> = {
+  name: "agent.deletion-pending",
+  read: (value) => (value instanceof Set ? value : undefined),
+};
+
 export function getAgentDeletionDiscovery(database: EngineConnection) {
   return getSqliteDatabaseAdmission(database, discoveryKey) ?? undefined;
 }
@@ -46,6 +51,12 @@ export function seedAgentDeletionDiscovery(
 ): void {
   if (disposition.status !== "unavailable") {
     getOrLoadSqliteDatabaseAdmissionForPath(statePath, discoveryKey, () => disposition);
+  }
+  if (disposition.status === "present") {
+    getOrLoadSqliteDatabaseAdmissionForPath(statePath, unfinishedKey, () => {
+      const pending = disposition.entries.filter((entry) => !entry.cleanupCompleted);
+      return pending.length ? new Set(pending.map((entry) => entry.agentId)) : undefined;
+    });
   }
 }
 
@@ -95,6 +106,7 @@ export function invalidateAgentDeletionJournalStatus(
   agentId: string,
 ): void {
   publishSqliteDatabaseAdmission(database, statusKey(agentId), null);
+  publishSqliteDatabaseAdmission(database, unfinishedKey, null);
   invalidateAgentDeletionDiscovery(database);
 }
 
@@ -111,6 +123,18 @@ export function getOrLoadAgentDeletionJournalStatus(
   load: () => AgentDeletionJournalStatus | undefined,
 ): AgentDeletionJournalStatus | undefined {
   return getOrLoadSqliteDatabaseAdmissionForPath(statePath, statusKey(agentId), load) ?? undefined;
+}
+
+export function getPreparedAgentDeletionJournalStatus(
+  statePath: string,
+  agentId: string,
+): AgentDeletionJournalStatus | undefined {
+  const status = getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => undefined);
+  if (status) {
+    return status;
+  }
+  const pending = peekSqliteDatabaseAdmissionForPath(statePath, unfinishedKey);
+  return pending?.has(normalizeAgentId(agentId)) ? "pending" : undefined;
 }
 
 export function prepareAgentDeletionJournalStatus(statePath: string, agentId: string) {

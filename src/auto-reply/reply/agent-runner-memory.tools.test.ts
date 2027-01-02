@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   assertMemoryFlushPersistenceToolAvailable,
   projectMemoryFlushTools,
@@ -15,6 +14,10 @@ import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/sessio
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   SESSION_TOTAL_TOKENS_VERSION,
   type InternalSessionEntry as SessionEntry,
 } from "../../config/sessions.js";
@@ -24,6 +27,7 @@ import {
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { createSessionTranscriptHeader } from "../../config/sessions/transcript-header.js";
 import { assertMemoryAudienceSession } from "../../plugins/memory-audience.js";
 import { clearMemoryPluginState } from "../../plugins/memory-state.test-fixtures.js";
@@ -31,6 +35,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import {
   createMemoryRunEntryMockImplementation,
@@ -76,33 +81,40 @@ type FlushOverrides = Required<
 
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
-  const { recoveryContextTokenBudget, checkpointTurnId = "turn", ...rest } = overrides;
+  const {
+    recoveryContextTokenBudget,
+    checkpointTurnId = "turn",
+    checkpointedCycle,
+    ...rest
+  } = overrides;
+  const cfg = withTestModelContextTokens({
+    cfg: overrides.cfg ?? {},
+    followupRun: overrides.followupRun,
+    defaultModel,
+    contextTokens: 100_000,
+  });
+  setRuntimeConfigSnapshot(cfg);
   const params = {
     defaultModel,
     resolvedVerboseLevel: "off" as const,
     sessionEntry,
     sessionStore: { [overrides.sessionKey]: sessionEntry },
     ...rest,
-    cfg: withTestModelContextTokens({
-      cfg: overrides.cfg ?? {},
-      followupRun: overrides.followupRun,
-      defaultModel,
-      contextTokens: 100_000,
-    }),
+    cfg,
   };
   return await runMemoryFlushIfNeeded(
     recoveryContextTokenBudget === undefined
       ? params
-      : { ...params, recoveryContextTokenBudget, checkpointTurnId },
+      : { ...params, recoveryContextTokenBudget, checkpointTurnId, checkpointedCycle },
   );
 }
 
 describe("provider-owned memory flush", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-memory-tools-");
   let rootDir = "";
 
   beforeEach(() => {
-    rootDir = tempDirs.make("openclaw-memory-tools-");
+    rootDir = tempDirs.make();
     runWithModelFallbackMock.mockReset().mockImplementation(runSelectedMemoryModel);
     runEmbeddedAgentEntryMock.mockReset().mockImplementation(
       createMemoryRunEntryMockImplementation({
@@ -115,6 +127,7 @@ describe("provider-owned memory flush", () => {
   });
 
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearMemoryPluginState();
   });
@@ -229,6 +242,69 @@ describe("provider-owned memory flush", () => {
       totalTokensFresh: false,
       memoryFlush: { kind: "succeeded", compactionCount: 1 },
     });
+  });
+
+  it.each([
+    { chat: "the chat still holds them", rewound: false },
+    { chat: "the chat was rewound", rewound: true },
+  ])("quotes messages an idle summary replaced only while $chat", async ({ rewound }) => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const scope = { ...overrides, agentId: "main", sessionId: entry.sessionId };
+    const transcript = SessionManager.fromEntries([
+      createSessionTranscriptHeader({ cwd: rootDir, sessionId: entry.sessionId }),
+    ]);
+    const summarized = "Ship the Cedar project on Friday.";
+    const recent = "Rename it tomorrow.";
+    await transcript.appendMessageAsync({ role: "user", content: summarized, timestamp: 1 });
+    await transcript.appendMessageAsync(
+      makeAssistantMessageFixture({
+        content: [{ type: "text", text: "Acknowledged" }],
+        stopReason: "stop",
+        errorMessage: undefined,
+      }),
+    );
+    const recentId = await transcript.appendMessageAsync({
+      role: "user",
+      content: recent,
+      timestamp: 2,
+    });
+    if (!recentId) {
+      throw new Error("Missing recent message");
+    }
+    await transcript.appendCompactionAsync("Summary", recentId, 100);
+    await replaceTranscriptEvents(scope, [transcript.getHeader(), ...transcript.getEntries()]);
+    await waitForSessionTranscriptProjection(scope);
+    const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: recentId });
+    if (!source) {
+      throw new Error("Missing summarized history");
+    }
+    entry.idleSummary = {
+      source: rewound ? { ...source, generation: "discarded" } : source,
+      route: { provider: "fixture", model: "active" },
+      expiresAt: 1,
+      endedAt: 1,
+      applied: true,
+      result: { summary: "Summary", firstKeptEntryId: recentId, tokensBefore: 100 },
+    };
+    await writeTestSessionStore(overrides.storePath, overrides.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      const find = params.memoryFlushTools?.resolveUserMessageExcerpt;
+      expect(find?.(recent)).toBe(recent);
+      expect(find?.(summarized)).toBe(rewound ? undefined : summarized);
+      return await persist(params);
+    });
+
+    const result = await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
+
+    expect(result.outcome).toBe("completed");
+
+    entry.idleSummary = undefined;
+    await writeTestSessionStore(overrides.storePath, overrides.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(persist);
+    await runDefaultMemoryFlush(entry, { ...overrides, compactionPending: true });
+    expect(requireEmbeddedAgentCall(1).memoryFlushTools?.flushId).not.toBe(
+      requireEmbeddedAgentCall(0).memoryFlushTools?.flushId,
+    );
   });
 
   it("does not flush empty history for a large pending input with fresh usage", async () => {
@@ -349,6 +425,68 @@ describe("provider-owned memory flush", () => {
 
     expect(result.outcome).toBe("completed");
     expect(fs.existsSync(path.join(rootDir, "memory"))).toBe(false);
+  });
+
+  it("changes the tools flush ID after a compaction the session has not counted yet", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const transcript = SessionManager.open(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    runEmbeddedAgentMock.mockImplementation(persist);
+    let sessionEntry = entry;
+    for (const timestamp of [1, 2]) {
+      const kept = transcript.appendMessage({ role: "user", content: "More work", timestamp });
+      transcript.appendCompaction("Summary", kept, 120);
+      const result = await runDefaultMemoryFlush(sessionEntry, overrides);
+      expect(result.outcome).toBe("completed");
+      sessionEntry = result.sessionEntry ?? sessionEntry;
+      expect(sessionEntry.compactionCount).toBe(1);
+    }
+    const [first, second] = [0, 1].map(
+      (index) => requireEmbeddedAgentCall(index).memoryFlushTools?.flushId,
+    );
+    expect(first).toMatch(/^[a-f0-9-]{36}$/);
+    expect(second).toMatch(/^[a-f0-9-]{36}$/);
+    expect(second).not.toBe(first);
+  });
+
+  it("saves once per compaction cycle in a turn and lets a later turn save again", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const transcript = SessionManager.open(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    const compact = (timestamp: number) => {
+      const kept = transcript.appendMessage({ role: "user", content: "More work", timestamp });
+      transcript.appendCompaction("Summary", kept, 120);
+    };
+    runEmbeddedAgentMock.mockImplementation(persist);
+    let sessionEntry = entry;
+    let checkpointedCycle: number | undefined;
+    const checkpoint = async (checkpointTurnId: string) => {
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        ...overrides,
+        recoveryContextTokenBudget: 8_192,
+        checkpointTurnId,
+        checkpointedCycle,
+      });
+      sessionEntry = result.sessionEntry ?? sessionEntry;
+      checkpointedCycle = sessionEntry.memoryFlush?.compactionCount;
+      return result.outcome;
+    };
+
+    compact(1);
+    expect(await checkpoint("long-turn")).toBe("completed");
+    expect(await checkpoint("long-turn")).toBe("skipped");
+    compact(2);
+    expect(await checkpoint("long-turn")).toBe("completed");
+    checkpointedCycle = undefined;
+    expect(await checkpoint("later-turn")).toBe("completed");
+
+    expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
+    const ids = [0, 1, 2].map((index) => requireEmbeddedAgentCall(index).memoryFlushTools?.flushId);
+    expect(new Set(ids).size).toBe(3);
   });
 
   it("keeps a tools flush ID across fallback and retry, then changes it after compaction", async () => {

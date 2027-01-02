@@ -101,7 +101,7 @@ async function finishMSTeamsSend(
 }
 
 function createMSTeamsSendReceipt(params: {
-  conversationId: string;
+  ctx: MSTeamsProactiveContext;
   platformMessageIds: readonly string[];
   kind: MessageReceiptPartKind;
   kinds?: readonly MessageReceiptPartKind[];
@@ -111,7 +111,15 @@ function createMSTeamsSendReceipt(params: {
     results: params.platformMessageIds.map((messageId) => ({
       channel: "msteams",
       messageId,
-      conversationId: params.conversationId,
+      conversationId: params.ctx.conversationId,
+      meta: {
+        msteamsPreparedRoute: {
+          accountId: params.ctx.accountId,
+          conversationId: params.ctx.conversationId,
+          userId: params.ctx.deliveryUserId,
+          threadId: params.ctx.threadActivityId,
+        },
+      },
     })),
   });
   if (params.kinds) {
@@ -123,7 +131,7 @@ function createMSTeamsSendReceipt(params: {
 }
 
 function createMSTeamsSendResult(params: {
-  conversationId: string;
+  ctx: MSTeamsProactiveContext;
   messageId: string;
   kind: MessageReceiptPartKind;
   pendingUploadId?: string;
@@ -131,9 +139,9 @@ function createMSTeamsSendResult(params: {
   const platformMessageId = params.messageId.trim();
   return {
     messageId: params.messageId,
-    conversationId: params.conversationId,
+    conversationId: params.ctx.conversationId,
     receipt: createMSTeamsSendReceipt({
-      conversationId: params.conversationId,
+      ctx: params.ctx,
       platformMessageIds:
         platformMessageId && platformMessageId !== "unknown" ? [platformMessageId] : [],
       kind: params.kind,
@@ -226,7 +234,7 @@ export async function sendMessageMSTeams(
 
       const result = createMSTeamsSendResult({
         messageId,
-        conversationId,
+        ctx,
         kind: "card",
         pendingUploadId: uploadId,
       });
@@ -287,7 +295,7 @@ export async function sendMessageMSTeams(
 
       const result = createMSTeamsSendResult({
         messageId,
-        conversationId,
+        ctx,
         kind: "media",
       });
       return await finishMSTeamsSend(result, async () => {
@@ -332,9 +340,7 @@ async function sendTextWithMedia(
         const kind = messages[messageIndex]?.mediaUrl ? "media" : "text";
         acceptedIds.push(messageId);
         acceptedKinds.push(kind);
-        await options.onDeliveryResult?.(
-          createMSTeamsSendResult({ conversationId, messageId, kind }),
-        );
+        await options.onDeliveryResult?.(createMSTeamsSendResult({ ctx, messageId, kind }));
       },
       replyStyle,
       app,
@@ -354,7 +360,7 @@ async function sendTextWithMedia(
       throw createMSTeamsPartialSendError(
         error,
         createMSTeamsSendReceipt({
-          conversationId,
+          ctx,
           platformMessageIds: acceptedIds,
           kind: mediaUrl ? "media" : "text",
           kinds: acceptedKinds,
@@ -370,7 +376,7 @@ async function sendTextWithMedia(
     messageId,
     conversationId,
     receipt: createMSTeamsSendReceipt({
-      conversationId,
+      ctx,
       platformMessageIds,
       kind: mediaUrl ? "media" : "text",
       ...(text && mediaUrl ? { kinds: ["text", "media"] } : {}),
@@ -464,9 +470,8 @@ export async function sendPollMSTeams(params: SendMSTeamsPollParams) {
     throw createMSTeamsSendError("msteams poll send", error);
   }
 
-  await finishMSTeamsSend(
-    createMSTeamsSendResult({ conversationId, messageId, kind: "poll" }),
-    () => pollStore.setPollMessageId(pollCard.pollId, messageId),
+  await finishMSTeamsSend(createMSTeamsSendResult({ ctx, messageId, kind: "poll" }), () =>
+    pollStore.setPollMessageId(pollCard.pollId, messageId),
   );
 
   return {
@@ -487,8 +492,6 @@ export async function sendAdaptiveCardMSTeams(
     to,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
-  const { conversationId } = ctx;
-
   const activity = buildMSTeamsAdaptiveCardActivity(card);
 
   const messageId = await sendProactiveActivity({
@@ -501,7 +504,7 @@ export async function sendAdaptiveCardMSTeams(
 
   const result = createMSTeamsSendResult({
     messageId,
-    conversationId,
+    ctx,
     kind: "card",
   });
   return finishMSTeamsSend(result, async () => {

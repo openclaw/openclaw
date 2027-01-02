@@ -40,6 +40,7 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -87,6 +88,7 @@ export function isChatSendTextCommand(
 }
 
 export type NormalizedChatSendRequest = {
+  ordinaryChat?: boolean;
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
@@ -112,12 +114,23 @@ export type NormalizedChatSendRequest = {
   normalizedAttachments: ChatAttachment[];
   rawMessage: string;
   requestIdentity?: string;
+  unnamedRequestIdentity?: string;
   mentions?: HumanMention[];
   humanAddressed?: true;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
 };
+
+export function isSameChatSendRequest(
+  request: Pick<NormalizedChatSendRequest, "requestIdentity" | "unnamedRequestIdentity">,
+  identity: string | undefined,
+): boolean {
+  return (
+    identity === request.requestIdentity ||
+    (identity !== undefined && identity === request.unnamedRequestIdentity)
+  );
+}
 
 function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
@@ -349,6 +362,17 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  const uploadedImage = normalizedAttachments.find((item) => item.imageUploadId !== undefined);
+  if (
+    uploadedImage &&
+    (p.attachments?.length !== 1 ||
+      uploadedImage.content !== undefined ||
+      uploadedImage.videoUploadId !== undefined ||
+      uploadedImage.type === "native-audio" ||
+      !uploadedImage.sha256)
+  ) {
+    return reject("Send the uploaded image as a single attachment without inline data.");
+  }
   if (hasIncompleteRecording(normalizedAttachments)) {
     return reject(INCOMPLETE_RECORDING_MESSAGE);
   }
@@ -369,7 +393,7 @@ export function normalizeChatSendRequest(params: {
     !stopCommand &&
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    !isBangCommandInput(rawMessage);
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }
@@ -385,6 +409,15 @@ export function normalizeChatSendRequest(params: {
       !p.expectedLeafEntryId?.trim())
   ) {
     return reject("Idle admission requires an anchored ordinary message.");
+  }
+  if (
+    p.replacesQueued &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      p.queueMode !== "followup" ||
+      p.replacesQueued === p.idempotencyKey)
+  ) {
+    return reject("Only an ordinary follow-up message can replace a queued message.");
   }
   if (
     mentions.value &&
@@ -420,16 +453,13 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
-  const requestInput = p.requireIdle
-    ? stableStringify({
-        ...p,
-        attachments: normalizedAttachments,
-        thinking,
-        fastMode,
-        retryAbortedAttempt: undefined,
-      })
-    : JSON.stringify([
+  const ordinaryInput = p.requireIdle
+    ? undefined
+    : [
         p.message,
+        ...(uploadedImage
+          ? [{ imageUploadId: uploadedImage.imageUploadId, sha256: uploadedImage.sha256 }]
+          : []),
         ...(params.activeSteer
           ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
           : []),
@@ -439,18 +469,32 @@ export function normalizeChatSendRequest(params: {
           : []),
         ...(workContext ? [workContext.snapshot] : []),
         ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
+        ...(p.replacesQueued ? [{ replacesQueued: p.replacesQueued }] : []),
         ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
         ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
+      ];
+  const requestInput = ordinaryInput
+    ? JSON.stringify([
+        ...ordinaryInput,
         ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
-      ]);
+      ])
+    : stableStringify({
+        ...p,
+        attachments: normalizedAttachments,
+        thinking,
+        fastMode,
+        retryAbortedAttempt: undefined,
+      });
 
   const value: NormalizedChatSendRequest = {
+    ordinaryChat,
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
     clientInfo,
     supportsTaskSuggestions,
     p: {
       ...p,
+      ...(p.intent && !params.goalContinuation ? { queueMode: "steer" as const } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
     },
@@ -505,9 +549,17 @@ export function normalizeChatSendRequest(params: {
     };
   }
   return loadChatRequestIdentityKeyAsync().then((key) => {
-    const request: NormalizedChatSendRequest = key
-      ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
-      : value;
+    if (!key) {
+      return { ok: true as const, value };
+    }
+    const sign = (input: string) => createHmac("sha256", key).update(input).digest("hex");
+    const request: NormalizedChatSendRequest = {
+      ...value,
+      requestIdentity: sign(requestInput),
+      ...(ordinaryInput && targetPrecondition
+        ? { unnamedRequestIdentity: sign(JSON.stringify(ordinaryInput)) }
+        : {}),
+    };
     return { ok: true as const, value: request };
   });
 }

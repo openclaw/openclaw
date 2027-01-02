@@ -15,6 +15,7 @@ import {
   assertCurrentTelegramRequest,
   redeemTelegramReviewProof,
 } from "../../scripts/mantis/telegram-run-admission.ts";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createDeferred } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { identity, makeIngress, plan } from "./mantis-telegram.test-support.js";
@@ -41,18 +42,18 @@ describe("Bounded model-selected plan", () => {
     );
   });
 });
-async function capture(reply = "reply") {
+async function capture(reply = "reply", click = false) {
   const root = tempDirs.make("tg-record-");
   execFileSync(
-    "python3",
+    resolveTestNodeExecPath(),
     [
-      "test/fixtures/mantis-telegram-recorder.py",
-      path.resolve(".agents/skills/telegram-e2e-userbot/scripts/user-record.py"),
+      "test/fixtures/mantis-telegram-recorder.mjs",
       root,
       "hello",
       reply,
+      ...(click ? ["click"] : []),
     ],
-    { timeout: 10000 },
+    { timeout: 10_000 },
   );
   return {
     identity,
@@ -106,6 +107,25 @@ describe("Complete canonical recorder observations", () => {
     expect(() => normalizeTelegramCapture({ ...input, quiescent: false })).toThrow();
     expect(() => normalizeTelegramCapture({ ...input, leaseHealthy: false })).toThrow();
     expect(() => normalizeTelegramCapture({ ...input, raw: input.raw.repeat(300) })).toThrow();
+  });
+  it("binds a click to its selected message and keeps native callback data private", async () => {
+    const input = await capture("reply", true);
+    const action = {
+      type: "click" as const,
+      atMs: 0,
+      messageText: "reply",
+      buttonText: "Choose",
+      timeoutMs: 50,
+    };
+    const facts = normalizeTelegramCapture({
+      ...input,
+      plan: { ...plan, actions: [...plan.actions, action] },
+    });
+    expect(facts["telegram-send.json"].actions.map((event) => event.action_type)).toEqual([
+      "send",
+      "click",
+    ]);
+    expect(JSON.stringify(facts)).not.toMatch(/YQ==|private callback answer/u);
   });
   it("retains formatting and labels, not callback data", async () => {
     const input = await capture();

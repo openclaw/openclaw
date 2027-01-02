@@ -138,6 +138,7 @@ export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonCon
   readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
   readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;
+  recoverAbandonedRequesterYield(entry: SubagentRunRecord): boolean;
   runRequesterSettleWake(
     entry: SubagentRunRecord,
     run: (releasePreparation: () => void) => Promise<unknown>,

@@ -10,6 +10,10 @@ export const enUpdateToast = {
         "Check this branch’s update source. OpenClaw skipped the update because it couldn’t use a Git source.",
       notGitInstall: "Use the original install method to update OpenClaw.",
       notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
+      installationUnclassified:
+        "OpenClaw couldn’t tell which copy is running. Check the link to the current version. If it’s missing, restore it and retry. Find its location in Settings → Updates → Show details → Error output.",
+      prefixNotWritable:
+        "Check that the drive isn’t read-only. Give the account running OpenClaw write access to the folder listed in Settings → Updates → Show details → Error output, then retry.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty: "Git reported changes after the build.",
@@ -19,6 +23,8 @@ export const enUpdateToast = {
         "Check the update details. OpenClaw couldn’t complete the package update. If no failed step is shown, ask whoever maintains this installation to investigate.",
       restartDisabled:
         "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
+      launcherNodeUnavailable:
+        "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
       restartUnavailable:
         "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
       externalSupervisorUpdateRequired:
@@ -32,7 +38,7 @@ export const enUpdateToast = {
       homebrew: "Homebrew manages this installation. Run brew upgrade openclaw.",
       nix: "Nix manages this installation. Update OpenClaw through Nix.",
       confirmDowngrade:
-        "This update may install an older version. Rerun the original command in a terminal with the same target and profile to review and confirm the downgrade.",
+        "This may be a downgrade to an older version, so nothing was changed. To do it on purpose, run the update in a terminal with the same target and profile, then confirm it. If a command was recorded, it is under Step details in the update window.",
       pinnedService:
         "Restore the absolute path to openclaw-launcher.mjs in the service command, keeping the runtime and Gateway arguments. Reload the systemd manager and retry.",
       packageOwner: "Run the update as the user who owns the installation.",
@@ -43,7 +49,7 @@ export const enUpdateToast = {
         "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
       doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
-        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
+        "The result of this update is unknown. Check its status before trying again.",
       managedServiceHandoffSpawnFailed:
         "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:
