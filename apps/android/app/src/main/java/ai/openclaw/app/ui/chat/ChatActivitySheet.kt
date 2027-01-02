@@ -89,20 +89,23 @@ internal fun ChatActivityHost(
   SideEffect { source?.let { known = it.second } }
   val steps = source?.second ?: known
   if (steps.isEmpty()) return
-  ChatActivitySheet(steps, live = (source?.first as? ChatTimelineItem.ToolActivity)?.live == true, onReviewChanges, onDismiss)
+  ChatActivitySheet(steps, key, live = (source?.first as? ChatTimelineItem.ToolActivity)?.live == true, onReviewChanges, onDismiss)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatActivitySheet(
   steps: List<ChatActivityStep>,
+  openStep: String,
   live: Boolean,
   onReviewChanges: ((path: String?) -> Unit)?,
   onDismiss: () -> Unit,
 ) {
   var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
   val selected = steps.firstOrNull { it.key == selectedKey } as? ChatActivityStep.Tool
-  val list = rememberLazyListState()
+  val noteIndex = steps.indexOfFirst { it is ChatActivityStep.Note && it.key == openStep }
+  val countRows = if (steps.any { it is ChatActivityStep.Tool }) 1 else 0
+  val list = rememberLazyListState(initialFirstVisibleItemIndex = if (noteIndex > 0) noteIndex + countRows else 0)
   AppModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

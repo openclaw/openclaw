@@ -54,11 +54,16 @@ If the chat is too long for the model, `/btw` shows an error. Run `/compact`, th
 | TUI                                          | The answer appears in the chat log, marked as a side result. Press `Enter` or `Esc` to dismiss it. |
 | Channels such as WhatsApp, Telegram, Discord | The answer is a labeled one-off reply.                                                             |
 | Control UI                                   | `/btw` and `/side` open Side chat.                                                                 |
+| Android app                                  | `/btw`, `/side` and **⋮ → Side Chat** open a separate conversation in a sheet.                     |
 
-**Side chat** is a thread, so each question can build on your earlier side questions. It is
+In the Control UI, **Side chat** is a thread, so each question can build on your earlier side questions. It is
 private to you within the session. It survives a page reload, but it is cleared by
 **Clear side chat**, a session reset, a Gateway restart, or when it is idle for too long. A
 failed question stays available for Retry.
+
+On Android, **Side Chat** is a saved conversation that knows the earlier messages and shows
+only what you say there. If the agent is busy, it starts at the last completed reply. Close
+the sheet to return to your original draft.
 
 Clients that use the Gateway API receive answers in the `chat.side_result` event. The Control
 UI uses the `sessions.companion.*` methods instead.

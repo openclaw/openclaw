@@ -680,6 +680,18 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  const releaseReadiness = operation.holdBackendReadiness();
+                  return () => {
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
+                    }
+                  };
+                },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
                 rejectedPrompt: attempt.rejectedPrompt,
                 ...(attempt.summaryFallback

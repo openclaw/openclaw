@@ -707,6 +707,7 @@ class RoomChatTranscriptCacheTest {
         listOf(
           """["legacy one","legacy two"]""",
           """[{"type":"text","text":"structured legacy"}]""",
+          """{"content":[{"type":"text","text":"newer reply shape"}],"replyTo":{"target":"entry"}}""",
           """{"content":[],"provenance":{"kind":"internal_system","sourceTool":"restart-sentinel"},"__openclaw":{"kind":"compaction","id":"checkpoint-1","tokensBefore":42500.0,"tokensAfter":2000.0}}""",
           """{"content":[],"provenance":{"kind":"internal_system"},"__openclaw":{"kind":"compaction"}}""",
         )
@@ -729,19 +730,20 @@ class RoomChatTranscriptCacheTest {
 
       assertEquals(listOf("legacy one", "legacy two"), loaded[0].content.map { it.text })
       assertEquals(listOf("structured legacy"), loaded[1].content.map { it.text })
-      assertTrue(loaded.all { it.sender?.name == null })
-      assertEquals(ChatMessageProvenance("internal_system", "restart-sentinel"), loaded[2].provenance)
-      assertEquals(ChatTranscriptMarker("compaction", "checkpoint-1", 42_500.0, 2_000.0), loaded[2].transcriptMarker)
-      assertEquals(ChatMessageProvenance("internal_system"), loaded[3].provenance)
-      assertEquals(ChatTranscriptMarker("compaction"), loaded[3].transcriptMarker)
+      assertEquals(listOf("newer reply shape"), loaded[2].content.map { it.text })
+      assertTrue(loaded.all { it.sender?.name == null && it.replyTo == null })
+      assertEquals(ChatMessageProvenance("internal_system", "restart-sentinel"), loaded[3].provenance)
+      assertEquals(ChatTranscriptMarker("compaction", "checkpoint-1", 42_500.0, 2_000.0), loaded[3].transcriptMarker)
+      assertEquals(ChatMessageProvenance("internal_system"), loaded[4].provenance)
+      assertEquals(ChatTranscriptMarker("compaction"), loaded[4].transcriptMarker)
 
       saveTranscript(messages = loaded)
       assertEquals(
-        encoded.drop(2),
+        encoded.drop(3),
         database
           .dao()
           .messages("gateway-a", "main", "main")
-          .drop(2)
+          .drop(3)
           .map { it.textPartsJson },
       )
     }
@@ -759,6 +761,16 @@ class RoomChatTranscriptCacheTest {
 
       assertEquals(null, store.loadLastDefaultAgentId("gateway-a"))
       assertEquals("agent-b", store.loadLastDefaultAgentId("gateway-b"))
+    }
+
+  @Test
+  fun replyWithOnlyPluginRecommendationsSurvivesOfflineReopen() =
+    runTest {
+      val recommendation = ChatPluginRecommendation("ch_github", "GitHub", official = true)
+      val content = listOf(ChatMessageContent(type = "clawhub", pluginRecommendation = recommendation))
+      saveTranscript(messages = listOf(ChatMessage(id = "reply", role = "assistant", content = content, timestampMs = 1)))
+
+      assertEquals(content, loadTranscript().single().content)
     }
 
   @Test

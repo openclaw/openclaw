@@ -18,6 +18,7 @@ import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import android.content.Context
 import android.content.Intent
 import android.text.format.DateUtils
@@ -426,7 +427,7 @@ private fun WorkspaceEntryRow(
     if (entry.isDirectory && !stackDate && date != null) {
       Text(
         text = date,
-        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp, fontFeatureSettings = "tnum"),
+        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES),
         color = ClawTheme.colors.textMuted,
       )
     }
