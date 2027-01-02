@@ -574,6 +574,7 @@ extension ChatTranscriptPresentation.Inputs {
             rows = ChatTranscriptRow.collapseCompletedWork(
                 rows,
                 runWorking: state.runWorking,
+                isMessageVisible: isMessageVisible,
                 activeRunIDs: state.activeRunIDs,
                 searchActive: self.history.searchActive,
                 liveToolRunIDs: liveToolRunIDs,

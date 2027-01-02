@@ -99,7 +99,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (evt.type === "harness.run.error" || evt.outcome === "error") {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError ?? errorType });
     }
-    runtime.completeTurnSpan(trustedTrace, span, evt.ts);
+    runtime.completeTurnSpan(trustedTrace, span, evt.ts, metadata);
   }
 
   return {

@@ -462,7 +462,8 @@ function ContextInspector(props: {
                   <span>{t("chat.composer.contextUsage.latestRun")}</span>
                   <Show when={usage().input !== null}>
                     <span>
-                      <b>{compact(usage().input!)}</b> {t("chat.sessionDetails.contextInputShort")}
+                      {t("chat.composer.contextUsage.runInputExcludingCache")}{" "}
+                      <b>{compact(usage().input!)}</b>
                     </span>
                   </Show>
                   <Show when={usage().input !== null && usage().output !== null}>
@@ -470,8 +471,8 @@ function ContextInspector(props: {
                   </Show>
                   <Show when={usage().output !== null}>
                     <span>
-                      <b>{compact(usage().output!)}</b>{" "}
-                      {t("chat.sessionDetails.contextOutputShort")}
+                      {t("chat.composer.contextUsage.outputShort")}{" "}
+                      <b>{compact(usage().output!)}</b>
                     </span>
                   </Show>
                 </div>

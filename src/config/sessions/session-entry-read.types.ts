@@ -16,6 +16,7 @@ import type {
 } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
+import type { SessionEntryPatchReduction } from "./session-entry-patch.types.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionMember } from "./session-membership-facts.types.js";
@@ -125,6 +126,12 @@ export type SessionExactEntriesWorkerSelection =
 export type SessionExactEntriesWorkerRequest = (
   | SessionExactEntriesWorkerSelection
   | {
+      sessionKeys: readonly [string];
+      selection?: never;
+      projection: "patch-binding";
+      patch: Pick<SessionEntryPatchReduction, "operation" | "preserveActivity" | "replaceEntry">;
+    }
+  | {
       sessionKeys: readonly string[];
       selection: {
         kind: "transcript-aliases";
@@ -187,6 +194,7 @@ export type SessionExactEntriesWorkerResult = {
   snapshotSource?: NonNullable<SessionEntryListWorkerResult["source"]>;
   entries: SessionEntrySummary[];
   lifecycleTimestamps: SessionLifecycleTimestamps;
+  retainsPatchConversation?: boolean;
   sourceValidation?: SessionSourceValidation;
   manualCompact?: SessionColdMetadataWorkerResult & {
     refusedSource?: { index: number; facts: SessionSourcePredicateFacts };

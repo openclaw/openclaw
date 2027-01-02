@@ -237,6 +237,8 @@ class ChatControllerOutboxTest {
     var settingsPatchStarted: CompletableDeferred<Unit>? = null
     var settingsPatchGate: CompletableDeferred<Unit>? = null
     val settingsPatchFailures = mutableListOf<Throwable?>()
+    var settingsPatchFailureAfterCommit: Throwable? = null
+    var rejectParentAndDisconnect = false
     var sendResponse: (idempotencyKey: String) -> String = { key -> """{"runId":"$key","status":"started"}""" }
     val sentIdempotencyKeys = mutableListOf<String>()
     val sentLeaves = mutableListOf<String?>()
@@ -287,6 +289,11 @@ class ChatControllerOutboxTest {
       if (!online) throw IllegalStateException("offline")
       return when (method) {
         "sessions.create" -> {
+          if (rejectParentAndDisconnect) {
+            rejectParentAndDisconnect = false
+            online = false
+            throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Parent session not found"))
+          }
           val params = json.parseToJsonElement(paramsJson.orEmpty()) as JsonObject
           assertTrue("The chat exists before its first message", params["key"]?.let { (it as JsonPrimitive).content } !in sentSessionKeys)
           createdChats += params
@@ -409,6 +416,11 @@ class ChatControllerOutboxTest {
           }
           params["thinkingLevel"]?.let { settings["thinkingLevel"] = it }
           sessionSettings[owner] = JsonObject(settings)
+          settingsPatchFailureAfterCommit?.let { failure ->
+            settingsPatchFailureAfterCommit = null
+            sessionSettings[owner] = JsonObject(settings + ("sessionId" to JsonPrimitive(sessionId)))
+            throw failure
+          }
           "{}"
         }
 
@@ -575,6 +587,7 @@ class ChatControllerOutboxTest {
       assertTrue(chat.openLocalChat("scout"))
       advanceUntilIdle()
       assertTrue(chat.sessionKey.value.startsWith("agent:scout:"))
+      assertEquals("", outbox.chatOrigin(chat.sessionKey.value))
       assertTrue(chat.openLocalChat("main"))
       advanceUntilIdle()
       assertTrue(gateway.createdChats.isEmpty())
@@ -585,6 +598,61 @@ class ChatControllerOutboxTest {
       assertEquals(listOf(key), gateway.sentSessionKeys)
       val created = gateway.createdChats.single()
       assertEquals(listOf(key, "main"), listOf("key", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
+      assertNull(outbox.chatOrigin(key))
+    }
+
+  @Test
+  fun rejectedParentKeepsDraftEligibleWhenSettingsCannotStart() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(chat.startNewChat())
+      advanceUntilIdle()
+      val key = chat.sessionKey.value
+
+      gateway.rejectParentAndDisconnect = true
+      assertFalse(chat.setSessionModelAwait(key, "openai/test-model"))
+      advanceUntilIdle()
+      assertEquals("Rejected creation must not hide the draft", setOf(key), chat.localChatKeys(setOf(key)).first())
+      assertTrue(gateway.sessionSettings.isEmpty())
+
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      assertTrue(chat.send("Recovered draft"))
+      advanceUntilIdle()
+      assertEquals(listOf(key), gateway.sentSessionKeys)
+      assertTrue(gateway.createdChats.isEmpty())
+      assertNull(outbox.chatOrigin(key))
+    }
+
+  @Test
+  fun savedIdentityAfterLostSettingsReplyRetiresOnlyThatLocalDraft() =
+    outboxTest {
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(chat.openLocalChat("scout"))
+      advanceUntilIdle()
+      val parked = chat.sessionKey.value
+      assertTrue(chat.openLocalChat("scout"))
+      advanceUntilIdle()
+      val saved = chat.sessionKey.value
+      val candidates = setOf(parked, saved)
+      assertEquals(candidates, chat.localChatKeys(candidates).first())
+
+      gateway.settingsPatchFailureAfterCommit = GatewayRequestOutcomeUnknown("settings acknowledgement lost")
+      chat.setThinkingLevel("high")
+      advanceUntilIdle()
+
+      assertEquals(JsonPrimitive("session-1"), gateway.sessionSettings["scout" to saved]?.get("sessionId"))
+      assertTrue(chat.pendingSessionSettingsKeys.value.isEmpty())
+      assertEquals("A confirmed saved chat must not be offered as a local draft", setOf(parked), chat.localChatKeys(candidates).first())
+      assertTrue(gateway.createdChats.isEmpty())
     }
 
   @Test

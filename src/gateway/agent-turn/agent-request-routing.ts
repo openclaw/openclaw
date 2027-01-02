@@ -222,6 +222,12 @@ export async function prepareAgentRequestRouting(params: {
       throw error;
     }
   }
+  if (requestedSessionKey && !loaded?.entry && params.request.createSessionIfMissing === false) {
+    params.clearDedupe();
+    return rejectInvalidRequest(
+      `Chat ${requestedSessionKey} does not exist. This request did not start a turn.`,
+    );
+  }
   if (params.execApprovalFollowupApprovalId && requestedSessionKeyRaw) {
     const expectedSessionId = normalizeOptionalString(
       params.request.execApprovalFollowupExpectedSessionId,

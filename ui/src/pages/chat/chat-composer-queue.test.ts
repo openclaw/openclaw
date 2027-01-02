@@ -29,8 +29,10 @@ import {
   mutateChatPendingInput,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
+import { isActiveLocalSteeringItem } from "./chat-unread-steers.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import { selectChatInputDisplay } from "./history-merge.ts";
 
@@ -240,6 +242,44 @@ describe("chat composer steering queue", () => {
     });
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
     expect(view.queuedInputs).toEqual([queued]);
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerUnconfirmed"));
+
+    Object.defineProperty(host.client, "connected", { value: true, configurable: true });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.chatError).toContain("refused");
+    expect(view.steerErrors?.get(input.id)).toContain("refused");
+    const rows = buildPendingInputQueueItems(
+      view.queuedInputs,
+      view.cancelling,
+      true,
+      view.steerErrors,
+    );
+    expect(rows[0]?.sendError).toContain("refused");
+  });
+
+  it("promotes a local queued message straight to active steering on click and returns it with Retry on refusal", async () => {
+    const host = makeChatPageHost({
+      chatRunId: "run-active",
+      currentSessionId: sessionId,
+      sessionKey,
+      requestHandlers: { "chat.send": () => Promise.reject(new Error("refused")) },
+    });
+    const local = enqueueChatMessage(host, "Check the route");
+    expect(local).not.toBeNull();
+    const pending = host.steerQueuedChatMessage(local!.id);
+    expect(host.chatQueue[0]).toMatchObject({
+      id: local!.id,
+      queueMode: "steer",
+      waitingForInjection: true,
+    });
+    expect(host.chatQueue[0]?.sendRunId).toBeTruthy();
+    expect(isActiveLocalSteeringItem(host.chatQueue[0]!)).toBe(true);
+    await pending;
+    expect(isActiveLocalSteeringItem(host.chatQueue[0]!)).toBe(false);
+    expect(host.chatQueue[0]?.waitingForInjection).toBeUndefined();
+    const mounted = renderQueue({ queue: host.chatQueue, connected: true, onQueueRetry: vi.fn() });
+    expect(mounted.container.querySelector(".chat-queue")).not.toBeNull();
   });
 
   it("moves the original input out of the queue when Steer needs its own turn", async () => {

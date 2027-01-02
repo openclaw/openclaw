@@ -7,6 +7,7 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { formatCliCommand, formatNonDevRecoveryCommand } from "../cli/command-format.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import {
   compareCliGatewayStateDirs,
   formatGatewayServicePathsUnverified,
@@ -371,8 +372,9 @@ function noteGatewayStateDirectory(
     mode: "warn",
   });
   if (comparison.kind === "warn") {
+    const commandEnv = { ...process.env, OPENCLAW_PROFILE: getSelectedCliProfile() };
     note(
-      `${comparison.message}\nAfter moving or renaming the state directory, the running Gateway still uses the paths it started with. A full restart is required: \`openclaw gateway restart\` (not a reload). Then rerun \`openclaw doctor\`.\nRun plugin inspection and doctor --fix with the Gateway's OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH. To change the managed service, run \`openclaw gateway install --force\` from the intended profile and review operator-owned service overrides.`,
+      `${comparison.message}\nAfter moving or renaming the state directory, the running Gateway still uses the paths it started with. A full restart is required: \`${formatCliCommand("openclaw gateway restart", commandEnv)}\` (not a reload). Then rerun \`${formatCliCommand("openclaw doctor", commandEnv)}\`.\nRun plugin inspection and doctor --fix with the Gateway's OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH. To change the managed service, run \`${formatCliCommand("openclaw gateway install --force", commandEnv)}\` from the intended profile and review operator-owned service overrides.`,
       "Gateway state directory mismatch",
     );
   }

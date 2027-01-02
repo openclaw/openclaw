@@ -5,6 +5,7 @@ import { openAgentMainChat, openDefaultAgentMainChat } from "../../app/agent-mai
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
@@ -698,11 +699,12 @@ export function ChannelsPage() {
 
   function viewProps(): ChannelsProps {
     operationState.read();
-    gatewayProjection.read();
+    const { snapshot } = gatewayProjection.read();
     const channels = channelsProjection.read();
     const config = configProjection.read().state;
     return {
       channels,
+      connecting: snapshot.phase === "connecting" && !snapshot.lastError,
       config,
       configEdits: channels.configEdits,
       savingChannel: savingChannel(),
@@ -812,10 +814,12 @@ export function ChannelsPage() {
   const presentedProps = createMemo(viewProps);
   return (
     <openclaw-channels-page>
-      <SettingsPageHeader
-        title={t("tabs.channels")}
-        subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
-      />
+      <ShellLayoutBoundary traits={{ settingsPage: true }}>
+        <SettingsPageHeader
+          title={t("tabs.channels")}
+          subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
+        />
+      </ShellLayoutBoundary>
       <SettingsWorkspace>
         <ChannelsView {...presentedProps()} mutationBusy={presentation().busy} />
       </SettingsWorkspace>

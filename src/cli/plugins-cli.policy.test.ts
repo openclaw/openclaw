@@ -1,5 +1,8 @@
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import { resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
+import { includeSnapshot } from "../config/mutate.test-support.js";
 import { buildPluginCapabilityConsentReview } from "../plugins/capability-summary.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -316,6 +319,19 @@ it("refuses offline reload without modifying config or dispatching a mutation", 
   expectNoCalls(gateway, configWriteMock);
 });
 
+it.each([
+  ["enable", ""],
+  ["disable", "  "],
+])("rejects a blank %s id before applying earlier ids", async (command, blank) => {
+  mockCurrentConfig(pluginConfig({ alpha: { enabled: command === "disable" } }));
+  mockPluginRegistry(["alpha"]);
+
+  await expect(runPluginCli(command, "alpha", blank)).rejects.toThrow(
+    "Plugin id must not be blank",
+  );
+  expectNoCalls(resolveGateway, configWriteMock);
+});
+
 it("applies enable in order using the previously committed config", async () => {
   mockCurrentConfig(pluginConfig(disabled("alpha", "beta")));
   mockPluginRegistry(["alpha", "beta"]);
@@ -327,6 +343,110 @@ it("applies enable in order using the previously committed config", async () => 
     [pluginConfig({ alpha: { enabled: true }, beta: { enabled: true } })],
   ]);
   expectRefreshes("beta", "alpha");
+});
+
+it.each([
+  { enabled: false, migrated: false, legacyDeny: false },
+  { enabled: false, migrated: true, legacyDeny: false },
+  { enabled: true, migrated: false, legacyDeny: false },
+  { enabled: true, migrated: true, legacyDeny: false },
+  { enabled: false, migrated: false, legacyDeny: true },
+])(
+  "applies effective Workshop policy (enabled=$enabled, migrated=$migrated, deny=$legacyDeny)",
+  async ({ enabled, migrated, legacyDeny }) => {
+    const config: OpenClawConfig = {
+      ...pluginConfig({ "skill-workshop": { enabled } }),
+      ...(migrated ? { meta: { migrations: { skillWorkshopPlugin: true as const } } } : {}),
+    };
+    if (legacyDeny) {
+      config.plugins = { ...config.plugins, deny: ["skill-workshop"] };
+    }
+    mockCurrentConfig(config);
+    mockPluginRegistry(["skill-workshop"]);
+
+    await runPluginCli(enabled ? "enable" : "disable", "skill-workshop");
+
+    if (migrated || enabled) {
+      expectNoCalls(configWriteMock);
+    } else {
+      expect(configWriteMock).toHaveBeenCalledTimes(1);
+      expect(configWriteMock.mock.calls[0]?.[0]).toMatchObject({
+        meta: { migrations: { skillWorkshopPlugin: true } },
+        plugins: { entries: { "skill-workshop": { enabled: false } } },
+      });
+      expect(
+        replaceConfigFileMock.mock.calls[0]?.[0].writeOptions?.explicitSetPaths,
+      ).toBeUndefined();
+    }
+    expectRefreshes("skill-workshop");
+    expect(runtimeErrors).toEqual([]);
+  },
+);
+
+it.each([
+  { enabled: true, authoredEnabled: undefined },
+  { enabled: false, authoredEnabled: undefined },
+  { enabled: false, authoredEnabled: false },
+])(
+  "preserves the Workshop CLI allowlist (enabled=$enabled, authored=$authoredEnabled)",
+  async ({ enabled, authoredEnabled }) => {
+    const config: OpenClawConfig = {
+      plugins: {
+        allow: ["diffs"],
+        entries:
+          authoredEnabled === undefined ? {} : { "skill-workshop": { enabled: authoredEnabled } },
+      },
+    };
+    mockCurrentConfig(config);
+    mockPluginRegistry(["skill-workshop"]);
+    if (enabled) {
+      await expect(runPluginCli("enable", "skill-workshop")).rejects.toThrow(
+        "blocked by allowlist",
+      );
+      expectNoCalls(configWriteMock, refreshRegistry);
+    } else {
+      await runPluginCli("disable", "skill-workshop");
+      if (authoredEnabled === false) {
+        expectNoCalls(configWriteMock);
+      } else {
+        expect(configWriteMock).toHaveBeenCalledExactlyOnceWith({
+          plugins: { allow: ["diffs"], entries: { "skill-workshop": { enabled: false } } },
+        });
+      }
+      expectRefreshes("skill-workshop");
+    }
+  },
+);
+
+it("keeps a new Workshop disable inside the plugin include writer", async () => {
+  await withTempDir("openclaw-cli-workshop-include-", async (root) => {
+    const config = pluginConfig({});
+    mockCurrentConfig(config);
+    mockPluginRegistry(["skill-workshop"]);
+    await runPluginCli("disable", "skill-workshop");
+    const request = replaceConfigFileMock.mock.calls[0]?.[0];
+    if (!request?.sourceConfig) {
+      throw new Error("Expected a plugin config write");
+    }
+    expect(
+      resolveConfigIncludeWriteBoundary({
+        snapshot: includeSnapshot(path.join(root, "openclaw.json"), config),
+        nextConfig: request.sourceConfig,
+        explicitSetPaths: request.writeOptions?.explicitSetPaths,
+      }),
+    ).toEqual({ boundaryPath: ["plugins"], includePath: path.join(root, "config/plugins.json5") });
+  });
+});
+
+it("keeps unrelated no-op disables working before Workshop migration", async () => {
+  mockCurrentConfig(pluginConfig(disabled("skill-workshop", "diffs")));
+  mockPluginRegistry(["diffs"]);
+
+  await runPluginCli("disable", "diffs");
+
+  expectNoCalls(configWriteMock);
+  expectRefreshes("diffs");
+  expect(runtimeErrors).toEqual([]);
 });
 
 it("toggles mixed-case manifest ids using their canonical policy key", async () => {

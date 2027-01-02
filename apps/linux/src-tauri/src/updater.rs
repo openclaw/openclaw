@@ -1,11 +1,11 @@
 use serde::Serialize;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use tauri_plugin_opener::OpenerExt;
-use tauri_plugin_updater::Update;
+use tauri_plugin_updater::{Error as PluginError, Update};
 
 mod builder;
 #[cfg(target_os = "linux")]
@@ -67,12 +67,6 @@ enum Platform {
 pub struct UpdaterState {
     lifecycle: Mutex<UpdateLifecycle>,
     auto_check_started: AtomicBool,
-    check_in_progress: Arc<AtomicBool>,
-    // Set when a manual (tray/command) check is requested. The one in-flight
-    // check reads this at emit time so a manual click that lands while the
-    // silent startup auto-check is running still surfaces a result instead of
-    // being coalesced away into silence.
-    manual_pending: Arc<AtomicBool>,
 }
 
 impl UpdaterState {
@@ -80,6 +74,20 @@ impl UpdaterState {
         self.lifecycle
             .lock()
             .expect("updater lifecycle lock poisoned")
+    }
+
+    fn begin_check(&self, manual: bool) -> Option<CheckGuard<'_>> {
+        let mut lifecycle = self.lifecycle();
+        let idle = lifecycle.check == Check::Idle;
+        if manual {
+            lifecycle.check = Check::Manual;
+        } else if idle {
+            lifecycle.check = Check::Automatic;
+        }
+        idle.then(|| CheckGuard {
+            state: self,
+            released: false,
+        })
     }
 }
 
@@ -105,6 +113,7 @@ enum ClaimedAction<T = Update> {
 
 // Readiness and its payload have one owner. A claimed installer is busy, not absent.
 struct UpdateLifecycle<T = Update> {
+    check: Check,
     ready: Option<ReadyUpdate<T>>,
     download_available: bool,
     operation_in_progress: bool,
@@ -113,6 +122,7 @@ struct UpdateLifecycle<T = Update> {
 impl<T> Default for UpdateLifecycle<T> {
     fn default() -> Self {
         Self {
+            check: Check::Idle,
             ready: None,
             download_available: false,
             operation_in_progress: false,
@@ -194,15 +204,37 @@ impl<T> UpdateLifecycle<T> {
     }
 }
 
-struct CheckGuard {
-    in_progress: Arc<AtomicBool>,
-    manual_pending: Arc<AtomicBool>,
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Check {
+    Idle,
+    Automatic,
+    Manual,
 }
 
-impl Drop for CheckGuard {
+struct CheckGuard<'a> {
+    state: &'a UpdaterState,
+    released: bool,
+}
+
+impl CheckGuard<'_> {
+    fn delivery(&mut self, remote: bool, result: TerminalResultKind) -> ResultDestination {
+        let mut lifecycle = self.state.lifecycle();
+        let destination = result_delivery(lifecycle.check == Check::Manual, remote, result);
+        // A click must join a visible result or start a new check. Close a silent
+        // check under the admission lock so no click can join after that decision.
+        if destination == ResultDestination::None {
+            lifecycle.check = Check::Idle;
+            self.released = true;
+        }
+        destination
+    }
+}
+
+impl Drop for CheckGuard<'_> {
     fn drop(&mut self) {
-        self.manual_pending.store(false, Ordering::Release);
-        self.in_progress.store(false, Ordering::Release);
+        if !self.released {
+            self.state.lifecycle().check = Check::Idle;
+        }
     }
 }
 
@@ -323,47 +355,41 @@ fn activate(app: &AppHandle, relaunch: bool) {
                     app.state::<UpdaterState>()
                         .lifecycle()
                         .restore_failed_install(deferred);
-                    deliver_error(&app, true, TerminalResultKind::RelaunchFailed, error);
+                    deliver_error(
+                        &app,
+                        None,
+                        TerminalResultKind::RelaunchFailed,
+                        error.to_string(),
+                    );
                 }
             });
         }
     }
 }
 
-// A manual (tray/command) check surfaces the "up to date" and check-error
-// notices; the launch auto-check runs silent. Manual intent is recorded on the
-// shared state before racing for the single-flight guard, so a manual click
-// that lands while the silent auto-check is running still gets a response
-// (`manual_requested` reads it). Once an update is found, download
-// progress/ready/errors always surface, since the user has been told an update
-// is coming.
 async fn run_check(app: AppHandle, manual: bool) {
     if crate::test_profile::enabled() {
         if manual {
             deliver_error(
                 &app,
-                true,
+                None,
                 TerminalResultKind::CheckFailed,
-                "Updates are disabled for this isolated AOT test app.",
+                "Updates are disabled for this isolated AOT test app.".into(),
             );
         }
         return;
     }
-    let manual_pending = Arc::clone(&app.state::<UpdaterState>().manual_pending);
-    if manual {
-        manual_pending.store(true, Ordering::Release);
-    }
-    let Some(_guard) = begin_check(&app) else {
+    let state = app.state::<UpdaterState>();
+    let Some(check) = state.begin_check(manual) else {
         return;
     };
-    let manual_requested = || manual_pending.load(Ordering::Acquire);
     let updater = builder::updater_builder(&app).and_then(|builder| builder.build());
     let update = match async { updater?.check().await }.await {
         Ok(Some(update)) => update,
         Ok(None) => {
             deliver_result(
                 &app,
-                manual_requested(),
+                Some(check),
                 TerminalResultKind::NotAvailable,
                 NOT_AVAILABLE_EVENT,
                 (),
@@ -372,12 +398,8 @@ async fn run_check(app: AppHandle, manual: bool) {
             return;
         }
         Err(error) => {
-            deliver_error(
-                &app,
-                manual_requested(),
-                TerminalResultKind::CheckFailed,
-                error,
-            );
+            let message = check_error_message(&error);
+            deliver_error(&app, Some(check), TerminalResultKind::CheckFailed, message);
             return;
         }
     };
@@ -393,7 +415,7 @@ async fn run_check(app: AppHandle, manual: bool) {
         let notification_body = manual_notification_body(&info.version);
         deliver_result(
             &app,
-            manual_requested(),
+            Some(check),
             TerminalResultKind::PackageUpdateAvailable,
             AVAILABLE_MANUAL_EVENT,
             ManualUpdateInfo {
@@ -433,7 +455,7 @@ async fn run_check(app: AppHandle, manual: bool) {
             let notification_body = ready_notification_body(&info.version);
             deliver_result(
                 &app,
-                manual_requested(),
+                Some(check),
                 TerminalResultKind::UpdateReady,
                 READY_EVENT,
                 info,
@@ -442,9 +464,9 @@ async fn run_check(app: AppHandle, manual: bool) {
         }
         Err(error) => deliver_error(
             &app,
-            manual_requested(),
+            Some(check),
             TerminalResultKind::UpdateFailed,
-            error,
+            error.to_string(),
         ),
     }
 }
@@ -484,19 +506,6 @@ pub(crate) fn current_action(app: &AppHandle) -> UpdateAction {
 fn refresh_action(app: &AppHandle) {
     app.state::<crate::DesktopState>()
         .refresh_update_action(app);
-}
-
-fn begin_check(app: &AppHandle) -> Option<CheckGuard> {
-    let state = app.state::<UpdaterState>();
-    let in_progress = Arc::clone(&state.check_in_progress);
-    let manual_pending = Arc::clone(&state.manual_pending);
-    in_progress
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .ok()
-        .map(|_| CheckGuard {
-            in_progress,
-            manual_pending,
-        })
 }
 
 fn install_kind() -> InstallKind {
@@ -553,7 +562,7 @@ fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
 
 fn deliver_result<S: Serialize + Clone>(
     app: &AppHandle,
-    manual: bool,
+    mut check: Option<CheckGuard<'_>>,
     result: TerminalResultKind,
     event: &str,
     payload: S,
@@ -564,7 +573,11 @@ fn deliver_result<S: Serialize + Clone>(
         .record_result(result);
     refresh_action(app);
     let window = app.get_webview("main");
-    let destination = result_delivery(manual, main_content_is_remote(app, window.as_ref()), result);
+    let remote = main_content_is_remote(app, window.as_ref());
+    let destination = match &mut check {
+        Some(check) => check.delivery(remote, result),
+        None => result_delivery(true, remote, result),
+    };
     if matches!(
         destination,
         ResultDestination::Webview | ResultDestination::WebviewAndNotificationWhenUnfocused
@@ -585,17 +598,25 @@ fn deliver_result<S: Serialize + Clone>(
     }
 }
 
+fn check_error_message(error: &PluginError) -> String {
+    match error {
+        PluginError::TargetNotFound(_) | PluginError::TargetsNotFound(_) => {
+            "OpenClaw couldn’t find a download for your system. Check for updates where you got the app.".into()
+        }
+        _ => error.to_string(),
+    }
+}
+
 fn deliver_error(
     app: &AppHandle,
-    manual: bool,
+    check: Option<CheckGuard<'_>>,
     result: TerminalResultKind,
-    error: impl std::fmt::Display,
+    message: String,
 ) {
-    let message = error.to_string();
     let notification_body = error_notification_body(result, &message);
     deliver_result(
         app,
-        manual,
+        check,
         result,
         ERROR_EVENT,
         UpdateError { message },
@@ -723,6 +744,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_update_downloads_point_back_to_the_install_source() {
+        for error in [
+            PluginError::TargetsNotFound(vec!["linux-aarch64".into()]),
+            PluginError::TargetNotFound("custom".into()),
+        ] {
+            assert_eq!(
+                check_error_message(&error),
+                "OpenClaw couldn’t find a download for your system. Check for updates where you got the app."
+            );
+        }
+
+        for error in [
+            PluginError::Network("offline".into()),
+            PluginError::ReleaseNotFound,
+        ] {
+            assert_eq!(check_error_message(&error), error.to_string());
+        }
+    }
+
+    #[test]
     fn notification_copy_includes_update_version() {
         assert_eq!(
             ready_notification_body("2026.7.16"),
@@ -739,6 +780,46 @@ mod tests {
         assert_eq!(
             error_notification_body(TerminalResultKind::UpdateFailed, "disk full"),
             "Update failed: disk full"
+        );
+    }
+
+    #[test]
+    fn manual_check_at_auto_settlement_stays_visible() {
+        for result in [
+            TerminalResultKind::NotAvailable,
+            TerminalResultKind::CheckFailed,
+        ] {
+            for (remote, visible) in [
+                (false, ResultDestination::Webview),
+                (true, ResultDestination::Notification),
+            ] {
+                let state = UpdaterState::default();
+                let mut joined = state.begin_check(false).unwrap();
+                assert!(state.begin_check(true).is_none());
+                assert!(state.begin_check(false).is_none());
+                assert_eq!(joined.delivery(remote, result), visible);
+                drop(joined);
+
+                let mut silent = state.begin_check(false).unwrap();
+                assert_eq!(silent.delivery(remote, result), ResultDestination::None);
+                let mut next = state.begin_check(true).unwrap();
+                drop(silent);
+                assert!(state.begin_check(false).is_none());
+                assert_eq!(next.delivery(remote, result), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_a_joined_check_does_not_promote_the_next_auto_check() {
+        let state = UpdaterState::default();
+        let pending = state.begin_check(false).unwrap();
+        assert!(state.begin_check(true).is_none());
+        drop(pending);
+        let mut next = state.begin_check(false).unwrap();
+        assert_eq!(
+            next.delivery(false, TerminalResultKind::NotAvailable),
+            ResultDestination::None
         );
     }
 

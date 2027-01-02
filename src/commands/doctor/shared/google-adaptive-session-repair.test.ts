@@ -34,8 +34,37 @@ afterEach(async () => {
 async function makeState(prefix: string) {
   const state = await createOpenClawTestState({ layout: "home", prefix });
   states.push(state);
-  state.applyEnv();
   return state;
+}
+
+function writeLegacyConfig(state: OpenClawTestState, config: OpenClawConfig) {
+  return fs.writeFile(state.configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+}
+
+function addGoogleSubscription(agentDir: string) {
+  return upsertAuthProfileAsync({
+    profileId: "google:sub",
+    credential: {
+      type: "oauth",
+      provider: "google",
+      access: "sub-access",
+      refresh: "sub-refresh",
+      expires: Date.now() + 3_600_000,
+    },
+    agentDir,
+  });
+}
+
+function addGoogleApiKey(agentDir: string) {
+  return upsertAuthProfileAsync({
+    profileId: "google:api",
+    credential: {
+      type: "api_key",
+      provider: "google",
+      key: "test-api-key",
+    },
+    agentDir,
+  });
 }
 
 function overrideSession(
@@ -48,16 +77,28 @@ function overrideSession(
   return { sessionId, updatedAt, providerOverride, modelOverride, thinkingLevel };
 }
 
-function readSnapshot(state: OpenClawTestState, configPath: string) {
-  return createConfigIO({ configPath, env: state.env, observe: false }).readConfigFileSnapshot();
+function officialGoogleModels(): OpenClawConfig["models"] {
+  return {
+    providers: {
+      google: {
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        api: "google-generative-ai",
+        models: [],
+      },
+    },
+  };
 }
 
-async function repairStoredConfig(state: OpenClawTestState, configPath: string) {
-  const before = await readSnapshot(state, configPath);
+function readSnapshot({ configPath, env }: OpenClawTestState) {
+  return createConfigIO({ configPath, env, observe: false }).readConfigFileSnapshot();
+}
+
+async function repairStoredConfig(state: OpenClawTestState) {
+  const before = await readSnapshot(state);
   const plan = await planAutomaticConfigRepair(before, undefined, state.env);
   expect(plan).not.toBeNull();
   await commitAutomaticConfigRepair(plan!, before);
-  const after = await readSnapshot(state, configPath);
+  const after = await readSnapshot(state);
   return { before, after };
 }
 
@@ -311,8 +352,7 @@ describe("google adaptive session and persisted config migration", () => {
   it("discovers google doctor contract, preserves Claude/Gemini 2.5 in migrated agents, and stays idempotent", async () => {
     const state = await makeState("google-adaptive-config-");
 
-    const configPath = path.join(state.stateDir, "openclaw.json");
-    const legacyConfig = {
+    const legacyConfig: OpenClawConfig = {
       agents: {
         defaults: {
           model: {
@@ -347,10 +387,9 @@ describe("google adaptive session and persisted config migration", () => {
         },
       },
     };
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+    await writeLegacyConfig(state, legacyConfig);
 
-    const before = await readSnapshot(state, configPath);
+    const before = await readSnapshot(state);
     const plan = await planAutomaticConfigRepair(before, undefined, state.env);
     expect(plan).not.toBeNull();
     expect(plan?.snapshot.valid).toBe(true);
@@ -358,7 +397,7 @@ describe("google adaptive session and persisted config migration", () => {
 
     await commitAutomaticConfigRepair(plan!, before);
 
-    const after = await readSnapshot(state, configPath);
+    const after = await readSnapshot(state);
     expect(after.valid).toBe(true);
     expect(after.config.agents?.defaults?.thinkingDefault).toBe("adaptive");
     expect(after.config.agents?.defaults?.models?.["google/gemini-4-neon"]?.params?.thinking).toBe(
@@ -414,17 +453,8 @@ describe("google adaptive session and persisted config migration", () => {
   it("resolves authenticated Google subscription vs API-key routes on official google-generative-ai in both config and persisted SQLite sessions", async () => {
     const state = await makeState("google-adaptive-sub-route-");
 
-    const configPath = path.join(state.stateDir, "openclaw.json");
     const legacyConfig: OpenClawConfig = {
-      models: {
-        providers: {
-          google: {
-            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-            api: "google-generative-ai",
-            models: [],
-          },
-        },
-      },
+      models: officialGoogleModels(),
       agents: {
         defaults: {
           model: { primary: "google/gemini-3.5-flash-lite" },
@@ -447,63 +477,18 @@ describe("google adaptive session and persisted config migration", () => {
         },
       },
     };
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+    await writeLegacyConfig(state, legacyConfig);
 
     const agentDir = resolveAgentDir(legacyConfig, "main", state.env);
-    await upsertAuthProfileAsync({
-      profileId: "google:sub",
-      credential: {
-        type: "oauth",
-        provider: "google",
-        access: "sub-access",
-        refresh: "sub-refresh",
-        expires: Date.now() + 3_600_000,
-      },
-      agentDir,
-    });
-    await upsertAuthProfileAsync({
-      profileId: "google:api",
-      credential: {
-        type: "api_key",
-        provider: "google",
-        key: "test-api-key",
-      },
-      agentDir,
-    });
-    await upsertAuthProfileAsync({
-      profileId: "google:api",
-      credential: {
-        type: "api_key",
-        provider: "google",
-        key: "test-api-key",
-      },
-      agentDir: resolveAgentDir(legacyConfig, "pinned-api", state.env),
-    });
+    await addGoogleSubscription(agentDir);
+    await addGoogleApiKey(agentDir);
+    await addGoogleApiKey(resolveAgentDir(legacyConfig, "pinned-api", state.env));
     const pinnedLocalAgentDir = resolveAgentDir(legacyConfig, "pinned-local-param", state.env);
-    await upsertAuthProfileAsync({
-      profileId: "google:sub",
-      credential: {
-        type: "oauth",
-        provider: "google",
-        access: "sub-access",
-        refresh: "sub-refresh",
-        expires: Date.now() + 3_600_000,
-      },
-      agentDir: pinnedLocalAgentDir,
-    });
-    await upsertAuthProfileAsync({
-      profileId: "google:api",
-      credential: {
-        type: "api_key",
-        provider: "google",
-        key: "test-api-key",
-      },
-      agentDir: pinnedLocalAgentDir,
-    });
+    await addGoogleSubscription(pinnedLocalAgentDir);
+    await addGoogleApiKey(pinnedLocalAgentDir);
 
     const scope = (key: string, agentId = "main") => ({
-      storePath: path.join(state.stateDir, "agents", agentId, "sessions", "sessions.json"),
+      storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
       sessionKey: `agent:${agentId}:${key}`,
       env: state.env,
     });
@@ -534,7 +519,7 @@ describe("google adaptive session and persisted config migration", () => {
     });
 
     try {
-      const { before, after } = await repairStoredConfig(state, configPath);
+      const { before, after } = await repairStoredConfig(state);
       expect(
         after.config.agents?.defaults?.models?.["google/gemini-3.5-flash-lite"]?.params?.thinking,
       ).toBe("high");
@@ -586,17 +571,8 @@ describe("google adaptive session and persisted config migration", () => {
   it("preserves shared per-model adaptive entries for agents with different Google routes even outside their primary/fallback chain", async () => {
     const state = await makeState("google-adaptive-shared-map-");
 
-    const configPath = path.join(state.stateDir, "openclaw.json");
     const legacyConfig: OpenClawConfig = {
-      models: {
-        providers: {
-          google: {
-            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-            api: "google-generative-ai",
-            models: [],
-          },
-        },
-      },
+      models: officialGoogleModels(),
       agents: {
         defaults: {
           systemAgent: { agentId: "sub-agent" },
@@ -615,31 +591,12 @@ describe("google adaptive session and persisted config migration", () => {
         },
       },
     };
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+    await writeLegacyConfig(state, legacyConfig);
 
-    await upsertAuthProfileAsync({
-      profileId: "google:sub",
-      credential: {
-        type: "oauth",
-        provider: "google",
-        access: "sub-access",
-        refresh: "sub-refresh",
-        expires: Date.now() + 3_600_000,
-      },
-      agentDir: resolveAgentDir(legacyConfig, "sub-agent", state.env),
-    });
-    await upsertAuthProfileAsync({
-      profileId: "google:api",
-      credential: {
-        type: "api_key",
-        provider: "google",
-        key: "test-api-key",
-      },
-      agentDir: resolveAgentDir(legacyConfig, "api-worker", state.env),
-    });
+    await addGoogleSubscription(resolveAgentDir(legacyConfig, "sub-agent", state.env));
+    await addGoogleApiKey(resolveAgentDir(legacyConfig, "api-worker", state.env));
 
-    const { after } = await repairStoredConfig(state, configPath);
+    const { after } = await repairStoredConfig(state);
     expect(
       after.config.agents?.defaults?.models?.["google/gemini-3.5-flash-lite"]?.params?.thinking,
     ).toBe("high");
@@ -657,7 +614,6 @@ describe("google adaptive session and persisted config migration", () => {
   it("migrates empty configured model-map entries inheriting global adaptive and preserves fixed overrides across reload", async () => {
     const state = await makeState("google-adaptive-empty-map-");
 
-    const configPath = path.join(state.stateDir, "openclaw.json");
     const legacyConfig: OpenClawConfig = {
       agents: {
         defaults: {
@@ -673,10 +629,9 @@ describe("google adaptive session and persisted config migration", () => {
         },
       },
     };
-    await fs.mkdir(path.dirname(configPath), { recursive: true });
-    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+    await writeLegacyConfig(state, legacyConfig);
 
-    const { after } = await repairStoredConfig(state, configPath);
+    const { after } = await repairStoredConfig(state);
     expect(effectiveLevel(after.config, "google", "gemini-4-neon", "main")).toBe("high");
     expect(effectiveLevel(after.config, "google", "gemini-4-carbon", "main")).toBe("low");
     expect(effectiveLevel(after.config, "anthropic", "claude-opus-4-7", "main")).toBe("adaptive");

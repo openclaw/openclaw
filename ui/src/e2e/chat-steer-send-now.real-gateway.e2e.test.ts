@@ -208,8 +208,12 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 );
                 expect(accepted.response.ok).toBe(true);
                 expect(provider.requests()).toBe(1);
-                const bubble = pane.locator(".chat-group.user", { hasText: correction });
-                const row = waiting(correction);
+                const bubble = pane.locator('.chat-group.user:not([data-steering="true"])', {
+                  hasText: correction,
+                });
+                const row = pane.locator('.chat-group.user[data-steering="true"]', {
+                  hasText: correction,
+                });
                 await row.getByText("Steering", { exact: false }).waitFor();
                 expect(await bubble.count()).toBe(0);
                 expect(await row.getByRole("button", { name: "Send now" }).count()).toBe(0);
@@ -226,6 +230,9 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 await pane.getByRole("paragraph").filter({ hasText: laterAnswer }).waitFor();
                 await stop.waitFor({ state: "hidden" });
                 await expect.poll(() => pane.locator(".chat-queue__item").count()).toBe(0);
+                await expect
+                  .poll(() => pane.locator('.chat-group.user[data-steering="true"]').count())
+                  .toBe(0);
                 expect(provider.requests()).toBe(3);
                 const shown = (await pane.locator(".chat-thread").allInnerTexts()).join("\n");
                 const order = [prompt, correction, answer, later, laterAnswer];

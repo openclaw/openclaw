@@ -81,6 +81,12 @@ export function ContextNotice(props: ContextNoticeProps) {
     },
     { lazy: true },
   );
+  const canOpenContext = () =>
+    Boolean(
+      props.onOpenContext &&
+      props.session &&
+      (model() || props.session.totalTokens != null || props.messages?.length),
+    );
   const summary = createMemo(() => {
     const context = model();
     return context
@@ -89,7 +95,7 @@ export function ContextNotice(props: ContextNoticeProps) {
           limit: formatCompactTokenCount(context.limit),
           pct: `${context.approximate ? "~" : ""}${context.pct}`,
         })
-      : t("chat.usageRemaining");
+      : t(canOpenContext() ? "chat.composer.contextUsage.title" : "chat.usageRemaining");
   });
   const tooltip = () => {
     const context = model();
@@ -105,7 +111,7 @@ export function ContextNotice(props: ContextNoticeProps) {
   };
   const dashOffset = () => RING_CIRCUMFERENCE * (1 - (model()?.pct ?? 0) / 100);
   return (
-    <Show when={Boolean(model() || quota())}>
+    <Show when={Boolean(model() || quota() || canOpenContext())}>
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const [visited, setVisited] = createSignal(false);
@@ -144,15 +150,23 @@ export function ContextNotice(props: ContextNoticeProps) {
                   height="16"
                   aria-hidden="true"
                 >
-                  <circle class="context-ring__track" cx="8" cy="8" r={RING_RADIUS} />
                   <circle
-                    class="context-ring__fill"
+                    class="context-ring__track"
                     cx="8"
                     cy="8"
                     r={RING_RADIUS}
-                    stroke-dasharray={RING_CIRCUMFERENCE.toFixed(2)}
-                    stroke-dashoffset={dashOffset().toFixed(2)}
+                    stroke-dasharray={!model() && canOpenContext() ? "2 2" : undefined}
                   />
+                  <Show when={model()}>
+                    <circle
+                      class="context-ring__fill"
+                      cx="8"
+                      cy="8"
+                      r={RING_RADIUS}
+                      stroke-dasharray={RING_CIRCUMFERENCE.toFixed(2)}
+                      stroke-dashoffset={dashOffset().toFixed(2)}
+                    />
+                  </Show>
                 </svg>
               </summary>
               <div
@@ -179,7 +193,7 @@ export function ContextNotice(props: ContextNoticeProps) {
                         providers={providers()}
                         quota={quota()}
                         open={open()}
-                        onOpenContext={props.onOpenContext ? openContext : undefined}
+                        onOpenContext={canOpenContext() ? openContext : undefined}
                       />
                     </ChatLazyBoundary>
                   </section>

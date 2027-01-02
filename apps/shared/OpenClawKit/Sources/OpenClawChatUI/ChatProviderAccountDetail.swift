@@ -310,7 +310,8 @@ struct ChatProviderCatalogSection: View {
                         Text(verbatim: OpenClawChatViewModel.shortModelLabel(
                             name: model.name,
                             provider: model.provider,
-                            modelID: model.modelID))
+                            modelID: model.modelID,
+                            choices: self.viewModel.modelChoices))
                             .font(OpenClawChatTypography.settingsBody).foregroundStyle(.primary)
                         if let reason = self.viewModel.modelUnavailableDescription(model) {
                             Text(verbatim: reason).font(OpenClawChatTypography.settingsFootnote)

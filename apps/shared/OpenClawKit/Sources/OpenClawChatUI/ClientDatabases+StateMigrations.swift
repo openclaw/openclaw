@@ -246,4 +246,10 @@ extension OpenClawClientDatabases {
             try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN new_chat_settings_json TEXT")
         }
     }
+
+    static func registerOutboxExpectedSessionMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("client-state-outbox-expected-session-v15") { db in
+            try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN expected_session_id TEXT")
+        }
+    }
 }
