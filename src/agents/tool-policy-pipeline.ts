@@ -117,7 +117,7 @@ export function buildDefaultToolPolicyPipelineSteps(params: {
 export function applyToolPolicyPipeline<TTool extends { name: string }>(params: {
   tools: TTool[];
   toolMeta: (tool: TTool) => { pluginId: string; ownerUnverified?: boolean } | undefined;
-  warn: (message: string) => void;
+  warn?: (message: string) => void;
   steps: ToolPolicyPipelineStep[];
   declaredToolAllowlist?: DeclaredToolAllowlistContext;
   onFilter?: (event: ToolPolicyFilterEvent<TTool>) => void;
@@ -184,7 +184,10 @@ export function applyToolPolicyPipeline<TTool extends { name: string }>(params: 
                 ? unavailableCoreDetail
                 : "These entries won't match any tool unless the plugin is enabled.";
           const warning = `tools: ${step.label} allowlist contains unknown entries (${entries}). ${suffix}`;
-          if (rememberBoundedKey(seenToolPolicyWarnings, warning, MAX_TOOL_POLICY_WARNING_CACHE)) {
+          if (
+            params.warn &&
+            rememberBoundedKey(seenToolPolicyWarnings, warning, MAX_TOOL_POLICY_WARNING_CACHE)
+          ) {
             params.warn(warning);
           }
         }

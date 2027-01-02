@@ -184,7 +184,6 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
                 return projectConversationToolNames({
                   capabilityProfile,
                   toolNames: ["read", "ls", "write"],
-                  warn: () => {},
                 });
               };
               expect(await available()).toEqual(["read", "ls"]);

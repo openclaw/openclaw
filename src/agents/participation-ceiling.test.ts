@@ -440,7 +440,6 @@ it.each([
       capabilityProfile,
       toolNames: ["read", "knowledge_record", "message", "openclaw"],
       toolMeta: (tool) => (tool.name === "knowledge_record" ? { pluginId: "fixture" } : undefined),
-      warn: () => undefined,
     }),
   ).toEqual(expected);
 });
@@ -464,7 +463,6 @@ it("retains both patterned restrictions through JSON recovery and later widening
         ...prepareParticipationTestRun(participationCeiling!),
       }),
       toolNames: ["knowledge_record", "knowledge_remember", "other_record", "openclaw"],
-      warn: () => undefined,
     }),
   ).toEqual(["knowledge_record"]);
 });

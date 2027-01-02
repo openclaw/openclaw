@@ -39,7 +39,7 @@ const runtimeTools = ["sessions_spawn", "memory_search"];
 type Profile = ReturnType<typeof resolveProfile>;
 type ProfileParams = Parameters<typeof resolveProfile>[0];
 function project(capabilityProfile: Profile, toolNames = ["read", "write", "exec"]) {
-  return projectConversationToolNames({ capabilityProfile, toolNames, warn: () => undefined });
+  return projectConversationToolNames({ capabilityProfile, toolNames });
 }
 function expectPolicy(profile: Profile, expected: Partial<Profile["policy"]>) {
   expect(profile.policy).toEqual(expect.objectContaining(expected));
