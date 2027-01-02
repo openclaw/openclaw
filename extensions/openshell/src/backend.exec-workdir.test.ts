@@ -1131,7 +1131,9 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       expect(await fs.readFile(command, "utf8")).toBe(
         change === "edit" ? "operator" : "#!/bin/sh\nprintf working",
       );
-      if (change === "extra") expect(await fs.readFile(added, "utf8")).toBe("keep");
+      if (change === "extra") {
+        expect(await fs.readFile(added, "utf8")).toBe("keep");
+      }
     }
 
     for (const change of ["edit", "replace", "symlink", "partial"]) {

@@ -926,7 +926,9 @@ class OpenShellSandboxBackendImpl {
       `find . -type f -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${Math.max(0, files.length - removed)}) || exit 1`,
       `find . -type d -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${directories.size + 1 - Math.max(0, removed - files.length)}) || exit 1`,
       ...files.flatMap((file, i) => {
-        if (i < removed) return [];
+        if (i < removed) {
+          return [];
+        }
         const name = shellEscape("./" + file.path);
         return [
           `test -f ${name} || exit 1`,
