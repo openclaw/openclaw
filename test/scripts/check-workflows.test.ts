@@ -2277,7 +2277,8 @@ describe("check-workflows", () => {
     writeCommand(temp, runner, [
       ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 8', "shift 2"] : []),
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
-      'test "$1 $2 $4" = "run --config zizmor" && command -p cmp "$3" .pre-commit-config.yaml || exit 9',
+      'test "$1 $2 $4" = "run --config zizmor" || exit 9',
+      'echo "$3" > registered-config',
       ...(runner === "prek" ? ["/bin/cat > files"] : []),
       'echo "$PRE_COMMIT_HOME|$PREK_HOME" >> calls',
       "exit " + status,
@@ -2296,7 +2297,9 @@ describe("check-workflows", () => {
         env,
       });
       expect(result.status, result.stderr).toBe(status);
-      expect(readFileSync(configPath, "utf8")).toBe(configured);
+      const registered = readFileSync(path.join(temp, "registered-config"), "utf8").trim();
+      expect(path.resolve(temp, registered)).toBe(configPath);
+      expect(readFileSync(path.resolve(temp, registered), "utf8")).toBe(configured);
       expect(readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n")).toEqual(
         explicit ? ["|", hooks + "|" + native] : ["|"],
       );
@@ -2327,28 +2330,39 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "runs the checked bytes when the config changes during runner discovery and fails before postchecks",
-    () => {
+  it.skipIf(process.platform === "win32").each(["pre-commit", "prek", "list"])(
+    "stops before running an edited checkout configuration after %s discovery",
+    (phase) => {
       const { temp, config, configPath } = workflowFixture();
-      const bytes = config.replace("- id: zizmor", "- id: zizmor\n        entry: zizmor --offline");
+      const bytes =
+        config.replace("- id: zizmor", "- id: zizmor\n        alias: audit") +
+        "\n  - repo: local\n    hooks: [{id: companion, alias: zizmor, name: companion, entry: check, language: system}]\n";
       writeFileSync(configPath, bytes);
       writeCommand(temp, "node", ["echo unexpected > post"]);
-      writeCommand(temp, "pre-commit", [
-        'if [ "$1" = --version ]; then echo "repos: []" > .pre-commit-config.yaml; exit 0; fi',
-        'echo "$3" > config-path',
-        '/bin/cp "$3" selected',
+      writeCommand(temp, phase === "pre-commit" ? phase : "prek", [
+        ...(phase === "list"
+          ? [
+              'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+              'if [ "$1" = list ]; then',
+              '  echo "repos: []" > .pre-commit-config.yaml',
+              '  echo \'[{"id":"zizmor","alias":"audit"},{"id":"companion","alias":"zizmor"}]\'',
+              "  exit 0",
+              "fi",
+            ]
+          : [
+              'if [ "$1" = --version ]; then echo "repos: []" > .pre-commit-config.yaml; echo "prek 0.6.2"; exit 0; fi',
+            ]),
+        "echo unexpected > selected",
       ]);
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
-        env: { PATH: temp, HOME: temp, SKIP: "actionlint" },
+        env: { PATH: temp, HOME: temp, SKIP: phase === "list" ? "actionlint,audit" : "actionlint" },
       });
       expect(result.status, result.stderr).toBe(1);
       expect(result.stderr).toContain(".pre-commit-config.yaml changed during the check");
-      expect(readFileSync(path.join(temp, "selected"), "utf8")).toBe(bytes);
+      expect(existsSync(path.join(temp, "selected"))).toBe(false);
       expect(readFileSync(configPath, "utf8")).toBe("repos: []\n");
-      expect(existsSync(readFileSync(path.join(temp, "config-path"), "utf8").trim())).toBe(false);
       expect(existsSync(path.join(temp, "post"))).toBe(false);
     },
   );

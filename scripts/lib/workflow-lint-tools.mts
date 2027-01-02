@@ -1612,7 +1612,7 @@ export function withStockHook<T>(
   throw new Error("Cannot stage the stock workflow hook in a private directory.");
 }
 
-export function withTemporaryHookConfig<T>(
+function withTemporaryHookConfig<T>(
   bytes: Buffer,
   runner: "pre-commit" | "prek",
   run: (file: string) => T,

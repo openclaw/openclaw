@@ -363,8 +363,9 @@ hook, repeating its ID, using a scanner name as an alias or setting global
 options sends the affected checks to a hook runner. A new remote revision
 also goes through the runner until its manifest has been checked for aliases.
 
-For custom hooks the runner reads a private, byte-for-byte copy of the checked
-`.pre-commit-config.yaml`.
+For custom hooks the runner reads `.pre-commit-config.yaml` from the checkout.
+The checker compares its bytes with the original before each runner invocation
+and after each scan. If they differ, inspect the changes and rerun the check.
 It resolves aliases, stages, language versions and dependencies in configuration
 order. This includes local and third-party hooks selected by the same name.
 The checker passes the candidate workflow paths and the original `SKIP` value.
@@ -387,9 +388,11 @@ the runner chooses its default. Use a store only you can write to. Custom
 hooks use the same store and trust settings as a direct invocation of the
 runner. The runner may load manifests for other
 repositories in the same file, including skipped hooks. A store containing
-only the scanner executable can still require a download. If you run
-`pre-commit gc`, warm the store again before going offline. The runner can
-discard entries associated only with a temporary copy of the configuration.
+only the scanner executable can still require a download.
+
+Keep the checkout and its configuration in place. Both `pre-commit gc` and
+`prek cache gc` use the saved configuration path to identify hooks still in use.
+If you move the checkout or change hooks, run the check again before going offline.
 
 Under prek, you can skip a scanner by ID or alias, including a root selector
 such as `.:actionlint`. The checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)

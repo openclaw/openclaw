@@ -27,7 +27,6 @@ import {
   PREK_VERSION,
   stageZizmor,
   withStockHook,
-  withTemporaryHookConfig,
   withPreCommitStage,
   withPrekUmask,
   workflowHookEnv,
@@ -494,67 +493,73 @@ function bootstrapPreCommit(
   return staged;
 }
 
+function checkedConfigPath(bytes: Buffer) {
+  if (!readFileSync(configPath).equals(bytes)) {
+    throw new Error(`${configPath} changed during the check. Inspect the configuration and rerun.`);
+  }
+  return configPath;
+}
+
 function runConfiguredHook(
   { tool, bytes, matches }: Extract<WorkflowPlan, { kind: "configured" }>,
   files: string[],
 ) {
   const env = workflowHookEnv(process.env, "configured");
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
+  const selection = () => ["--config", checkedConfigPath(bytes), tool];
   const runner = installedPreCommit(env);
   const local = runner ? undefined : installedPrek(env);
-  return withTemporaryHookConfig(bytes, local ? "prek" : "pre-commit", (file) => {
-    const invoke = ({ command, args }: PreCommitRunner) =>
-      run(command, [...args, "run", "--config", file, tool, "--files", ...selected], env);
-    if (runner) {
-      return invoke(runner);
+  const invoke = ({ command, args }: PreCommitRunner) =>
+    run(command, [...args, "run", ...selection(), "--files", ...selected], env);
+  if (runner) {
+    return invoke(runner);
+  }
+  if (!local) {
+    const failure = bootstrapPreCommit(tool, env, invoke);
+    if (failure) {
+      throw failure;
     }
-    if (!local) {
-      const failure = bootstrapPreCommit(tool, env, invoke);
-      if (failure) {
-        throw failure;
-      }
-      return;
-    }
-    const selectors = new Set<string>([tool]);
-    for (const { hooks } of matches) {
-      for (const hook of hooks) {
-        if (hook.id === tool && hook.alias) {
-          selectors.add(hook.alias);
-        }
+    return;
+  }
+  const selectors = new Set<string>([tool]);
+  for (const { hooks } of matches) {
+    for (const hook of hooks) {
+      if (hook.id === tool && hook.alias) {
+        selectors.add(hook.alias);
       }
     }
-    const skipped = new Set<string>();
-    const remaining = [...prekSkips].filter((selector) => {
-      const id = selector.replace(/^(?:\.\/)*\.?:/u, "");
-      if (!selectors.has(id) || (id === selector && (id === "." || /[:/]/u.test(id)))) {
-        return true;
-      }
-      skipped.add(id);
-      return false;
-    });
-    if (skipped.size) {
-      const hooks = runPrek(
-        local,
-        ["list", "--config", file, tool, "--hook-stage", "pre-commit", "--output-format", "json"],
-        { ...env, SKIP: remaining.join(","), PREK_QUIET: "0" },
-        [],
-        tool,
-      );
-      if (
-        skipped.has(tool) ||
-        hooks?.every((hook) => skipped.has(hook.id) || (hook.alias && skipped.has(hook.alias)))
-      ) {
-        return;
-      }
+  }
+  const skipped = new Set<string>();
+  const remaining = [...prekSkips].filter((selector) => {
+    const id = selector.replace(/^(?:\.\/)*\.?:/u, "");
+    if (!selectors.has(id) || (id === selector && (id === "." || /[:/]/u.test(id)))) {
+      return true;
     }
-    return runPrek(
+    skipped.add(id);
+    return false;
+  });
+  if (skipped.size) {
+    const hooks = runPrek(
       local,
-      ["run", "--config", file, tool, "--stage", "pre-commit", "--files0-from", "-"],
-      env,
-      selected,
+      ["list", ...selection(), "--hook-stage", "pre-commit", "--output-format", "json"],
+      { ...env, SKIP: remaining.join(","), PREK_QUIET: "0" },
+      [],
       tool,
     );
-  });
+    if (
+      skipped.has(tool) ||
+      hooks?.every((hook) => skipped.has(hook.id) || (hook.alias && skipped.has(hook.alias)))
+    ) {
+      return;
+    }
+  }
+  return runPrek(
+    local,
+    ["run", ...selection(), "--stage", "pre-commit", "--files0-from", "-"],
+    env,
+    selected,
+    tool,
+  );
 }
 
 type StockPlan = Extract<WorkflowPlan, { kind: "stock" }>;
@@ -796,11 +801,7 @@ try {
   const zizmor = workflowPlan(config, "zizmor", ZIZMOR_REPO, ZIZMOR_REVISION);
   for (const plan of [actionlint, zizmor]) {
     await runPlan(plan, inputs);
-    if (!readFileSync(configPath).equals(config.bytes)) {
-      throw new Error(
-        `${configPath} changed during the check. Inspect the configuration and rerun.`,
-      );
-    }
+    checkedConfigPath(config.bytes);
   }
 
   run("node", ["scripts/generate-ci-git-owner.mts", "--check"]);
