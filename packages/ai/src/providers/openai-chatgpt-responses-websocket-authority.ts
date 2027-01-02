@@ -35,7 +35,7 @@ export function buildCodexWebSocketHeaders(baseHeaders: Headers, requestId: stri
   baseHeaders.delete("openai-beta");
   baseHeaders.set("OpenAI-Beta", OPENAI_BETA_RESPONSES_WEBSOCKETS);
   baseHeaders.set("x-client-request-id", requestId);
-  baseHeaders.set("session_id", requestId);
+  baseHeaders.set("session-id", requestId);
   return baseHeaders;
 }
 
