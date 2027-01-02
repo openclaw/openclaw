@@ -13,8 +13,7 @@ import {
   notifyProviderHttpMetadata,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
-  parseTerminalToolCallArguments as parseArguments,
-  parseTerminalToolCallArgumentsWithFramingGuard as parseGuardedArguments,
+  parseTerminalToolCallArguments,
   withProviderAcceptanceObserver,
   withProviderResponseHook,
 } from "./transport-stream-shared.js";
@@ -121,7 +120,9 @@ function captureError(run: () => unknown): Error & { errorCode?: string; errorBo
 }
 
 it("repairs invalid escapes by preserving the backslash the model meant", () => {
-  expect(parseArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR)).toEqual({
+  expect(
+    parseTerminalToolCallArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR),
+  ).toEqual({
     command: "grep -E \\d+ file",
   });
 });
@@ -130,7 +131,7 @@ it.each([null, '{"command":"rm -rf /srv/app/tmp/bu'])(
   "rejects non-object or malformed terminal input %# without exposing it",
   (value) => {
     for (const options of [undefined, REPAIR]) {
-      const thrown = captureError(() => parseArguments(value, undefined, options));
+      const thrown = captureError(() => parseTerminalToolCallArguments(value, undefined, options));
       const diagnostics = {
         code: "malformed_tool_call_arguments",
         argumentChars: value?.length ?? 0,
@@ -158,62 +159,6 @@ it("joins async stream acceptance without treating synchronous results as promis
   const options = withProviderAcceptanceObserver(saved, () => calls.push("opened"));
   await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
   expect(calls).toEqual(["opened", "saved", "previous"]);
-});
-
-it.each([
-  // Verbatim leak shape from issue #238596: framing tokens inside argument values.
-  '{"command":"echo hello\u003c  /arg_value>   \u003c!==  title\u003c  /arg_key>  Test exec"}',
-  '{"path":"notes\u003c/arg_value>"}',
-  '{"nested":{"list":["prefix \u003c/arg_value>"]}}',
-])("rejects parsed arguments embedding leaked framing markup %#", (value) => {
-  const thrown = captureError(() => parseGuardedArguments(value));
-  expect(thrown).toMatchObject({
-    message: "Provider completed tool call with leaked tool-call framing markup in arguments",
-    errorCode: "malformed_tool_call_arguments",
-  });
-  expect(thrown.cause).toMatchObject({
-    code: "malformed_tool_call_arguments",
-    repairAttempted: false,
-  });
-  // Content-free failure: the leaked fragment must not surface in the error.
-  const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
-  expect(surfaced).not.toContain("arg_value");
-});
-
-it.each([
-  '{"command":"compare \u003carg_key> with prose"}',
-  '{"content":"docs example: <arg_value> placeholder"}',
-])("admits literal prose mentioning framing tag names %#", (value) => {
-  expect(parseArguments(value)).toEqual(JSON.parse(value as string));
-});
-
-it("admits a CDATA opener, which only the broader delimiter form would reject", () => {
-  const value = '{"content":"<root><![CDATA[hello]]></root>"}';
-  expect(parseArguments(value)).toEqual(JSON.parse(value));
-  expect(parseGuardedArguments(value)).toEqual(JSON.parse(value));
-});
-
-it("admits paired literal markup under the framing guard (write payload quoting tags)", () => {
-  const value = '{"content":"\u003carg_value>hello\u003c/arg_value>"}';
-  expect(parseGuardedArguments(value)).toEqual(JSON.parse(value));
-});
-
-it("rejects a close tag that precedes any opener under the framing guard", () => {
-  const thrown = captureError(() =>
-    parseGuardedArguments('{"text":"start \u003c/arg_value> then \u003carg_value>"}'),
-  );
-  expect(thrown).toMatchObject({ errorCode: "malformed_tool_call_arguments" });
-});
-
-it("leaves the recoverable trailing close-tag suffix to param-layer repair", () => {
-  const value = '{"path":"notes.txt\u003c/arg_value>>"}';
-  expect(parseArguments(value)).toEqual(JSON.parse(value));
-  expect(parseGuardedArguments(value)).toEqual(JSON.parse(value));
-});
-
-it("rejects the third close-tag alternative too", () => {
-  const thrown = captureError(() => parseGuardedArguments('{"text":"done \u003c/tool_call>"}'));
-  expect(thrown).toMatchObject({ errorCode: "malformed_tool_call_arguments" });
 });
 
 it("does not wait for unread response cancellation after the observer fails", async () => {

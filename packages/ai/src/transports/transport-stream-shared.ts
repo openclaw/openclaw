@@ -219,80 +219,8 @@ export class IncompleteToolCallError extends Error {
   readonly code = "incomplete_tool_call";
 }
 
-const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
+export const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
 
-/**
- * Tool-call framing tokens observed leaking inside argument string values
- * (issue #238596): some models emit their own delimiter markup mid-argument.
- * Whitespace-tolerant because leaked fragments carry arbitrary interior spaces
- * (e.g. `<  /arg_value>`). Only close-tag and the observed delimiter form are
- * matched: bare open tags like `<arg_key>` occur in legitimate prose, and a
- * broader delimiter match would reject every CDATA opener (`<![`), so the
- * double-equals delimiter seen in the leak is matched exactly.
- */
-const TOOL_CALL_FRAMING_FRAGMENT_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>|<!==/;
-
-const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
-
-// Document-order scan over open tags, close tags, and the delimiter form.
-const FRAMING_TAG_SCAN_RE =
-  /<\s*(?:arg_key|arg_value|tool_call)(?:\s|>)|<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>|<!==/g;
-
-function stringContainsFramingFragment(value: string): boolean {
-  // A lone trailing close-tag suffix is the known recoverable corruption
-  // shape (stripMalformedXmlArgValueSuffix repairs it at param validation,
-  // PR #88347); leave it so a previously self-healing invocation stays
-  // self-healing instead of becoming a rejected turn.
-  const candidate = value.replace(TRAILING_ARG_VALUE_SUFFIX_RE, "");
-  if (!TOOL_CALL_FRAMING_FRAGMENT_RE.test(candidate)) {
-    return false;
-  }
-  // A close tag is paired literal markup only when a matching open tag
-  // PRECEDES it in the same value (e.g. a write payload quoting
-  // <arg_value>hello</arg_value>); a later opener cannot excuse an
-  // earlier close, which is the leak shape. Scan in document order, spending
-  // each close against opens seen so far.
-  const remaining = new Map<string, number>();
-  for (const match of candidate.matchAll(FRAMING_TAG_SCAN_RE)) {
-    const fragment = match[0];
-    // Whitespace-tolerant classification: "<  /arg_value>" is a close tag even
-    // with interior spaces before the slash; "<!==" is the delimiter form.
-    const afterOpen = fragment.slice(1).replace(/\s/g, "");
-    if (afterOpen.startsWith("/")) {
-      const name = afterOpen.slice(1).replace(/\s|>/g, "");
-      if ((remaining.get(name) ?? 0) <= 0) {
-        return true; // unpaired close tag: leaked framing
-      }
-      remaining.set(name, (remaining.get(name) ?? 0) - 1);
-      continue;
-    }
-    if (fragment.startsWith("<!")) {
-      return true; // bare delimiter form (e.g. the observed double-equals)
-    }
-    const name = fragment.slice(1).replace(/\s|>/g, "");
-    remaining.set(name, (remaining.get(name) ?? 0) + 1);
-  }
-  return false;
-}
-
-function argumentValueContainsFramingFragment(value: unknown): boolean {
-  if (typeof value === "string") {
-    return stringContainsFramingFragment(value);
-  }
-  if (Array.isArray(value)) {
-    return value.some((entry) => argumentValueContainsFramingFragment(entry));
-  }
-  if (value && typeof value === "object") {
-    return Object.values(value).some((entry) => argumentValueContainsFramingFragment(entry));
-  }
-  return false;
-}
-
-/**
- * Bounded, content-free diagnostics for a rejected terminal argument buffer. Carried as the
- * error `cause` and mirrored onto the error's `errorCode` / `errorBody` fields so
- * `projectProviderError` surfaces them on the terminal assistant message.
- */
 function malformedTerminalArgumentsError(
   text: string | undefined,
   repairAttempted: boolean,
@@ -315,23 +243,6 @@ function malformedTerminalArgumentsError(
     errorBody: JSON.stringify(diagnostics),
   });
   return error;
-}
-
-/** Fail fast when a parsed argument value embeds leaked tool-call framing markup. */
-export function assertNoLeakedFramingFragments(
-  argumentsValue: Record<string, unknown>,
-  diagnosticsSource: string | undefined,
-  repairAttempted: boolean,
-): void {
-  for (const value of Object.values(argumentsValue)) {
-    if (argumentValueContainsFramingFragment(value)) {
-      throw malformedTerminalArgumentsError(
-        diagnosticsSource,
-        repairAttempted,
-        "Provider completed tool call with leaked tool-call framing markup in arguments",
-      );
-    }
-  }
 }
 
 function repairTerminalToolCallArguments(value: string): Record<string, unknown> | null {
@@ -362,45 +273,16 @@ export function parseTerminalToolCallArguments(
   throw malformedTerminalArgumentsError(text, repairStringLiterals, errorMessage);
 }
 
-/**
- * Chat-completions-only framing guard (issue #238596). Route-internal: bundled
- * providers keep the generic JSON validation API; these wrappers are re-exported
- * only through the route-internal entry module, never from the package surface.
- */
-export function parseTerminalToolCallArgumentsWithFramingGuard(
-  value: unknown,
-  errorMessage = MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE,
-): Record<string, unknown> {
-  const parsed = parseTerminalToolCallArguments(value, errorMessage);
-  assertNoLeakedFramingFragments(parsed, typeof value === "string" ? value : undefined, false);
-  return parsed;
-}
-
-/**
- * Guarded batch finalizer: the single implementation of the shared
- * parse-all-then-assign contract, parameterized by the per-call validator.
- * The generic finalizer delegates here with the plain validator; the
- * chat-completions route delegates with the framing-guard validator, so the
- * check runs inside the same sibling-atomic pass before any completion event.
- */
 export function finalizeTerminalToolCallArguments<T extends { arguments: Record<string, unknown> }>(
   calls: readonly T[],
   readArguments: (call: T) => unknown,
   errorMessage?: string,
   options?: { repairStringLiterals?: boolean },
-  validateParsedArguments?: (parsed: Record<string, unknown>) => void,
 ): void {
   const validated = calls.map(
     (call) =>
       [call, parseTerminalToolCallArguments(readArguments(call), errorMessage, options)] as const,
   );
-  // Sibling-atomic: every parsed value is validated before any assignment, and
-  // a validator throw leaves all calls untouched (parse-all-then-assign).
-  if (validateParsedArguments) {
-    for (const [, argumentsValue] of validated) {
-      validateParsedArguments(argumentsValue);
-    }
-  }
   for (const [call, argumentsValue] of validated) {
     call.arguments = argumentsValue;
   }

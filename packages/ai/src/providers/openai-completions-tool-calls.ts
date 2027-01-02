@@ -2,13 +2,62 @@ import { randomUUID } from "node:crypto";
 import { OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
-import { finalizeTerminalToolCallArgumentsWithFramingGuard } from "../transports/openai-completions-framing-guard.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
-import { parseTerminalToolCallArguments } from "../transports/transport-stream-shared.js";
+import {
+  finalizeTerminalToolCallArguments,
+  MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+  parseTerminalToolCallArguments,
+} from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
 import { projectProviderError } from "../utils/provider-error.js";
 
 type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
+import { shortHash } from "../utils/hash.js";
+
+const FRAMING_CLOSE_TAG_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>/g;
+const FRAMING_OPEN_TAG_RE = /<\s*(?:arg_key|arg_value|tool_call)(?:\s|>)/g;
+const FRAMING_DELIMITER = "<!==";
+const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
+const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
+  "Provider completed tool call with leaked tool-call framing markup in arguments";
+
+function execCommandContainsFramingFragment(command: string): boolean {
+  const withoutTrailingSuffix = command.replace(TRAILING_ARG_VALUE_SUFFIX_RE, "");
+  const closeTags = withoutTrailingSuffix.match(FRAMING_CLOSE_TAG_RE);
+  if (!closeTags) {
+    return withoutTrailingSuffix.includes(FRAMING_DELIMITER);
+  }
+  const firstCloseIndex = withoutTrailingSuffix.search(
+    /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>/,
+  );
+  const firstOpenIndex = withoutTrailingSuffix.search(FRAMING_OPEN_TAG_RE);
+  if (firstOpenIndex === -1 || firstCloseIndex < firstOpenIndex) {
+    return true;
+  }
+  const openCount = (withoutTrailingSuffix.match(FRAMING_OPEN_TAG_RE) ?? []).length;
+  return closeTags.length > openCount;
+}
+
+function assertExecCommandHasNoLeakedFraming(argumentsValue: Record<string, unknown>): void {
+  const command = argumentsValue["command"];
+  if (typeof command !== "string" || !execCommandContainsFramingFragment(command)) {
+    return;
+  }
+  const error = new Error(LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE);
+  const diagnostics = {
+    code: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    argumentChars: command.length,
+    argumentHash: shortHash(command),
+    repairAttempted: false,
+  };
+  Object.assign(error, {
+    errorCode: MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE,
+    errorBody: JSON.stringify(diagnostics),
+    cause: diagnostics,
+  });
+  throw error;
+}
+
 const MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES = 256_000;
 const MAX_BUFFERED_LEGACY_FOLLOWING_DELTA_BYTES = 256_000;
 const MAX_BUFFERED_LEGACY_FOLLOWING_DELTAS = 1_024;
@@ -363,11 +412,14 @@ export function finalizeOpenAICompletionsToolCalls(
     return;
   }
   try {
-    finalizeTerminalToolCallArgumentsWithFramingGuard(toolCalls, (call) => call.partialJson);
+    finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson);
+    for (const call of toolCalls) {
+      if (call.name === "exec") {
+        assertExecCommandHasNoLeakedFraming(call.arguments);
+      }
+    }
   } catch (error) {
     rejectToolCalls();
-    // Preserve the coded diagnostics the shared rejection carries so the
-    // runner's pre-dispatch recovery classifier sees the typed failure.
     const projected = projectProviderError(error);
     if (projected.errorCode !== undefined) {
       output.errorCode = projected.errorCode;

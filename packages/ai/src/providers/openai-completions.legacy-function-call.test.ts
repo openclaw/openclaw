@@ -258,8 +258,6 @@ describe("OpenAI Chat Completions stream", () => {
       expect(result.stopReason).toBe("error");
       expect(result.content.filter((block) => block.type === "toolCall")).toHaveLength(0);
       if (reason === "incomplete JSON") {
-        // The finalize throw projects its coded diagnostics onto the rejection
-        // instead of dropping them (previously only the substitute wording).
         expect(result.errorMessage).toBe(
           "Provider completed tool call with malformed JSON arguments",
         );
