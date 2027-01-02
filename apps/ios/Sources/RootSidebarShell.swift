@@ -117,7 +117,7 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                 .ignoresSafeArea(.keyboard, edges: self.isDrawerLayout && self.verticalToolbarEdge != nil ? .all : [])
 
             // The card spans the screen, so its corners and shadow sit at the screen edge and its pages paint
-            // behind the system bars. Its content keeps the safe areas.
+            // behind the system bars and rising keyboard. Its hosting controller keeps the safe areas.
             RootSidebarCard(
                 motion: self.cardMotion,
                 content: RootSidebarCardContent(
@@ -127,7 +127,7 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                     isDrawerLayout: self.isDrawerLayout,
                     slidesPage: self.slidesPage,
                     animation: self.animation))
-                .ignoresSafeArea(.container)
+                .ignoresSafeArea()
                 .background {
                     RootSidebarCardMotionDriver(
                         motion: self.cardMotion,
