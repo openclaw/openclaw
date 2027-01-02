@@ -237,12 +237,13 @@ struct ExecAllowlistTests {
             try Data(directory.lastPathComponent.utf8).write(to: reports.appendingPathComponent("current.txt"))
         }
         let rule = ExecAllowlistEntry(pattern: "/bin/cat")
-        try await ExecApprovalsSocketTestSupport.seedPolicy(
-            ExecApprovalsFile(
-                version: 1,
-                defaults: ExecApprovalsDefaults(security: .allowlist, ask: .onMiss, autoAllowSkills: false),
-                agents: ["main": ExecApprovalsAgent(allowlist: [rule])]),
-            in: ExecApprovalsStore.stateDirURL())
+        let launcher = ExecAllowlistEntry(pattern: "nice")
+        let state = ExecApprovalsStore.stateDirURL()
+        var policy = ExecApprovalsFile(
+            version: 1,
+            defaults: ExecApprovalsDefaults(security: .allowlist, ask: .onMiss, autoAllowSkills: false),
+            agents: ["main": ExecApprovalsAgent(allowlist: [rule, launcher])])
+        try await ExecApprovalsSocketTestSupport.seedPolicy(policy, in: state)
         var request = ExecHostRequest(
             command: ["/bin/cat", "./reports/current.txt"],
             rawCommand: "/bin/cat ./reports/current.txt",
@@ -253,13 +254,31 @@ struct ExecAllowlistTests {
         #expect(local.payload?.success == true)
         #expect(local.payload?.stdout == "work")
 
+        let wrapped = ExecHostRequest(
+            command: ["/usr/bin/nice", "-n", "3"] + request.command,
+            requestedExecutables: [0: "nice"],
+            cwd: work.path,
+            timeoutMs: 2000,
+            agentId: "main")
+        let launched = await ExecHostExecutor.handle(wrapped)
+        #expect(launched.payload?.success == true)
+        #expect(launched.payload?.stdout == "work")
+        var changedPin = wrapped
+        changedPin.command[0] = "/usr/bin/time"
+        let rejected = await ExecHostExecutor.handle(changedPin)
+        #expect(rejected.error?.reason == "execution-plan-miss")
+        var restricted = wrapped
+        restricted.requireNodeAllowlist = true
+        let unbound = await ExecHostExecutor.handle(restricted)
+        #expect(unbound.error?.reason == "allowlist-unbound")
+
         request.approvalDecision = .allowOnce
         request.policySnapshot = .init(
             security: .allowlist,
             ask: .onMiss,
             askFallback: .deny,
             autoAllowSkills: false,
-            allowlistRules: [.init(pattern: rule.pattern)])
+            allowlistRules: [.init(pattern: rule.pattern), .init(pattern: launcher.pattern)])
         let missing = await ExecHostExecutor.handle(request)
         #expect(missing.error?.reason == "allowlist-unbound")
         let changed = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(other.path))
@@ -267,6 +286,12 @@ struct ExecAllowlistTests {
             executables: [], script: nil, device: String(changed.device), inode: String(changed.inode))
         let mismatched = await ExecHostExecutor.handle(request)
         #expect(mismatched.error?.reason == "cwd-unavailable")
+
+        policy.defaults = ExecApprovalsDefaults(security: .allowlist, ask: .off, autoAllowSkills: false)
+        policy.agents = ["main": ExecApprovalsAgent(allowlist: [rule])]
+        try await ExecApprovalsSocketTestSupport.seedPolicy(policy, in: state)
+        let revoked = await ExecHostExecutor.handle(wrapped)
+        #expect(revoked.error?.reason == "allowlist-miss")
     }
 
     @Test func `full access leaves nested env search to the launcher unless review is required`() async {

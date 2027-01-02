@@ -105,7 +105,7 @@ enum ExecHostExecutor {
             env: context.env,
             reviewed: request.reviewedFiles,
             requireReview: requireReview,
-            useLocalCwd: useLocalBinding && approvalSource == nil && request.requireNodeAllowlist != true,
+            useLocalCwd: reusable && approvalSource == nil && request.requireNodeAllowlist != true,
             check: check)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         guard let wrapped else {

@@ -226,7 +226,7 @@ function resolveLegacyWorkdir(requested: string, platform?: string | null): stri
       );
     return unc || /^[A-Za-z]:[\\/]/u.test(requested) ? path.win32.resolve(requested) : undefined;
   }
-  return requested.startsWith("/") && !requested.startsWith("//")
+  return requested.startsWith("/") && (platform === "linux" || !requested.startsWith("//"))
     ? path.posix.resolve(requested)
     : undefined;
 }
