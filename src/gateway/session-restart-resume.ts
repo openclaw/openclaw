@@ -1016,7 +1016,7 @@ async function resumeRestartStore(
                       !memoryImport &&
                       (originalRoute
                         ? {
-                            restartReplyToId: shellRoute?.replyToId,
+                            restartReplyToId: originalRoute.replyToId,
                             deliveryContext: {
                               channel: originalRoute.channel,
                               to: originalRoute.to,

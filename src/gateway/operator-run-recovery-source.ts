@@ -46,7 +46,7 @@ export function captureChatRunRecoveryStart(params: {
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   sourcePolicy?: unknown;
-  route?: DeliveryContext;
+  route?: DeliveryContext & { replyToId?: string };
   memoryImport?: unknown;
 }) {
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
