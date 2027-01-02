@@ -8,6 +8,7 @@ import type {
   SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  canUseSpeechModelApiKey,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -191,6 +192,16 @@ export function buildMinimaxSpeechProvider({
     models: MINIMAX_TTS_MODELS,
     voices: MINIMAX_TTS_VOICES,
     resolveConfig: ({ rawConfig, cfg }) => normalizeMinimaxProviderConfig(rawConfig, cfg),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "minimax",
+            baseUrl: readMinimaxProviderConfig(providerConfig, cfg).baseUrl,
+            defaultBaseUrl: resolveConfiguredPortalTtsBaseUrl(cfg) ?? DEFAULT_MINIMAX_TTS_BASE_URL,
+            normalizeBaseUrl: normalizeMinimaxTtsBaseUrl,
+          })
+        : undefined,
     parseDirectiveToken,
     resolveTalkConfig: ({ cfg, baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeMinimaxProviderConfig(baseTtsConfig, cfg);

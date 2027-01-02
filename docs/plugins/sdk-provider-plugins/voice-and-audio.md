@@ -62,6 +62,20 @@ Register each capability inside `register(api)` alongside your existing
     `readProviderResponseErrorText(response, limitBytes, headers)`. All come from
     `openclaw/plugin-sdk/provider-http`.
 
+    To let the local CLI inherit saved Models API keys, implement
+    `canUseSavedModelApiKey(ctx, operation)`. Return `true` only when the actual
+    request destination matches the effective Models connection, including the
+    provider's built-in Models URL. Use the same URL normalization as synthesis.
+    The `canUseSpeechModelApiKey` helper in `openclaw/plugin-sdk/speech-provider`
+    compares the configured Models URL (or `defaultBaseUrl`) with `baseUrl`, using
+    an optional `normalizeBaseUrl` function. `defaultBaseUrl` is the Models default,
+    not a custom speech URL.
+
+    `operation` is `"synthesis"` or `"voices"`. Return `undefined` for a built-in
+    voice catalog that needs no credential. A refused saved key fails only that
+    synthesis attempt; normal fallbacks remain available. Omitting the hook does
+    not authorize inheriting saved Models keys. Explicit keys are unchanged.
+
   </Tab>
   <Tab title="Realtime transcription">
     | Registration hint      | Effect                                                                                                                          |

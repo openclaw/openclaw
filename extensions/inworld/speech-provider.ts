@@ -5,6 +5,7 @@ import type {
   SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  canUseSpeechModelApiKey,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -155,6 +156,14 @@ export function buildInworldSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_INWORLD_MODEL_ID,
     models: INWORLD_TTS_MODELS,
     resolveConfig: ({ rawConfig }) => normalizeInworldProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }) =>
+      canUseSpeechModelApiKey({
+        cfg,
+        provider: "inworld",
+        baseUrl: readInworldProviderConfig(providerConfig).baseUrl,
+        defaultBaseUrl: normalizeInworldBaseUrl(),
+        normalizeBaseUrl: normalizeInworldBaseUrl,
+      }),
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeInworldProviderConfig(baseTtsConfig);

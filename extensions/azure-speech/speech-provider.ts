@@ -6,6 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/speech-core";
 import {
   createSpeechDirectiveParser,
+  canUseSpeechModelApiKey,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
@@ -228,6 +229,16 @@ export function buildAzureSpeechProvider(): SpeechProviderPlugin {
     aliases: ["azure"],
     autoSelectOrder: 30,
     resolveConfig: ({ rawConfig }) => normalizeAzureSpeechProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }) => {
+      const config = readAzureSpeechProviderConfig(providerConfig);
+      return canUseSpeechModelApiKey({
+        cfg,
+        provider: "azure-speech",
+        baseUrl: normalizeAzureSpeechBaseUrl(config) ?? "",
+        defaultBaseUrl: normalizeAzureSpeechBaseUrl({ region: config.region }),
+        normalizeBaseUrl: (baseUrl) => normalizeAzureSpeechBaseUrl({ baseUrl }),
+      });
+    },
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeAzureSpeechProviderConfig(baseTtsConfig);

@@ -10,6 +10,7 @@ import type {
 } from "openclaw/plugin-sdk/speech";
 import {
   createSpeechDirectiveParser,
+  canUseSpeechModelApiKey,
   MAX_AUDIO_BYTES,
   normalizeApplyTextNormalization,
   normalizeLanguageCode,
@@ -30,7 +31,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
 import { ELEVENLABS_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
-import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
+import {
+  DEFAULT_ELEVENLABS_BASE_URL,
+  isValidElevenLabsVoiceId,
+  normalizeElevenLabsBaseUrl,
+} from "./shared.js";
 
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const DEFAULT_ELEVENLABS_SPEED: number = ELEVENLABS_SPEECH_DEFAULTS.speed;
@@ -340,6 +345,14 @@ export function buildElevenLabsSpeechProvider({
     defaultModel: DEFAULT_ELEVENLABS_MODEL_ID,
     models: ELEVENLABS_TTS_MODELS,
     resolveConfig: ({ rawConfig }) => normalizeElevenLabsProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }) =>
+      canUseSpeechModelApiKey({
+        cfg,
+        provider: "elevenlabs",
+        baseUrl: readElevenLabsProviderConfig(providerConfig).baseUrl,
+        defaultBaseUrl: DEFAULT_ELEVENLABS_BASE_URL,
+        normalizeBaseUrl: normalizeElevenLabsBaseUrl,
+      }),
     parseDirectiveToken: createSpeechDirectiveParser(
       {
         voiceid: [

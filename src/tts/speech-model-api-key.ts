@@ -1,7 +1,32 @@
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
+
+export function canUseSpeechModelApiKey(params: {
+  cfg?: OpenClawConfig;
+  provider: string;
+  baseUrl: string;
+  defaultBaseUrl?: string;
+  normalizeBaseUrl?: (baseUrl: string) => string | undefined;
+}): boolean {
+  const modelBaseUrl =
+    resolveMergedModelProviderConfig(params.cfg, params.provider)?.baseUrl ?? params.defaultBaseUrl;
+  if (!modelBaseUrl) {
+    return false;
+  }
+  const normalize = (value: string) =>
+    new URL(params.normalizeBaseUrl ? (params.normalizeBaseUrl(value) ?? "") : value).href.replace(
+      /\/+$/u,
+      "",
+    );
+  try {
+    return normalize(params.baseUrl) === normalize(modelBaseUrl);
+  } catch {
+    return false;
+  }
+}
 
 export async function resolveSpeechModelApiKey(params: {
   cfg?: OpenClawConfig;

@@ -6,6 +6,7 @@ import type {
   SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  canUseSpeechModelApiKey,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -121,6 +122,15 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
     models: XIAOMI_TTS_MODELS,
     voices: XIAOMI_TTS_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeXiaomiTtsProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "xiaomi",
+            baseUrl: resolveXiaomiTtsProviderConfig(providerConfig).baseUrl,
+            defaultBaseUrl: DEFAULT_XIAOMI_TTS_BASE_URL,
+          })
+        : undefined,
     parseDirectiveToken,
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
     isConfigured,

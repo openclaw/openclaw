@@ -2,6 +2,7 @@ import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-i
 import type { SpeechProviderPlugin, SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
 import {
   createSpeechDirectiveParser,
+  canUseSpeechModelApiKey,
   buildOpenAiSpeechRequestBody,
   OPENAI_TTS_MODELS,
   OPENAI_TTS_VOICES,
@@ -343,6 +344,16 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
     models: OPENAI_TTS_MODELS,
     voices: OPENAI_TTS_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeOpenAIProviderConfig(rawConfig),
+    canUseSavedModelApiKey: ({ cfg, providerConfig }, operation) =>
+      operation === "synthesis"
+        ? canUseSpeechModelApiKey({
+            cfg,
+            provider: "openai",
+            baseUrl: normalizeOpenAIProviderConfig(providerConfig, "resolved").baseUrl,
+            defaultBaseUrl: DEFAULT_OPENAI_BASE_URL,
+            normalizeBaseUrl: normalizeOpenAITtsBaseUrl,
+          })
+        : undefined,
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeOpenAIProviderConfig(baseTtsConfig);

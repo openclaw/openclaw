@@ -38,12 +38,16 @@ it("distinguishes malformed Gateway TTS persona lists from empty and populated l
   expect((await runTtsPersonas("gateway")).personas).toMatchObject([{ id: "narrator" }]);
 });
 
-it("lists voices with a saved API key while preserving an explicit TTS key", async () =>
+it("keeps saved speech keys scoped while preserving explicit keys and fallbacks", async () =>
   withOpenClawTestState(
     {
       env: {
         ELEVENLABS_API_KEY: undefined,
         XI_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        OPENAI_TTS_BASE_URL: undefined,
+        GOOGLE_API_KEY: undefined,
+        GEMINI_API_KEY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
     },
@@ -56,8 +60,19 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
             provider: "elevenlabs",
             key: "synthetic-profile-key",
           },
+          "openai:manual": {
+            type: "api_key",
+            provider: "openai",
+            key: "sk-synthetic-openai-profile",
+          },
+          "google:manual": {
+            type: "api_key",
+            provider: "google",
+            key: "synthetic-google-profile",
+          },
         },
       });
+      const plugins = { allow: ["elevenlabs", "openai", "google", "feishu"] };
       let expectedKey = "synthetic-profile-key";
       const received: unknown[] = [];
       await withServer(
@@ -78,7 +93,14 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
           );
         },
         async (baseUrl) => {
+          const models = {
+            providers: {
+              elevenlabs: { baseUrl, models: [], apiKey: "elevenlabs:manual" },
+            },
+          };
           const cfg: OpenClawConfig = {
+            plugins,
+            models,
             tts: { provider: "elevenlabs", providers: { elevenlabs: { baseUrl } } },
           };
           await state.writeConfig(cfg);
@@ -86,27 +108,17 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
           await expect(runTtsVoices("elevenlabs")).resolves.toEqual([
             { id: "saved-voice", name: "Saved voice" },
           ]);
-          const models = {
-            providers: {
-              elevenlabs: {
-                baseUrl: baseUrl + "/",
-                models: [],
-                apiKey: "elevenlabs:manual",
-              },
-            },
-          };
-          cfg.models = models;
+          models.providers.elevenlabs.baseUrl = baseUrl + "/";
           setRuntimeConfigSnapshot(cfg, cfg);
           await expect(runTtsVoices("elevenlabs")).resolves.toHaveLength(1);
           models.providers.elevenlabs.baseUrl = "https://models.example.test";
           setRuntimeConfigSnapshot(cfg, cfg);
-          await expect(runTtsVoices("elevenlabs")).rejects.toThrow(
-            "cannot be used at a different speech URL",
-          );
+          await expect(runTtsVoices("elevenlabs")).rejects.toThrow(/saved Models key/);
           expect(received).toEqual(["synthetic-profile-key", "synthetic-profile-key"]);
 
           expectedKey = "synthetic-config-key";
           const explicit: OpenClawConfig = {
+            plugins,
             models: cfg.models,
             tts: {
               provider: "elevenlabs",
@@ -117,20 +129,41 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
           await expect(runTtsVoices()).resolves.toEqual([
             { id: "saved-voice", name: "Saved voice" },
           ]);
-          for (const scope of ["matching", "root", "channel", "persona", "persona-key"] as const) {
+          for (const scope of [
+            "matching",
+            "root",
+            "channel",
+            "persona",
+            "persona-key",
+            "builtin",
+            "fallback",
+          ] as const) {
             received.length = 0;
             expectedKey =
-              scope === "persona-key" ? "synthetic-config-key" : "synthetic-profile-key";
+              scope === "persona-key" || scope === "fallback"
+                ? "synthetic-config-key"
+                : "synthetic-profile-key";
+            const openai = scope === "builtin" || scope === "fallback";
             const tts = { providers: { elevenlabs: { baseUrl: baseUrl + "/different" } } };
             const config: OpenClawConfig = {
+              plugins,
               models: {
                 providers: {
                   elevenlabs: { baseUrl, models: [], apiKey: "elevenlabs:manual" },
+                  ...(scope === "fallback"
+                    ? { openai: { baseUrl, models: [], apiKey: "openai:manual" } }
+                    : {}),
                 },
               },
               tts: {
-                provider: "elevenlabs",
-                providers: { elevenlabs: { baseUrl: baseUrl + "/" } },
+                provider: openai ? "openai" : "elevenlabs",
+                providers: {
+                  elevenlabs: {
+                    baseUrl: baseUrl + "/",
+                    ...(scope === "fallback" ? { apiKey: expectedKey } : {}),
+                  },
+                  ...(openai ? { openai: { baseUrl: baseUrl + "/different" } } : {}),
+                },
                 ...(scope === "root" ? tts : {}),
                 ...(scope.startsWith("persona")
                   ? {
@@ -153,18 +186,100 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
             setRuntimeConfigSnapshot(config, config);
             const result = runTtsConvert({
               text: "Destination binding proof.",
-              provider: "elevenlabs",
+              ...(scope === "fallback" ? {} : { provider: openai ? "openai" : "elevenlabs" }),
               transport: "local",
               ...(scope === "channel" ? { channel: "feishu" } : {}),
             });
-            if (scope === "matching" || scope === "persona-key") {
-              await expect(result).resolves.toMatchObject({ ok: true });
+            if (scope === "matching" || scope === "persona-key" || scope === "fallback") {
+              await expect(result).resolves.toMatchObject({ ok: true, provider: "elevenlabs" });
               expect(received).toEqual([expectedKey]);
             } else {
-              await expect(result).rejects.toThrow("cannot be used at a different speech URL");
+              await expect(result).rejects.toThrow(/saved Models key/);
               expect(received).toEqual([]);
             }
           }
+
+          received.length = 0;
+          const google: OpenClawConfig = {
+            plugins,
+            models: {
+              providers: {
+                google: {
+                  baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+                  apiKey: "google:manual",
+                  models: [],
+                },
+              },
+            },
+            tts: {
+              provider: "google",
+              providers: {
+                google: {
+                  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+                  model: "gemini-3.1-flash-tts-preview",
+                },
+              },
+            },
+          };
+          setRuntimeConfigSnapshot(google, google);
+          using fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+            Response.json({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        inlineData: {
+                          mimeType: "audio/L16;codec=pcm;rate=24000",
+                          data: Buffer.from([1, 0, 2, 0]).toString("base64"),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+          await expect(
+            runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "google",
+              transport: "local",
+            }),
+          ).resolves.toMatchObject({ ok: true, provider: "google" });
+          expect(fetch).toHaveBeenCalledTimes(1);
+          expect(fetch.mock.calls[0]?.[0]).toBe(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent",
+          );
+          expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("x-goog-api-key")).toBe(
+            "synthetic-google-profile",
+          );
+          const builtin: OpenClawConfig = { plugins, tts: { provider: "openai" } };
+          setRuntimeConfigSnapshot(builtin, builtin);
+          fetch.mockResolvedValueOnce(
+            new Response(Buffer.from([1, 2, 3]), {
+              headers: { "content-type": "audio/mpeg" },
+            }),
+          );
+          await expect(
+            runTtsConvert({
+              text: "Destination binding proof.",
+              provider: "openai",
+              transport: "local",
+            }),
+          ).resolves.toMatchObject({ ok: true, provider: "openai" });
+          expect(fetch.mock.calls[1]?.[0]).toBe("https://api.openai.com/v1/audio/speech");
+          expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get("authorization")).toBe(
+            "Bearer sk-synthetic-openai-profile",
+          );
+          const catalog: OpenClawConfig = {
+            ...google,
+            tts: { provider: "google", providers: { google: { baseUrl } } },
+          };
+          setRuntimeConfigSnapshot(catalog, catalog);
+          expect((await runTtsVoices("google")).length).toBeGreaterThan(0);
+          expect(fetch).toHaveBeenCalledTimes(2);
+          expect(received).toEqual([]);
         },
       );
     },
