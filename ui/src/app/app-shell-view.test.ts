@@ -463,6 +463,17 @@ function currentSettingsRows(element: HTMLElement) {
   );
 }
 
+it("keeps the displayed route stable when another page is preloaded", async () => {
+  const { owner, runtime } = await mountShell();
+  owner.connect();
+  await runtime.router.navigate("agents", runtime.context);
+  const displayed = owner.routeState;
+  const revision = owner.shellRevision();
+  await runtime.router.preloadRoute("about", runtime.context);
+  expect(owner.routeState).toBe(displayed);
+  expect(owner.shellRevision()).toBe(revision);
+});
+
 it("follows the latest Settings choice while the displayed page stays loaded", async () => {
   mockPhone();
   const { owner, runtime, query } = await mountShell();

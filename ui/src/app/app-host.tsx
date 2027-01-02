@@ -314,12 +314,11 @@ export class ShellOwner
           this.shellNavigation.updateRouteState(next);
           return;
         }
-        this.routeState = next;
         if (previous.sessionUrlPending !== next.sessionUrlPending) {
+          this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
-        }
-        if (previous.pendingSettingsRouteId !== next.pendingSettingsRouteId) {
-          this.invalidate();
+        } else if (previous.pendingSettingsRouteId !== next.pendingSettingsRouteId) {
+          this.routeState = next;
         }
       };
       this.cleanups.push(
