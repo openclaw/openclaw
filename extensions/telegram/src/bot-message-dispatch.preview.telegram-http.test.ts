@@ -131,7 +131,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     });
     await produce(
       async ({ dispatcher, replyOptions }) => {
-        replyOptions?.onVerboseProgressVisibilityAsync?.(async () => true);
+        await replyOptions?.onVerboseProgressVisibilityAsync?.(async () => true);
         await replyOptions?.onAssistantMessageStart?.();
         await emitPreamble(replyOptions, context);
         dispatcher.sendToolResult({ text: `💬 ${context}` });
