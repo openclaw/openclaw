@@ -15,11 +15,11 @@ export function isBrowserSessionStop(
   params: unknown,
   client: GatewayClient | null,
 ) {
-  if (
-    (method !== "sessions.abort" && method !== "chat.abort") ||
-    !isRecord(params) ||
-    !isAuthenticatedBrowserOperator(client)
-  ) {
+  return isAuthenticatedBrowserOperator(client) && isSessionStopTarget(method, params);
+}
+
+export function isSessionStopTarget(method: string, params: unknown) {
+  if ((method !== "sessions.abort" && method !== "chat.abort") || !isRecord(params)) {
     return false;
   }
   const key = method === "chat.abort" ? params.sessionKey : params.key;

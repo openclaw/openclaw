@@ -109,7 +109,7 @@ function SystemsSidebarContent(props: SystemsSidebarProps) {
     </Show>
   );
 }
-function SystemsInventory(props: { controller: Systems }) {
+export function SystemsInventory(props: { controller: Systems; inPage?: boolean }) {
   const menuId = createUniqueId();
   const controller = () => props.controller;
   const inventoryRead = createSystemsRead(() => controller().inventoryRead);
@@ -323,7 +323,10 @@ function SystemsInventory(props: { controller: Systems }) {
     </Show>
   );
   return (
-    <section class="systems-sidebar" aria-label={t("systems.inventory")}>
+    <section
+      class={["systems-sidebar", { "systems-sidebar--page": props.inPage }]}
+      aria-label={t("systems.inventory")}
+    >
       <div class="systems-filter">
         <span aria-hidden="true">
           <Icon name="search" />
@@ -386,7 +389,7 @@ function SystemsInventory(props: { controller: Systems }) {
             {t("systems.loading")}
           </p>
         ) : null}
-        <Show when={controller().state.inventory !== null}>
+        <Show when={!props.inPage && controller().state.inventory !== null}>
           <button
             class="systems-machine systems-machine--overview systems-focus"
             type="button"

@@ -1,35 +1,13 @@
-import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  appendTranscriptMessage,
-  patchSessionEntryCore,
-} from "../../config/sessions/session-accessor.js";
-import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
-import type {
-  SessionTranscriptReadScope,
-  SessionTranscriptRuntimeTarget,
-} from "../../config/sessions/session-accessor.types.js";
-import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
-import {
-  captureSessionActorStorageOwner,
-  getSessionActorStorageBinding,
-  runWithSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
-import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
-import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
+import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
+import { applyBeforeMessageWriteToAssistant } from "../../config/sessions/transcript-assistant-message.js";
 import {
   captureOwnedTranscriptWriteAssertion,
-  SessionTranscriptWriterClaimReboundError,
-  getOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
-import { appendExactAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
-import { resolveStateDir } from "../../config/state-dir.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -40,7 +18,6 @@ import {
   captureModelCostPricing,
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -50,6 +27,7 @@ import type {
   CliUsage,
 } from "../cli-output-contracts.js";
 import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
+import { isMessagingToolSendAction } from "../embedded-agent-messaging.js";
 import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
@@ -66,6 +44,7 @@ import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/trans
 import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import {
   cacheCoverageFields,
   mergeCacheTelemetry,
@@ -75,9 +54,11 @@ import {
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
+  cliNativeReplyKey,
   cliUsageItemId,
 } from "./assistant-identity.js";
 import type { readClaudeChildUsage } from "./claude-child-usage.js";
+import { extractCliMessagingContent } from "./execute-messaging.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -94,14 +75,86 @@ export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
   return output.terminalInterruption ? "aborted" : "stop";
 }
 
+function cliTurnScope(params: RunCliAgentParams) {
+  const { config, runId } = params;
+  const sessionKey = params.sessionKey?.trim() || params.sessionId;
+  const agentId = resolveSessionAgentId({ agentId: params.agentId, config, sessionKey });
+  return {
+    agentId,
+    sessionId: params.sessionId,
+    sessionKey,
+    storePath:
+      params.storePath ??
+      params.sessionTarget?.storePath ??
+      resolveSessionStorePathCore(config?.session?.store, { agentId }),
+    expectedLifecycleRevision: params.expectedLifecycleRevision,
+    expectedWriterRunId: params.expectedWriterRunId,
+    runId,
+    config,
+    signal: params.abortSignal,
+  };
+}
+
+type CliAssistantRow = Parameters<typeof applyBeforeMessageWriteToAssistant>[0]["message"] & {
+  idempotencyKey: string;
+};
+
+type CliAssistantSave = {
+  owned: boolean;
+  cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
+  idempotencyKey?: string;
+  committedCheckpointId?: string;
+  terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
+};
+
+type CliTurn = {
+  history: ReturnType<typeof createSessionTurnHistory>;
+  savedByReplyKey: Map<string, { text: string; save: Promise<CliAssistantSave> }>;
+};
+
+function createCliTurn(runParams: RunCliAgentParams): CliTurn {
+  return { history: createSessionTurnHistory(cliTurnScope(runParams)), savedByReplyKey: new Map() };
+}
+
 export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
   formatReport?: (text: string) => string | undefined,
 ) {
   const replies = new Map<string, CliNativeReply>();
+  const turn = createCliTurn(runParams);
+  const savesReplies =
+    runParams.persistAssistantTranscript &&
+    runParams.sessionKey &&
+    runParams.currentInboundEventKind !== "room_event";
+  const sentByTool = new Set<CliNativeReply>();
+  const held = new Set<string>();
+  const saveReply = (reply: CliNativeReply) => {
+    const key = cliNativeReplyKey(reply);
+    if (
+      !savesReplies ||
+      reply.line !== undefined ||
+      held.has(reply.externalId) ||
+      sentByTool.has(reply) ||
+      turn.savedByReplyKey.has(key)
+    ) {
+      return;
+    }
+    const save = persistCliNativeReply({ runParams, turn, modelId, stopReason: "stop" }, reply);
+    turn.savedByReplyKey.set(key, { text: reply.text, save });
+  };
+  const saveReplies = () => replies.forEach(saveReply);
+  const settle = (heldIds?: readonly string[]) => {
+    if (heldIds) {
+      heldIds.forEach((id) => held.add(id));
+      return;
+    }
+    held.clear();
+    saveReplies();
+  };
   return {
     replies,
+    turn,
     callbacks: {
       onNativeReply: (reply: CliNativeReply) => {
         const report = formatReport?.(reply.text);
@@ -110,18 +163,41 @@ export function collectCliNativeReplies(
         replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
-      onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
+      onNativeReplyPhase: (
+        externalIds: readonly string[],
+        phase: "commentary",
+        toolUses: readonly Record<string, unknown>[],
+      ) => {
+        const sent = new Set(
+          toolUses.map(({ name, input }) => {
+            const args = asOptionalRecord(input) ?? {};
+            const tool = typeof name === "string" ? stripOpenClawMcpToolPrefix(name) : "";
+            return isMessagingToolSendAction(tool, args)
+              ? extractCliMessagingContent(args, undefined).text?.trim()
+              : undefined;
+          }),
+        );
         for (const id of externalIds) {
           const reply = replies.get(id);
           if (reply) {
             reply.phase = phase;
+            if (sent.has(reply.text.trim())) {
+              sentByTool.add(reply);
+            }
           }
         }
+        settle();
+      },
+      onNativeRepliesSettled: settle,
+      saveUserMessage: (persist: () => Promise<unknown>) => {
+        saveReplies();
+        return turn.history.user(persist);
       },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
         runParams,
+        turn,
         text: "",
         modelId,
         stopReason: isAbortError(error) ? "aborted" : "error",
@@ -271,8 +347,31 @@ export async function buildCliAssistantTranscriptUsage(params: {
     : { usage: counters };
 }
 
+function persistCliNativeReply(
+  params: Pick<
+    Parameters<typeof persistCliAssistantTranscript>[0],
+    "runParams" | "turn" | "modelId" | "stopReason" | "contextHandoff"
+  >,
+  reply: CliNativeReply | CliPreToolText,
+) {
+  return persistCliAssistantTranscript({
+    ...params,
+    text: reply.text,
+    ...("offset" in reply
+      ? { narrationOffset: reply.offset }
+      : {
+          nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+          interim: true as const,
+          phase: reply.phase,
+        }),
+    tainted: reply.tainted,
+    timestamp: reply.timestamp,
+  });
+}
+
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
+  turn?: CliTurn;
   text: string;
   narrationOffset?: number;
   modelId: string;
@@ -288,23 +387,19 @@ export async function persistCliAssistantTranscript(params: {
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
-}): Promise<{
-  owned: boolean;
-  cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
-  idempotencyKey?: string;
-  committedCheckpointId?: string;
-  terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
-}> {
-  const { runParams } = params;
-  const writeTarget = {
-    agentId: runParams.agentId,
-    storePath: runParams.storePath ?? runParams.sessionTarget?.storePath,
-    expectedLifecycleRevision: runParams.expectedLifecycleRevision,
-    expectedWriterRunId: runParams.expectedWriterRunId,
-  };
+}): Promise<CliAssistantSave> {
+  const { runParams, turn = createCliTurn(params.runParams) } = params;
+  const finalReply =
+    !params.interim &&
+    params.nativeIdentity &&
+    turn.savedByReplyKey.get(cliNativeReplyKey(params.nativeIdentity));
+  const savedFinal =
+    finalReply && finalReply.text.trimEnd() === params.text.trimEnd()
+      ? await finalReply.save
+      : undefined;
   let committedCheckpointId: string | undefined;
   const roomEvent = runParams.currentInboundEventKind === "room_event";
-  const usageOnly = roomEvent || !params.text;
+  const usageOnly = roomEvent || !params.text || savedFinal?.owned === true;
   const nativeMetadata = !usageOnly &&
     params.nativeIdentity && {
       importedFrom: "claude-cli",
@@ -314,7 +409,7 @@ export async function persistCliAssistantTranscript(params: {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
       try {
         const bound = await bindCliDeliveryMirrorCheckpoint(
-          { ...writeTarget, sessionKey: runParams.sessionKey, sessionId: runParams.sessionId },
+          cliTurnScope(runParams),
           params.sourceReplyCheckpointKey,
           runParams.runId,
           params.nativeIdentity,
@@ -336,22 +431,11 @@ export async function persistCliAssistantTranscript(params: {
       ) {
         continue;
       }
-      await persistCliAssistantTranscript({
-        runParams,
-        text: reply.text,
-        modelId: params.modelId,
-        ...("offset" in reply
-          ? { narrationOffset: reply.offset }
-          : {
-              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-              interim: true as const,
-              phase: reply.phase,
-            }),
-        tainted: reply.tainted,
-        stopReason: params.stopReason,
-        timestamp: reply.timestamp,
-        contextHandoff: params.contextHandoff,
-      });
+      const { modelId, stopReason, contextHandoff } = params;
+      await (("offset" in reply
+        ? undefined
+        : turn.savedByReplyKey.get(cliNativeReplyKey(reply))?.save) ??
+        persistCliNativeReply({ runParams, turn, modelId, stopReason, contextHandoff }, reply));
     }
   }
   const admission = usageOnly
@@ -361,6 +445,7 @@ export async function persistCliAssistantTranscript(params: {
     owned: roomEvent,
     committedCheckpointId,
     ...(admission ? { terminalAnchor: admission } : {}),
+    ...savedFinal,
   };
   if (
     !runParams.persistAssistantTranscript ||
@@ -382,18 +467,12 @@ export async function persistCliAssistantTranscript(params: {
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
   const hidden = usageOnly || runParams.privateCompletion === true;
-  let committed = false;
-  try {
-    const result = await appendExactAssistantMessageToSessionTranscript({
-      ...writeTarget,
-      sessionKey: runParams.sessionKey,
-      expectedSessionId: runParams.sessionId,
-      idempotencyKey,
-      runId: runParams.runId,
-      config: runParams.config,
-      onMessageCommitted: () => {
-        committed = true;
-      },
+  const { agentId, sessionKey } = cliTurnScope(runParams);
+  const prepare = (candidate: CliAssistantRow) => {
+    const prepared = applyBeforeMessageWriteToAssistant({
+      message: candidate,
+      agentId,
+      sessionKey,
       beforeMessageWrite: (write) => {
         let message = runAgentHarnessBeforeMessageWriteHook({
           ...write,
@@ -429,62 +508,62 @@ export async function persistCliAssistantTranscript(params: {
             })
           : null;
       },
-      message: {
-        ...(nativeMetadata || params.contextHandoff || params.tainted
-          ? {
-              __openclaw: {
-                ...nativeMetadata,
-                ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
-                ...(params.tainted && { turnTainted: true }),
-              },
-            }
-          : {}),
-        ...narration,
-        ...buildAssistantMessage({
-          model: {
-            api: "cli",
-            provider: runParams.provider,
-            id: params.modelId,
-          },
-          content: usageOnly
-            ? []
-            : [
-                {
-                  type: "text",
-                  text: params.text,
-                  ...((narration || params.phase) &&
-                    params.stopReason === "stop" && {
-                      textSignature: JSON.stringify({
-                        v: 1,
-                        id: idempotencyKey,
-                        phase: "commentary",
-                      }),
-                    }),
-                },
-              ],
-          stopReason: params.stopReason,
-          usage: params.usage ?? buildUsageWithNoCost({}),
-          timestamp: params.timestamp,
-        }),
-        ...(!usageOnly && params.yielded && params.stopReason === "stop"
-          ? {
-              openclawStreamFallback: {
-                replacementText: params.text,
-                source: "segment",
-                itemId: runParams.runId,
-              },
-            }
-          : {}),
-      },
     });
-    if (!result.ok) {
-      log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
-      if (usageOnly && result.code === "blocked") {
-        return { ...noReply, cliUsageWrite: "blocked" };
-      }
-      return usageOnly
-        ? noReply
-        : { owned: result.code === "blocked" || result.code === "session-rebound" };
+    return prepared && Object.assign(prepared, { idempotencyKey });
+  };
+  try {
+    const message: CliAssistantRow = {
+      idempotencyKey,
+      ...(nativeMetadata || params.contextHandoff || params.tainted
+        ? {
+            __openclaw: {
+              ...nativeMetadata,
+              ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+              ...(params.tainted && { turnTainted: true }),
+            },
+          }
+        : {}),
+      ...narration,
+      ...buildAssistantMessage({
+        model: {
+          api: "cli",
+          provider: runParams.provider,
+          id: params.modelId,
+        },
+        content: usageOnly
+          ? []
+          : [
+              {
+                type: "text",
+                text: params.text,
+                ...((narration || params.phase) &&
+                  params.stopReason === "stop" && {
+                    textSignature: JSON.stringify({
+                      v: 1,
+                      id: idempotencyKey,
+                      phase: "commentary",
+                    }),
+                  }),
+              },
+            ],
+        stopReason: params.stopReason,
+        usage: params.usage ?? buildUsageWithNoCost({}),
+        timestamp: params.timestamp,
+      }),
+      ...(!usageOnly && params.yielded && params.stopReason === "stop"
+        ? {
+            openclawStreamFallback: {
+              replacementText: params.text,
+              source: "segment",
+              itemId: runParams.runId,
+            },
+          }
+        : {}),
+    };
+    const [result] = await turn.history.append([message], { prepare });
+    if (!result) {
+      log.warn("CLI assistant transcript persistence skipped: blocked by before_message_write");
+      return usageOnly ? { ...noReply, cliUsageWrite: "blocked" } : { owned: true };
     }
     return {
       ...receipt,
@@ -492,7 +571,8 @@ export async function persistCliAssistantTranscript(params: {
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);
-    return committed ? receipt : noReply;
+    const rebound = error instanceof Error && error.cause === "session-rebound";
+    return !usageOnly && rebound ? { owned: true } : noReply;
   }
 }
 
@@ -505,99 +585,6 @@ async function notifyCliUserMessagePersisted(
     await Promise.resolve(params.onUserMessagePersisted?.(message));
   } catch (err) {
     log.warn(`${context} notification failed: ${formatErrorMessage(err)}`);
-  }
-}
-
-async function prepareCliBlockFallbackWrite(
-  target: SessionTranscriptRuntimeTarget,
-  expectedEntry: InternalSessionEntry,
-  committedSource: CapturedSessionEntryReadSource | undefined,
-) {
-  const identity = { ...target };
-  const memory = getSessionActorStorageBinding(identity);
-  const env = cloneEnvWithPlatformSemantics(process.env);
-  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  const readScope = { ...identity, env } satisfies SessionTranscriptReadScope;
-  const assertOwnedWrite = captureOwnedTranscriptWriteAssertion(identity);
-  const fence = getOwnedSessionTranscriptWriterFence({
-    sessionKey: identity.sessionKey,
-    sessionTarget: identity,
-  });
-  if (memory) {
-    const assertCurrent = () => {
-      assertOwnedWrite();
-      const current = memory.actor.snapshot(memory.authority)?.entry;
-      if (
-        !current ||
-        current.sessionId !== identity.sessionId ||
-        current.lifecycleRevision !== expectedEntry.lifecycleRevision ||
-        current.activeWriterRunId !== expectedEntry.activeWriterRunId ||
-        (fence?.expectedLifecycleRevision !== undefined &&
-          current.lifecycleRevision !== fence.expectedLifecycleRevision) ||
-        (fence?.expectedWriterRunId !== undefined &&
-          current.activeWriterRunId !== fence.expectedWriterRunId)
-      ) {
-        throw new SessionTranscriptWriterClaimReboundError();
-      }
-    };
-    return { readScope: { ...identity, storePath: memory.path }, assertCurrent, release() {} };
-  }
-  const retainWrite = (source: CapturedSessionEntryReadSource, captured: InternalSessionEntry) => {
-    const { databaseIdentity } = source;
-    if (typeof databaseIdentity !== "string") {
-      throw new SessionTranscriptWriterClaimReboundError();
-    }
-    const { lifecycleRevision, activeWriterRunId } = expectedEntry;
-    const matches = (current: InternalSessionEntry | undefined) =>
-      current?.sessionId === identity.sessionId &&
-      current.lifecycleRevision === lifecycleRevision &&
-      current.activeWriterRunId === activeWriterRunId &&
-      (fence?.expectedLifecycleRevision === undefined ||
-        current.lifecycleRevision === fence.expectedLifecycleRevision) &&
-      (fence?.expectedWriterRunId === undefined ||
-        current.activeWriterRunId === fence.expectedWriterRunId);
-    if (!matches(captured)) {
-      throw new SessionTranscriptWriterClaimReboundError();
-    }
-    const retained = retainPreparedSessionEntryPredicate({
-      databaseIdentity: `file:${databaseIdentity}`,
-      sessionKey: resolveSqliteSessionKey(identity.sessionKey, identity.agentId),
-      entry: captured,
-      matches: (_before, current) => matches(current),
-    });
-    return {
-      readScope,
-      assertCurrent() {
-        assertOwnedWrite();
-        if (!retained.isCurrent()) {
-          throw new SessionTranscriptWriterClaimReboundError();
-        }
-      },
-      release: retained.release,
-    };
-  };
-  if (committedSource) {
-    return retainWrite(committedSource, expectedEntry);
-  }
-  let write: ReturnType<typeof retainWrite> | undefined;
-  try {
-    return await withSessionEntryReadOnlyInWorker(
-      readScope,
-      assertOwnedWrite,
-      async (read, owner) => {
-        if (!read.ok) {
-          throw read.error;
-        }
-        if (!read.value || !owner.source) {
-          throw new SessionTranscriptWriterClaimReboundError();
-        }
-        write = retainWrite(owner.source, read.value);
-        return write;
-      },
-    );
-  } catch (error) {
-    write?.release();
-    throw error;
   }
 }
 
@@ -630,105 +617,11 @@ export async function persistCliRunBlock(
   try {
     const sessionManager = params.sessionManager;
     if (!sessionManager) {
-      const sessionKey = params.sessionKey?.trim() || params.sessionId;
-      const targetAgentId = params.sessionTarget?.agentId;
-      const targetStorePath = params.sessionTarget?.storePath;
-      const targetStoreOwner = resolvePersistedSessionStoreOwnerForTarget({
-        config: params.config ?? {},
-        sessionKey,
-        storePath: targetStorePath,
-      });
-      const explicitAlternateStoreAgentId =
-        targetAgentId &&
-        targetStorePath &&
-        !parseAgentSessionKey(sessionKey)?.agentId &&
-        targetStoreOwner.kind === "none"
-          ? targetAgentId
-          : undefined;
-      const agentId =
-        explicitAlternateStoreAgentId ??
-        resolveSessionAgentId({
-          agentId: targetAgentId ?? params.agentId,
-          config: params.config,
-          sessionKey,
-        });
-      const assertCallerCurrent = () => {
-        params.abortSignal?.throwIfAborted();
-        params.assertCurrent?.();
-      };
-      const memorySource = captureSessionActorStorageOwner(
-        { sessionKey, agentId, storePath: targetStorePath ?? params.storePath },
-        { assertCurrent: assertCallerCurrent, authorize() {} },
-      );
-      const sessionTarget = {
-        ...(params.sessionTarget ?? {
-          agentId,
-          sessionId: params.sessionId,
-          sessionKey,
-          storePath:
-            params.storePath ??
-            memorySource?.path ??
-            resolveSessionStorePathCore(params.config?.session?.store, {
-              agentId,
-            }),
-        }),
-      };
-      const memory = memorySource
-        ? await acquireSessionActorStorage(sessionTarget, {
-            create: !params.sessionEntry,
-            lifetime: { assertCurrent: assertCallerCurrent, assertReadable: assertCallerCurrent },
-            authority: { assertCurrent: assertCallerCurrent, authorize() {} },
-          })
-        : undefined;
-      if (memorySource && !memory) {
-        return;
-      }
-      const persist = async () => {
-        let committedSource: CapturedSessionEntryReadSource | undefined;
-        const persistedEntry = await patchSessionEntryCore(
-          sessionTarget,
-          (entry, patchContext) => {
-            if (patchContext.existingEntry && entry.sessionId !== sessionTarget.sessionId) {
-              return null;
-            }
-            return {
-              sessionId: sessionTarget.sessionId,
-              updatedAt: Date.now(),
-            };
-          },
-          {
-            fallbackEntry: params.sessionEntry
-              ? undefined
-              : { sessionId: sessionTarget.sessionId, updatedAt: Date.now() },
-            skipMaintenance: true,
-            onCommittedSource: (source) => {
-              committedSource = source;
-            },
-          },
-        );
-        if (persistedEntry?.sessionId !== sessionTarget.sessionId) {
-          return;
-        }
-        const write = await prepareCliBlockFallbackWrite(
-          sessionTarget,
-          persistedEntry,
-          committedSource,
-        );
-        using _ = { [Symbol.dispose]: write.release };
-        if (!memory) {
-          const { restoreSessionColdTranscript } =
-            await import("../../config/sessions/session-cold-storage.js");
-          await restoreSessionColdTranscript(write.readScope, write.assertCurrent);
-        }
-        await withSessionTranscriptWriteAssertion(write.readScope, write.assertCurrent, () =>
-          appendTranscriptMessage(write.readScope, { message: redactedUserMessage }),
-        );
-      };
-      try {
-        await (memory ? runWithSessionActorStorage(memory, persist) : persist());
-      } finally {
-        await memory?.actor.release();
-      }
+      await createSessionTurnHistory({
+        ...cliTurnScope(params),
+        ...params.sessionTarget,
+        source: params.assertCurrent,
+      }).append([redactedUserMessage]);
       return;
     }
     const target = sessionManager.getSessionTarget();

@@ -219,6 +219,12 @@ export abstract class ChatPaneStateOwner {
     this.chatState.addCleanup(
       this.context.overlays?.subscribe((snapshot) => {
         if (this.state) {
+          const queue = this.state.chatSessionApprovalQueue;
+          const settledId = snapshot.settledApprovalId;
+          if (queue?.some(({ id }) => id === settledId)) {
+            this.state.chatSessionApprovalQueue = queue.filter(({ id }) => id !== settledId);
+            chatRunPresentation(this.state).publish();
+          }
           this.reconcileWaitingApprovalSnapshot(snapshot.approvalQueue);
         }
       }) ?? (() => {}),
@@ -392,8 +398,7 @@ export abstract class ChatPaneStateOwner {
                 (item) =>
                   item.sendRunId === runId &&
                   item.sendAttempts === 0 &&
-                  item.sendState === "waiting-reconnect" &&
-                  !item.retryAbortedAttempt,
+                  item.sendState === "waiting-reconnect",
               ) === true,
           }
         : null,

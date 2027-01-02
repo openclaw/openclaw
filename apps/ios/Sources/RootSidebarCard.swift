@@ -110,7 +110,13 @@ struct RootSidebarCardMotionDriver: View {
                 sidebarInset: self.isDrawerLayout ? 0 : self.sidebarWidth,
                 slidesPage: self.slidesPage && !self.presentation.resizesPage,
                 pageSlidesLeft: self.layoutDirection == .rightToLeft))
-            .onChange(of: pageOffset, initial: true) { _, width in self.presentation.chatPane.sidebarWidth = width }
+            .onChange(of: pageOffset, initial: true) { _, width in
+                self.presentation.chatPane.sidebarWidth = width
+                if width > 0 { self.presentation.chatPane.isInset = self.presentation.isPresented }
+            }
+            .onChange(of: self.isDrawerLayout, initial: true) { _, isDrawer in
+                self.presentation.updateLayout(isDrawerLayout: isDrawer)
+            }
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -513,9 +519,15 @@ final class RootSidebarCardMotion {
             self.slideFromBefore(view, by: offset, slide.spring)
             self.unclipAncestors(of: view)
         }
+        func floatingView(_ anchor: UIView) -> UIView {
+            let ancestors = sequence(first: anchor, next: \.superview).prefix { $0 !== page }
+            return ancestors.reversed().first { list?.isDescendant(of: $0) != true } ?? anchor
+        }
+        for anchor in anchors where anchor.part == .centered {
+            slideAnchored(floatingView(anchor), by: slide.distance / 2)
+        }
         for anchor in anchors where anchor.part == .bar {
-            let ancestors = sequence(first: anchor as UIView, next: \.superview).prefix { $0 !== page }
-            let bar = ancestors.reversed().first { list?.isDescendant(of: $0) != true } ?? anchor
+            let bar = floatingView(anchor)
             guard !self.chatBars.contains(bar) else { continue }
             slideAnchored(bar, by: slide.distance)
             self.chatBars.append(bar)

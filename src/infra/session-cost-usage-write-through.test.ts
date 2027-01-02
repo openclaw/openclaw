@@ -11,10 +11,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  ensureSessionUsageTables,
+  hasSessionUsageTables,
+} from "../state/openclaw-agent-session-usage-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import * as usageCache from "./session-cost-usage-cache.sqlite.js";
+import { carryTranscriptUsageAcrossRewriteInTransaction } from "./session-cost-usage-write-through.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
+import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 const SOURCE = `SELECT s.applied_seq,
     (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq,
@@ -376,6 +382,30 @@ it("keeps the message when its usage write fails, and the next refresh recounts 
 
     await turn(400, 0.04);
     expect(source().totals).toMatchObject({ tokens: 1_000, cost: 0.1, messages: 8, latency: 4 });
+  });
+});
+
+it("keeps rewriting history after the transaction that created the usage tables is rolled back", async () => {
+  await withUsageSession(async ({ db, scope }) => {
+    const carry = () =>
+      runSqliteImmediateTransactionSync(db, () =>
+        carryTranscriptUsageAcrossRewriteInTransaction(
+          db,
+          scope,
+          { previous: "before", next: "after" },
+          [],
+        ),
+      );
+    expect(hasSessionUsageTables(db)).toBe(false);
+    expect(() =>
+      runSqliteImmediateTransactionSync(db, () => {
+        ensureSessionUsageTables(db);
+        carry();
+        throw new Error("database or disk is full");
+      }),
+    ).toThrow("database or disk is full");
+    expect(hasSessionUsageTables(db)).toBe(false);
+    expect(carry).not.toThrow();
   });
 });
 

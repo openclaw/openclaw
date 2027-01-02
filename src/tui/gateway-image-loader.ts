@@ -66,7 +66,6 @@ export async function loadGatewayImage(params: {
       result.artifact.id !== artifactId ||
       result.artifact.type !== "image" ||
       downloadedRoute?.attachmentId !== managed.attachmentId ||
-      downloadedRoute.sessionKey !== managed.sessionKey ||
       result.artifact.sessionKey !== downloadedRoute.sessionKey
     ) {
       throw new Error("Image artifact is unavailable");

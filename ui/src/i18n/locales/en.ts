@@ -599,7 +599,7 @@ const startupEnglish = {
     runStatusReadError: "Couldn’t check the update status. {error}",
     skippedGuidance: "Update skipped. {guidance}",
     outcomeUnknown:
-      "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.",
+      "Couldn’t find the result of this update. Check its status before trying again.",
     triage: {
       hostHint:
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",
@@ -1315,7 +1315,7 @@ const startupEnglish = {
     offlineChangesReloadBlocked:
       "Reload blocked to keep your unsent changes. Wait for them to be sent, then reload.",
     sessionMoveRefreshFailed: {},
-    sessionMoveUncertain: {},
+    sessionMoveFailed: {},
     sessionOperationCompletedPreviousConnection: {},
     sessionOperationCompletedPreviousConnectionWithRefreshError: {},
     scopeUpgrade: {},
@@ -1454,6 +1454,7 @@ const startupEnglish = {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
       offline: "Waiting for network",
+      silent: "Waiting for the AI service. Still trying.",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",

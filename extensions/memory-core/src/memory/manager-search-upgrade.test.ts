@@ -109,11 +109,16 @@ async function publishIndex(
   }
   return dbPath;
 }
-it.each(["unchanged", "endpoint", "sources", "scope"])(
+it.each(["unchanged", "paused-chats", "endpoint", "sources", "scope"])(
   "rebuilds only an exact predecessor on ordinary search (settings %s)",
   async (change) => {
     const requested = "embedding@desk";
-    const settings = { model: requested, cacheEnabled: true, vectorEnabled: false };
+    const settings = {
+      model: requested,
+      cacheEnabled: true,
+      vectorEnabled: false,
+      ...(change === "paused-chats" ? { rememberAcrossConversations: true } : {}),
+    };
     const cfg = fixture.createConfig(settings);
     const create = embeddings.createEmbeddingProvider;
     let upgraded = false;
@@ -165,7 +170,7 @@ it.each(["unchanged", "endpoint", "sources", "scope"])(
       });
       const manager = await fixture.getFreshManager(currentConfig, "default");
       const hits = await manager.search("alpha");
-      if (change !== "unchanged") {
+      if (change !== "unchanged" && change !== "paused-chats") {
         expect(manager.status().custom?.indexIdentity).toMatchObject({
           status: "mismatched",
           owner: "configuration",
@@ -204,13 +209,17 @@ it.each(["unchanged", "endpoint", "sources", "scope"])(
   },
 );
 
-it.each([256, 384])(
-  "rebuilds a previously ignored %i-wide setting before the first query",
-  async (width) => {
+it.each([
+  { width: 256, rememberAcrossConversations: true },
+  { width: 384, rememberAcrossConversations: false },
+])(
+  "rebuilds a previously ignored $width-wide setting before the first query (recall: $rememberAcrossConversations)",
+  async ({ width, rememberAcrossConversations }) => {
     const cfg = fixture.createConfig({
       outputDimensionality: width,
       cacheEnabled: true,
       vectorEnabled: false,
+      rememberAcrossConversations,
     });
     let declared: number | undefined;
     const create = embeddings.createEmbeddingProvider;
@@ -537,14 +546,21 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "indexes the readable notes of an added folder with an unreadable subfolder",
-  async () => {
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file"] as const)(
+  "indexes the readable notes of an added folder with an unreadable %s",
+  async (kind) => {
     const settings = { multimodal: stableMultimodal, vectorEnabled: false };
     await publishIndex(fixture.createConfig(settings));
     const shared = path.join(fixture.paths.workspace, "shared");
-    const locked = path.join(shared, "locked");
-    await fs.mkdir(locked, { recursive: true });
+    const locked = path.join(shared, kind === "folder" ? "locked" : "locked.md");
+    await fs.mkdir(shared, { recursive: true });
+    if (kind === "folder") {
+      await fs.mkdir(locked);
+    } else {
+      await fs.writeFile(locked, "Alpha locked note.");
+    }
     await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
     await fs.chmod(locked, 0o000);
     try {
@@ -581,9 +597,11 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "keeps indexed notes of a subfolder that becomes unreadable while indexing its readable siblings",
-  async () => {
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file", "parent"] as const)(
+  "keeps indexed notes of an unreadable %s while indexing its readable siblings",
+  async (kind) => {
     const shared = path.join(fixture.paths.workspace, "shared");
     const locked = path.join(shared, "locked");
     await fs.mkdir(locked, { recursive: true });
@@ -591,36 +609,41 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     const cfg = fixture.createConfig({
       multimodal: stableMultimodal,
       vectorEnabled: false,
-      extraPaths: [shared],
+      extraPaths: [kind === "parent" ? locked : shared],
     });
     await publishIndex(cfg);
-    await fs.chmod(locked, 0o000);
+    const unreadable =
+      kind === "parent" ? shared : kind === "folder" ? locked : path.join(locked, "entry.md");
+    const relative = kind === "file" ? "shared/locked/entry.md" : "shared/locked";
+    const sourceKind = kind === "file" ? "file" : "folder";
+    const readable = kind === "parent" ? "memory/new.md" : "shared/entry.md";
+    await fs.chmod(unreadable, 0o000);
     try {
-      await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+      await fs.writeFile(path.join(fixture.paths.workspace, readable), "Alpha readable note.");
       const manager = await fixture.getFreshManager(cfg, "cli");
       try {
         await manager.sync({ reason: "cli" });
         expect(
           (await searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" })).warning,
-        ).toContain('memory folder "shared/locked" (EACCES) cannot be read');
+        ).toContain(`memory ${sourceKind} "${relative}" (EACCES) cannot be read`);
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",
-          "shared/entry.md",
+          readable,
           "shared/locked/entry.md",
         ]);
         await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
-          'memory folder "shared/locked" cannot be read (EACCES) and has indexed notes such as shared/locked/entry.md',
+          `memory ${sourceKind} "${relative}" cannot be read (EACCES) and has indexed notes${sourceKind === "folder" ? " such as shared/locked/entry.md" : ""}`,
         );
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",
-          "shared/entry.md",
+          readable,
           "shared/locked/entry.md",
         ]);
       } finally {
         await closeManager(manager);
       }
     } finally {
-      await fs.chmod(locked, 0o755);
+      await fs.chmod(unreadable, 0o755);
     }
   },
 );

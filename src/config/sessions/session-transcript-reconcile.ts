@@ -356,6 +356,7 @@ async function reconcilePreparedTranscriptIndexesPass(
                 databaseOptions,
                 message.plan,
                 publication,
+                task.noteProgress,
               );
               worker.postMessage({ accepted: active !== undefined, type: "continue" }, []);
               recordWorkerMessage("admission", "to_worker");
