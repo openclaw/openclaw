@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { UnlinkResult } from "../gateway/openclaw-id/service-unlink.js";
 import type { UnlinkPreview } from "../gateway/openclaw-id/unlink-operations.js";
@@ -80,6 +81,12 @@ export async function runUnlink(
   const preview = (await authority({ action: "unlink_preview" })) as
     | UnlinkPreview
     | { accountUnlinkUrl: string };
+  if (
+    !isRecord(preview) ||
+    (typeof preview.accountUnlinkUrl !== "string" && typeof preview.hostname !== "string")
+  ) {
+    throwExpectedCliError("Invalid openclawId.authority unlink_preview response");
+  }
   if ("accountUnlinkUrl" in preview) {
     write(
       { unlinked: false, accountUnlinkUrl: preview.accountUnlinkUrl },
@@ -109,6 +116,9 @@ export async function runUnlink(
   }
   // SAFETY: unlink answers the service's UnlinkResult contract.
   const result = (await authority({ action: "unlink", clawId: preview.claw_id })) as UnlinkResult;
+  if (!isRecord(result) || typeof result.hostname !== "string") {
+    throwExpectedCliError("Invalid openclawId.authority unlink response");
+  }
   write(result, describeUnlinkResult(result));
   if (result.followUpError !== undefined || result.discovery === "refused") {
     process.exitCode = 2;

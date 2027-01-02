@@ -157,4 +157,37 @@ describe("openclaw id unlink", () => {
       expect(output).toContain("Not unlinked. Nothing changed.");
     }
   });
+
+  const badUnlinkReplies: Array<[string, unknown]> = [
+    ["unlink_preview", null],
+    ["unlink_preview", {}],
+    ["unlink_preview", { claw_id: "c".repeat(32) }],
+    ["unlink", null],
+    ["unlink", {}],
+    ["unlink", { unlinked: true }],
+  ];
+  it.each(badUnlinkReplies)(
+    "rejects malformed %s reply %j before writing text or JSON",
+    async (action, reply) => {
+      vi.mocked(callGatewayFromCli).mockImplementation(async (_method, _opts, raw) => {
+        const params = raw as { action?: string };
+        actions.push(params.action ?? "unknown");
+        if (params.action === action) {
+          return reply;
+        }
+        return params.action === "unlink_preview"
+          ? preview
+          : { ok: true, unlinked: true, hostname: preview.hostname, discovery: "pending" };
+      });
+      const jsonWrite = (data: unknown, text: string) => {
+        output += `${JSON.stringify(data)}\n${text}\n`;
+      };
+      await expect(runUnlink({ yes: true }, write)).rejects.toThrow("Invalid openclawId.authority");
+      output = "";
+      await expect(runUnlink({ yes: true, json: true }, jsonWrite)).rejects.toThrow(
+        "Invalid openclawId.authority",
+      );
+      expect(output).toBe("");
+    },
+  );
 });
