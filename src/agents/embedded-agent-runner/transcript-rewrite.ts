@@ -7,7 +7,10 @@ import type {
 } from "../../context-engine/types.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
-import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReplayFrom,
+} from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 
 type SessionBranchEntry = ReturnType<SessionManager["getBranch"]>[number];
@@ -146,7 +149,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     }),
   );
   const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync({
-    firstChangedEntryId: loadedBranch[loadedMatches.matchedIndices[0]!]!.id,
+    [sessionManagerReplayFrom]: loadedBranch[loadedMatches.matchedIndices[0]!]!.id,
   });
   const rewriteManager = rewrite.sessionManager;
   const branch = rewriteManager[sessionManagerReadTranscriptBranch]();

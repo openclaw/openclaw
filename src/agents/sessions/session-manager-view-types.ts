@@ -8,6 +8,9 @@ import type { SessionTranscriptTargetBinding } from "../../config/sessions/trans
 export const sessionManagerReadTranscriptBranch = Symbol.for(
   "openclaw.session-manager.read-transcript-branch",
 );
+// Only the runner replays the complete persisted suffix. A staged SDK edit
+// can deliberately branch past entries missing from the loaded window.
+export const sessionManagerReplayFrom = Symbol.for("openclaw.session-manager.replay-from");
 export const keepPendingResults = Symbol.for("openclaw.session-manager.keep-pending-results");
 export const sessionManagerReadPromptHistory = Symbol.for(
   "openclaw.session-manager.read-prompt-history",

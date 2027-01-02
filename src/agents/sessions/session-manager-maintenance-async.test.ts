@@ -38,7 +38,7 @@ import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { customData, opaqueEntry, sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
-import { keepPendingResults } from "./session-manager-view-types.js";
+import { keepPendingResults, sessionManagerReplayFrom } from "./session-manager-view-types.js";
 import { withSessionManagerRewrite } from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
 
@@ -585,7 +585,7 @@ it("restores a cold rewrite suffix outside the writer before repeating its read"
       return original(...args);
     });
   const staged = await manager.prepareTranscriptRewriteAsync({
-    firstChangedEntryId: "history-assistant",
+    [sessionManagerReplayFrom]: "history-assistant",
   });
   expect(restore).toHaveBeenCalledOnce();
   expect(held).toEqual([false]);
@@ -619,7 +619,7 @@ it("cancels a nested rewrite while reading its bounded suffix", async () => {
   await expect(
     withSessionManagerRewrite(
       view,
-      () => view.prepareTranscriptRewriteAsync({ firstChangedEntryId }),
+      () => view.prepareTranscriptRewriteAsync({ [sessionManagerReplayFrom]: firstChangedEntryId }),
       { abortSignal: controller.signal },
     ),
   ).rejects.toBe(reason);

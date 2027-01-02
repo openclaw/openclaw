@@ -96,6 +96,7 @@ import type {
 } from "./session-manager-view-types.js";
 import {
   sessionManagerReadTranscriptBranch,
+  sessionManagerReplayFrom,
   sessionManagerSealModelContext,
 } from "./session-manager-view-types.js";
 import {
@@ -337,7 +338,7 @@ export class SessionManager extends SessionManagerBranching {
     };
   }
 
-  async prepareTranscriptRewriteAsync(options?: { firstChangedEntryId?: string }) {
+  async prepareTranscriptRewriteAsync(options?: { [sessionManagerReplayFrom]: string }) {
     const assertNavigation = this.captureTranscriptNavigationAssertion();
     return withSessionManagerRewrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
@@ -387,14 +388,10 @@ export class SessionManager extends SessionManagerBranching {
       if (!loadedVersion) {
         throw new Error("Session transcript changed before rewrite publication");
       }
+      const replayFrom = options?.[sessionManagerReplayFrom];
       const suffix =
-        this.boundedContextIncomplete && options?.firstChangedEntryId
-          ? await this.readRewriteSuffix(
-              target,
-              loadedVersion,
-              options.firstChangedEntryId,
-              assertCurrent,
-            )
+        this.boundedContextIncomplete && replayFrom
+          ? await this.readRewriteSuffix(target, loadedVersion, replayFrom, assertCurrent)
           : undefined;
       const rewrite = this.prepareTranscriptRewriteView(
         undefined,
@@ -488,12 +485,7 @@ export class SessionManager extends SessionManagerBranching {
     let previous: string | null = null;
     for (const source of suffix.order) {
       const id = ids.get(source);
-      // SDK writers can drop the old tail. Only mapped copies belong to the
-      // selected window. The runner maps every entry it replays.
-      if (id === undefined) {
-        continue;
-      }
-      const entry = this.byId.get(id);
+      const entry = id && this.byId.get(id);
       if (!entry) {
         throw new Error("Incomplete transcript rewrite");
       }
@@ -630,16 +622,9 @@ export class SessionManager extends SessionManagerBranching {
         const first = entries[0];
         const source = first && sources.get(first.id);
         const parentId = suffix ? suffix.parentId : source && this.boundedParentIds.get(source.id);
-        // Restore a clipped or opaque edge only on the same source and parent.
-        // A new SDK root can also have a null parent and must remain detached.
-        if (
-          first &&
-          parentId !== undefined &&
-          (suffix
-            ? source?.id === suffix.firstVisible.id &&
-              first.parentId === suffix.firstVisible.parentId
-            : first.parentId === null)
-        ) {
+        // Only automatic replay preserves an intervening hidden edge. An SDK
+        // writer can deliberately select the same visible predecessor instead.
+        if (first && parentId !== undefined && (suffix || first.parentId === null)) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
         }

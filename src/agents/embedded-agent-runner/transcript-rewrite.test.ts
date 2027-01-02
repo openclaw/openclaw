@@ -471,7 +471,7 @@ it.each(["full", "bounded"] as const)(
       : seed;
     const start = bounded ? middle : first;
     expect(owner.getBranch().at(-1)).toMatchObject({ firstKeptEntryId: start });
-    const staged = await owner.prepareTranscriptRewriteAsync({ firstChangedEntryId: start });
+    const staged = await owner.prepareTranscriptRewriteAsync();
     const writer = staged.sessionManager;
     await writer.resetLeafAsync();
     const ids = new Map<string, string>();
@@ -531,7 +531,7 @@ it.each(["full", "bounded"] as const)(
         .slice(-3)
         .map((entry) => entry.id),
     ).toEqual([first, next, checkpoint]);
-    const staged = await owner.prepareTranscriptRewriteAsync({ firstChangedEntryId: first });
+    const staged = await owner.prepareTranscriptRewriteAsync();
     const writer = staged.sessionManager;
     await writer.branchAsync(first);
     const firstCopy = expectDefined(
@@ -568,6 +568,56 @@ it.each(["full", "bounded"] as const)(
   },
 );
 
+it.each(["SDK", "replay"] as const)(
+  "keeps the selected parent across an excluded message (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-bridge-" + mode);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("first", 1)),
+      "first",
+    );
+    const hidden = expectDefined(
+      await seed.appendMessageAsync(
+        asAppendMessage({
+          role: "user",
+          content: "/status",
+          timestamp: 2,
+          excludeFromContext: true,
+        }),
+      ),
+      "hidden",
+    );
+    const last = expectDefined(await seed.appendMessageAsync(makeUserMessage("last", 3)), "last");
+    await waitForSessionTranscriptProjection(target);
+    const view = await SessionManager.openAsync(target, directory, boundedOptions);
+    expect(view.getBranch().map((entry) => entry.id)).toEqual([first, last]);
+    const replacement = makeUserMessage("updated", 3);
+    if (mode === "SDK") {
+      const staged = await view.prepareTranscriptRewriteAsync();
+      await staged.sessionManager.branchAsync(first);
+      const stagedCopy = expectDefined(
+        await staged.sessionManager.appendMessageAsync(replacement),
+        "copy",
+      );
+      await staged.commit(new Map([[last, stagedCopy]]));
+    } else {
+      await expect(rewrite(view, last, replacement)).resolves.toMatchObject({ changed: true });
+    }
+    await waitForSessionTranscriptProjection(target);
+    const copy = expectDefined(view.getLeafId(), "published replacement");
+    expect(copy).not.toBe(last);
+    const parentId = mode === "SDK" ? first : hidden;
+    const events = await loadTranscriptEvents(target);
+    expect(events).toContainEqual(expect.objectContaining({ id: hidden }));
+    expect(events).toContainEqual(expect.objectContaining({ id: copy, parentId }));
+    const full = await SessionManager.openAsync(target, directory);
+    expect(full.getBranch().map((entry) => entry.id)).toEqual(
+      mode === "SDK" ? [first, copy] : [first, hidden, copy],
+    );
+  },
+);
+
 it("detaches a new SDK root and drops the old tail from a bounded branch", async () => {
   const { target, directory } = await persistedTarget("rewrite-detached-root");
   const seed = await SessionManager.openAsync(target, directory);
@@ -580,7 +630,7 @@ it("detaches a new SDK root and drops the old tail from a bounded branch", async
     { id: start, parentId: null },
     { id: tail, parentId: start },
   ]);
-  const staged = await view.prepareTranscriptRewriteAsync({ firstChangedEntryId: start });
+  const staged = await view.prepareTranscriptRewriteAsync();
   const writer = staged.sessionManager;
   await writer.resetLeafAsync();
   const root = await writer.appendCustomEntryAsync("rewrite-root");
