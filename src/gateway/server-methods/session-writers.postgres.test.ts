@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
@@ -28,7 +30,10 @@ import {
 import * as sqlite from "../../infra/bun-sqlite-library.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import * as pg from "../../infra/database-engine/conformance.test-support.js";
-import { useMixedAgentPair } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
+import {
+  traceWrites,
+  useMixedAgentPair,
+} from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import { postgresLockTestEntrypoint } from "../../infra/postgres-sync/locks-runtime.test-support.js";
 import { usePostgresTestHarness } from "../../infra/postgres-sync/postgres.test-support.js";
@@ -662,7 +667,61 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       { tool_id: "reused", score: 1 },
     ]);
   });
-  it.each(["main", "secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
+  it("reports only conflicting writers while retaining same-chat FIFO", async ({ annotate }) => {
+    const [a, b] = pair();
+    const blocked = await hold(a);
+    const events = channel("openclaw.agent-database.reservation");
+    const current = new AsyncLocalStorage<string>();
+    const commits = new Map<string, Record<string, unknown>>();
+    const append = (target: Chat, label: string) => current.run(label, () => send(target, label));
+    const observe = (event: unknown) => {
+      const label = current.getStore();
+      if (label && isRecord(event)) {
+        commits.set(label, event);
+      }
+    };
+    events.subscribe(observe);
+    onTestFinished(() => {
+      events.unsubscribe(observe);
+    });
+    const writes = await traceWrites(async () => {
+      const first = append(a, "held");
+      await poll(blocked).toBe(1);
+      const second = append(a, "same chat");
+      await poll(pending(a.scope.storePath)).toBeGreaterThan(0);
+      const independent = await inTime(append(b, "independent"));
+      expect(independent).not.toBe("blocked");
+      expect(await ids(b)).toEqual([independent]);
+      expect(await blocked()).toBe(1);
+      expect(await ids(a)).toHaveLength(1);
+      expect([...commits.keys()]).toEqual(["independent"]);
+      expect(commits.get("independent")).not.toHaveProperty("holderAtEnqueue");
+      expect(commits.get("independent")).not.toHaveProperty("blockingOperation");
+      await gate?.query("ROLLBACK");
+      expect(await Promise.all([first, second])).toEqual((await ids(a)).slice(1));
+    }, "session.turn.commit");
+    expect([...commits.keys()]).toEqual(["independent", "held", "same chat"]);
+    expect(commits.get("same chat")).toMatchObject({
+      blockingOperation: "worker",
+      holderAtEnqueue: { operation: "session.turn.commit" },
+    });
+    expect(writes).toHaveLength(3);
+    const phases = Array.from(commits, ([write, { queueWaitMs }], index) => ({
+      write,
+      queueWaitMs,
+      ...writes[index]?.owner?.postgresTiming,
+    }));
+    for (const phase of phases) {
+      expect(phase).toMatchObject({
+        queueWaitMs: expect.any(Number),
+        lockWaitMs: expect.any(Number),
+        statementMs: expect.any(Number),
+        commitMs: expect.any(Number),
+      });
+    }
+    await annotate(JSON.stringify(phases));
+  });
+  it.each(["secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
     const [a, b] = pair(mode === "secondary" ? mode : "main");
     const kept = mode === "compaction" ? await send(b, "keep") : undefined;
     const blocked = await block(a);
