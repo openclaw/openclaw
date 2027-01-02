@@ -1096,7 +1096,7 @@ describe("runPreparedReply media-only handling", () => {
     ],
   ] as const)(
     "refreshes a queued media caption from '%s' to '%s'",
-    async (initial, latest, page, description, audio, queuedMessage: boolean = false) => {
+    async (initial, latest, page, description, audio, queuedMessage?: boolean) => {
       resetFollowupTurnTestState();
       const channel = queuedMessage ? "discord" : "telegram";
       const key = `agent:default:${channel}:direct:123`;
