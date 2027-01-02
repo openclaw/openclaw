@@ -154,6 +154,23 @@ type ResolvedRedactOptions = {
   patterns: ResolvedRedactPattern[];
 };
 
+type PreparedSource = { source: string; flags: string; pattern?: ResolvedRedactPattern | null };
+const preparedBuiltInSources = new Map<string, PreparedSource>();
+
+function prepareSource(raw: string): PreparedSource {
+  const kept = preparedBuiltInSources.get(raw);
+  if (kept) {
+    return kept;
+  }
+  const [source, flags] = parseRedactPatternSource(raw);
+  if (!canonicalBuiltInSources.has(raw)) {
+    return { source, flags };
+  }
+  const prepared = { source: rewriteOpenEndedRepeats(source, flags), flags };
+  preparedBuiltInSources.set(raw, prepared);
+  return prepared;
+}
+
 function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   if (raw === PEM_REDACT_PATTERN_SOURCE) {
     return PEM_REDACT_MATCHER;
@@ -171,14 +188,16 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
       pattern = new RegExp(raw.source, `${raw.flags}g`);
     }
   } else if (!pattern && raw.trim()) {
-    const [source, flags] = parseRedactPatternSource(raw);
-    const optimized = canonicalBuiltInSources.has(raw)
-      ? rewriteOpenEndedRepeats(source, flags)
-      : source;
-    pattern = compileConfigRegex(optimized, flags)?.regex ?? null;
+    const prepared = prepareSource(raw);
+    const { source, flags } = prepared;
+    pattern = compileConfigRegex(source, flags)?.regex ?? null;
+    if (pattern === prepared.pattern) {
+      return pattern;
+    }
+    prepared.pattern = pattern;
     canPrefilter =
       pattern !== null &&
-      pattern.source === optimized &&
+      pattern.source === source &&
       pattern.flags === flags &&
       pattern.exec === RegExp.prototype.exec &&
       pattern[Symbol.replace] === RegExp.prototype[Symbol.replace];
