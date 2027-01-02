@@ -10,6 +10,24 @@ import { createSystemPackageOwnershipInspection } from "../infra/update-system-p
 import { runCommandWithTimeout } from "../process/exec.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 
+export function parseStandaloneGitWrapper(contents: string) {
+  const lines = contents.trimEnd().split(/\r?\n/u);
+  const args = lines.length === 3 ? splitShellArgs(lines[2] ?? "") : null;
+  const [, node, entry] = args ?? [];
+  if (
+    lines[0] !== "#!/usr/bin/env bash" ||
+    lines[1] !== "set -euo pipefail" ||
+    args?.length !== 4 ||
+    args[0] !== "exec" ||
+    args[3] !== "$@" ||
+    !node ||
+    !entry
+  ) {
+    return undefined;
+  }
+  return { node, entry };
+}
+
 export async function retireStandaloneGitWrapper(params: {
   previousRoot: string;
   replacementRoot?: string;
@@ -77,16 +95,8 @@ export async function retireStandaloneGitWrapper(params: {
     const matchesWindows =
       windowsEntry !== undefined &&
       expectedEntries.some((entry) => sameWindowsPath(windowsEntry, entry));
-    const execArgs =
-      platform === "win32" || lines.length !== 3 ? null : splitShellArgs(lines[2] ?? "");
-    const matchesPosix =
-      platform !== "win32" &&
-      lines[0] === "#!/usr/bin/env bash" &&
-      lines[1] === "set -euo pipefail" &&
-      execArgs?.length === 4 &&
-      execArgs[0] === "exec" &&
-      expectedEntries.includes(execArgs[2] ?? "") &&
-      execArgs[3] === "$@";
+    const wrapper = platform === "win32" ? undefined : parseStandaloneGitWrapper(contents);
+    const matchesPosix = wrapper && expectedEntries.includes(wrapper.entry);
     if (!matchesWindows && !matchesPosix) {
       continue;
     }
@@ -115,7 +125,7 @@ export async function retireStandaloneGitWrapper(params: {
         if (
           windowsEntry !== undefined
             ? lines.length === 5 && sameWindowsPath(windowsEntry, launcher)
-            : execArgs?.[2] === launcher
+            : wrapper?.entry === launcher
         ) {
           continue;
         }
@@ -124,7 +134,7 @@ export async function retireStandaloneGitWrapper(params: {
         const next =
           platform === "win32"
             ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${launcher}" %*\r\n`
-            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(launcher)} "$@"\n`;
+            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(wrapper!.node)} ${shellQuote(launcher)} "$@"\n`;
         const temporary = `${wrapperPath}.${process.pid}.tmp`;
         await fs.writeFile(temporary, next, { mode: 0o755 });
         await fs.rename(temporary, wrapperPath);

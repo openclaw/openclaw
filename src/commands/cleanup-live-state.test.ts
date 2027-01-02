@@ -613,32 +613,54 @@ it.for([
   },
 );
 
-it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
-  "keeps the install-cli.sh launcher and private Node installation through full %s",
-  async (command) => {
+it.skipIf(process.platform === "win32").for([
+  ["npm", "reset"],
+  ["npm", "state-only uninstall"],
+  ["npm", "full uninstall"],
+  ["git", "reset"],
+  ["git", "state-only uninstall"],
+  ["git", "full uninstall"],
+  ["git-linked-node", "state-only uninstall"],
+  ["git-with-npm", "state-only uninstall"],
+] as const)(
+  "keeps the install-cli.sh launcher and private Node installation (%s, %s)",
+  async ([method, scope]) => {
     const state = await makeState();
     const runtime = "tools/node-v24.24.0";
-    const pkg = `${runtime}/lib/node_modules/openclaw`;
-    const launcher = await state.writeText("bin/openclaw", "launcher");
-    await state.writeText(`${runtime}/bin/node`, "node");
-    await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
-    const entry = await state.writeText(`${pkg}/dist/entry.js`, "cli");
+    const git = method !== "npm";
+    const pkg = git
+      ? state.statePath("checkout with spaces")
+      : state.statePath(`${runtime}/lib/node_modules/openclaw`);
+    await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
+    await fs.writeFile(path.join(pkg, "package.json"), JSON.stringify({ name: "openclaw" }));
+    const entry = path.join(pkg, "dist", "entry.js");
+    await fs.writeFile(entry, "cli");
+    if (git) {
+      await fs.mkdir(path.join(pkg, ".git"));
+    }
+    if (method === "git-with-npm") {
+      await state.writeJson(`${runtime}/lib/node_modules/openclaw/package.json`, {
+        name: "openclaw",
+      });
+    }
+    const script =
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec ` +
+      `${[state.statePath("tools/node/bin/node"), entry].map(quoteCliArg).join(" ")} "$@"\n`;
+    const launcher = await state.writeText("bin/openclaw", script);
+    if (method === "git-linked-node") {
+      const systemNode = state.path("system-node");
+      await fs.writeFile(systemNode, "node");
+      await fs.mkdir(state.statePath(runtime, "bin"), { recursive: true });
+      await fs.symlink(systemNode, state.statePath(runtime, "bin", "node"));
+    } else {
+      await state.writeText(`${runtime}/bin/node`, "node");
+    }
     await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
     const other = await state.writeText("tools/other", "remove");
 
-    if (command === "uninstall") {
-      await uninstallCommand(quietRuntime(), {
-        service: true,
-        state: true,
-        workspace: true,
-        yes: true,
-        nonInteractive: true,
-      });
-    } else {
-      await runCleanup(false, quietRuntime());
-    }
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
-    expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
+    expect(await fs.readFile(launcher, "utf8")).toBe(script);
     expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
     expect(await fs.readFile(entry, "utf8")).toBe("cli");
     await expect(fs.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
@@ -784,23 +806,33 @@ it.skipIf(process.platform === "win32")(
     await fs.mkdir(release, { recursive: true });
     await fs.symlink(release, path.join(prefix, "openclaw"));
     const launcher = await writeLauncher(prefix);
-    await fs.unlink(command);
+    const node = state.statePath("tools/node/bin/node");
+    const runtime = "tools/node-v24.24.0";
+    await state.writeText(`${runtime}/bin/node`, "node");
+    await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+    const installerScript =
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec ` +
+      `${[node, launcher].map(quoteCliArg).join(" ")} "$@"\n`;
+    await fs.writeFile(command, installerScript);
     await runCleanup(true, quietRuntime());
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
     await fs.access(launcher);
+    expect(await fs.readFile(command, "utf8")).toBe(installerScript);
+    expect(await fs.readFile(node, "utf8")).toBe("node");
   },
 );
 
 it.runIf(process.platform === "linux").for([
-  ["state-only uninstall", true, true],
-  ["reset", true, true],
-  ["full uninstall", true, true],
-  ["state-only uninstall", false, true],
-  ["state-only uninstall", false, false],
-  ["malformed receipt", true, true],
+  ["state-only uninstall", true, true, false],
+  ["reset", true, true, false],
+  ["full uninstall", true, true, false],
+  ["state-only uninstall", false, true, true],
+  ["state-only uninstall", false, false, false],
+  ["malformed receipt", true, true, false],
+  ["state-only uninstall", true, true, true],
 ] as const)(
-  "retains the selected release without a terminal shim during %s (managed: %s, slot: %s)",
-  async ([scope, managed, validSlot]) => {
+  "retains the selected release during %s (managed: %s, slot: %s, installer wrapper: %s)",
+  async ([scope, managed, validSlot, hasInstaller]) => {
     const state = await makeState();
     const { writeLauncher } = await import("../update/launcher.js");
     const prefix = state.statePath("git-install");
@@ -811,6 +843,17 @@ it.runIf(process.platform === "linux").for([
     );
     await fs.symlink(release, path.join(prefix, "openclaw"));
     const launcher = await writeLauncher(prefix);
+    const installer = state.statePath("bin/openclaw");
+    const node = state.statePath("tools/node/bin/node");
+    const script =
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec ` +
+      `${[node, launcher].map(quoteCliArg).join(" ")} "$@"\n`;
+    if (hasInstaller) {
+      const runtime = "tools/node-v24.24.0";
+      await state.writeText(`${runtime}/bin/node`, "node");
+      await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+      await state.writeText("bin/openclaw", script);
+    }
     if (!managed) {
       await fs.writeFile(launcher, "unmanaged");
     }
@@ -834,8 +877,16 @@ it.runIf(process.platform === "linux").for([
       expect(await fs.readFile(launcher)).toEqual(contents);
       expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
       expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+      if (hasInstaller) {
+        expect(await fs.readFile(installer, "utf8")).toBe(script);
+        expect(await fs.readFile(node, "utf8")).toBe("node");
+      }
     } else {
       await expect(fs.lstat(prefix)).rejects.toMatchObject({ code: "ENOENT" });
+      if (hasInstaller) {
+        await expect(fs.lstat(installer)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.lstat(node)).rejects.toMatchObject({ code: "ENOENT" });
+      }
     }
     for (const file of [state.configPath, other, path.join(prefix, "releases", ".trial")]) {
       await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });

@@ -25,7 +25,7 @@ import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/s
 import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
-import { movePathToTrash } from "../infra/fs-safe.js";
+import { movePathToTrash, readRegularFile } from "../infra/fs-safe.js";
 import {
   acquireGatewayLock,
   GatewayLockError,
@@ -811,6 +811,7 @@ async function resolveStateCleanupWorkspaces(
     opts?.preserveInstallation && process.platform === "darwin"
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
+  let managedGitLauncher = kept?.managedGitLauncher;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
   if (opts?.preserveInstallation && ["linux", "win32"].includes(process.platform)) {
     const env = {
@@ -830,6 +831,7 @@ async function resolveStateCleanupWorkspaces(
       const prefix = resolvePrefix(env);
       const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
       if (await isManagedReleaseLauncher(launcher, env).catch(() => false)) {
+        managedGitLauncher = launcher;
         const slot = servingGitReleaseSlot(prefix);
         paths.add(launcher);
         paths.add(slot);
@@ -855,14 +857,51 @@ async function resolveStateCleanupWorkspaces(
   const tools = path.join(stateDir, "tools");
   const node = path.join(tools, "node");
   const prefix = await realpathOrResolve(node);
-  if (
-    path.dirname(prefix) === tools &&
-    isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-    (await lstatIfExists(launcher).catch(ignoreUnavailableLauncher))?.isFile() &&
-    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
-  ) {
-    paths.add(launcher);
-    paths.add(node);
+  const launcherStat =
+    path.dirname(prefix) === tools && isOpenClawOwnedPackagePrefix(prefix, stateDir)
+      ? await lstatIfExists(launcher).catch(ignoreUnavailableLauncher)
+      : undefined;
+  if (launcherStat?.isFile()) {
+    const npmInstalled =
+      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
+      "openclaw";
+    let gitInstallation: string | undefined;
+    if (launcherStat.size <= 4096) {
+      const { parseStandaloneGitWrapper } = await import("../update/git-wrapper.js");
+      const script = await readRegularFile({ filePath: launcher, maxBytes: 4096 });
+      const wrapper = parseStandaloneGitWrapper(script.buffer.toString("utf8"));
+      if (
+        wrapper &&
+        path.isAbsolute(wrapper.entry) &&
+        (await realpathOrResolve(wrapper.node)) ===
+          (await realpathOrResolve(path.join(prefix, "bin", "node")))
+      ) {
+        if (
+          managedGitLauncher &&
+          (await realpathOrResolve(wrapper.entry)) === (await realpathOrResolve(managedGitLauncher))
+        ) {
+          gitInstallation = managedGitLauncher;
+        } else if (
+          path.basename(wrapper.entry) === "entry.js" &&
+          path.basename(path.dirname(wrapper.entry)) === "dist"
+        ) {
+          const checkout = path.dirname(path.dirname(wrapper.entry));
+          if (
+            (await readPackageName(checkout)) === "openclaw" &&
+            (await lstatIfExists(path.join(checkout, ".git")))
+          ) {
+            gitInstallation = checkout;
+          }
+        }
+      }
+    }
+    if (npmInstalled || gitInstallation) {
+      paths.add(launcher);
+      paths.add(node);
+      if (gitInstallation) {
+        paths.add(gitInstallation);
+      }
+    }
   }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
