@@ -686,6 +686,10 @@ struct GatewayNetworkPathRecoveryTests {
             let starting = GatewayConnectAuthError(
                 message: reason, detailCode: "UNAVAILABLE", canRetryWithDeviceToken: false, detailsReason: reason)
             #expect(try wait(&restarting, starting, at: 34) <= .milliseconds(600))
+            var early = GatewayConnectFailureBackoff()
+            early.restartAnnounced = true
+            let pause = try wait(&early, starting, at: 0)
+            #expect(pause >= .milliseconds(500) && pause <= .milliseconds(600))
         }
         restarting.resetDelay()
         #expect(try wait(&restarting, refused, at: 50) >= .milliseconds(1500))
