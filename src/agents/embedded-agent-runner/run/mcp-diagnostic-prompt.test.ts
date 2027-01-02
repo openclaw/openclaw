@@ -9,7 +9,7 @@ function diagnostic(serverName: string, message: string): McpToolCatalogDiagnost
 }
 
 describe("MCP diagnostic prompt projection", () => {
-  it("sorts notices and bounds the actual legacy and escaped renderings with an omission count", () => {
+  it("sorts notices and bounds the plain and projected renderings with an omission count", () => {
     const diagnostics = Array.from({ length: 25 }, (_, index) =>
       diagnostic(
         `server-${String(24 - index).padStart(2, "0")}`,
@@ -24,7 +24,6 @@ describe("MCP diagnostic prompt projection", () => {
     expect(legacy).toContain("MCP server server-00 unavailable");
     expect(fragments.at(-1)?.text).toMatch(/^\d+ additional unavailable MCP servers omitted\.$/);
     expect(fragments).toEqual(buildMcpDiagnosticPromptFragments(diagnostics.toReversed()));
-    expect(escaped).not.toContain("<retry>");
   });
 
   it("keeps OAuth sign-in guidance and does not suggest a timer or reachability retry", () => {

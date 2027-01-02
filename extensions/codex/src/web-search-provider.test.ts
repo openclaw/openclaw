@@ -216,12 +216,6 @@ describe("codex web search provider", () => {
       query,
       provider: "codex",
       model: "gpt-5.5",
-      externalContent: {
-        untrusted: true,
-        source: "web_search",
-        provider: "codex",
-        wrapped: true,
-      },
       searches: [{ query, queries: [query] }],
     });
     expect(result?.content).toContain("Two current providers");

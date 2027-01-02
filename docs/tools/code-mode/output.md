@@ -65,7 +65,6 @@ These built-in tools declare their results: `agents_list`, `agents_wait`, `apply
 `openclaw`, `process`, `read`, `screen`, `sessions_history`, `sessions_list`, `sessions_search`,
 `sessions_send`, `session_status`, `suggest_task`, `terminal`, `web_fetch`, and `web_search`.
 
-- `browser` text is wrapped as untrusted content. Keep the wrapper when you return it.
 - A `process` list can fail. Check `result.status === "failed"` before you read `result.sessions`.
 - `read` throws for a missing path unless you pass `optional: true`. Missing daily notes
   (`memory/YYYY-MM-DD.md`) return `not_found`.

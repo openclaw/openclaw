@@ -689,7 +689,6 @@ export function storeSuspendedRun(
       pendingToolCalls: pendingToolCalls(params.pending),
     },
     {},
-    params.runtime.hasNetworkContent(),
   );
   activeRuns.set(runId, state);
   scheduleActiveRunExpiry();
@@ -710,7 +709,6 @@ export function codeModeAbortedResult(params: {
       bridgeDispatchStarted: params.bridgeDispatch.started,
     },
     { error: "code mode execution aborted" },
-    params.runtime.hasNetworkContent(),
   );
 }
 

@@ -191,8 +191,6 @@ Keep these flags unset in production. `openclaw security audit` reports each one
 <AccordionGroup>
   <Accordion title="Flags tracked by the audit today">
     - `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true`
-    - `hooks.gmail.allowUnsafeExternalContent=true`
-    - `hooks.mappings[<index>].allowUnsafeExternalContent=true`
     - `tools.exec.applyPatch.workspaceOnly=false`
     - `plugins.entries.acpx.config.permissionMode=approve-all`
 

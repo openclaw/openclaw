@@ -241,6 +241,7 @@ export type CronServiceDeps = {
     job: CronJob;
     admissionSource?: AdmittedRunContext["admissionSource"];
     message: string;
+    authorMessage?: string;
     abortSignal?: AbortSignal;
     onSessionAbort?: (reason: Error) => void;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
@@ -273,6 +274,7 @@ export type CronServiceDeps = {
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;
     text: string;
+    authorMessage?: string;
     abortSignal?: AbortSignal;
     prepare?: () => Promise<void>;
     assertCurrent: () => void;

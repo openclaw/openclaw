@@ -10,6 +10,7 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
 import {
@@ -62,10 +63,6 @@ import {
   resolveCatalog,
   visibleCatalogEntries,
 } from "./tool-search-catalog.js";
-import {
-  renderToolSearchControlText,
-  serializeToolSearchControlResult,
-} from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
   CatalogVisibilityOptions,
@@ -846,7 +843,7 @@ export function formatToolSearchControlResult<T>(
   } = {},
 ): AgentToolResult<T> {
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
+  const render = (text: string) => (networkContent ? sanitizeModelSpecialTokens(text) : text);
   const result: AgentToolResult<T> = {
     content: options.modelContent?.map((block) => {
       if (block.type !== "text") {
@@ -857,11 +854,7 @@ export function formatToolSearchControlResult<T>(
     }) ?? [
       {
         type: "text",
-        text: render(
-          serializeToolSearchControlResult(
-            "modelPayload" in options ? options.modelPayload : payload,
-          ),
-        ),
+        text: render(JSON.stringify("modelPayload" in options ? options.modelPayload : payload)),
       },
     ],
     details: payload,

@@ -107,6 +107,7 @@ type AgentRunInputContext = Pick<
   config?: OpenClawConfig;
   prompt: string;
   transcriptPrompt?: string;
+  imageScanPrompt?: string;
   currentInboundEventKind?: InboundEventKind;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];

@@ -21,6 +21,7 @@ import {
   appendChatCanvasBlocks,
   appendChatCanvasBlocksToMessage,
   type ChatCanvasBlock,
+  webFetchPreviewDetails,
 } from "./chat-display-projection.canvas.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
@@ -283,14 +284,16 @@ export function prepareAgentWirePayload(
   if (event.stream === "tool" && event.data.phase === "result") {
     const result = readRecord(payload.data.result);
     const inline = !event.data.isError && projectPluginInlineView(result?.details, event.data);
-    if (inline && result) {
+    const details = readRecord(result?.details);
+    const preview = details && webFetchPreviewDetails(details);
+    if (result && (inline || preview !== details)) {
       payload = {
         ...payload,
         data: {
           ...payload.data,
           result: {
             ...result,
-            details: { ...readRecord(result.details), pluginView: inline },
+            details: inline ? { ...preview, pluginView: inline } : preview,
           },
         },
       };

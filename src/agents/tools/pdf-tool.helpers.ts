@@ -5,7 +5,7 @@ import {
 import type { Context } from "../../llm/types.js";
 import { renderDocumentTruncationNotice } from "../../media/document-extraction-metadata.js";
 import type { PdfExtractedContent } from "../../media/pdf-extract.js";
-import { wrapExternalContent } from "../../security/external-content.js";
+import { sanitizeModelSpecialTokens } from "../../security/external-content.js";
 
 export function resolvePdfInputs(record: Record<string, unknown>): string[] {
   const pdfInputs = normalizeUniqueTrimmedStringList([
@@ -93,7 +93,7 @@ export function buildPdfExtractionContext(
       const text = !extraction.text.trim()
         ? undefined
         : downloaded
-          ? wrapExternalContent(extraction.text, { source: "web_fetch", includeWarning: false })
+          ? sanitizeModelSpecialTokens(extraction.text)
           : extraction.text;
       content.push({
         type: "text",

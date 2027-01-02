@@ -139,7 +139,7 @@ reuse a session, and do not sync later renames.
 
 - A `"gateway-operators"` provider may implement `copyToGatewaySession(...)`. It
   returns a bounded display name and an optional preferred model. Core creates
-  the session and wraps the text from `read(...)` as untrusted content. Do not
+  the session from the text from `read(...)`. Do not
   write the destination session yourself.
 - A `"session-viewers"` provider must check that the source session is still
   published before it returns a transcript.

@@ -220,9 +220,8 @@ async function publicationTools(input: Parameters<typeof dispatch>[0]) {
 }
 
 function extractApprovalOutput(prompt: string): string {
-  const begin = "<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>";
-  const start = prompt.indexOf(begin) + begin.length + 1;
-  const end = prompt.indexOf("\n<<<END_UNTRUSTED_EXEC_OUTPUT>>>", start);
+  const start = prompt.indexOf("\n\n") + 2;
+  const end = prompt.indexOf("\n\nContinue the task", start);
   return prompt.slice(start, end);
 }
 

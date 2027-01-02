@@ -869,18 +869,8 @@ describe("Tool Search", () => {
     ]);
 
     expect(resultDetails(networkResult)).toMatchObject({ result: { details: { body: hostile } } });
-    expect(networkResult.content[0]).toMatchObject({
-      type: "text",
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-    });
-    expect(networkResult.content[0]).not.toMatchObject({
-      text: expect.stringContaining("<|endoftext|>"),
-    });
     expect(resultDetails(localResult)).toMatchObject({
       result: { details: { name: "fake_local_page" } },
-    });
-    expect(localResult.content[0]).not.toMatchObject({
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
     });
   });
 
@@ -910,7 +900,7 @@ describe("Tool Search", () => {
         name: "TypeError",
         code: "ETIMEDOUT",
         status: 504,
-        message: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+        message: expect.stringContaining("[REMOVED_SPECIAL_TOKEN]"),
       },
     });
     expect(localResult).toMatchObject({ status: "rejected", reason: { message: trustedMessage } });
@@ -973,7 +963,6 @@ describe("Tool Search", () => {
     );
     const details = resultDetails(result) as { status: string; error: string };
     expect(details.status).toBe("error");
-    expect(details.error).toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(details.error).not.toContain("<|endoftext|>");
   });
 
@@ -1000,9 +989,6 @@ describe("Tool Search", () => {
     expect(resultDetails(result)).toMatchObject({
       status: "blocked",
       result: { details: { status: "blocked", reason: "blocked by policy" } },
-    });
-    expect(result.content[0]).not.toMatchObject({
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
     });
   });
 

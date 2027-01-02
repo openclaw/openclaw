@@ -10,7 +10,6 @@ import {
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
   readPositiveIntegerParam,
   readResponseText,
   readStringParam,
@@ -20,7 +19,6 @@ import {
   resolveTimeoutSeconds,
   resolveWebSearchProviderCredential,
   truncateText,
-  wrapWebContent,
   type SearchConfigRecord,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search";
@@ -304,13 +302,12 @@ export function createOllamaWebSearchProvider(): Pick<
           provider: "ollama",
           count: results.length,
           tookMs: Date.now() - startedAt,
-          externalContent: externalContentStamp("ollama"),
           results: results.map((result) => {
             const snippet = truncateText(result.content, OLLAMA_WEB_SEARCH_SNIPPET_MAX_CHARS).text;
             return {
-              title: result.title ? wrapWebContent(result.title, "web_search") : "",
+              title: result.title ?? "",
               url: result.url,
-              snippet: snippet ? wrapWebContent(snippet, "web_search") : "",
+              snippet: snippet ?? "",
               siteName: resolveSiteName(result.url) || undefined,
             };
           }),

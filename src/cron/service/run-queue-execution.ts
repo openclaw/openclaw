@@ -290,6 +290,9 @@ export async function launchCronRun(
       streamBatch: options.streamBatch,
       streamScheduleKey: options.streamScheduleKey,
       streamSourceIdentity: options.streamSourceIdentity,
+      ...(options.event && entry.job.payload.kind === "agentTurn"
+        ? { authorMessage: entry.job.payload.message }
+        : {}),
       onConditionFired: (wait) =>
         takeRunSlot(state, entry, pending, { ...wait, onGranted: charge.onGranted }),
       providerRunSlot: {

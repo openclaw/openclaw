@@ -60,7 +60,6 @@ function watcherTaskPayload(payload: CronStoredJob["payload"]): CronStoredJob["p
       return {
         kind: payload.kind,
         message: payload.message,
-        allowUnsafeExternalContent: payload.allowUnsafeExternalContent,
         externalContentSource: payload.externalContentSource,
         ...tools,
       };

@@ -414,17 +414,19 @@ export function createCodeModeTools(
     }
     const completed =
       result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
-    const modelText =
+    let modelText =
       result.status === "failed" ? renderFailedText(result, runtime) : completed?.text;
+    if (modelText === undefined) {
+      const json = JSON.stringify(result);
+      modelText = runtime?.ownToolText(json) ?? json;
+    }
     const details = runtime ? { ...result, telemetry: telemetry(runtime) } : result;
     const controlResult = formatToolSearchControlResult(
       completed?.retryWarnings ? { ...details, warnings: completed.retryWarnings } : details,
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(modelText === undefined
-          ? { modelPayload: result }
-          : { modelContent: [{ type: "text" as const, text: modelText }] }),
+        modelContent: [{ type: "text", text: modelText }],
       },
     );
     if (completed?.retryWarnings) {

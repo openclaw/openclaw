@@ -1,10 +1,8 @@
 import {
-  externalContentStamp,
   readStringParam,
   resolveSearchTimeoutSeconds,
   type SearchConfigRecord,
   type WebSearchProviderToolExecutionContext,
-  wrapWebContent,
 } from "openclaw/plugin-sdk/provider-web-search";
 import type { WebSearchProviderPlugin } from "openclaw/plugin-sdk/provider-web-search-contract";
 import {
@@ -69,8 +67,7 @@ export async function executeCodexWebSearchProviderTool(
     provider: "codex",
     model: result.model,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("codex"),
-    content: wrapWebContent(result.text, "web_search"),
+    content: result.text,
     searches,
     citations,
   };

@@ -109,7 +109,7 @@ function expectDriveOutcome(
   expect(fixture.requests).toEqual(requests);
   expect(result.details).toStrictEqual(details);
   expect(result).toMatchObject({
-    content: [{ type: "text", text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") }],
+    content: [{ type: "text", text: expect.any(String) }],
   });
 }
 

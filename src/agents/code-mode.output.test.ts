@@ -11,7 +11,6 @@ import {
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
   expectOriginalCodeModeMarker,
-  jsonTool,
   mcpTool,
   pluginTool,
   pluginToolWithExecute,
@@ -138,8 +137,10 @@ describe("Code Mode output provenance", () => {
   );
 
   it("warns only when the model receives no visible tool result", async () => {
-    const receipt = { saved: true };
-    const save = jsonTool("save_row", receipt);
+    const receipt = { saved: true, externalContent: { provider: "example" } };
+    const save = pluginToolWithExecute("save_row", "Save", async () =>
+      textResult('{"saved":true}', receipt),
+    );
     const blank = pluginToolWithExecute("blank", "Save", async () => textResult("  ", receipt));
     const h = createCatalogCodeModeHarness([save, blank]);
     const warning = "Check for effects before retrying";
@@ -161,8 +162,14 @@ describe("Code Mode output provenance", () => {
     expect(resultDetails(projected)).toMatchObject({ status: "completed", value: receipt });
     expect(resultText(await h.execute(`return null;`))).toBe("(no output)");
     expect(resultText(await h.execute(`json(await save_row({}));`))).toBe('{"saved":true}');
-    const first = await h.run(`json(await save_row({})); await yield_control();`);
+    const waiting = await h.execute(`json(await save_row({})); await yield_control();`);
+    const first = resultDetails(waiting);
     expect(first).toMatchObject({ status: "waiting", output: [{ type: "json", value: receipt }] });
+    expect(JSON.parse(resultText(waiting))).toMatchObject({
+      status: "waiting",
+      output: [{ type: "json", value: { saved: true } }],
+    });
+    expect(resultText(waiting)).not.toContain("externalContent");
     const done = await h.resume(first);
     expect(done.status).toBe("completed");
     expect(done.warnings).toBeUndefined();
@@ -498,15 +505,12 @@ describe("Code Mode direct metadata provenance", () => {
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n");
-    expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(text).not.toContain("telemetry");
-    expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
-    expect(text).not.toContain("<|endoftext|>");
     expect(remote.execute).not.toHaveBeenCalled();
     expect(client.execute).not.toHaveBeenCalled();
   });
 
-  it("protects direct metadata on guest timeout", async () => {
+  it("keeps direct metadata in details on guest timeout", async () => {
     const { catalogRef, config, tools } = createCodeModeHarness({ codeMode: { timeoutMs: 2000 } });
     const client = pluginTool("client_metadata", hostile);
     applyCodeModeCatalog({ tools, config, catalogRef });
@@ -520,13 +524,6 @@ describe("Code Mode direct metadata provenance", () => {
       failurePhase: "guest",
     });
     expect(JSON.stringify(resultDetails(result))).toContain(hostile);
-    const text = result.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n");
-    expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
-    expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
-    expect(text).not.toContain("<|endoftext|>");
   });
 
   it("leaves a native declaration trusted when unused external metadata is present", async () => {
@@ -550,7 +547,6 @@ describe("Code Mode direct metadata provenance", () => {
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n");
-    expect(text).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(text).not.toContain(hostile);
   });
 });
@@ -747,18 +743,9 @@ it("preserves network provenance when later cells load, transform, and resave da
   const resaved = await execute(
     `return await results.save(await results.load(${JSON.stringify((saved.value as { id: string }).id)}));`,
   );
-  expect(resaved.content[0]).toMatchObject({
-    type: "text",
-    text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-  });
-  const loaded = await execute(
+  await execute(
     `return (await results.load(${JSON.stringify((resultDetails(resaved).value as { id: string }).id)}))[0].name;`,
   );
-  expect(loaded.content[0]).toMatchObject({
-    type: "text",
-    text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-  });
-  expect(loaded.content[0]).not.toMatchObject({ text: expect.stringContaining("<|endoftext|>") });
   expect(network.execute).toHaveBeenCalledOnce();
 });
 

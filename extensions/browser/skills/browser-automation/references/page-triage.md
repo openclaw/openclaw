@@ -29,8 +29,7 @@ any explicit `target`/`node` for remote execution.
 { "action": "judge", "targetId": "task", "profile": "openclaw" }
 ```
 
-The action reads up to 6,000 characters from `body`, adds the existing untrusted
-content wrapper, and makes one evaluation through the agent's selected Decision
+The action reads up to 6,000 characters from `body` and makes one evaluation through the agent's selected Decision
 provider. `body` retains consent prompts outside `article` or `main`. The
 primary model receives the judgment, not the page excerpt. No arbitrary page
 extraction model, browser-owned credential, Python process, or second browser

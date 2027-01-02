@@ -6,6 +6,7 @@ import { logError } from "../logger.js";
 import {
   findExternalContentFrames,
   sanitizeExternalContentText,
+  sanitizeModelSpecialTokens,
 } from "../security/external-content.js";
 import { TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
@@ -237,8 +238,12 @@ function shortenErrorJson(
   options: { whole: boolean; note: string; maxChars: number },
 ): string {
   const { note, maxChars } = options;
-  const rebuild = (shown: string) =>
-    `${prefix}${suffix ? sanitizeExternalContentText(shown) : shown}${suffix}`;
+  const rebuild = (shown: string) => {
+    if (suffix) {
+      return `${prefix}${sanitizeExternalContentText(shown)}${suffix}`;
+    }
+    return `${prefix}${options.whole ? sanitizeModelSpecialTokens(shown) : shown}`;
+  };
   const fields = readErrorFields(value);
   if (options.whole) {
     if (!isOversizedToolErrorText(text, maxChars)) {

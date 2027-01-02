@@ -9,7 +9,7 @@ import {
   resolveApiKeyForProvider,
 } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
-  buildResponsesSearchPayload,
+  buildPlainResponsesSearchPayload,
   formatCliCommand,
   getScopedCredentialValue,
   mergeScopedSearchConfig,
@@ -138,7 +138,7 @@ async function runXaiWebSearch(params: {
   const startedAt = Date.now();
   const result = await requestXaiWebSearch(params);
   params.signal?.throwIfAborted();
-  const payload = buildResponsesSearchPayload({
+  const payload = buildPlainResponsesSearchPayload({
     query: params.query,
     provider: "grok",
     model: params.model,

@@ -291,6 +291,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       config: params.config,
       prompt: params.prompt,
       imagePrompt: params.prompt,
+      ...(params.imageScanPrompt !== undefined ? { imageScanPrompt: params.imageScanPrompt } : {}),
       images: params.images,
       imageOrder: params.imageOrder,
       media: params.media,

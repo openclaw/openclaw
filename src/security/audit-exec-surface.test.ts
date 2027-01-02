@@ -486,22 +486,22 @@ describe("security audit exec surface findings", () => {
 
   it("keeps unrelated dangerous flags active when one dangerous flag is suppressed", async () => {
     const checkId = "config.insecure_or_dangerous_flags";
-    const gmailFlag = "hooks.gmail.allowUnsafeExternalContent=true";
+    const hostFlag = "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true";
     const dangerousDetail = (detail: string) =>
       expect.objectContaining({
         checkId,
         severity: "warn",
         detail: expect.stringContaining(detail),
       });
-    const suppression = { checkId, detailIncludes: gmailFlag, reason: "test suppression" };
+    const suppression = { checkId, detailIncludes: hostFlag, reason: "test suppression" };
     const report = await auditConfig({
       agents: { entries: { main: {} } },
-      hooks: { gmail: { allowUnsafeExternalContent: true } },
+      gateway: { controlUi: { dangerouslyAllowHostHeaderOriginFallback: true } },
       tools: { exec: { applyPatch: { workspaceOnly: false } } },
       security: { audit: { suppressions: [suppression] } },
     });
 
-    expect(report.suppressedFindings).toEqual([dangerousDetail(gmailFlag)]);
+    expect(report.suppressedFindings).toEqual([dangerousDetail(hostFlag)]);
     expect(report.findings).toContainEqual(
       dangerousDetail("tools.exec.applyPatch.workspaceOnly=false"),
     );

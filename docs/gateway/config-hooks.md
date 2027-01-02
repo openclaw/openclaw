@@ -87,7 +87,7 @@ Agent errors use `{ ok: false, error, runId? }`. Other errors can be plain text.
 
 | Field               | Default              | Description                                                                                            |
 | ------------------- | -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `message`           | required             | Text for the agent. It is marked as external content.                                                  |
+| `message`           | required             | Text for the agent.                                                                                    |
 | `name`              | `"Hook"`             | Label for logs and events.                                                                             |
 | `agentId`           | default agent        | A configured agent.                                                                                    |
 | `sessionKey`        | default or generated | Requires `allowRequestSessionKey`.                                                                     |
@@ -128,28 +128,27 @@ Without a key, `/wake` uses the agent's main session.
 
 Mappings turn a request to `/hooks/<name>` into a wake or an agent run. They are tried in order, before `presets`. Only the first match is used. When you set both `match` fields, both must match.
 
-| Field                        | Default                     | Description                                                                      |
-| ---------------------------- | --------------------------- | -------------------------------------------------------------------------------- |
-| `id`                         | `mapping-<index>`           | Name shown in records.                                                           |
-| `match.path`                 | any                         | Path after `hooks.path`. `gmail` matches `/hooks/gmail`.                         |
-| `match.source`               | any                         | Exact value of the payload's `source` field.                                     |
-| `action`                     | `"agent"`                   | `"agent"` or `"wake"`.                                                           |
-| `wakeMode`                   | `"now"`                     | `"now"` or `"next-heartbeat"`.                                                   |
-| `name`                       | `"Hook"`                    | Label. Accepts templates.                                                        |
-| `agentId`                    | default agent               | Target agent. An unknown id falls back to the default agent.                     |
-| `sessionKey`                 | default or generated        | Session key. Accepts templates.                                                  |
-| `sessionMode`                | `"isolated"`                | `"isolated"` or `"persistent"`.                                                  |
-| `messageTemplate`            | empty                       | Text for the agent. The final message cannot be empty.                           |
-| `textTemplate`               | empty                       | Text for a wake. It cannot be empty. Do not include untrusted content.           |
-| `forEach`                    | unset                       | Name of a top-level array in the payload. Starts one action per item, up to 200. |
-| `deliver`                    | `true`                      | Announce the result.                                                             |
-| `channel`                    | `"last"`                    | Channel id or `"last"`.                                                          |
-| `to`                         | unset                       | Recipient. Accepts templates. Set it together with `channel`.                    |
-| `model`, `thinking`          | agent defaults              | Overrides. Accept templates.                                                     |
-| `timeoutSeconds`             | agent timeout               | Turn timeout.                                                                    |
-| `allowUnsafeExternalContent` | `false`                     | Dangerous: sends the content without marking it as external.                     |
-| `transform.module`           | unset                       | JS or TS module inside `transformsDir`. Use a relative path.                     |
-| `transform.export`           | `default`, then `transform` | Function to call.                                                                |
+| Field               | Default                     | Description                                                                      |
+| ------------------- | --------------------------- | -------------------------------------------------------------------------------- |
+| `id`                | `mapping-<index>`           | Name shown in records.                                                           |
+| `match.path`        | any                         | Path after `hooks.path`. `gmail` matches `/hooks/gmail`.                         |
+| `match.source`      | any                         | Exact value of the payload's `source` field.                                     |
+| `action`            | `"agent"`                   | `"agent"` or `"wake"`.                                                           |
+| `wakeMode`          | `"now"`                     | `"now"` or `"next-heartbeat"`.                                                   |
+| `name`              | `"Hook"`                    | Label. Accepts templates.                                                        |
+| `agentId`           | default agent               | Target agent. An unknown id falls back to the default agent.                     |
+| `sessionKey`        | default or generated        | Session key. Accepts templates.                                                  |
+| `sessionMode`       | `"isolated"`                | `"isolated"` or `"persistent"`.                                                  |
+| `messageTemplate`   | empty                       | Text for the agent. The final message cannot be empty.                           |
+| `textTemplate`      | empty                       | Text for a wake. It cannot be empty. Do not include untrusted content.           |
+| `forEach`           | unset                       | Name of a top-level array in the payload. Starts one action per item, up to 200. |
+| `deliver`           | `true`                      | Announce the result.                                                             |
+| `channel`           | `"last"`                    | Channel id or `"last"`.                                                          |
+| `to`                | unset                       | Recipient. Accepts templates. Set it together with `channel`.                    |
+| `model`, `thinking` | agent defaults              | Overrides. Accept templates.                                                     |
+| `timeoutSeconds`    | agent timeout               | Turn timeout.                                                                    |
+| `transform.module`  | unset                       | JS or TS module inside `transformsDir`. Use a relative path.                     |
+| `transform.export`  | `default`, then `transform` | Function to call.                                                                |
 
 Templates can use `{{payload.field}}` or `{{field}}`, `{{messages[0].subject}}`, `{{headers.x-event-type}}`, `{{query.kind}}`, `{{path}}`, and `{{now}}`. Missing values become empty text. Objects become JSON.
 
@@ -225,25 +224,24 @@ The preset uses a templated session key. Set `allowRequestSessionKey: true` and 
 }
 ```
 
-| `hooks.gmail` key            | Default                      | Description                                                                                |
-| ---------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------ |
-| `account`                    | required                     | Gmail account already signed in with `gog`.                                                |
-| `label`                      | `"INBOX"`                    | Label to watch. Spam, trash, drafts, and sent mail are excluded.                           |
-| `topic`                      | required                     | Full Pub/Sub topic path. Setup can create it.                                              |
-| `subscription`               | `"gog-gmail-watch-push"`     | Pub/Sub subscription.                                                                      |
-| `pushToken`                  | required                     | Secret for incoming pushes. Separate from `hooks.token`. Setup creates one.                |
-| `hookUrl`                    | local Gateway `/hooks/gmail` | Where the watcher sends mail.                                                              |
-| `includeBody`                | `true`                       | Include body text.                                                                         |
-| `maxBytes`                   | `20000`                      | Body limit per message.                                                                    |
-| `renewEveryMinutes`          | `720`                        | How often the watch is renewed.                                                            |
-| `serve.bind`, `serve.port`   | `"127.0.0.1"`, `8788`        | Watcher address.                                                                           |
-| `serve.path`                 | `"/gmail-pubsub"`            | Watcher path. Becomes `/` behind Tailscale unless you set `tailscale.target`.              |
-| `tailscale.mode`             | `"off"`                      | `"off"`, `"serve"`, or `"funnel"`. Setup uses `"funnel"`.                                  |
-| `tailscale.path`             | serve path                   | Public path.                                                                               |
-| `tailscale.target`           | local watcher                | Port, `host:port`, or URL.                                                                 |
-| `model`                      | agent default                | Model for Gmail runs. A mapping's `model` wins.                                            |
-| `thinking`                   | agent default                | `"off"`, `"minimal"`, `"low"`, `"medium"`, or `"high"`.                                    |
-| `allowUnsafeExternalContent` | `false`                      | Dangerous: sends email without marking it as external. Leave it off for untrusted inboxes. |
+| `hooks.gmail` key          | Default                      | Description                                                                   |
+| -------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
+| `account`                  | required                     | Gmail account already signed in with `gog`.                                   |
+| `label`                    | `"INBOX"`                    | Label to watch. Spam, trash, drafts, and sent mail are excluded.              |
+| `topic`                    | required                     | Full Pub/Sub topic path. Setup can create it.                                 |
+| `subscription`             | `"gog-gmail-watch-push"`     | Pub/Sub subscription.                                                         |
+| `pushToken`                | required                     | Secret for incoming pushes. Separate from `hooks.token`. Setup creates one.   |
+| `hookUrl`                  | local Gateway `/hooks/gmail` | Where the watcher sends mail.                                                 |
+| `includeBody`              | `true`                       | Include body text.                                                            |
+| `maxBytes`                 | `20000`                      | Body limit per message.                                                       |
+| `renewEveryMinutes`        | `720`                        | How often the watch is renewed.                                               |
+| `serve.bind`, `serve.port` | `"127.0.0.1"`, `8788`        | Watcher address.                                                              |
+| `serve.path`               | `"/gmail-pubsub"`            | Watcher path. Becomes `/` behind Tailscale unless you set `tailscale.target`. |
+| `tailscale.mode`           | `"off"`                      | `"off"`, `"serve"`, or `"funnel"`. Setup uses `"funnel"`.                     |
+| `tailscale.path`           | serve path                   | Public path.                                                                  |
+| `tailscale.target`         | local watcher                | Port, `host:port`, or URL.                                                    |
+| `model`                    | agent default                | Model for Gmail runs. A mapping's `model` wins.                               |
+| `thinking`                 | agent default                | `"off"`, `"minimal"`, `"low"`, `"medium"`, or `"high"`.                       |
 
 Requests to the Gmail path can be up to 32 MiB, depending on `maxBytes`.
 

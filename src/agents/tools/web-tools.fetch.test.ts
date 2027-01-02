@@ -241,6 +241,16 @@ describe("web_fetch extraction fallbacks", () => {
     expect(spilledText).not.toContain(String.fromCharCode(0xd83d));
   });
 
+  it("stamps fetch details for client source previews but not the model text", async () => {
+    installResponse("Readable page text");
+    const { result, details } = await fetchPage("stamped");
+    expect(details).toMatchObject({
+      externalContent: { untrusted: true, source: "web_fetch", wrapped: true },
+    });
+    const text = result?.content.find((block) => block.type === "text");
+    expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
+  });
+
   it("fetches a page again after the response stream breaks and caches the complete retry", async () => {
     const interrupted = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -306,7 +316,6 @@ describe("web_fetch extraction fallbacks", () => {
     expect(details.text).toContain("Spilled available content from truncated response.");
     expect(details.warning).toContain("Response body incomplete after 32000 bytes");
     const spilledText = await readSpill(details, 32_000);
-    expect(spilledText).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
     expect(spilledText).not.toContain(fullText);
   });
 
@@ -501,7 +510,6 @@ describe("web_fetch extraction fallbacks", () => {
       assert(error instanceof Error);
       const message = error.message;
       expect(message).toContain(`Web fetch failed (${status}):`);
-      expect(message).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
       expect(message).toContain(title);
       expect(message).not.toContain("<html");
       expect(message.length).toBeLessThan(5_000);

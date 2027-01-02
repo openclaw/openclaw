@@ -54,7 +54,6 @@ it("keeps trusted preparation failures outside the external envelope", async () 
   });
   const error = await failure(tool, "network-preflight");
   expect(error.message).toBe("trusted policy preflight failed");
-  expect(error.message).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(source.execute).not.toHaveBeenCalled();
 });
 

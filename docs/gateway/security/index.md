@@ -41,7 +41,7 @@ Harden a deployment:
 
 - [Hardened baselines](/gateway/security/hardened-baseline) - Copy/paste configs that keep the Gateway local, paired, and tool-restricted.
 - [Access control and allowlists](/gateway/security/access-control) - DM policy, allowlists, DM session isolation, context visibility, command authorization.
-- [Prompt injection](/gateway/security/prompt-injection) - Untrusted content reaching the model, model choice, and the wrapping that bounds it.
+- [Prompt injection](/gateway/security/prompt-injection) - Untrusted content reaching the model and model choice.
 - [Tool and agent permissions](/gateway/security/tool-permissions) - Control-plane tools, node execution, plugins, sandboxing, per-agent profiles.
 - [Browser control risks](/gateway/security/browser-control) - What a real browser exposes, and the SSRF policy that bounds it.
 - [Network exposure](/gateway/security/network-exposure) - Bind, firewall, discovery, Gateway auth, Tailscale, reverse proxy, dangerous flags.
@@ -99,7 +99,7 @@ Links to old sections of this page still work. Each entry points to the section'
 **[Prompt injection](/gateway/security/prompt-injection)**
 
 - <a id="prompt-injection" />[Prompt injection](/gateway/security/prompt-injection#prompt-injection)
-- <a id="external-content-and-untrusted-input-wrapping" />[External content and untrusted-input wrapping](/gateway/security/prompt-injection#external-content-and-untrusted-input-wrapping)
+- <a id="external-content-and-untrusted-input-wrapping" />[Chat-template special tokens](/gateway/security/prompt-injection#external-content-and-untrusted-input-wrapping)
 - <a id="bypass-flags-(keep-off-in-production)" /><a id="bypass-flags-keep-off-in-production" />[Bypass flags (keep off in production)](/gateway/security/prompt-injection#bypass-flags-keep-off-in-production)
 - <a id="reasoning-and-verbose-output-in-groups" />[Reasoning and verbose output in groups](/gateway/security/prompt-injection#reasoning-and-verbose-output-in-groups)
 

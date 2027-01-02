@@ -200,7 +200,6 @@ describe("configured MCP tools reach the request boundary (#76063)", () => {
       expect(result.details).toMatchObject({
         mcpServer: "knowledge",
         mcpOperation: operation,
-        untrustedMcpOutput: true,
       });
       expect(tool.resultContentSource).toBe("network");
       expect(expectDefined(privateResults[operation], `${operation} private source`)._meta).toEqual(

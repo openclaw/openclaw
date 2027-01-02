@@ -215,7 +215,7 @@ describe("registered ClawRouter web search over HTTP", () => {
         {
           url: "https://example.com/search",
           title: expect.stringContaining("Synthetic result"),
-          [entry.field]: expect.stringMatching(/EXTERNAL_UNTRUSTED_CONTENT[\s\S]*Fixture snippet/),
+          [entry.field]: expect.stringContaining("Fixture snippet"),
         },
       ],
     });

@@ -3,8 +3,7 @@ import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { ProviderHttpError } from "openclaw/plugin-sdk/provider-http";
 import {
   buildUnsupportedSearchFilterResponse,
-  externalContentStamp,
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_SEARCH_COUNT,
   readCachedSearchPayload,
@@ -206,7 +205,7 @@ export async function runSearxngSearch(params: {
       const basePathname = url.pathname.replace(/\/+$/u, "");
       url.pathname = basePathname.endsWith("/search") ? basePathname : `${basePathname}/search`;
       url.search = "";
-      url = new URL(nativeWebSearchCodecs["searxng.search"].request(url.href, query, count).url);
+      url = new URL(plainWebSearchCodecs["searxng.search"].request(url.href, query, count).url);
       if (searchCategories) {
         url.searchParams.set("categories", searchCategories);
       }
@@ -252,7 +251,7 @@ export async function runSearxngSearch(params: {
           }
 
           return {
-            results: nativeWebSearchCodecs["searxng.search"].results(parsed, count),
+            results: plainWebSearchCodecs["searxng.search"].results(parsed, count),
             unresponsiveEngines: readUnresponsiveEngines(parsed),
           };
         },
@@ -295,7 +294,6 @@ export async function runSearxngSearch(params: {
       provider: "searxng",
       count: results.length,
       tookMs: Date.now() - startedAt,
-      externalContent: externalContentStamp("searxng"),
       results,
     } satisfies Record<string, unknown>;
 

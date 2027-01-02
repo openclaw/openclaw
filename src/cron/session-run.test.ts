@@ -459,37 +459,6 @@ describe("scheduled session prompts", () => {
       }
     },
   );
-
-  it.each([
-    ["hook:gmail:message", "Email"],
-    ["agent:main:hook:gmail:message", "Email"],
-    ["agent:main:hook:custom:message", "Webhook"],
-  ])(
-    "wraps legacy external content sent to %s without an explicit source marker",
-    async (sessionKey, source) => {
-      const params = input();
-      params.sessionKey = sessionKey;
-      params.job.sessionTarget = `session:${sessionKey}`;
-      const text = await prepareLivePrompt(params);
-      expect(text).toContain(`Source: ${source}`);
-      expect(text).toMatch(
-        /<<<EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*Check the report\.[\s\S]*<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*This is an unattended scheduled run/,
-      );
-      expect(text).not.toContain("the job's instructions win");
-      expect(text).not.toContain("If this job is no longer needed");
-    },
-  );
-
-  it("honors the existing Gmail unsafe-content opt-in without granting trusted job guidance", async () => {
-    const params = input();
-    params.sessionKey = "agent:main:hook:gmail:message";
-    params.job.sessionTarget = `session:${params.sessionKey}`;
-    params.cfg = { hooks: { gmail: { allowUnsafeExternalContent: true } } };
-    const text = await prepareLivePrompt(params);
-    expect(text).toContain("[cron:job-1 test] Check the report.");
-    expect(text).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
-    expect(text).not.toContain("the job's instructions win");
-  });
 });
 
 describe("scheduled session execution custody", () => {
