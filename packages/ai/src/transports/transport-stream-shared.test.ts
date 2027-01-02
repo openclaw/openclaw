@@ -199,6 +199,13 @@ it("admits paired literal markup under the framing guard (write payload quoting 
   expect(parseGuardedArguments(value)).toEqual(JSON.parse(value));
 });
 
+it("rejects a close tag that precedes any opener under the framing guard", () => {
+  const thrown = captureError(() =>
+    parseGuardedArguments('{"text":"start \u003c/arg_value> then \u003carg_value>"}'),
+  );
+  expect(thrown).toMatchObject({ errorCode: "malformed_tool_call_arguments" });
+});
+
 it("leaves the recoverable trailing close-tag suffix to param-layer repair", () => {
   const value = '{"path":"notes.txt\u003c/arg_value>>"}';
   expect(parseArguments(value)).toEqual(JSON.parse(value));
