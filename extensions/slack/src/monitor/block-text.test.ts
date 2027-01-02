@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markdownToSlackMessages, markdownToSlackStreamBlocks } from "../format.js";
+import { markdownToSlackMessages } from "../format.js";
 import {
   hasSlackMessageTableBlock,
   resolveSlackBlocksText,
@@ -290,12 +290,6 @@ describe("reads lists back no worse than before native lists", () => {
     expect(
       resolveSlackMessageText({ ...message, blocks: [{ ...intro, block_id: "slack0" }, steps] }),
     ).toBe(`${prose}\n:one: Stage\nCheck logs\n${item}`);
-  });
-
-  it("reads a list in a live card from its blocks, not from Slack's own text", () => {
-    const blocks = markdownToSlackStreamBlocks("1. Stage\n   - Check\n2. Deploy");
-    expect(blocks?.map(({ type }) => type)).toEqual(["rich_text"]);
-    expect(resolveSlackMessageText({ text: "Working", blocks })).toBe("Stage\nCheck\nDeploy");
   });
 
   const text = (value: string) => ({ type: "text", text: value });

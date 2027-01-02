@@ -12,7 +12,6 @@ import {
   chunkTextForOutbound,
   FormatCapabilityProfile,
   markdownToIR,
-  markdownToIRWithMeta,
   type MarkdownIR,
   type MarkdownLinkSpan,
   renderMarkdownIRChunksWithinLimit,
@@ -22,11 +21,9 @@ import {
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import {
   isSlackRichTextUrl,
-  isListMisrenderedBySlackMarkdown,
   markSlackNativeLists,
   projectSlackNativeListText,
   renderSlackMarkdownLists,
-  renderSlackMarkdownTextBlock,
 } from "./markdown-lists.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
@@ -527,29 +524,6 @@ export function markdownToSlackMessages(
     paragraph.length <= limit || prepareSlackMarkdownIR(paragraph, options).listItems?.length
       ? renderSource(paragraph)
       : chunkMarkdownTextWithMode(paragraph, limit, "newline").flatMap(renderSource),
-  );
-}
-
-export function markdownToSlackStreamBlocks(
-  markdown: string,
-  options: SlackMarkdownOptions = {},
-): KnownBlock[] | undefined {
-  const { ir, hasTables } = markdownToIRWithMeta(markdown, {
-    enableTaskLists: true,
-    tableMode: "code",
-  });
-  if (
-    hasTables ||
-    ir.blocks?.length ||
-    ir.listItems?.some((item) => item.task) ||
-    !isListMisrenderedBySlackMarkdown(ir)
-  ) {
-    return undefined;
-  }
-  const prepared = prepareSlackMarkdownIR(markdown, options);
-  return (
-    renderSlackMarkdownChunks(prepared, Number.POSITIVE_INFINITY, true)[0]?.blocks ??
-    renderSlackMarkdownTextBlock(prepared, renderSlackProseMrkdwn)
   );
 }
 

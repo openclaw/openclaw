@@ -1,6 +1,5 @@
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { expect, it } from "vitest";
-import { markdownToSlackStreamBlocks } from "../../format.js";
 import {
   planUpdate,
   preamble as preambleEvent,
@@ -44,41 +43,20 @@ const toolStarts = (count: number, pad = "") =>
     toolStart({ command: `pnpm test --filter case-${index}${pad}` }, { itemId: `tool-${index}` }),
   );
 
-it.each([
-  ["1. Parent @here\n   - Child\n2. Next", true],
-  ["1. Parent\n   - Child\n\n   Then wait.\n2. Next", true],
-  ["Before\n\n- Parent\n  1. Child\n     - Deep\n  2. Next", true],
-  ["# Plan\n\n- Parent\n  - Child\n\n| a | b |\n|---|---|\n| 1 | 2 |", false],
-  ["3. First\n4. Second", false],
-  ["1. First\n\nText\n\n2. Second", false],
-])("finishes list answer %j inside the live card (blocks: %s)", async (text, usesBlocks) => {
-  await dispatchCardsScenario({ events: toolStarts(1), finalPayload: { text } });
+it.each(["7. Parent\n   - Child\n8. Next", "- Parent\n  1. Child", "- First\n- Second"])(
+  "streams the list answer %j into the live card as Markdown text only",
+  async (text) => {
+    await dispatchCardsScenario({ events: toolStarts(1), finalPayload: { text } });
 
-  expect(deliverRepliesMock).not.toHaveBeenCalled();
-  expect(startSlackStreamMock).toHaveBeenCalledOnce();
-  const answers = collectNativeStreamTimeline().filter(({ params }) => params.text === `\n${text}`);
-  expect(answers).toHaveLength(1);
-  expect(answers[0]?.params.textBlocks).toEqual(markdownToSlackStreamBlocks(text));
-  expect(Boolean(answers[0]?.params.textBlocks)).toBe(usesBlocks);
-});
-
-it("keeps an intermediate list in the native stream ahead of the final answer", async () => {
-  const text = "- Check staging";
-  await dispatchCardsScenario({
-    events: toolStarts(1),
-    replies: [{ kind: "block", payload: { text } }],
-  });
-
-  expect(deliverRepliesMock).not.toHaveBeenCalled();
-  const streamed = collectNativeStreamTimeline().map(({ params }) =>
-    typeof params.text === "string" ? params.text : "",
-  );
-  const listIndex = streamed.findIndex((value) => value.includes(text));
-  expect(listIndex).toBeGreaterThanOrEqual(0);
-  expect(streamed.findIndex((value) => value.includes(FINAL_REPLY_TEXT))).toBeGreaterThan(
-    listIndex,
-  );
-});
+    expect(deliverRepliesMock).not.toHaveBeenCalled();
+    const answers = collectNativeStreamTimeline().filter(
+      ({ params }) => params.text === `\n${text}`,
+    );
+    expect(answers).toHaveLength(1);
+    const { session: _session, ...sent } = answers[0]?.params ?? {};
+    expect(sent).toEqual({ text: `\n${text}`, chunks: [] });
+  },
+);
 
 it("drains tool rows the compositor admitted past the budget before an error closeout", async () => {
   await dispatchCardsScenario({

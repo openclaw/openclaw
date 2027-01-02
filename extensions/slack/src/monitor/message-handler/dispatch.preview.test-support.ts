@@ -40,7 +40,6 @@ export function createSlackFormatMock(normalizeSlackOutboundText: (value: string
   return {
     markdownToSlackMrkdwnChunks: (value: string) => [value],
     markdownToSlackMessages: (value: string) => [{ text: value }],
-    markdownToSlackStreamBlocks: () => undefined,
     normalizeSlackOutboundText,
   };
 }

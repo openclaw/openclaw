@@ -361,20 +361,6 @@ function hasTextAfterNestedItems(ir: MarkdownIR, items: readonly SlackListItem[]
   });
 }
 
-export function isListMisrenderedBySlackMarkdown(ir: MarkdownIR): boolean {
-  const items = resolveSlackListItems(ir);
-  if (hasTextAfterNestedItems(ir, items)) {
-    return true;
-  }
-  return items.some(
-    (item, index) =>
-      item.kind === "ordered" &&
-      ((item.depth ?? 0) > 0 ||
-        ((items[index - 1]?.depth ?? 0) > 0 &&
-          items.slice(0, index).some(({ listId }) => listId === item.listId))),
-  );
-}
-
 function hasProvenSlackListShape(ir: MarkdownIR, items: readonly SlackListItem[]): boolean {
   if (hasTextAfterNestedItems(ir, items)) {
     return false;
@@ -406,16 +392,6 @@ function renderSlackProse(
     return undefined;
   }
   return renderMrkdwn(ir, start, end, bareLinks).trim();
-}
-
-export function renderSlackMarkdownTextBlock(
-  ir: MarkdownIR,
-  renderMrkdwn: SlackProseRenderer,
-): KnownBlock[] | undefined {
-  const text = renderSlackProse(ir, 0, ir.text.length, renderMrkdwn);
-  return text && text.length <= SLACK_SECTION_TEXT_MAX
-    ? [{ type: "section", text: { type: "mrkdwn", text, verbatim: true }, expand: true }]
-    : undefined;
 }
 
 export function renderSlackMarkdownLists(

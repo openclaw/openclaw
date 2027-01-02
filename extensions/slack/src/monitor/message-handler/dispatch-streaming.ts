@@ -7,7 +7,6 @@ import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveSlackMarkdownOptions } from "../../accounts.js";
 import { trackSlackDraftMessage } from "../../draft-message-boundaries.js";
 import { formatSlackError, getSlackWebApiErrorData } from "../../errors.js";
-import { markdownToSlackStreamBlocks } from "../../format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
 import { emitSlackMessageSentHooks } from "../../message-sent-hook.js";
 import { isSlackUnansweredTitle } from "../../progress-blocks.js";
@@ -77,7 +76,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const startStream = async (
     params: Pick<
       Parameters<typeof startSlackStream>[0],
-      "threadTs" | "text" | "textBlocks" | "chunks" | "taskDisplayMode"
+      "threadTs" | "text" | "chunks" | "taskDisplayMode"
     >,
   ) => {
     const boundary = trackSlackDraftMessage({
@@ -542,8 +541,6 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     }
     const hookContent = resolveSendableOutboundReplyParts(params.payload).trimmedText;
     const text = params.streamText ?? hookContent;
-    const textBlocks =
-      params.kind === "final" ? markdownToSlackStreamBlocks(text, markdownOptions) : undefined;
     const deliveryKey = buildSlackEventDeliveryKey(
       { ...params, threadTs, textOverride: text },
       prepareSlackReply(params.payload, markdownOptions),
@@ -558,17 +555,11 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       if (session) {
         const streamText = `${params.appendSeparator === false ? "" : "\n"}${text}`;
         state.streamLedger.record({ text: streamText });
-        await appendSlackStream({
-          session,
-          text: streamText,
-          ...(textBlocks ? { textBlocks } : {}),
-          chunks: [],
-        });
+        await appendSlackStream({ session, text: streamText, chunks: [] });
       } else {
         session = await startStream({
           threadTs,
           text,
-          ...(textBlocks ? { textBlocks } : {}),
           chunks: [],
           ...(params.taskDisplayMode ? { taskDisplayMode: params.taskDisplayMode } : {}),
         });
