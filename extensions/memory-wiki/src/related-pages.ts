@@ -1,6 +1,4 @@
-import path from "node:path";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { WikiPageSummary } from "./markdown.js";
+import { createWikiLinkResolver, type WikiPageSummary } from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
 const MAX_SHARED_SOURCE_FANOUT = 24;
@@ -12,17 +10,6 @@ export type RelatedPageIndex = {
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
 };
-
-function normalizeComparableTarget(value: string): string {
-  return normalizeLowercaseStringOrEmpty(
-    value
-      .trim()
-      .replace(/\\/g, "/")
-      .replace(/\.md$/i, "")
-      .replace(/^\.\/+/, "")
-      .replace(/\/+$/, ""),
-  );
-}
 
 function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
   const seen = new Set<string>();
@@ -36,17 +23,6 @@ function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
     unique.push(page);
   }
   return unique;
-}
-
-function buildPageLookupKeys(page: WikiPageSummary): Set<string> {
-  const keys = new Set<string>();
-  keys.add(normalizeComparableTarget(page.relativePath));
-  keys.add(normalizeComparableTarget(path.posix.basename(page.relativePath)));
-  keys.add(normalizeComparableTarget(page.title));
-  if (page.id) {
-    keys.add(normalizeComparableTarget(page.id));
-  }
-  return keys;
 }
 
 function pushPosition(map: Map<string, number[]>, key: string, position: number): void {
@@ -64,6 +40,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
+  const resolveLink = createWikiLinkResolver(allPages);
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -72,12 +49,10 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       pushPosition(positionsBySourceId, sourceId, position);
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
-    for (const target of candidate.linkTargets) {
-      pushPosition(
-        positionsByLinkTarget,
-        normalizeComparableTarget(target.split("#")[0] ?? ""),
-        position,
-      );
+    for (const i of candidate.linkTargets.keys()) {
+      for (const destination of resolveLink(candidate, i).destinations) {
+        pushPosition(positionsByLinkTarget, destination, position);
+      }
     }
   });
   return {
@@ -114,11 +89,10 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
-  const backlinkKeys = buildPageLookupKeys(page);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      ...[...backlinkKeys].map((key) => index.positionsByLinkTarget.get(key)),
+      index.positionsByLinkTarget.get(page.relativePath),
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];
