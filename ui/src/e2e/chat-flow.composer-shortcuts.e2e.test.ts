@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
+import { openChatDetails } from "./chat-details.test-support.ts";
 import {
   chatFixture,
   configResponse,
@@ -342,6 +344,60 @@ suite.define(() => {
     await page.keyboard.press("Escape");
     await gateway.waitForRequest("sessions.abort");
     await button("Stop").waitFor({ state: "detached" });
+  });
+
+  async function openChatWithDetails(width: number) {
+    const steps = [{ step: "Copy the photos", status: "in_progress" }];
+    const chat = await openChat({
+      featureMethods: [...defaultControlUiFeatureMethods, "progressCard.get"],
+      methodResponses: {
+        "progressCard.get": {
+          card: { sessionKey: defaultSessionKey, revision: 1, updatedAt: Date.now(), steps },
+        },
+      },
+    });
+    await chat.page.setViewportSize({ width, height: 900 });
+    await chat.composer.fill("Keep this run active.");
+    await chat.composer.press("Enter");
+    await chat.gateway.waitForRequest("chat.send");
+    await chat.button("Stop").waitFor({ state: "visible" });
+    return { ...chat, details: await openChatDetails(chat.page) };
+  }
+
+  it.each([700, 1280])(
+    "lets Escape close Details before it stops the run in a %i pixel window",
+    async (width) => {
+      const { page, gateway, details } = await openChatWithDetails(width);
+      await page.keyboard.press("Escape");
+      await details.waitFor({ state: "hidden" });
+      await expectRequestCountStable(gateway, "sessions.abort", 0);
+
+      await openChatDetails(page);
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await gateway.waitForRequest("sessions.abort");
+    },
+  );
+
+  it("lets Escape in the message box close floating but not docked Details", async () => {
+    const { page, gateway, composer, details } = await openChatWithDetails(1280);
+    await composer.focus();
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden" });
+
+    await page.setViewportSize({ width: 1900, height: 900 });
+    await openChatDetails(page);
+    await page.locator(".chat-details--docked").waitFor();
+    await details.focus();
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden" });
+    await expectRequestCountStable(gateway, "sessions.abort", 0);
+
+    await openChatDetails(page);
+    await composer.focus();
+    await page.keyboard.press("Escape");
+    await gateway.waitForRequest("sessions.abort");
+    expect(await details.isVisible()).toBe(true);
   });
 
   it.each(["queue", "steer", "collect"] as const)(

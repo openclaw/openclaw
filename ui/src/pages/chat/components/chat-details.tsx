@@ -8,6 +8,7 @@ import {
   onSettled,
   type Element,
 } from "solid-js";
+import { registerEscapeClaim } from "../../../components/overlay-registry.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -444,11 +445,12 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       }
     }
   };
+  const claimsEscape = () =>
+    opened() && !props.mobileHost?.exiting && (!docked() || panel.contains(document.activeElement));
   const escape = (event: KeyboardEvent) => {
     if (
       event.key === "Escape" &&
-      opened() &&
-      (!docked() || panel.contains(document.activeElement)) &&
+      claimsEscape() &&
       !event.defaultPrevented &&
       !event
         .composedPath()
@@ -587,6 +589,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           escape(event);
         }
       }),
+      registerEscapeClaim(claimsEscape),
       ...(window.visualViewport
         ? [
             listen(window.visualViewport, "resize", repositionViewport),
