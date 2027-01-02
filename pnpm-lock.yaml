@@ -1334,6 +1334,12 @@ importers:
         specifier: workspace:*
         version: link:../..
 
+  extensions/dm-reminders:
+    devDependencies:
+      '@openclaw/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   extensions/document-extract:
     dependencies:
       clawpdf:
