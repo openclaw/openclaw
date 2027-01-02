@@ -253,7 +253,7 @@ async function supervise(root: string, script: string, scenario: string) {
       }
       state = inspectChildWaitState();
     }
-    if (exited || failure) {
+    if (exited) {
       for (const [socket, role] of held) {
         emergency.push(role);
         held.delete(socket);
@@ -334,6 +334,9 @@ async function supervise(root: string, script: string, scenario: string) {
     settle();
     await drained.promise;
     if (failure) {
+      if (scenario === "controller-failure") {
+        assert.deepEqual(terminated, ["gateway"]);
+      }
       throw failure;
     }
     writeFileSync(
