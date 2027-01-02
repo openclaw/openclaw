@@ -30,7 +30,6 @@ export type ResolvedCodexPluginPolicy = {
 };
 
 export type ResolvedCodexPluginsPolicy = {
-  configured: boolean;
   enabled: boolean;
   allowAllPlugins: boolean;
   allowDestructiveActions: boolean;

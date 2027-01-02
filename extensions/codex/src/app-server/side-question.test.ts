@@ -27,6 +27,7 @@ import {
 import { patchSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import * as clientCleanup from "./attempt-client-cleanup.js";
 import { codexTestTurnIds, nativeCommandItem } from "./codex-app-server.test-fixtures.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
@@ -34,6 +35,13 @@ import * as elicitationBridge from "./elicitation-bridge.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
+import {
+  appInfo,
+  appSummary,
+  pluginDetail,
+  pluginInstalled,
+  pluginSummary,
+} from "./plugin-inventory.test-helpers.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
@@ -798,8 +806,22 @@ describe("runCodexAppServerSideQuestion", () => {
     const savedAppConfig = structuredClone(nativeAppConfig);
     const { client, turnStarted } = pendingSide();
     scriptRequests(client, {
+      "plugin/installed": pluginInstalled(
+        ["ask", "true", "false", "auto"].map((name) =>
+          pluginSummary(name, { installed: true, enabled: true }),
+        ),
+        { name: "openai", path: "/marketplaces/openai" },
+      ),
+      "plugin/read": (requestParams) => {
+        const name = String((requestParams as { pluginName?: unknown }).pluginName);
+        return pluginDetail(name, [appSummary(`${name}-app`)], {
+          marketplaceName: "openai",
+          marketplacePath: "/marketplaces/openai",
+          mcpServers: [name],
+        });
+      },
       "app/installed": {
-        apps: ["ask-app", "unbound-app"].map((id) => ({
+        apps: ["ask-app", "true-app", "false-app", "auto-app", "unbound-app"].map((id) => ({
           id,
           runtimeName: id,
           enabled: true,
@@ -807,8 +829,17 @@ describe("runCodexAppServerSideQuestion", () => {
         })),
       },
       "app/read": async (requestParams) => {
-        expect(requestParams).toEqual({ appIds: ["ask-app"], includeTools: true });
+        const appIds = (requestParams as { appIds?: string[] }).appIds ?? [];
+        const listed = codexAppInventoryResponse(
+          "app/read",
+          appIds.filter((id) => id !== "ask-app").map((id) => appInfo(id, true)),
+          requestParams as never,
+        );
+        if (!appIds.includes("ask-app")) {
+          return listed;
+        }
         return {
+          ...listed,
           apps: [
             {
               id: "ask-app",
@@ -823,8 +854,8 @@ describe("runCodexAppServerSideQuestion", () => {
                 isReadOnly: readOnly,
               })),
             },
+            ...listed.apps,
           ],
-          missingAppIds: [],
         };
       },
       "config/read": { config: { apps: { "ask-app": nativeAppConfig } }, layers: [] },
@@ -875,7 +906,30 @@ describe("runCodexAppServerSideQuestion", () => {
       updatedAt: new Date(0).toISOString(),
     });
 
-    const run = runSide({}, { pluginConfig: { appServer: { mode: "guardian" } } });
+    const run = runSide(
+      {},
+      {
+        pluginConfig: {
+          appServer: { mode: "guardian" },
+          codexPlugins: {
+            enabled: true,
+            plugins: Object.fromEntries(
+              (
+                [
+                  ["ask", "ask"],
+                  ["true", true],
+                  ["false", false],
+                  ["auto", "auto"],
+                ] as const
+              ).map(([name, allow_destructive_actions]) => [
+                name,
+                { marketplaceName: "openai", pluginName: name, allow_destructive_actions },
+              ]),
+            ),
+          },
+        },
+      },
+    );
     await waitForTurn(turnStarted.promise, run);
     try {
       const response = await client.handleRequest(elicitationRequest("side-approval-policy"));
@@ -895,7 +949,6 @@ describe("runCodexAppServerSideQuestion", () => {
 
     const methods = client.request.mock.calls.map(([method]) => method);
     expect(methods.indexOf("app/read")).toBeLessThan(methods.indexOf("thread/fork"));
-    expect(methods.filter((method) => method === "config/read")).toHaveLength(1);
     expect(methods).not.toContain("config/batchWrite");
     expect(methods).not.toContain("config/value/write");
     expect(nativeAppConfig).toEqual(savedAppConfig);

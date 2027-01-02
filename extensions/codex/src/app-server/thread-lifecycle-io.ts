@@ -52,6 +52,7 @@ import {
   CodexThreadBindingConflictError,
   CodexThreadClientReplacementError,
   CodexThreadStartRequestError,
+  CodexThreadStillLoadedError,
 } from "./thread-lifecycle-errors.js";
 import {
   buildCodexThreadBindingPolicy,
@@ -259,6 +260,22 @@ export async function resumeExistingCodexThread(
       throw new Error(
         "Codex resumed a different model provider than the one selected for this turn",
       );
+    }
+    if (params.pluginThreadConfig?.appsDenied && !resumeBinding.pluginAppsFingerprint) {
+      const status = await params.client.request(
+        "mcpServerStatus/list",
+        { threadId: response.thread.id, serverName: "codex_apps", detail: "toolsAndAuthOnly" },
+        requestOptions,
+      );
+      assertHandoffCurrent();
+      if (!Array.isArray(status.data) || status.data.length !== 0 || status.nextCursor != null) {
+        ordinaryAppConfigChanged =
+          resumeBinding.connectionScope !== "supervision" &&
+          !resumeBinding.pendingResumeConfiguration;
+        throw new CodexThreadStillLoadedError(
+          "Codex resumed without confirming connected apps are disabled",
+        );
+      }
     }
     const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(resumeBinding);
     if (

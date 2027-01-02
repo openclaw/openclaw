@@ -13,6 +13,7 @@ import {
   pluginList,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
+import { buildDisabledAppsConfigPatch } from "./plugin-thread-config.js";
 import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 
@@ -101,6 +102,30 @@ describe("Codex plugin thread config deadline", () => {
       await pending;
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ["omitted", {}],
+    ["explicitly disabled", { codexPlugins: { enabled: false } }],
+  ])("denies account apps when codexPlugins is %s", async (_label, pluginConfig) => {
+    const request = vi.fn();
+    const provider = preparePluginThreadConfigForTest(
+      pluginConfig,
+      "runtime-default-deny",
+    )({
+      requestTimeoutMs: 60_000,
+      signal: new AbortController().signal,
+      client: { request },
+    });
+
+    expect(provider).toMatchObject({ enabled: true, appsDenied: true });
+    const config = await provider.build();
+    expect(config.configPatch).toEqual(buildDisabledAppsConfigPatch());
+    expect(config.configPatch).toMatchObject({
+      "features.apps": false,
+      apps: { _default: { enabled: false } },
+    });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("keeps the plugin config deadline bounded when the wall clock rewinds", async () => {

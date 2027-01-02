@@ -18,6 +18,17 @@ export class CodexThreadClientReplacementError extends AgentHarnessPreflightErro
   }
 }
 
+export class CodexThreadStillLoadedError extends AgentHarnessPreflightError {
+  constructor(message: string) {
+    super(`${message}. Disconnect other Codex clients that have this thread open, then retry`, {
+      userMessage:
+        "Your message did not run because this chat's Codex thread is still open with its previous settings. Disconnect any other Codex app or terminal that has it open, then resend your message.",
+      summaryAsTitle: true,
+    });
+    this.name = "CodexThreadStillLoadedError";
+  }
+}
+
 export class CodexThreadBindingConflictError extends Error {
   constructor(threadId: string, operation: string) {
     super(`Codex thread binding changed while ${operation}: ${threadId}`);

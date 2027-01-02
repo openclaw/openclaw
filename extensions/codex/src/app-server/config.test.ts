@@ -641,7 +641,6 @@ describe("Codex app-server config", () => {
 
     expect(config.codexPlugins?.allow_destructive_actions).toBe("auto");
     expect(resolveCodexPluginsPolicy(config)).toEqual({
-      configured: true,
       enabled: true,
       allowAllPlugins: false,
       allowDestructiveActions: true,

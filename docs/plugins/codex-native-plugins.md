@@ -10,8 +10,8 @@ read_when:
 ---
 
 Native Codex plugin support lets a Codex-mode OpenClaw agent use Codex
-app-server's own apps and plugins in the Codex thread that handles the OpenClaw
-turn. Set up the base [Codex harness](/plugins/codex-harness) first.
+app-server's own apps and plugins in its Codex thread. Set up the base
+[Codex harness](/plugins/codex-harness) first.
 
 OpenClaw turns off Codex's plugin recommendations and installation suggestions
 in managed threads (`features.tool_suggest` and `features.recommended_plugins`).
@@ -44,7 +44,7 @@ the `show_widget` tool for visualizations.
 New OpenAI models can require a newer Codex than your OpenClaw release bundles.
 GPT-6.3 Astra needs Codex `0.177.0` or newer; see
 [Newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
-If you sign in with ChatGPT, also select the **Codex** runtime for your session.
+If you sign in with ChatGPT, select the **Codex** runtime for your session.
 Installing Codex does not change the runtime or grant model access.
 
 The signed-in Codex account controls app availability and workspace
@@ -54,7 +54,7 @@ restrictions. See
 ## Quickstart
 
 The source Codex home is `~/.codex`, or `CODEX_HOME` when set. Use `--from` with
-[`openclaw migrate`](/cli/migrate) to select another one.
+[`openclaw migrate`](/cli/migrate) to select another.
 
 ```bash
 # Preview
@@ -102,7 +102,7 @@ marketplace-qualified identity:
 /codex plugins status security-review@company-tools
 ```
 
-This writes the same kind of entry under the key `security-review@company-tools`,
+This writes an entry under the key `security-review@company-tools`,
 with `marketplaceName: "company-tools"` and `pluginName: "security-review"`.
 
 Codex discovers repository marketplaces from `.agents/plugins/marketplace.json`
@@ -246,7 +246,7 @@ disabled, and scheduled runs stop.
 ## Connected account apps
 
 Owner-operated agents can opt into every app connected to their Codex account,
-without a matching plugin package:
+without matching plugins:
 
 ```json5
 {
@@ -267,10 +267,14 @@ without a matching plugin package:
 }
 ```
 
-`allow_all_plugins: true` admits only apps that are accessible to the account and
-that Codex confirms are enabled and callable. It does not install, authenticate,
-or enable apps. Existing threads keep their app set; use `/new`, `/reset`, or a
-gateway restart to pick up connected or revoked apps.
+If `codexPlugins` is omitted, connected apps are off. Agents that relied on the
+omission lose them on their next turn; add the setting above to keep them. If
+another Codex client holds the thread, disconnect it and retry.
+
+`allow_all_plugins: true` admits only apps the account can access and Codex
+confirms are enabled and callable. It does not install, authenticate, or enable
+apps. Existing threads keep their app set; use `/new`, `/reset`, or a gateway
+restart to pick up changes.
 
 An explicitly disabled plugin overrides account-wide access to its apps. If
 OpenClaw cannot tell which apps the plugin owns, account-wide access is blocked. Account apps inherit the global
@@ -435,11 +439,10 @@ ran or why no prompt appeared.
 
 **Workspace plugin is installed but not visible:** run `/codex plugins status` for
 the exact identity. Repair revoked auth, disabled plugins, or workspace
-restrictions in Codex. Then run `/codex plugins refresh`, followed by `/new` or
-`/reset`.
+restrictions in Codex. Then run `/codex plugins refresh` and `/new` or `/reset`.
 
 **Config changed but the agent cannot see the plugin:** run
-`/codex plugins list` to confirm the configured state, then `/new` or `/reset`.
+`/codex plugins list`, then `/new` or `/reset`.
 
 **Destructive action is declined:** check the global and per-plugin
 `allow_destructive_actions` values.
