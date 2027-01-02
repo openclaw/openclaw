@@ -665,8 +665,9 @@ export function prepareQuestionRequester(
   const supervisor =
     asker?.status === "ready" ? readHandoverSupervisor(asker.target.entry) : undefined;
   const route =
-    (source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester) ||
-    (agentId && supervisor ? { agentId, sessionKey: supervisor } : undefined);
+    agentId && supervisor
+      ? { agentId, sessionKey: supervisor }
+      : source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
   if (!route) {
     return undefined;
   }
