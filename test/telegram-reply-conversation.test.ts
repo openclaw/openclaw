@@ -8,11 +8,13 @@ import {
   telegramPlugin,
 } from "../extensions/telegram/api.js";
 import { whatsappPlugin } from "../extensions/whatsapp/api.js";
+import { prepareReadyReply } from "../src/auto-reply/reply/get-reply-run-context.test-support.js";
 import {
   buildGroupIntro,
   defaultGroupActivation,
   resolveGroupRequireMention,
 } from "../src/auto-reply/reply/groups.js";
+import { finalizeInboundContext } from "../src/auto-reply/reply/inbound-context.js";
 import {
   prepareReplyConversation,
   resolveConversationSystemPrompt,
@@ -408,7 +410,12 @@ describe("system prompt conversation for an event", () => {
   const cfg = {
     channels: {
       telegram: {
-        groups: { "-1001": { systemPrompt: "Group", topics: { "77": { systemPrompt: "Topic" } } } },
+        groups: {
+          "-1001": {
+            systemPrompt: "Group",
+            topics: { "77": { systemPrompt: "Topic" }, "88": { systemPrompt: "Other topic" } },
+          },
+        },
         direct: { "42": { systemPrompt: "A" }, "43": { systemPrompt: "B" } },
       },
       whatsapp: {
@@ -482,6 +489,29 @@ describe("system prompt conversation for an event", () => {
       { channel: "telegram", to: "telegram:-1001", threadId: 77 },
       "Group\n\nTopic",
     ],
+    [
+      "a Telegram topic after another topic",
+      telegram("telegram:-1001", 88),
+      { channel: "telegram", to: "telegram:-1001", threadId: 77 },
+      "Group\n\nTopic",
+    ],
+    ...(["slack", "discord"] as const).flatMap((channel): Array<[string, Chat, Event, string]> => {
+      const latest: Chat = { channel, to: "user:U1", chatType: "direct" };
+      return [
+        [
+          `a WhatsApp sender after a ${channel} direct chat`,
+          latest,
+          { channel: "whatsapp", to: "+15550000001", accountId: "default" },
+          "A",
+        ],
+        [
+          `a Telegram sender after a ${channel} direct chat`,
+          latest,
+          { channel: "telegram", to: "telegram:42", accountId: "default" },
+          "A",
+        ],
+      ];
+    }),
     [
       "a Telegram group after one of its topics",
       telegram("telegram:-1001", 77),
@@ -594,6 +624,55 @@ describe("system prompt conversation for an event", () => {
         recorded: true,
       }),
     ).toBe(expected);
+  });
+
+  it.each([
+    ["a background command", { provider: "whatsapp", scheduled: false }, "A"],
+    ["a scheduled turn", { provider: "whatsapp", scheduled: true }, "B"],
+    ["a Control UI turn", { provider: "webchat", scheduled: false }, "B"],
+  ] as const)("prepares %s for A after B wrote", async (_name, turn, expected) => {
+    const sessionEntry: SessionEntry = {
+      sessionId: "conversation",
+      updatedAt: 1,
+      chatType: "direct",
+      delivery: normalizeSessionDeliveryState({
+        context: { channel: "whatsapp", to: "+15550000002", accountId: "default" },
+        origin: { provider: "whatsapp", surface: "whatsapp", chatType: "direct" },
+      }),
+    };
+    const webchat = turn.provider === "webchat";
+    const ctx = finalizeInboundContext({
+      Body: "Finished.",
+      BodyStripped: "Finished.",
+      Provider: turn.provider,
+      Surface: turn.provider,
+      OriginatingChannel: "whatsapp",
+      OriginatingTo: "+15550000001",
+      AccountId: "default",
+      ...(webchat
+        ? { ChatType: "direct" }
+        : {
+            InternalTurnSource: "event" as const,
+            InputProvenance: { kind: "internal_system" as const, sourceTool: "exec" },
+          }),
+    });
+    const prepared = await prepareReadyReply({
+      cfg,
+      ctx,
+      sessionCtx: ctx,
+      conversation: prepareReplyConversation({ ctx, sessionEntry }),
+      sessionEntry,
+      isNewSession: false,
+      opts: turn.scheduled
+        ? {
+            scheduledAutomation: {
+              job: { id: "job", state: {}, payload: { kind: "agentTurn", message: "Check." } },
+              assertCurrent: () => undefined,
+            } as never,
+          }
+        : {},
+    });
+    expect(prepared.extraSystemPromptParts.at(-1)).toBe(expected);
   });
 });
 

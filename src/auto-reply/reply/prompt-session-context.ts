@@ -201,6 +201,7 @@ export function prepareReplyConversation(params: {
   };
 }
 
+/** Leaves the thread ID out: the normalized address holds Telegram topics and Discord threads; Slack threads share a rule. */
 export function selectSystemPromptConversation(
   conversation: PreparedReplyConversation,
   recorded: PreparedReplyConversation,
