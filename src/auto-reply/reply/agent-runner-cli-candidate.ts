@@ -36,6 +36,7 @@ import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import {
@@ -195,7 +196,9 @@ export async function runCliFallbackCandidate(
   };
   const bridgeCliPreambleProgress =
     Boolean(turn.opts?.onItemEvent) && shouldBridgePreambleEvents(turn.opts);
+  const draftOwnsProgress = bridgeCliPreambleProgress && turn.opts?.draftOwnsCommentaryProgress;
   const bridgeCliDurableCommentary =
+    !draftOwnsProgress &&
     Boolean(params.presentation.blockReplyHandler) &&
     (turn.blockStreamingEnabled || turn.opts?.commentaryPayloadsEnabled === true);
   const toolAuthorityRoute = { provider: params.provider, model: params.model };
@@ -408,18 +411,24 @@ export async function runCliFallbackCandidate(
             bridgeCliPreambleProgress || bridgeCliDurableCommentary
               ? async (payload) => {
                   const deliveries: unknown[] = [];
+                  const reply = prepareCliReplyPayload(payload.text, cliCurrentMessageId);
                   if (bridgeCliPreambleProgress) {
                     deliveries.push(
                       turn.opts?.onItemEvent?.({
                         itemId: payload.itemId,
                         kind: "preamble",
-                        progressText: payload.text,
+                        progressText: draftOwnsProgress ? reply.text : payload.text,
                         ...(bridgeCliDurableCommentary ? { suppressDurableProgress: true } : {}),
                       }),
                     );
                   }
-                  if (bridgeCliDurableCommentary) {
-                    const reply = prepareCliReplyPayload(payload.text, cliCurrentMessageId);
+                  if (draftOwnsProgress && reply.mediaUrls?.length) {
+                    reply.text = undefined;
+                    setReplyPayloadMetadata(reply, { sourceReplyFinal: false });
+                    const deliverMedia =
+                      params.presentation.blockReplyHandler ?? turn.opts?.onToolResult;
+                    deliveries.push(deliverMedia?.(reply));
+                  } else if (bridgeCliDurableCommentary) {
                     if (!turn.blockStreamingEnabled) {
                       reply.isCommentary = true;
                     }

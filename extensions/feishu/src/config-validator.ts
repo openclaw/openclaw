@@ -114,7 +114,7 @@ const RenderModeSchema = z.enum(["auto", "raw", "card"]).optional();
 
 const FeishuStreamingSchema = z
   .object({
-    mode: z.enum(["off", "partial"]).optional(),
+    mode: z.enum(["off", "partial", "progress"]).optional(),
     ...ChannelDeliveryStreamingConfigSchema.shape,
   })
   .strict()

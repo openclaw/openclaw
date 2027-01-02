@@ -346,6 +346,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     canForwardSuppressedSourceItemEvents,
     onItemEvent,
     commentaryPayloadsEnabled,
+    draftOwnsCommentaryProgress,
     replyResolver,
     replyConfig,
     progressState,

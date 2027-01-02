@@ -368,6 +368,8 @@ export type EmbeddedAgentParams = Pick<
   | "onExecutionStarted"
   | "onExecutionPhase"
   | "onLaneWait"
+  | "onCommentaryText"
+  | "draftOwnsCommentaryProgress"
   | "onAssistantMessageStart"
   | "onAutoCompactionSucceeded"
   | "onReasoningStream"

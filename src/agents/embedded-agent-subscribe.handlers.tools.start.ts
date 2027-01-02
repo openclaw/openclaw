@@ -199,7 +199,7 @@ function readPreToolCommentary(message: AssistantTextSource | undefined): string
   return phased ? "" : extractAssistantVisibleText({ ...message, content });
 }
 
-function emitPreToolCommentary(ctx: ToolHandlerContext): void {
+function takePreToolCommentary(ctx: ToolHandlerContext, visible: boolean) {
   const onCommentaryText = ctx.params.onCommentaryText;
   const messageIndex = ctx.state.assistantMessageStartIndex;
   if (
@@ -209,17 +209,21 @@ function emitPreToolCommentary(ctx: ToolHandlerContext): void {
   ) {
     return;
   }
+  if (!visible && !ctx.state.pendingToolBlock) {
+    return;
+  }
   ctx.state.commentaryMessageStartIndex = messageIndex;
-  const text = readPreToolCommentary(ctx.state.lastAssistant);
+  const text = visible && readPreToolCommentary(ctx.state.lastAssistant);
   if (!text) {
     return;
   }
-  runBestEffortCallback({
-    label: "pre-tool commentary",
-    log: ctx.log,
-    callback: () =>
-      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
-  });
+  return () =>
+    runBestEffortCallback({
+      label: "pre-tool commentary",
+      log: ctx.log,
+      callback: () =>
+        onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+    });
 }
 
 export function handleToolExecutionStart(
@@ -285,6 +289,14 @@ export function handleToolExecutionStart(
     }
     return next();
   };
+
+  const hideFromChannelProgress =
+    evt.hideFromChannelProgress === true ||
+    readAutomationDisplayState(ctx.params.runId) !== "ordinary";
+  const preamble =
+    evt.lifecycleProvenance === "nested"
+      ? undefined
+      : takePreToolCommentary(ctx, !hideFromChannelProgress);
 
   const continueToolExecutionStart = (): void | Promise<void> => {
     const rawToolName = evt.toolName;
@@ -389,8 +401,6 @@ export function handleToolExecutionStart(
     ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
-    const hideFromChannelProgress =
-      evt.hideFromChannelProgress === true || readAutomationDisplayState(runId) !== "ordinary";
     const itemData = {
       ...projectAgentToolActivity({
         toolCallId,
@@ -402,9 +412,7 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
-    if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
-      emitPreToolCommentary(ctx);
-    }
+    preamble?.();
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
       stream: "tool" as const,
@@ -461,7 +469,7 @@ export function handleToolExecutionStart(
     return continueToolExecutionStart();
   }
   return flushBeforeStart(
-    () => ctx.flushBlockReplyBuffer(),
+    () => ctx.flushBlockReplyBuffer({ preambleVisible: Boolean(preamble) }),
     () =>
       flushBeforeStart(
         () =>

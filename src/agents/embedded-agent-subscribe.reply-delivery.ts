@@ -485,6 +485,14 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
             ...(assistantTranscriptMediaUrls.length > 0 ? { assistantTranscriptMediaUrls } : {}),
           })
         : sourcePayload;
+    if (
+      params.draftOwnsCommentaryProgress &&
+      params.onCommentaryText &&
+      !blockPayload.text &&
+      state.lastAssistant?.stopReason === "toolUse"
+    ) {
+      setReplyPayloadMetadata(taggedPayload, { sourceReplyFinal: false });
+    }
     if (blockPayload.text && options?.blockSourceText !== undefined) {
       setReplyPayloadMetadata(taggedPayload, {
         blockSourceText: options.blockSourceText,
@@ -550,6 +558,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     }
   };
   const clearDeferredBlockReplies = () => {
+    state.pendingToolBlock = undefined;
     state.deferredBlockReplies.length = 0;
   };
 

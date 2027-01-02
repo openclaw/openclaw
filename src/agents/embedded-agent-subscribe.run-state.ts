@@ -181,6 +181,11 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageIndex = 0;
   assistantMessageStartIndex = 0;
   commentaryMessageStartIndex = -1;
+  pendingToolBlock?: {
+    assistantMessageIndex: number;
+    reply: ReplyDirectiveParseResult;
+    afterTool: string;
+  };
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
   lastAssistantStreamItemId?: string = undefined;
@@ -273,6 +278,8 @@ export class EmbeddedAgentSubscribeState {
       | "reasoningMode"
       | "thinkingLevel"
       | "internalEvents"
+      | "draftOwnsCommentaryProgress"
+      | "onCommentaryText"
       | "blockReplyBreak"
       | "onBlockReply"
       | "streamReasoningInNonStreamModes"
@@ -285,7 +292,10 @@ export class EmbeddedAgentSubscribeState {
     const reasoningMode = params.reasoningMode ?? "off";
     const canShowReasoning = params.thinkingLevel !== "off";
     const initialPendingToolMedia = collectAgentInternalEventMedia(params.internalEvents);
-    this.blockReplyBreak = params.blockReplyBreak ?? "text_end";
+    this.blockReplyBreak =
+      params.draftOwnsCommentaryProgress && params.onCommentaryText
+        ? "message_end"
+        : (params.blockReplyBreak ?? "text_end");
     this.reasoningMode = reasoningMode;
     this.includeReasoning = reasoningMode === "on" && canShowReasoning;
     this.shouldEmitPartialReplies = !(reasoningMode === "on" && !params.onBlockReply);

@@ -462,10 +462,11 @@ export type CardHeaderConfig = {
   template?: string;
 };
 
-function buildStructuredCard(
+export function buildStructuredCard(
   text: string,
   options?: {
     header?: CardHeaderConfig;
+    updateMulti?: boolean;
     note?: string;
     mentions?: MentionTarget[];
   },
@@ -480,7 +481,7 @@ function buildStructuredCard(
   }
   const card: Record<string, unknown> = {
     schema: "2.0",
-    config: { width_mode: "fill" },
+    config: { width_mode: "fill", ...(options?.updateMulti ? { update_multi: true } : {}) },
     body: { elements },
   };
   if (options?.header) {

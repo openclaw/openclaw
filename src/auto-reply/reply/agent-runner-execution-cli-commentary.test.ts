@@ -4,12 +4,14 @@ import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { BlockReplyContext, GetReplyOptions, ReplyPayload } from "../types.js";
 import { setupCliExecutionTest } from "./agent-runner-execution-cli.test-support.js";
 import { loadActualRunCliAgentForTest } from "./agent-runner-execution.test-support.js";
 import { prepareCliReplyPayload } from "./cli-reply-payload.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 
 const {
   state,
@@ -66,7 +68,7 @@ beforeEach(() => {
   });
 });
 
-function executeCliTurn(opts: GetReplyOptions, blockStreamingEnabled: boolean) {
+function executeCliTurn(opts: InternalGetReplyOptions, blockStreamingEnabled: boolean) {
   return execute(
     opts,
     {
@@ -156,6 +158,127 @@ it("delivers commentary from a real JSONL CLI subprocess", async () => {
   expect(onBlockReply).toHaveBeenCalledOnce();
   expect(onBlockReply.mock.calls[0]?.[0]).toMatchObject({
     text: "The subprocess findings are durable.",
+  });
+});
+
+it("keeps draft-owned CLI commentary out of completed answer blocks", async () => {
+  useRawBlockDelivery();
+  scriptCliMessages([
+    { blocks: ["Checking.", { tool: "one" }] },
+    { blocks: ["First answer."], result: "First answer." },
+    { blocks: ["Counting.", { tool: "two" }] },
+    { blocks: ["Second answer."], result: "Second answer." },
+  ]);
+  const { onBlockReply, onItemEvent } = replySpies();
+  const opts = {
+    onBlockReply,
+    onItemEvent,
+    commentaryProgressEnabled: true,
+    draftOwnsCommentaryProgress: true,
+  };
+  const result = await executeCliTurn(opts, true);
+  assert(result.kind === "success");
+  expect(
+    onItemEvent.mock.calls
+      .filter(([item]) => item.kind === "preamble")
+      .map(([item]) => [item.progressText, item.suppressDurableProgress]),
+  ).toEqual([
+    ["Checking.", undefined],
+    ["Counting.", undefined],
+  ]);
+  expect(onBlockReply).not.toHaveBeenCalled();
+  expect(result.runResult.payloads?.map((payload) => payload.text)).toEqual([
+    "First answer.",
+    "Second answer.",
+  ]);
+});
+
+it.each([true, false])(
+  "delivers pre-tool attachments once while a draft owns the public milestone (blocks=%s)",
+  async (blocks) => {
+    useRawBlockDelivery();
+    const sources = ["/tmp/weekly.pdf", "https://example.invalid/export.csv?sig=test"];
+    scriptCliMessages([
+      { blocks: ["Checking.\nMEDIA:" + sources[0] + "\nMEDIA:" + sources[1], { tool: "one" }] },
+      { blocks: ["Done."], result: "Done." },
+    ]);
+    const { onBlockReply, onItemEvent } = replySpies();
+    const result = await executeCliTurn(
+      {
+        onBlockReply,
+        onItemEvent,
+        commentaryProgressEnabled: true,
+        draftOwnsCommentaryProgress: true,
+      },
+      blocks,
+    );
+    assert(result.kind === "success");
+    expect(onBlockReply.mock.calls.map(([reply]) => isReplyPayloadTerminalContent(reply))).toEqual([
+      false,
+    ]);
+    expect(onBlockReply.mock.calls.map(([reply]) => [reply.mediaUrls, reply.text])).toEqual([
+      [sources, undefined],
+    ]);
+    expect(
+      onItemEvent.mock.calls
+        .filter(([item]) => item.kind === "preamble")
+        .map(([item]) => item.progressText),
+    ).toEqual(["Checking."]);
+    expect(result.runResult.payloads).toEqual([{ text: "Done." }]);
+  },
+);
+
+it("delivers a pre-tool file through the durable tool route when a queued draft has no block callbacks", async () => {
+  const file = "/tmp/weekly.pdf";
+  scriptCliMessages([
+    { blocks: ["Checking.\nMEDIA:" + file, { tool: "one" }] },
+    { blocks: ["Done."], result: "Done." },
+  ]);
+  const { onItemEvent } = replySpies();
+  const onToolResult = vi.fn<Callback<"onToolResult">>(async () => true);
+  const result = await executeCliTurn(
+    {
+      onItemEvent,
+      onToolResult,
+      commentaryProgressEnabled: true,
+      draftOwnsCommentaryProgress: true,
+    },
+    false,
+  );
+  assert(result.kind === "success");
+  expect(
+    onToolResult.mock.calls.map(([reply]) => [
+      reply.mediaUrls,
+      reply.text,
+      isReplyPayloadTerminalContent(reply),
+    ]),
+  ).toEqual([[[file], undefined, false]]);
+  expect(result.runResult.payloads).toEqual([{ text: "Done." }]);
+});
+
+it("still delivers completed assistant blocks when a draft owns CLI milestones", async () => {
+  useRawBlockDelivery();
+  mockCliEvents(
+    [
+      ["item", { kind: "preamble", itemId: "progress-1", progressText: "Checking." }],
+      ["assistant", { completedText: "Answer block.", assistantMessageIndex: 0 }],
+    ],
+    [{ text: "Done." }],
+    {},
+  );
+  const { onBlockReply, onItemEvent } = replySpies();
+  const opts = {
+    onBlockReply,
+    onItemEvent,
+    commentaryProgressEnabled: true,
+    draftOwnsCommentaryProgress: true,
+  };
+  await executeCliTurn(opts, true);
+  expect(onBlockReply.mock.calls.map(([payload]) => payload.text)).toEqual(["Answer block."]);
+  expect(onItemEvent).toHaveBeenCalledExactlyOnceWith({
+    kind: "preamble",
+    itemId: "progress-1",
+    progressText: "Checking.",
   });
 });
 

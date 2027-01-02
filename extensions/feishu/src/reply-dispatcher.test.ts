@@ -6,6 +6,7 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { createReplyDispatcher } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
@@ -24,6 +25,7 @@ const getFeishuRuntimeMock = vi.hoisted(() => vi.fn());
 const getGlobalHookRunnerMock = vi.hoisted(() => vi.fn());
 const sendMessageFeishuMock = vi.hoisted(() => vi.fn());
 const sendStructuredCardFeishuMock = vi.hoisted(() => vi.fn());
+const editMessageFeishuMock = vi.hoisted(() => vi.fn());
 const sendCardFeishuMock = vi.hoisted(() => vi.fn());
 const sendMediaFeishuMock = vi.hoisted(() => vi.fn());
 const createFeishuClientMock = vi.hoisted(() => vi.fn());
@@ -53,6 +55,7 @@ vi.mock("./send.js", async (importOriginal) => ({
   sendMessageFeishu: sendMessageFeishuMock,
   sendStructuredCardFeishu: sendStructuredCardFeishuMock,
   sendCardFeishu: sendCardFeishuMock,
+  editMessageFeishu: editMessageFeishuMock,
 }));
 vi.mock("./media.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./media.js")>();
@@ -256,6 +259,425 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       expectClosed("accepted final");
     },
   );
+
+  describe("separate progress card", () => {
+    function expectCardEdit(messageId: string, content: string) {
+      expect(editMessageFeishuMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          messageId,
+          card: expect.objectContaining({ body: { elements: [{ tag: "markdown", content }] } }),
+        }),
+      );
+    }
+
+    function progressTurn(
+      overrides: Partial<ReplyDispatcherArgs> = {},
+      renderMode: "auto" | "raw" | "card" = "auto",
+      block = false,
+    ) {
+      resolveFeishuAccountMock.mockReturnValue(
+        createReplyAccount("auto", "off", "feishu", {
+          renderMode,
+          streaming: { mode: "progress", block: { enabled: block } },
+        }),
+      );
+      sendMessageFeishuMock.mockResolvedValue({ messageId: "om_answer" });
+      const { result, options } = createDispatcherHarness(overrides);
+      const { replyOptions: reply } = result;
+      const step = (progressText: string, itemId?: string) =>
+        reply.onItemEvent?.({ kind: "preamble", itemId, progressText });
+      return { result, options, reply, step };
+    }
+
+    it("starts a new card for an admitted follow-up and waits for its own delivery", async () => {
+      const { options, reply, step } = progressTurn();
+      sendCardFeishuMock
+        .mockResolvedValueOnce({ messageId: "om_first" })
+        .mockResolvedValueOnce({ messageId: "om_second" });
+      await step("First");
+      await options.onSettled?.();
+      await reply.onQueuedFollowupAdmitted?.();
+      await step("Second");
+      await options.onSettled?.();
+      await reply.onQueuedFollowupSettled?.("completed", true);
+      await step("Late");
+      expect(sendCardFeishuMock).toHaveBeenCalledTimes(2);
+      expect(editMessageFeishuMock).toHaveBeenCalledTimes(2);
+      expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messageId: "om_second",
+          card: expect.objectContaining({
+            body: {
+              elements: [{ tag: "markdown", content: "💬 Second\n\n✅ Reply sent separately." }],
+            },
+          }),
+        }),
+      );
+    });
+
+    it.each([
+      ["completed", false, "Progress ended."],
+      ["aborted", true, "Cancelled."],
+      ["failed", true, "⚠️ Stopped with an error."],
+    ] as const)(
+      "closes a queued %s turn with its own outcome",
+      async (outcome, delivered, status) => {
+        const { options, reply, step } = progressTurn();
+        await options.onSettled?.();
+        await reply.onQueuedFollowupAdmitted?.();
+        await step("Queued");
+        await reply.onQueuedFollowupSettled?.(outcome, delivered);
+        await reply.onQueuedFollowupSettled?.("completed", true);
+        await step("After settlement");
+        expectCardEdit("om_card", "💬 Queued\n\n" + status);
+        expect(editMessageFeishuMock).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("keeps settlement pending after the answer receipt until the closing edit finishes", async () => {
+      const { options, step } = progressTurn();
+      const edit = gate<void>();
+      editMessageFeishuMock.mockImplementationOnce(edit.wait);
+      await step("First");
+      const payload = { text: "Report" };
+      const result = await options.final(payload);
+      await options.onDelivered?.(payload, { kind: "final" }, result);
+      expect(result?.messageIds).toEqual(["om_answer"]);
+      let done = false;
+      const idle = options.onIdle?.();
+      const settled = Promise.resolve(options.onSettled?.()).then(() => {
+        done = true;
+      });
+      await edit.started;
+      await Promise.resolve();
+      const early = done;
+      edit.resolve();
+      await Promise.all([idle, settled]);
+      expect(early).toBe(false);
+      expect(done).toBe(true);
+    });
+
+    it.each(["block", "final"] as const)(
+      "does not confirm a host notice delivered as a %s",
+      async (kind) => {
+        const { options, reply, step } = progressTurn({}, "auto", true);
+        await step("Started");
+        const payload = setReplyPayloadMetadata({ text: "Session started" }, { hostNotice: true });
+        const result = await options[kind](payload);
+        expect(result?.visibleReplySent).toBe(true);
+        await options.onDelivered?.(payload, { kind }, result);
+        reply.onAgentRunTerminalOutcome?.("completed");
+        await options.onSettled?.();
+        expectCardEdit("om_card", "💬 Started\n\nProgress ended.");
+      },
+    );
+
+    it("keeps progress open after a host notice and confirms the subsequent answer", async () => {
+      const { options, step } = progressTurn();
+      await step("Started");
+      const notice = setReplyPayloadMetadata({ text: "Session started" }, { hostNotice: true });
+      await options.onDelivered?.(notice, { kind: "final" }, await options.final(notice));
+      await step("Checked");
+      const answer = { text: "Report" };
+      await options.onDelivered?.(answer, { kind: "final" }, await options.final(answer));
+      await options.onSettled?.();
+      expect(editMessageFeishuMock.mock.calls.at(-1)?.[0].card.body.elements[0].content).toBe(
+        "💬 Started\n💬 Checked\n\n✅ Reply sent separately.",
+      );
+    });
+
+    it("recognizes an accepted answer block when core deduplicates the final", async () => {
+      const { reply, options, step } = progressTurn({}, "auto", true);
+      await step("Started");
+      const payload = { text: "Report" };
+      const result = await options.block(payload);
+      expect(result?.visibleReplySent).toBe(true);
+      await options.onDelivered?.(payload, { kind: "block" }, result);
+      reply.onAgentRunTerminalOutcome?.("completed");
+      await options.onSettled?.();
+      expectCardEdit("om_card", "💬 Started\n\n✅ Reply sent separately.");
+      expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps attachment sources out of both creates and edits from raw events", async () => {
+      const { options, step } = progressTurn();
+      await step("MEDIA:/tmp/hidden.pdf");
+      await step("Checking.\nMEDIA:https://example.invalid/file?sig=private");
+      await step("Ready.\n[download](file:///tmp/hidden.pdf)");
+      await options.onSettled?.();
+      expect(
+        JSON.stringify([sendCardFeishuMock.mock.calls, editMessageFeishuMock.mock.calls]),
+      ).not.toMatch(/hidden|private|MEDIA:/);
+      expect(editMessageFeishuMock.mock.calls.at(-1)?.[0].card.body.elements[0].content).toBe(
+        "💬 Checking.\n💬 Ready.\n\nProgress ended.",
+      );
+    });
+
+    it("accepts observed same-chat delivery without sending another final", async () => {
+      const { options, reply, step } = progressTurn();
+      await step("Started");
+      await reply.onObservedReplyDelivery?.();
+      reply.onAgentRunTerminalOutcome?.("completed");
+      await options.onSettled?.();
+      expectCardEdit("om_card", "💬 Started\n\n✅ Reply sent separately.");
+      expect(sendMessageFeishuMock).not.toHaveBeenCalled();
+    });
+
+    it("does not create a card for a short reply or non-public progress", async () => {
+      const { options, reply } = progressTurn({ allowReasoningPreview: true }, "card");
+      await options.onReplyStart?.();
+      expect(reply.onPartialReply).toBeUndefined();
+      expect(reply.onReasoningStream).toBeUndefined();
+      expect(reply.shouldDeliverCommentaryPayloads?.()).toBe(false);
+      const item = { kind: "preamble", progressText: "hidden" };
+      for (const event of [
+        { ...item, phase: "update" },
+        { ...item, commandBearing: true },
+        { ...item, hideFromChannelProgress: true },
+        { ...item, suppressChannelProgress: true },
+        { ...item, suppressDurableProgress: true },
+        { ...item, kind: "tool", meta: "command" },
+        { ...item, kind: "model-wait" },
+        { ...item, kind: "reasoning" },
+        { ...item, progressText: "<think>private</think>" },
+        { ...item, progressText: "   " },
+      ] as const) {
+        await reply.onItemEvent?.(event);
+      }
+      await options.final({ text: "OK" });
+      await options.onSettled?.();
+      expect(sendCardFeishuMock).not.toHaveBeenCalled();
+      expect(sendStructuredCardFeishuMock).toHaveBeenCalledTimes(1);
+      expect(streamingInstances).toHaveLength(0);
+    });
+
+    it.each(["raw", "mention", "message_sending", "reply_payload_sending"])(
+      "skips previews for %s",
+      (reason) => {
+        getGlobalHookRunnerMock.mockReturnValue({ hasHooks: (name: string) => name === reason });
+        const { reply } = progressTurn(
+          reason === "mention"
+            ? { requiredMentionTargets: [{ openId: "ou_user", name: "User", key: "u" }] }
+            : {},
+          reason === "raw" ? "raw" : "auto",
+        );
+        expect(reply.onItemEvent).toBeUndefined();
+        expect(reply.shouldDeliverCommentaryPayloads).toBeUndefined();
+      },
+    );
+
+    it.each(["create", "update", "close"])(
+      "keeps the thread and attachment when card %s fails",
+      async (phase) => {
+        const target = { accountId: "main", replyToMessageId: "om_root", replyInThread: true };
+        const runtime = { log: vi.fn(), error: vi.fn() };
+        const { options, step } = progressTurn({ ...target, runtime: runtime as never });
+        const error = new Error("unavailable");
+        if (phase === "create") {
+          sendCardFeishuMock.mockRejectedValueOnce(error);
+        } else {
+          editMessageFeishuMock.mockRejectedValueOnce(error);
+        }
+        sendMediaFeishuMock.mockResolvedValueOnce({ messageId: "om_media" });
+        await step("First");
+        if (phase !== "close") {
+          await step("Second");
+        }
+        const result = await options.final({ text: "Report", mediaUrl: imageUrl });
+        await options.onSettled?.();
+        expect(sendCardFeishuMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+        expect(editMessageFeishuMock).toHaveBeenCalledTimes(phase === "create" ? 0 : 1);
+        expect(sendMessageFeishuMock).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ ...target, text: "Report" }),
+        );
+        expect(sendMediaFeishuMock).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ ...target, mediaUrl: imageUrl }),
+        );
+        expect(result?.messageIds).toEqual(["om_answer", "om_media"]);
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("progress card " + phase + " failed"),
+        );
+      },
+    );
+
+    it("identifies missing card receipts without exposing rejected content", async () => {
+      const runtime = { log: vi.fn(), error: vi.fn() };
+      const { options, step } = progressTurn({ runtime: runtime as never });
+      sendCardFeishuMock.mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new Error("sensitive content"), {
+          messageIds: [],
+          visibleReplySent: true,
+        }),
+      );
+      await step("Checking");
+      await options.onSettled?.();
+      expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/progress card create failed \(missing receipt\)$/),
+      );
+      expect(JSON.stringify(runtime.error.mock.calls)).not.toContain("sensitive content");
+    });
+
+    it("keeps only recent milestones and suppresses reasoning and markup", async () => {
+      const { options, step } = progressTurn();
+      for (let i = 1; i <= 8; i++) {
+        await step("Step " + i);
+      }
+      await step("<think>private</think>" + "界".repeat(130));
+      await options.onSettled?.();
+      const lines = [
+        "Step 2",
+        "Step 3",
+        "Step 4",
+        "Step 5",
+        "Step 6",
+        "Step 7",
+        "Step 8",
+        "界".repeat(119) + "…",
+      ];
+      expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          card: expect.objectContaining({
+            body: {
+              elements: [
+                { tag: "markdown", content: "💬 " + lines.join("\n💬 ") + "\n\nProgress ended." },
+              ],
+            },
+          }),
+        }),
+      );
+    });
+
+    it("delivers the answer while an edit is pending and drains only the closing edit", async () => {
+      const { options, step } = progressTurn();
+      const edit = gate<void>();
+      editMessageFeishuMock.mockImplementationOnce(edit.wait);
+      await step("First");
+      const second = step("Second");
+      await edit.started;
+      const third = step("Third");
+      const payload = { text: "Report" };
+      const result = await options.final(payload);
+      expect(result?.messageIds).toEqual(["om_answer"]);
+      await options.onDelivered?.(payload, { kind: "final" }, result);
+      const idle = options.onSettled?.();
+      edit.resolve();
+      await Promise.all([second, third, idle]);
+      expect(editMessageFeishuMock).toHaveBeenCalledTimes(2);
+      expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messageId: "om_card",
+          card: expect.objectContaining({
+            body: {
+              elements: [
+                {
+                  tag: "markdown",
+                  content: "💬 First\n💬 Second\n💬 Third\n\n✅ Reply sent separately.",
+                },
+              ],
+            },
+          }),
+        }),
+      );
+    });
+
+    it("settles CLI progress callbacks while card creation is still pending", async () => {
+      const { options, step } = progressTurn();
+      const create = gate<{ messageId: string }>();
+      sendCardFeishuMock.mockImplementationOnce(create.wait);
+      const settled = vi.fn();
+      const drain = Promise.resolve(step("Starting")).then(settled);
+      await create.started;
+      try {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(settled).toHaveBeenCalledOnce();
+        expect((await options.final({ text: "Answer" }))?.messageIds).toEqual(["om_answer"]);
+      } finally {
+        create.resolve({ messageId: "om_progress" });
+        await drain;
+        await options.onSettled?.();
+      }
+      expect(editMessageFeishuMock).toHaveBeenCalledOnce();
+    });
+
+    it.each(["tool", "block"] as const)(
+      "keeps progress open after a rejected %s send",
+      async (kind) => {
+        const { options, step } = progressTurn();
+        await step("Checking");
+        await options.onError?.(new Error("rejected"), { kind });
+        await step("Counted");
+        const payload = { text: "Report" };
+        const delivered = await options.final(payload);
+        await options.onDelivered?.(payload, { kind: "final" }, delivered);
+        await options.onSettled?.();
+        expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            card: expect.objectContaining({
+              body: {
+                elements: [
+                  {
+                    tag: "markdown",
+                    content: "💬 Checking\n💬 Counted\n\n✅ Reply sent separately.",
+                  },
+                ],
+              },
+            }),
+          }),
+        );
+      },
+    );
+
+    it("seals progress on cancellation and ignores stale replies", async () => {
+      const { options, result, reply, step } = progressTurn();
+      await step("Started");
+      reply.onAgentRunTerminalOutcome("aborted");
+      await step("Too late");
+      expect((await options.final({ text: "Stale" }))?.visibleReplySent).toBe(false);
+      await options.onSettled?.();
+      await options.onSettled?.();
+      await step("Still late");
+      expect(await result.ensureNoVisibleReplyFallback("cancelled")).toBe(false);
+      expectNoStaticReply();
+      expect(sendCardFeishuMock).toHaveBeenCalledTimes(1);
+      expectCardEdit("om_card", "💬 Started\n\nCancelled.");
+    });
+
+    it("keeps the no-reply fallback eligible after a failed final send", async () => {
+      const { options, result, step } = progressTurn();
+      await step("Started");
+      const error = new Error("final rejected");
+      sendMessageFeishuMock.mockRejectedValueOnce(error);
+      await expect(options.final({ text: "Report" })).rejects.toThrow("final rejected");
+      await options.onError?.(error, { kind: "final" });
+      await options.onSettled?.();
+      expectCardEdit("om_card", "💬 Started\n\n⚠️ Stopped with an error.");
+      expect(await result.ensureNoVisibleReplyFallback("failed")).toBe(true);
+      expect(sendMessageFeishuMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("serializes edits and keeps duplicate and late callbacks out of the answer", async () => {
+      const { options, step } = progressTurn();
+      const create = gate<{ messageId: string }>();
+      sendCardFeishuMock.mockImplementationOnce(create.wait);
+      const first = step("Inspecting", "a");
+      await create.started;
+      const duplicate = step("Inspecting", "a");
+      const next = step("Checked <at id=all>all</at>", "a");
+      expect(editMessageFeishuMock).not.toHaveBeenCalled();
+      create.resolve({ messageId: "om_progress" });
+      await Promise.all([first, duplicate, next]);
+      expectCardEdit("om_progress", "💬 Checked &lt;at id=all&gt;all&lt;/at&gt;");
+      await options.final({ text: "Report" });
+      await step("Late");
+      await options.final({ text: "Report" });
+      await options.onSettled?.();
+      expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
+      expect(sendCardFeishuMock).toHaveBeenCalledTimes(1);
+      expect(editMessageFeishuMock).toHaveBeenCalledTimes(2);
+    });
+  });
 
   function useNonStreamingBlockAccount() {
     resolveFeishuAccountMock.mockReturnValue(

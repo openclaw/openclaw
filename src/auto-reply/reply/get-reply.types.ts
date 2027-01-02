@@ -129,6 +129,7 @@ type InternalReplySessionOptions = {
   providerNoticeDeliveryChannel?: string;
   /** Recovery facts for this input, captured by the immediate reply owner before finalization. */
   providerNotice?: ProviderNoticeOptions;
+  draftOwnsCommentaryProgress?: boolean;
   onReplyOperationAdmitted?: (operation: ReplyOperation) => void;
   onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
   skillOverrides?: SessionToolOverrides["skills"];

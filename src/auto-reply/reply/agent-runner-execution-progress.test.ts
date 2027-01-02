@@ -106,6 +106,49 @@ function executeOptions(opts: GetReplyOptions) {
 }
 
 describe("executeAgentTurn: lifecycle progress", () => {
+  it.each([
+    [true, true, true],
+    [false, true, false],
+    [true, false, true],
+    [false, false, true],
+  ])(
+    "bridges embedded preambles with draft ownership %s and completed blocks %s",
+    async (owns, blocks, visible) => {
+      const onItemEvent = vi.fn(async () => true);
+      const onBlockReply = vi.fn(async () => {});
+      state.createBlockReplyDeliveryHandlerMock.mockImplementationOnce(() => onBlockReply);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        expect(params.draftOwnsCommentaryProgress).toBe(owns);
+        await params.onCommentaryText?.({
+          itemId: "before-tool",
+          text: owns ? "Checking.\nMEDIA:/tmp/fixture.txt" : "Checking.",
+        });
+        await params.onBlockReply?.({ text: "Answer." });
+        return finalResult();
+      });
+      await executeTestTurn(
+        {
+          opts: {
+            onItemEvent,
+            onBlockReply,
+            commentaryProgressEnabled: true,
+            draftOwnsCommentaryProgress: owns,
+          },
+        },
+        { blockStreamingEnabled: blocks },
+      );
+      expect(onItemEvent).toHaveBeenCalledTimes(visible ? 1 : 0);
+      if (visible) {
+        expect(onItemEvent).toHaveBeenCalledWith({
+          itemId: "before-tool",
+          progressText: "Checking.",
+          kind: "preamble",
+          phase: "end",
+        });
+      }
+      expect(onBlockReply).toHaveBeenCalledExactlyOnceWith({ text: "Answer." });
+    },
+  );
   it("keeps operational agent events from resetting repeated request evidence", async () => {
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       const sessionId = params.sessionId ?? "session";
