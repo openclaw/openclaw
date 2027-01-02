@@ -1200,7 +1200,7 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun aSavedPinReturnsWithTheMoveBackToTheTopLevel() =
+  fun thePinReturnsWithTheRosterAfterTheMoveBackToTheTopLevel() =
     runTest {
       val tiles = "agent:main:tiles"
 
@@ -1208,27 +1208,14 @@ class ChatControllerCommandControlsTest {
         placement: String,
         at: Int,
       ) = """{"key":"$tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
-      val now = System.currentTimeMillis()
       val root = """"sidebarRoot":true,"sidebarParentKey":null"""
-      val cases =
-        listOf(
-          Triple(setOf(tiles), root, true) to true,
-          Triple(emptySet<String>(), root, false) to false,
-          Triple(setOf(tiles), """$root,"snoozedUntil":${now + 3_600_000}""", false) to false,
-          Triple(null, root, false) to true,
-          // Unpinned or pinned elsewhere, but the app still has the old preferences.
-          Triple(setOf(tiles), root, true) to false,
-          Triple(emptySet<String>(), root, false) to true,
-        )
       for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
-        for ((case, pinnedInRoster) in cases) {
-          val (saved, top, pinnedAtOnce) = case
+        for (pinnedInRoster in listOf(true, false)) {
           var release = CompletableDeferred(Unit)
           var roster = row("""$filed,"pinned":false""", 100)
           val (controller, _) =
             chatControllerTestSetup {
               gatewayAdvertisesCapability = { it == PERSONAL_SESSION_PINS_CAPABILITY }
-              savedSessionPins = { saved }
               respond("sessions.list") {
                 val response = """{"sessions":[$roster]}"""
                 release.await()
@@ -1250,17 +1237,17 @@ class ChatControllerCommandControlsTest {
           release = held
           controller.refreshSessions(limit = 50)
           runCurrent()
-          roster = """{"key":"agent:main:garden","agentId":"main","updatedAt":1,"pinned":true},""" + row("""$top,"pinned":$pinnedInRoster""", 300)
-          controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"$tiles","agentId":"main","session":${row(top, 200)}}""")
+          roster = """{"key":"agent:main:garden","agentId":"main","updatedAt":1,"pinned":true},""" + row("""$root,"pinned":$pinnedInRoster""", 300)
+          controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"$tiles","agentId":"main","session":${row(root, 200)}}""")
           runCurrent()
           assertEquals(null, chat().sidebarParentKey)
-          assertEquals(pinnedAtOnce, chat().pinned)
+          assertEquals(false, chat().pinned)
 
           release = CompletableDeferred()
           held.complete(Unit)
           runCurrent()
           assertEquals(null, chat().sidebarParentKey)
-          assertEquals(pinnedAtOnce, chat().pinned)
+          assertEquals(false, chat().pinned)
 
           // The move itself asks for the next roster, which has the current pin and the saved order.
           release.complete(Unit)
@@ -1283,14 +1270,12 @@ class ChatControllerCommandControlsTest {
       ) = """{"key":"$tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
       val root = """"sidebarRoot":true,"sidebarParentKey":null"""
       for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
-        for (stillSaved in listOf(false, true)) {
-          var saved = setOf(tiles)
+        for (stillPinned in listOf(false, true)) {
           var release = CompletableDeferred(Unit)
           var roster = row("""$root,"pinned":true""", 100)
           val (controller, _) =
             chatControllerTestSetup {
               gatewayAdvertisesCapability = { it == PERSONAL_SESSION_PINS_CAPABILITY }
-              savedSessionPins = { saved }
               respond("sessions.list") {
                 val response = """{"sessions":[$roster]}"""
                 release.await()
@@ -1315,22 +1300,21 @@ class ChatControllerCommandControlsTest {
           release = held
           controller.refreshSessions(limit = 50)
           runCurrent()
-          if (!stillSaved) saved = emptySet()
           changed(row(filed, 200))
           runCurrent()
           changed(row(root, 300))
           runCurrent()
-          assertEquals(stillSaved, chat().pinned)
+          assertEquals(false, chat().pinned)
 
-          roster = row("""$root,"pinned":$stillSaved""", 400)
+          roster = row("""$root,"pinned":$stillPinned""", 400)
           release = CompletableDeferred()
           held.complete(Unit)
           runCurrent()
-          assertEquals(stillSaved, chat().pinned)
+          assertEquals(false, chat().pinned)
 
           release.complete(Unit)
           advanceUntilIdle()
-          assertEquals(stillSaved, chat().pinned)
+          assertEquals(stillPinned, chat().pinned)
         }
       }
     }

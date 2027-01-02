@@ -2163,7 +2163,6 @@ class NodeRuntime internal constructor(
       currentDefaultAgentRevision = gatewayDefaultAgentRevision::get,
       gatewayAdvertisesMethod = ::gatewayAdvertisesMethod,
       gatewayAdvertisesCapability = ::gatewayAdvertisesCapability,
-      savedSessionPins = { (personalSessionPinAccessState.value as? PersonalSessionPinAccess.Verified)?.savedKeys },
       currentGatewayCatalogRevision = { gatewayMethodsEpoch.value },
       inboundMediaBasePath = { _gatewayMediaBasePath.value },
       commandOutbox = commandOutbox,

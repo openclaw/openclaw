@@ -235,8 +235,6 @@ class ChatController internal constructor(
     { _, method, paramsJson -> requestGateway(method, paramsJson) },
   private val gatewayAdvertisesMethod: (method: String) -> Boolean? = { null },
   private val gatewayAdvertisesCapability: (capability: String) -> Boolean? = { null },
-  /** The signed-in person's saved pins, or null while they are unknown. */
-  private val savedSessionPins: () -> Set<String>? = { null },
   private val currentGatewayCatalogRevision: () -> Long = { 0L },
   private val sessionRouting: () -> GatewaySessionRouting? = { null },
   private val captureRequestLease: (gatewayScope: ChatCacheScope?) -> GatewaySession.RequestLease? =
@@ -292,7 +290,6 @@ class ChatController internal constructor(
     currentDefaultAgentRevision: () -> Long = { 0L },
     gatewayAdvertisesMethod: (method: String) -> Boolean? = { null },
     gatewayAdvertisesCapability: (capability: String) -> Boolean? = { null },
-    savedSessionPins: () -> Set<String>? = { null },
     currentGatewayCatalogRevision: () -> Long = { 0L },
     inboundMediaBasePath: () -> String? = { null },
     commandOutbox: ChatCommandOutbox,
@@ -313,7 +310,6 @@ class ChatController internal constructor(
     },
     gatewayAdvertisesMethod = gatewayAdvertisesMethod,
     gatewayAdvertisesCapability = gatewayAdvertisesCapability,
-    savedSessionPins = savedSessionPins,
     currentGatewayCatalogRevision = currentGatewayCatalogRevision,
     sessionRouting = { session.sessionRouting },
     captureRequestLease = { gatewayScope ->
@@ -464,7 +460,7 @@ class ChatController internal constructor(
         sidebarParentHidden = live.sidebarParentHidden,
         // Guards a move out of a hidden parent, so it must belong to the same row as the placement.
         updatedAtMs = live.updatedAtMs ?: read.updatedAtMs,
-        // Leaving a parent takes the pin from the saved pins, which are newer than a read from before or during the stay.
+        // Leaving a parent asks for a new roster. A read from before or during the stay can still have an old pin.
         pinned =
           if (!live.isFiled && (read.isFiled || read.key in filedKeys)) {
             live.pinned
@@ -10814,12 +10810,8 @@ class ChatController internal constructor(
     if (entry.pinned == null && existing?.isFiled == true && !applied.isFiled &&
       gatewayAdvertisesCapability(PERSONAL_SESSION_PINS_CAPABILITY) == true
     ) {
-      val pinned = savedSessionPins()?.let { applied.hasEffectivePin(it, System.currentTimeMillis()) }
-      if (pinned != null) {
-        if (applied.key == _sessionKey.value) retainedPinRead?.cancel()
-        applied = applied.copy(pinned = pinned)
-      }
-      // The saved pins can be older than the move. The roster has the current pin and the order.
+      // The event leaves out the personal pin. The chat stays unpinned until the roster has the current pin and the order.
+      if (applied.key == _sessionKey.value) retainedPinRead?.cancel()
       refreshSessionsForCurrentWindow(captureCurrentAgent())
     }
     publishSessions(
@@ -11961,12 +11953,6 @@ private fun mergeChatSessionSettings(
   )
 
 private val ChatSessionEntry.isFiled: Boolean get() = sidebarParentKey != null || sidebarParentHidden == true
-
-/** Same rule as personalSessionPinRank in the Gateway. */
-private fun ChatSessionEntry.hasEffectivePin(
-  saved: Set<String>,
-  nowMs: Long,
-): Boolean = key in saved && archived != true && !isSnoozed(nowMs) && isPinnable()
 
 /**
  * The Gateway never ranks a filed chat as pinned, but its events leave out personal pins.
