@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isClawId } from "../../packages/openclaw-id-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { UnlinkResult } from "../gateway/openclaw-id/service-unlink.js";
 import type { UnlinkPreview } from "../gateway/openclaw-id/unlink-operations.js";
@@ -77,13 +78,24 @@ const discoveryOutcomes = new Set([
   "unconfigured",
 ]);
 
+function isAccountUnlinkUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.searchParams.has("unlink");
+  } catch {
+    return false;
+  }
+}
+
 function isUnlinkPreview(value: unknown): value is UnlinkPreview {
   if (!isRecord(value)) {
     return false;
   }
   return (
-    typeof value.claw_id === "string" &&
-    value.claw_id.length > 0 &&
+    isClawId(value.claw_id) &&
     typeof value.hostname === "string" &&
     previewCountKeys.every((key) => Number.isFinite(value[key]))
   );
@@ -113,14 +125,13 @@ export async function runUnlink(
   }
   const authority = (params: Record<string, unknown>) =>
     callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
-  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape, or the v2 account unlink URL.
   const rawPreview: unknown = await authority({ action: "unlink_preview" });
   if (!isRecord(rawPreview)) {
     throwExpectedCliError("Invalid openclawId.authority unlink_preview response");
   }
   if ("accountUnlinkUrl" in rawPreview) {
     const accountUnlinkUrl = rawPreview.accountUnlinkUrl;
-    if (typeof accountUnlinkUrl !== "string" || accountUnlinkUrl.length === 0) {
+    if (!isAccountUnlinkUrl(accountUnlinkUrl)) {
       throwExpectedCliError(
         "Invalid openclawId.authority unlink_preview response: missing accountUnlinkUrl",
       );
@@ -155,11 +166,10 @@ export async function runUnlink(
       return;
     }
   }
-  // SAFETY: unlink answers the service's UnlinkResult contract.
   const rawResult: unknown = await authority({ action: "unlink", clawId: preview.claw_id });
   if (!isUnlinkResult(rawResult)) {
     throwExpectedCliError(
-      "Invalid openclawId.authority unlink response: unconfirmed outcome; check `openclaw id status` before retrying",
+      "Invalid openclawId.authority unlink response: unconfirmed outcome; check `openclaw id status` on the same Gateway (with your original connection options) before retrying",
     );
   }
   write(rawResult, describeUnlinkResult(rawResult));

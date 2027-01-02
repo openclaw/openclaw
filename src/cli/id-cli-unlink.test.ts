@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExpectedCliError } from "./expected-cli-error.js";
-import { callGatewayFromCli } from "./gateway-rpc.js";
 import { describePendingUnlinks, runUnlink } from "./id-cli-unlink.js";
 import { PromptInputClosedError, promptYesNo } from "./prompt.js";
 
+const { callGatewayMock } = vi.hoisted(() => ({
+  callGatewayMock:
+    vi.fn<(method: string, opts: unknown, params?: unknown, extra?: unknown) => Promise<unknown>>(),
+}));
+
 vi.mock(import("./gateway-rpc.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  callGatewayFromCli: vi.fn(),
+  callGatewayFromCli: (method: string, opts: unknown, params?: unknown, extra?: unknown) =>
+    callGatewayMock(method, opts, params, extra) as Promise<Record<string, unknown>>,
 }));
 vi.mock(import("./prompt.js"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -39,7 +44,7 @@ beforeEach(() => {
     output += String(chunk);
     return true;
   });
-  vi.mocked(callGatewayFromCli).mockImplementation(async (_method, _opts, raw) => {
+  callGatewayMock.mockImplementation(async (_method, _opts, raw) => {
     // SAFETY: runUnlink sends only { action, clawId? } to openclawId.authority.
     const params = raw as { action?: string; clawId?: string } | undefined;
     actions.push(params?.action === "unlink" ? `unlink:${String(params.clawId)}` : params?.action);
@@ -66,9 +71,9 @@ const write = (json: unknown, text: string) => {
 describe("openclaw id unlink", () => {
   it("directs v2 owners to fresh account confirmation even with --yes", async () => {
     const accountUnlinkUrl = "https://claws.example.test/?unlink=example";
-    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({ accountUnlinkUrl });
+    callGatewayMock.mockResolvedValueOnce({ accountUnlinkUrl });
     await runUnlink({ yes: true }, write);
-    expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+    expect(callGatewayMock).toHaveBeenCalledTimes(1);
     expect(promptYesNo).not.toHaveBeenCalled();
     expect(output).toContain(accountUnlinkUrl);
     expect(output).not.toContain("Unlinked");
@@ -163,9 +168,13 @@ describe("openclaw id unlink", () => {
     ["unlink_preview", {}],
     ["unlink_preview", { claw_id: "c".repeat(32) }],
     ["unlink_preview", { ...preview, claw_id: undefined }],
+    ["unlink_preview", { ...preview, claw_id: "invalid" }],
     ["unlink_preview", { ...preview, people: Number.NaN }],
     ["unlink_preview", { accountUnlinkUrl: 42 }],
     ["unlink_preview", { accountUnlinkUrl: "" }],
+    ["unlink_preview", { accountUnlinkUrl: "   " }],
+    ["unlink_preview", { accountUnlinkUrl: "https://claws.example.test/" }],
+    ["unlink_preview", { accountUnlinkUrl: "http://claws.example.test/?unlink=example" }],
     ["unlink", null],
     ["unlink", {}],
     ["unlink", { unlinked: true }],
@@ -185,7 +194,7 @@ describe("openclaw id unlink", () => {
   it.each(badUnlinkReplies)(
     "rejects malformed %s reply %j before writing text or JSON",
     async (action, reply) => {
-      vi.mocked(callGatewayFromCli).mockImplementation(async (_method, _opts, raw) => {
+      callGatewayMock.mockImplementation(async (_method, _opts, raw) => {
         const params = raw as { action?: string };
         actions.push(params.action ?? "unknown");
         if (params.action === action) {
