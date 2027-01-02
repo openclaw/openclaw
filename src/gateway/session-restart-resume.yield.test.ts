@@ -21,6 +21,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
@@ -251,6 +252,7 @@ const rootWakeCases = [
   "pending-lost-exec",
   "owed-exec",
   "clear at commit",
+  "named at commit then clear",
   "writer changed at commit",
   "clear after parking",
 ] as const;
@@ -318,7 +320,9 @@ it.for(rootWakeCases)(
       const warn = vi.fn();
       const completedKey = "agent:main:completed-before-startup";
       const legacyKey = "agent:main:ineligible-legacy-recovery";
+      const broaden = wakeKind === "named at commit then clear";
       const clearing =
+        broaden ||
         wakeKind === "clear at commit" ||
         wakeKind === "writer changed at commit" ||
         wakeKind === "clear after parking";
@@ -355,19 +359,37 @@ it.for(rootWakeCases)(
       const write = entries.applySessionEntryReplacements;
       using writes = vi.spyOn(entries, "applySessionEntryReplacements");
       let stopping: Promise<void> | undefined;
-      const clear = () => {
+      const clear = (named = false) => {
         const entry = loadExactSessionEntry(target)!.entry;
         expect(entry.resumeAfterRestart).toBeUndefined();
         const stop = captureWaitingRestartTurns(
-          { sessionKeys: [target.sessionKey], sessionId: target.sessionId },
+          {
+            sessionKeys: [target.sessionKey],
+            sessionId: target.sessionId,
+            runId: named ? runId : undefined,
+          },
           context.resolveGatewayContext,
         );
         if (wakeKind === "writer changed at commit") {
           replaceSessionEntrySync(target, { ...entry, activeWriterRunId: "new-writer" });
         }
-        expect(stop.stop("clear")).toBe(true);
-        stopping = stop.settle();
+        expect(named ? stop.stop("preserve", runId) : stop.stop("clear")).toBe(true);
+        const previous = stopping;
+        stopping = Promise.all([previous, stop.settle()]).then(() => undefined);
       };
+      const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
+      using marker = broaden
+        ? vi.spyOn(restartRecovery, "acknowledgeRestartResumeMarker")
+        : undefined;
+      marker?.mockImplementation(async (...args) => {
+        const committed = await acknowledge(...args);
+        if (args[0].sessionKey === target.sessionKey) {
+          expect(committed).toBe(true);
+          expect(loadExactSessionEntry(target)!.entry.namedRestartStopRunId).toBe(runId);
+          clear();
+        }
+        return committed;
+      });
       if (wakeKind === "clear after parking") {
         warn.mockImplementation((message: string) => {
           if (message.includes("(yield-waiting)") && message.includes(target.sessionKey)) {
@@ -378,7 +400,7 @@ it.for(rootWakeCases)(
         writes.mockImplementation(async (params) => {
           const result = await write(params);
           if (!stopping && params.sessionKeys?.includes(target.sessionKey)) {
-            clear();
+            clear(broaden);
           }
           return result;
         });
@@ -395,6 +417,12 @@ it.for(rootWakeCases)(
           await stopping;
           expect(replay).toHaveBeenCalledOnce();
           const restored = await readSessionEntryReadOnlyInWorker(target);
+          if (marker) {
+            expect(
+              marker.mock.calls.filter(([scope]) => scope.sessionKey === target.sessionKey),
+            ).toHaveLength(1);
+            expect(restored?.namedRestartStopRunId).toBeUndefined();
+          }
           if (wakeKind === "writer changed at commit") {
             expect(restored?.activeWriterRunId).toBe("new-writer");
             expect(replay.mock.calls[0]?.[2]?.endCause).not.toBe("user-stop");

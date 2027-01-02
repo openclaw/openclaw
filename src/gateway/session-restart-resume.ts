@@ -374,14 +374,21 @@ function registerPendingRestartTurn(
   const stop = new AbortController();
   const finished = createDeferredCore();
   void finished.promise.catch(() => {});
-  const pendingTurn: PendingRestartTurn = { stop, clearQueued: false, finish };
+  const pendingTurn: PendingRestartTurn = {
+    stop,
+    waitingRunId: restartTurnRunId(entry),
+    clearQueued: false,
+    finish,
+  };
   const unregister = registerWaitingRestartTurn(
     {
       agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
       storePath: target.storePath,
       sessionKey,
       sessionId: entry.sessionId,
-      runId: restartTurnRunId(entry),
+      get runId() {
+        return pendingTurn.waitingRunId;
+      },
       stop: async (policy, namedRunId) => {
         if (!stop.signal.aborted || !namedRunId) {
           pendingTurn.namedStopRunId = namedRunId;
@@ -1196,8 +1203,7 @@ async function resumeRestartStore(
             if (admissionStage === "shell-recovery") {
               throw error;
             }
-            stopped = stop?.aborted === true;
-            if (!stopped && isOperatorAuthorityUnavailable(error)) {
+            if (!stop?.aborted && isOperatorAuthorityUnavailable(error)) {
               return { accessUnavailable: error };
             }
             if (pendingShell) {
@@ -1209,12 +1215,13 @@ async function resumeRestartStore(
                   assertRecoveryCurrent();
                   requesterSignal?.throwIfAborted();
                 },
+                stopSelection: turn && { turn, assertCurrent: assertRecoveryCurrent },
                 transcriptOnly: browser || admissionStage !== "session-event",
               });
               shellAcknowledged = pendingShellCalls > 0;
             }
             failed = true;
-            if (!stopped) {
+            if (!stop?.aborted) {
               const shellNoticeSent =
                 pendingShell &&
                 pendingShellCalls &&
@@ -1236,6 +1243,10 @@ async function resumeRestartStore(
                   childResume || marker.memoryImport || shellNoticeSent ? undefined : context,
               });
             }
+            if (turn) {
+              turn.waitingRunId = undefined;
+            }
+            stopped = stop?.aborted === true;
             summary.record(
               agentId,
               sessionKey,

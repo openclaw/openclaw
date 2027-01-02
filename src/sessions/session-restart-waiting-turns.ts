@@ -61,17 +61,16 @@ export function captureWaitingRestartTurns(
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
     stop(policy: RestartStopPolicy = "preserve", namedRunId?: string): boolean {
-      const active = turns.filter((turn) => waitingTurns.has(turn));
+      const filter = { runId: namedRunId ?? target.runId };
+      const active = turns.filter(
+        (turn) => waitingTurns.has(turn) && matchesRestartTurnFilter(turn, filter),
+      );
       if (settled || active.length === 0) {
         return false;
       }
-      settled = Promise.all(
-        active.map((turn) =>
-          namedRunId && matchesRestartTurnFilter(turn, { runId: namedRunId })
-            ? turn.stop(policy, namedRunId)
-            : turn.stop(policy),
-        ),
-      ).then(() => undefined);
+      settled = Promise.all(active.map((turn) => turn.stop(policy, namedRunId))).then(
+        () => undefined,
+      );
       void settled.catch(() => {});
       return true;
     },

@@ -15,6 +15,8 @@ import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subag
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
@@ -27,9 +29,13 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import * as queuedInputs from "./queued-chat-inputs.js";
 import { findSubagentSpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
 import * as admission from "./session-restart-resume-admission-queue.js";
+import * as failure from "./session-restart-resume-failure.js";
 import * as recovery from "./session-restart-resume.js";
+import * as shellRecovery from "./session-restart-shell.js";
+import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 const NOTICE = "The Gateway restarted while you were working.";
@@ -115,6 +121,8 @@ it.for([
   "batch-requester",
   "batch-sibling",
   "batch-targeted",
+  "batch-failing-targeted",
+  "batch-shell-targeted",
 ])(
   "respects the queued private helper result owner after Stop on %s during restart",
   { timeout: 240_000 },
@@ -122,6 +130,8 @@ it.for([
     withOpenClawTestState(
       kernelGatewayTestStateOptions("restart-stop-private-" + mode),
       async () => {
+        const shell = mode === "batch-shell-targeted";
+        const duringFailure = shell || mode === "batch-failing-targeted";
         const sibling = mode.endsWith("sibling");
         const exact = mode.endsWith("targeted");
         const batch = mode.startsWith("batch");
@@ -145,6 +155,7 @@ it.for([
         const active = createDeferred();
         const admitted = createDeferred();
         const release = createDeferred();
+        const releaseReplay = createDeferred();
         const complete = createDeferred();
         const receipts: Array<{ body: string; runId?: string }> = [];
         let requesterKey: string | undefined;
@@ -452,7 +463,7 @@ it.for([
                 ),
               },
             };
-            if (mode === "batch-requester") {
+            if (mode === "batch-requester" || duringFailure) {
               await vi.waitFor(
                 async () => {
                   expect(
@@ -475,6 +486,23 @@ it.for([
               );
             } else {
               expect((await submitted())?.source).not.toBe("transcript");
+            }
+            if (shell) {
+              const row = await saved();
+              expect(row?.activeWriterRunId).toBe(followup.runId);
+              const target = {
+                ...scope,
+                storePath: resolvePhysicalSessionStorePath(scope),
+                expectedWriterRunId: row?.activeWriterRunId,
+                expectedLifecycleRevision: row?.lifecycleRevision,
+              };
+              await admitSessionShellCall({
+                target,
+                fallbackFence: target,
+                runId: followup.runId,
+                callId: "interrupted-call",
+                captureNotice: async () => undefined,
+              });
             }
             let stop = { key, sessionId, runId: followup.runId };
             if (sibling) {
@@ -541,6 +569,62 @@ it.for([
               sessionId: stop.sessionId,
               resumeAfterRestart: { sourceRunId: stop.runId },
             });
+            const beforeAck = createDeferred();
+            const replaying = createDeferred();
+            const report = failure.recordRestartResumeFailure;
+            const pause = shellRecovery.pauseInterruptedShellTurn;
+            const replay = queuedInputs.continueSessionQueuedInputs;
+            using authority = duringFailure
+              ? vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+              : undefined;
+            using reporting =
+              duringFailure && !shell ? vi.spyOn(failure, "recordRestartResumeFailure") : undefined;
+            using pausing = shell
+              ? vi.spyOn(shellRecovery, "pauseInterruptedShellTurn")
+              : undefined;
+            using queued = duringFailure
+              ? vi.spyOn(queuedInputs, "continueSessionQueuedInputs")
+              : undefined;
+            if (authority && queued) {
+              authority.mockRejectedValueOnce(new Error("Restart admission refused"));
+              const joinStop = async () => {
+                const assertCurrent = authority.mock.lastCall?.[0].assertCurrent;
+                beforeAck.resolve();
+                await vi.waitFor(
+                  () =>
+                    expect(() => assertCurrent?.()).toThrow("The interrupted turn was stopped."),
+                  { timeout: 15_000 },
+                );
+              };
+              reporting?.mockImplementationOnce(async (params) => {
+                await report(params);
+                await joinStop();
+              });
+              pausing?.mockImplementationOnce(async (params) => {
+                await joinStop();
+                return pause(params);
+              });
+              queued.mockImplementation(async (...args) => {
+                if (args[1].sessionKey === key && !args[2].endCause) {
+                  replaying.resolve();
+                  await withinTest(releaseReplay.promise, signal);
+                }
+                return replay(...args);
+              });
+              release.resolve();
+              await withinTest(
+                beforeAck.promise,
+                AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+              );
+              if (pausing) {
+                const selected = pausing.mock.lastCall?.[0];
+                expect(selected?.marker.sourceRunId).toBe(stop.runId);
+                expect(selected?.marker.admittedSource).toBeUndefined();
+                expect(selected?.entry.pendingShellCalls?.runId).toBe(stop.runId);
+              } else {
+                expect(reporting?.mock.lastCall?.[0].runId).toBe(stop.runId);
+              }
+            }
             expect(
               await fixture.client.request("sessions.abort", {
                 key: stop.key,
@@ -570,9 +654,29 @@ it.for([
                 }
               }
             };
+            if (queued) {
+              await withinTest(
+                replaying.promise,
+                AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+              );
+            }
             const afterStop = await saved();
             const afterAck = await stoppedRow();
             expect(afterAck?.resumeAfterRestart).toBeUndefined();
+            if (shell) {
+              expect(afterAck?.pendingShellCalls).toBeUndefined();
+              const history = await fixture.client.request<{ messages: unknown[] }>(
+                "chat.history",
+                { sessionKey: key, limit: 24 },
+              );
+              expect(
+                history.messages.filter((message) =>
+                  JSON.stringify(message).includes(
+                    "before it could verify the result of a shell command",
+                  ),
+                ),
+              ).toHaveLength(1);
+            }
             expect(afterAck?.namedRestartStopRunId).toBe(exact ? stop.runId : undefined);
             if (sibling || exact) {
               if (sibling) {
@@ -584,6 +688,7 @@ it.for([
             }
             expect(receipts).toHaveLength(0);
             release.resolve();
+            releaseReplay.resolve();
             await withinTest(
               complete.promise,
               AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -695,6 +800,7 @@ it.for([
             releaseWake.resolve();
             releaseChild.resolve();
             release.resolve();
+            releaseReplay.resolve();
             await fixture.close();
           },
         );

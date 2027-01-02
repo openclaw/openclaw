@@ -74,9 +74,38 @@ export function isSameRestartTurn(
 }
 
 export type RestartStopSelection = {
+  waitingRunId?: string;
   namedStopRunId?: string;
   revokeNamedStop?: () => Promise<void>;
 };
+
+export type RestartStopCommit = { turn: RestartStopSelection; assertCurrent: () => void };
+
+function registerNamedStopRevocation(
+  target: Target,
+  entry: InternalSessionEntry,
+  marker: Marker,
+  selection: RestartStopCommit | undefined,
+  named: string | undefined,
+) {
+  if (selection && named && named === marker.sourceRunId) {
+    const { turn, assertCurrent } = selection;
+    turn.revokeNamedStop = async () => {
+      await patchSessionEntryCore(
+        target,
+        (latest) =>
+          isSameSessionOccurrence(latest, entry) && currentNamedRestartStopRunId(latest) === named
+            ? { namedRestartStopRunId: undefined }
+            : null,
+        {
+          requireWriteSuccess: true,
+          skipMaintenance: true,
+          assertCommitAllowed: assertCurrent,
+        },
+      );
+    };
+  }
+}
 
 export async function acknowledgeRestartResumeMarker(
   target: Target,
@@ -126,24 +155,13 @@ export async function acknowledgeRestartResumeMarker(
       assertCommitAllowed: assertCurrent,
       onCommitted: (written) => {
         acknowledged = true;
-        const named = written?.namedRestartStopRunId;
-        if (stopped && named && named === marker.sourceRunId) {
-          stopped.revokeNamedStop = async () => {
-            await patchSessionEntryCore(
-              target,
-              (latest) =>
-                isSameSessionOccurrence(latest, entry) &&
-                currentNamedRestartStopRunId(latest) === named
-                  ? { namedRestartStopRunId: undefined }
-                  : null,
-              {
-                requireWriteSuccess: true,
-                skipMaintenance: true,
-                assertCommitAllowed: assertCurrent,
-              },
-            );
-          };
-        }
+        registerNamedStopRevocation(
+          target,
+          entry,
+          marker,
+          stopped && { turn: stopped, assertCurrent },
+          written?.namedRestartStopRunId,
+        );
       },
     },
   );
@@ -205,6 +223,7 @@ export function resolveInterruptedShellNoticeRoute(
 
 export async function recordInterruptedShellNotice(
   params: InterruptedShellTarget & {
+    stopSelection?: RestartStopCommit;
     text: string;
     deliver?: (
       route: NonNullable<PendingSessionShellCalls["notice"]>,
@@ -258,14 +277,32 @@ export async function recordInterruptedShellNotice(
       await params.deliver?.(route, idempotencyKey, check);
     }
     check();
+    const selection = params.stopSelection;
+    if (selection) {
+      selection.turn.waitingRunId = undefined;
+    }
     const acknowledged = await applySessionEntryOperation(
       target,
-      { kind: "shell-call", runId, expected, acknowledged: { marker, pending } },
+      {
+        kind: "shell-call",
+        runId,
+        expected: { ...expected, activeWriterRunId: entry.activeWriterRunId },
+        acknowledged: { marker, pending, namedStopRunId: selection?.turn.namedStopRunId },
+      },
       {
         skipMaintenance: true,
         preserveActivity: true,
         requireWriteSuccess: true,
         assertCommitAllowed: assertCurrent,
+        onCommitted: (written) => {
+          registerNamedStopRevocation(
+            target,
+            entry,
+            marker,
+            selection,
+            written?.namedRestartStopRunId,
+          );
+        },
       },
     );
     if (

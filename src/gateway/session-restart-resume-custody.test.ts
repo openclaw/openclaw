@@ -24,7 +24,10 @@ import * as runGeneration from "../agents/subagents/registry/subagent-run-genera
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
@@ -147,6 +150,7 @@ it("only restores a batch of private results blocked by the acknowledged named S
 });
 
 it.each([
+  { requester: "pending shell then session Stop", ended: false, correction: false },
   { requester: "named then session Stop", ended: false, correction: false },
   { requester: "preserved", ended: false, correction: false },
   { requester: "preserved without a row", ended: false, correction: false },
@@ -268,7 +272,8 @@ it.each([
             },
           });
         }
-        const broadened = requester === "named then session Stop";
+        const shell = requester === "pending shell then session Stop";
+        const broadened = shell || requester === "named then session Stop";
         const stopped =
           broadened || requester === "preserved" || failedPeer || replaced || unstaged || clear;
         if (stopped) {
@@ -308,6 +313,13 @@ it.each([
                     },
                   }),
           });
+          if (shell) {
+            await applySessionEntryOperation(target, {
+              kind: "shell-call",
+              runId: "interrupted",
+              call: { callId: "unresolved", key: "unresolved-receipt" },
+            });
+          }
         }
         if (correction === "scope") {
           replaceSessionEntrySync(target, { ...entry, lifecycleRestartScope: "previous" });
@@ -557,10 +569,15 @@ it.each([
               }
               const acknowledge = restartRecovery.acknowledgeRestartResumeMarker;
               using marker = vi.spyOn(restartRecovery, "acknowledgeRestartResumeMarker");
+              const notify = restartRecovery.recordInterruptedShellNotice;
+              using notice = shell
+                ? vi.spyOn(restartRecovery, "recordInterruptedShellNotice")
+                : undefined;
               if (broadened) {
-                marker.mockImplementationOnce(async (...args) => {
-                  const confirmed = await acknowledge(...args);
-                  expect(confirmed).toBe(true);
+                const stale = capture(target.storePath);
+                const broaden = async () => {
+                  expect(capture(target.storePath).turns).toHaveLength(0);
+                  expect(stale.stop("preserve", "interrupted")).toBe(false);
                   expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
                     namedRestartStopRunId: "interrupted",
                     lastRunId: "interrupted",
@@ -574,8 +591,22 @@ it.each([
                     context.resolveGatewayContext,
                   );
                   expect(joined.stop()).toBe(true);
-                  return confirmed;
-                });
+                };
+                if (notice) {
+                  notice.mockImplementationOnce(async (params) => {
+                    const count = await notify(params);
+                    expect(count).toBe(1);
+                    await broaden();
+                    return count;
+                  });
+                } else {
+                  marker.mockImplementationOnce(async (...args) => {
+                    const confirmed = await acknowledge(...args);
+                    expect(confirmed).toBe(true);
+                    await broaden();
+                    return confirmed;
+                  });
+                }
               }
               if (requester === "replaced before commit" || replacedTerminal) {
                 marker.mockImplementationOnce(async (...args) => {
@@ -610,7 +641,10 @@ it.each([
               ).toBe(true);
               await stop.settle();
               if (broadened) {
-                expect(marker).toHaveBeenCalledOnce();
+                expect(notice ?? marker).toHaveBeenCalledOnce();
+                if (notice) {
+                  expect(marker).not.toHaveBeenCalled();
+                }
                 const settled = await readSessionEntryReadOnlyInWorker(target);
                 expect(settled).toMatchObject({ status: "killed", lastRunId: "interrupted" });
                 expect(settled?.namedRestartStopRunId).toBeUndefined();

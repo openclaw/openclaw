@@ -1,5 +1,8 @@
 import { channelDisabledReason } from "../channels/account-config-enabled.js";
-import { recordInterruptedShellNotice } from "../config/sessions/session-restart-recovery.js";
+import {
+  recordInterruptedShellNotice,
+  type RestartStopCommit,
+} from "../config/sessions/session-restart-recovery.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
@@ -13,6 +16,7 @@ export async function pauseInterruptedShellTurn(params: {
   marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
   assertCurrent: () => void;
   transcriptOnly?: boolean;
+  stopSelection?: RestartStopCommit;
 }): Promise<number> {
   return recordInterruptedShellNotice({
     ...params,
