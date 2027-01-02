@@ -108,6 +108,34 @@ describe("doctor state integrity", () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
   });
 
+  it("reports only the conflicting state folder in the active .env without changing it", async () => {
+    const other = path.join(tempHome, "other");
+    fs.mkdirSync(other);
+    for (const dir of [stateDir, other]) {
+      fs.writeFileSync(path.join(dir, "openclaw.json"), "{}");
+    }
+    const file = path.join(stateDir, ".env");
+    const contents = 'OTHER_ENTRY=unrelated-marker\nOPENCLAW_STATE_DIR="~/other"\n';
+    fs.writeFileSync(file, contents);
+    const text = await runStateIntegrityText({});
+    expect(text).toContain(`Doctor is using ${stateDir}`);
+    expect(text).toContain(`${file} sets OPENCLAW_STATE_DIR to ${other}`);
+    expect(text).toContain("Both folders contain OpenClaw data.");
+    expect(text).toContain("same profile");
+    expect(text).not.toContain("unrelated-marker");
+    expect(fs.readFileSync(file, "utf8")).toBe(contents);
+    expect(fs.readdirSync(other)).toEqual(["openclaw.json"]);
+  });
+
+  it.each(["~/.openclaw/", "~/alias", "", "# ignored"])(
+    "keeps quiet when the profile .env has no conflict (%s)",
+    async (value) => {
+      fs.symlinkSync(stateDir, path.join(tempHome, "alias"), "junction");
+      fs.writeFileSync(path.join(stateDir, ".env"), `OPENCLAW_STATE_DIR=${value}\n`);
+      expect(await runStateIntegrityText({})).not.toContain("Doctor is using");
+    },
+  );
+
   it("reports a missing state directory without skipping config permission findings", () => {
     fs.rmdirSync(stateDir);
     const configPath = path.join(tempHome, "openclaw.json");

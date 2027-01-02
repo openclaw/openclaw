@@ -55,7 +55,8 @@ Put command options after the command, for example `openclaw status --json`. Glo
 flags can come before it.
 
 `--profile` replaces the state and config paths of another profile. Paths that you
-set yourself are kept.
+set yourself are kept. If the active folder's `.env` names another
+`OPENCLAW_STATE_DIR`, `openclaw doctor` shows both paths without switching folders.
 
 After `--`, everything that starts with a dash is treated as a value, not a flag.
 
