@@ -517,7 +517,7 @@ describe("shared memory gateway", () => {
         { size: 5_000, ...(end === "stopped" ? { before: stop } : { refuse: true }) },
       ]);
       await chat.client.request("agent.wait", { runId, timeoutMs: 90_000 }, { timeoutMs: 95_000 });
-      expect(compactions(key)).toBe(1);
+      await until(() => expect(compactions(key)).toBe(1));
       await until(() => expect(count("notes")).toBe(1));
       expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
       await until(() => expect(stored(key)?.idleSummary).toBeUndefined());

@@ -11,7 +11,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { scheduleSessionMaintenance } from "./run.js";
+import { scheduleSessionMaintenance, type SessionMaintenanceRequest } from "./run.js";
 
 export const memory = {
   runMemoryFlushIfNeeded: vi.fn(async (_params: { replyOperation?: ReplyOperation }) => ({})),
@@ -44,7 +44,11 @@ export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
     if (!write) {
       throw new Error("Maintenance fixture source inventory is unavailable");
     }
-    const request = { ...input, sourceTarget, sourceIdentities: write.identities };
+    const request: SessionMaintenanceRequest = {
+      ...input,
+      sourceTarget,
+      sourceIdentities: write.identities,
+    };
     const schedule = (
       afterOwnerSettles?: Promise<boolean>,
       resolveGatewayContext?: () => GatewayRequestContext | undefined,
