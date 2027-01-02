@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { jobToForm } from "../../lib/cron/form.ts";
 import type { CronFormState } from "../../lib/cron/types.ts";
 import { DEFAULT_CRON_FORM } from "../../test-helpers/cron.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { text, testId } from "./cron-assertions.test-support.ts";
+import { createGateway } from "./cron-page.test-support.tsx";
 import type { CronProps } from "./view-types.ts";
 import {
   createCronViewJob as createJob,
@@ -35,6 +37,21 @@ function expectInvalidField(container: Element, id: string, errorId: string, mes
 }
 
 describe("cron view activity", () => {
+  it("reserves the detail column instead of offering to create a task during startup", async () => {
+    const gateway = createGateway(createTestGatewayClient(vi.fn()), false);
+    gateway.emitSnapshot({ phase: "connecting" });
+    const pending = await renderView({
+      gateway,
+      unresolvedJob: true,
+      connected: false,
+      jobsLoaded: false,
+    });
+    expect(
+      pending.querySelector('.settings-page [role="status"]')?.getAttribute("aria-label"),
+    ).toBe("Connecting");
+    expect(pending.querySelector(".cron-overview-empty")).toBeNull();
+  });
+
   it("names runs when loading more activity instead of automations", async () => {
     const pending = await renderView({ activityOpen: true, runsState: "pending" });
     expect(text(pending, testId("cron-runs-loading"))).toBe("Loading runs…");
@@ -237,7 +254,9 @@ describe("cron view editor", () => {
     });
     expect(findToggleByLabel(container, "Check a condition first")).toBeNull();
     expect(container.querySelector("#cron-trigger-script")).toBeNull();
-    expect(container.textContent).toContain("Clear the saved condition check");
+    expect(container.textContent).toContain(
+      "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
+    );
     const payload = getElement(container, "#cron-payload-text", HTMLPreElement);
     expect(payload.textContent).toBe(script);
     await waitForSolid(() => expect(text(payload, ".hljs-keyword")).toBe("const"));

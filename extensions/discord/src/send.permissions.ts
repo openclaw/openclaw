@@ -132,9 +132,6 @@ async function resolveChannelPermissionSubject(rest: RequestClient, channel: API
   return channel;
 }
 
-/**
- * Fetch guild-level permissions for a user. This does not include channel-specific overwrites.
- */
 export async function fetchMemberGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -151,7 +148,6 @@ export async function fetchMemberGuildPermissionsDiscord(
     }
     return resolveMemberGuildPermissionBits({ guildId, roles: rolesById(guild), member });
   } catch {
-    // Not a guild member, guild not found, or API failure.
     return null;
   }
 }
@@ -200,22 +196,34 @@ async function checkMemberChannelPermissions(
 async function canViewChannel(
   permissions: bigint,
   channel: APIChannel,
-  rest: RequestClient,
-  userId: string,
+  readThreadMember: () => Promise<unknown>,
 ): Promise<boolean> {
-  if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
-    return false;
+  return (
+    hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel) &&
+    (channel.type !== ChannelType.PrivateThread ||
+      hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads) ||
+      (await readThreadMember().then(
+        () => true,
+        () => false,
+      )))
+  );
+}
+
+export async function canReadDiscordChannelHistory(
+  params: Parameters<typeof resolveMemberChannelPermissionBits>[0] & {
+    guild: Pick<APIGuild, "owner_id">;
+    source: APIChannel;
+  },
+  readThreadMember: () => Promise<unknown>,
+): Promise<boolean> {
+  if (params.guild.owner_id === params.userId) {
+    return true;
   }
-  if (channel.type === ChannelType.PrivateThread) {
-    if (!hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)) {
-      try {
-        await getThreadMember(rest, channel.id, userId);
-      } catch {
-        return false;
-      }
-    }
-  }
-  return true;
+  const permissions = resolveMemberChannelPermissionBits(params);
+  return (
+    hasPermissionBit(permissions, PermissionFlagsBits.ReadMessageHistory) &&
+    (await canViewChannel(permissions, params.source, readThreadMember))
+  );
 }
 
 export async function canViewDiscordGuildChannel(
@@ -229,11 +237,11 @@ export async function canViewDiscordGuildChannel(
     channelId,
     userId,
     opts,
-    (permissions, channel, rest) => canViewChannel(permissions, channel, rest, userId),
+    (permissions, channel, rest) =>
+      canViewChannel(permissions, channel, () => getThreadMember(rest, channel.id, userId)),
   );
 }
 
-/** Fresh facts for one fork qualification; callers must not retain them for creation. */
 export async function fetchThreadForkPermissionsDiscord(
   guildId: string,
   source: APIThreadChannel,
@@ -251,21 +259,10 @@ export async function fetchThreadForkPermissionsDiscord(
   opts.signal?.throwIfAborted();
   const bot = await getGuildMember(rest, guildId, botId);
   opts.signal?.throwIfAborted();
-  // Thread visibility and history inherit the same parent overwrites; private
-  // membership remains a separate check, shared with ordinary channel visibility.
-  const requesterPermissions =
-    guild.owner_id === userId
-      ? ALL_PERMISSIONS
-      : resolveMemberChannelPermissionBits({
-          guildId,
-          userId,
-          guild,
-          member: requester,
-          channel: parent,
-        });
-  const requesterCanRead =
-    hasPermissionBit(requesterPermissions, PermissionFlagsBits.ReadMessageHistory) &&
-    (await canViewChannel(requesterPermissions, source, rest, userId));
+  const requesterCanRead = await canReadDiscordChannelHistory(
+    { guildId, userId, guild, member: requester, channel: parent, source },
+    () => getThreadMember(rest, source.id, userId),
+  );
   opts.signal?.throwIfAborted();
   return {
     requesterCanRead,
@@ -281,10 +278,6 @@ export async function fetchThreadForkPermissionsDiscord(
   };
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or any required permission bit
- * after applying channel/category overwrites.
- */
 export async function hasAnyChannelPermissionDiscord(
   guildId: string,
   channelId: string,
@@ -373,9 +366,6 @@ export async function canManageGuildRoleDiscord(
   }
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or the required permission bits.
- */
 async function hasGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -391,9 +381,6 @@ async function hasGuildPermissionsDiscord(
   );
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or any required permission bit.
- */
 export async function hasAnyGuildPermissionDiscord(
   guildId: string,
   userId: string,
@@ -403,9 +390,6 @@ export async function hasAnyGuildPermissionDiscord(
   return await hasGuildPermissionsDiscord(guildId, userId, requiredPermissions, "some", opts);
 }
 
-/**
- * Returns true when the user has ADMINISTRATOR or all required permission bits.
- */
 export async function hasAllGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -417,7 +401,7 @@ export async function hasAllGuildPermissionsDiscord(
 
 export async function fetchChannelPermissionsDiscord(
   channelId: string,
-  opts: DiscordReactOpts,
+  opts: DiscordReactOpts & { includeMessagePolicyContext?: boolean },
 ): Promise<DiscordPermissionsSummary> {
   opts.signal?.throwIfAborted();
   const rest = resolveDiscordRest(opts);
@@ -456,6 +440,21 @@ export async function fetchChannelPermissionsDiscord(
   return {
     channelId,
     guildId,
+    // Operator diagnostics need these facts; ordinary permission reads retain
+    // their existing public response instead of exposing diagnostic context.
+    ...(opts.includeMessagePolicyContext
+      ? {
+          channelName: "name" in channel ? (channel.name ?? undefined) : undefined,
+          guildName: guild.name,
+          parentId: isDiscordThreadChannelType(channelType) ? permissionChannel.id : undefined,
+          parentName:
+            isDiscordThreadChannelType(channelType) && "name" in permissionChannel
+              ? (permissionChannel.name ?? undefined)
+              : undefined,
+          threadOwnerId: "owner_id" in channel ? channel.owner_id : undefined,
+          botId,
+        }
+      : {}),
     permissions: bitfieldToPermissions(permissions),
     raw: permissions.toString(),
     isDm: false,

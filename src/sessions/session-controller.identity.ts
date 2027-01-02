@@ -15,7 +15,6 @@ const AMBIGUITY_REMINDER_MS = 60_000;
 type AmbiguityWarning = { membership: string; warnedAt: number };
 const warningsByLookup = new LruCache<LruCache<AmbiguityWarning>>(256);
 
-// Cap retained text even for unusually long selectors or large sets of conflicting owners.
 function warningToken(value: string): string {
   return value.length <= 1024 ? value : createHash("sha256").update(value, "utf16le").digest("hex");
 }
@@ -38,7 +37,6 @@ export function reportSessionControllerAmbiguity(
     warnings = new LruCache<AmbiguityWarning>(8);
     warningsByLookup.set(lookup, warnings);
   }
-  // A store can select additional aliases and resolve independently of a key-only lookup.
   const scope = target
     ? warningToken(
         JSON.stringify([
@@ -69,7 +67,6 @@ export function reportSessionControllerAmbiguity(
   diag.warn(`ambiguous session controller identity: ${field}=${key} entryIds=${entryIds}`);
 }
 
-/** Reads logical identity from an exact reserved or adopted controller source. */
 export function getSessionControllerSourceIdentity(input: SessionControllerInput): Readonly<{
   sessionId: string;
   sessionKey: string;
@@ -129,9 +126,6 @@ export function hasSessionControllerIdentity(sessionId: string): boolean {
   );
 }
 
-/** Session IDs can overlap across stores or reused incarnations. Key lookup can
- * also overlap while logicalAliases, updateSessionKey moves, and updateSessionId
- * lineage retain old and new identities. */
 export function resolveReplyRunForCurrentSessionId(sessionId: string): ReplyRunIdentityResolution {
   const id = normalizeOptionalString(sessionId);
   if (!id) {

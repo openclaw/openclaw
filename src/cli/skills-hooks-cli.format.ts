@@ -19,7 +19,6 @@ const UNSAFE_CONTROL_CHAR_REGEX = new RegExp(
   "g",
 );
 
-/** Keep description whitespace while removing terminal controls, including stray escapes. */
 export function sanitizeCliDescriptorText(value: string): string {
   return stripAnsi(value)
     .replace(REMAINING_ESC_SEQUENCE_REGEX, "")
@@ -30,8 +29,12 @@ export function formatInventoryListCommand(
   inventory: "skills" | "hooks",
   agentId?: string,
 ): string {
+  return formatInventoryCommand(`openclaw ${inventory} list`, agentId);
+}
+
+export function formatInventoryCommand(command: string, agentId?: string): string {
   const scope = agentId === undefined ? "" : ` --agent ${normalizeAgentId(agentId)}`;
-  return formatCliCommand(`openclaw ${inventory} list${scope}`);
+  return formatCliCommand(`${command}${scope}`);
 }
 
 export function formatCliStatusTable(params: {
@@ -76,7 +79,6 @@ export function formatCliRequirements(
       const missing = status.missing[key];
       let value: string;
       if (key === "anyBins" || key === "os") {
-        // Missing arrays describe the whole alternative group, not individual availability.
         const prefix = key === "anyBins" ? "any of: " : "";
         value = formatStatus(`(${prefix}${required.join(", ")})`, missing.length === 0);
       } else if (key === "config" && configChecks) {

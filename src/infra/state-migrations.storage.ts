@@ -16,7 +16,6 @@ export function archiveLegacyImportSource(params: {
   }
   try {
     let sourceSha256: string | undefined;
-    // By default, reuse identical archives, including numbered collisions from earlier runs.
     for (let index = 1; ; index++) {
       const targetPath =
         index === 1 ? `${params.sourcePath}.migrated` : `${params.sourcePath}.migrated.${index}`;
@@ -35,7 +34,6 @@ export function archiveLegacyImportSource(params: {
       if (params.deduplicate === false) {
         continue;
       }
-      // Legacy sources can exceed whole-file allocation limits; hash only collisions.
       sourceSha256 ??= sha256FileSync(params.sourcePath);
       if (sourceSha256 === sha256FileSync(targetPath)) {
         fs.rmSync(params.sourcePath, { force: true });

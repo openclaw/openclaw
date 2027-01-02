@@ -34,7 +34,6 @@ export const databaseEngineAdapters: {
   sqlite: {
     openConnection: ({ anchor }) => observeConnection(anchor),
     schema: {
-      // The store's existing SQLite schema/migration owner runs unchanged at open.
       bootstrap: (store) => store.openSqlite(),
     },
   },
@@ -96,6 +95,16 @@ export const databaseEngineAdapters: {
         }
       },
       migrate: (store, from, db) => {
+        const withdrawal = store.schema.postgresWithdrawal;
+        if (withdrawal && from === withdrawal.version) {
+          db.exec(withdrawal.sql);
+          db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+            store.schema.version,
+            store.schema.id,
+          );
+          verifyAndRecordPostgresSchema(db, store.namespace!, store.schema);
+          return;
+        }
         if (from > store.schema.version) {
           throw new Error(
             `PostgreSQL ${store.schema.id} schema ${from} is newer than this build (expected ${store.schema.version}); use a compatible binary, or reverse-port with a compatible binary before downgrading.`,
@@ -148,7 +157,6 @@ export const databaseEngineAdapters: {
             ),
           );
           db.exec(migration.sql);
-          // A step never lowers the floor the store already records.
           const minReader = Math.min(
             version,
             Math.max(
@@ -185,7 +193,6 @@ export const databaseEngineAdapters: {
   },
 };
 
-/** Worker envelopes need a transaction only on PostgreSQL; native SQLite statements stay identical. */
 export function runEngineWorkerWrite<T>(
   input: DatabaseEngineInput,
   operation: () => T,
@@ -203,7 +210,6 @@ export function runEngineStoreReadSnapshot<T>(
     : runSqliteDeferredTransactionSync(db, operation);
 }
 
-/** Dedicated streaming readers retain this snapshot until their last host acknowledgement. */
 export function beginEngineStoreReadSnapshot(db: DatabaseSync | PostgresSqlConnection): {
   close: () => void;
 } {

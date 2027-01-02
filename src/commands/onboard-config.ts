@@ -86,9 +86,6 @@ export function resolveOnboardingWorkspaceConflict(
   };
 }
 
-// Deliberately writes no session.dmScope: the schema default "main" (one rolling
-// personal-agent session across channels) is the product default. Multi-user DM
-// isolation is opt-in; `openclaw security audit` nudges it when traffic warrants.
 export function applyLocalSetupWorkspaceConfig(
   baseConfig: OpenClawConfig,
   workspaceDir: string,
@@ -127,7 +124,6 @@ export function applyLocalSetupWorkspaceConfig(
   };
 }
 
-/** Says which tool profile the agent ends setup with, what it allows, and how to widen it. */
 export function describeSetupToolProfile(
   config: OpenClawConfig,
   agentId: string,
@@ -139,7 +135,6 @@ export function describeSetupToolProfile(
     return undefined;
   }
   const parts = [`Tool profile: ${profile} (${profilePath}).`, TOOL_PROFILE_SUMMARIES[profile]];
-  // Setup keeps allow, alsoAllow, deny and provider policies; they change what the profile gives.
   const agentTools = policy.agentId ? resolveAgentConfig(config, policy.agentId)?.tools : undefined;
   const otherSettings = [
     ...listToolPolicyKeys(config.tools, "tools"),

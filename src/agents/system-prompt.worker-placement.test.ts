@@ -3,7 +3,7 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 
-function renderPrompt(params: Partial<PromptParams> = {}) {
+function renderPrompt(params: Partial<PromptParams>) {
   return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", ...params });
 }
 
@@ -31,6 +31,9 @@ describe("buildAgentSystemPrompt with worker-placed session tools", () => {
       toolNames: ["sessions_spawn", "sessions_create"],
     });
     expect(local).toContain("hidden `sessions_spawn` children");
+    expect(local).toContain("independent session or task");
+    expect(local).toContain("Sidebar if allowed: `sessions_spawn` visible, no group.");
+    expect(worker).not.toContain("Sidebar if allowed:");
     expect(worker).toContain("## Session routing");
     expect(worker).toContain("visible `sessions_spawn` children");
     expect(worker).not.toContain("hidden `sessions_spawn` children");

@@ -1,4 +1,3 @@
-// OC Path tests cover oc path parse edges plugin behavior.
 import { describe, expect, it } from "vitest";
 import { OcPathError, formatOcPath, isPattern, parseOcPath } from "../../oc-path.js";
 
@@ -26,6 +25,10 @@ describe("oc-path-parse-edges", () => {
       'oc://config.jsonc/items/"$last"',
       "oc://config.jsonc/items/*",
       "oc://config.jsonc/items/**",
+      "oc://config.jsonc/items.*.name",
+      "oc://config.jsonc/paths/+*",
+      "oc://config.jsonc/paths/+**",
+      "oc://config.jsonc/paths/types*",
       "oc://config.jsonc/items/+key",
       "oc://config.jsonc/items/#0",
       String.raw`oc://config.jsonc/items/"a\"b\\c/d.e?f"`,

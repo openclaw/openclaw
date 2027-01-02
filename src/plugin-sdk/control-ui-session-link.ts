@@ -1,8 +1,6 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
 
 type SessionHeaderLink = { url: string; label: string };
-// Current hosts pass only BoardGetParams; `session` stays optional so 2026.10.1
-// callers still type-check against today's session-header accessory mount.
 type SessionHeaderLinkContext = {
   signal: AbortSignal;
   presented: boolean;
@@ -33,7 +31,6 @@ export function createSessionHeaderLink(
     link.className = "plugin-session-header-link";
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    // Header links navigate directly, bypassing the host's link-reader preview/menu.
     link.dataset.linkReaderExternal = "";
     let disposed = false;
     const dispose = () => {

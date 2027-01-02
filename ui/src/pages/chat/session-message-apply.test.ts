@@ -105,7 +105,7 @@ it("leaves the active run assistant message on the terminal stream path", () => 
 });
 
 it.each(
-  ["commentary", "tool image"].flatMap((kind) =>
+  ["commentary", "matching commentary", "tool image", "tool text"].flatMap((kind) =>
     ["metadata", "conflicting envelope", "client correlation"].map((authority) => ({
       kind,
       authority,
@@ -119,7 +119,7 @@ it.each(
     __openclaw: { id: "current-user", idempotencyKey: `${runId}:user`, seq: 1 },
   };
   const message = {
-    ...(kind === "commentary"
+    ...(kind.endsWith("commentary")
       ? {
           role: "assistant",
           stopReason: "toolUse",
@@ -132,7 +132,10 @@ it.each(
           role: "toolResult",
           toolCallId: "image-a",
           toolName: "read",
-          content: [{ type: "image", artifactId: "image-artifact", mimeType: "image/png" }],
+          content:
+            kind === "tool image"
+              ? [{ type: "image", artifactId: "image-artifact", mimeType: "image/png" }]
+              : [{ type: "text", text: "Completed script output" }],
         }),
     __openclaw: {
       id: "current-message",
@@ -140,10 +143,12 @@ it.each(
       ...(authority === "client correlation" ? {} : { runId }),
     },
   };
+  const stream =
+    kind === "matching commentary" ? "Checking the repository." : "Continuing the current reply.";
   const { state } = createSessionEventState({
     chatMessages: [currentUser],
     chatRunId: runId,
-    chatStream: "Continuing the current reply.",
+    chatStream: stream,
   });
 
   emitGatewayEvent(state, "session.message", {
@@ -158,7 +163,9 @@ it.each(
 
   expect(state.chatMessages).toEqual([currentUser, ...(authority === "metadata" ? [message] : [])]);
   expect(state.chatRunId).toBe(runId);
-  expect(state.chatStream).toBe("Continuing the current reply.");
+  expect(state.chatStream).toBe(
+    kind === "matching commentary" && authority === "metadata" ? null : stream,
+  );
 });
 
 it.each([

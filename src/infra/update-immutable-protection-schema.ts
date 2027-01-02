@@ -38,7 +38,6 @@ const pathProof = z.strictObject({
   ),
 });
 
-/** Recovery retains fingerprints and path facts, never config values or credentials. */
 export const ImmutableProtectionSnapshotSchema = z.strictObject({
   capturedAtMs: z.number().int().nonnegative(),
   auditBoundary: hash.nullable(),

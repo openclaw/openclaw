@@ -24,7 +24,6 @@ describe("human mention text ownership", () => {
     expect(updateHumanMentions(previous, "@Alex", [alex, otherAlex], input)).toEqual([
       { ...otherAlex, start: 0, end: 5 },
     ]);
-    // Undo/programmatic edits with no exact range must not guess a same-name identity.
     expect(updateHumanMentions(previous, "@Alex", [alex, otherAlex])).toEqual([]);
   });
 
@@ -49,7 +48,6 @@ describe("human mention text ownership", () => {
     );
     expect(merged).toEqual([alex, later]);
     expect(merged[0]).toBe(alex);
-    // A later span still gets its mapped copy when the edit has zero length delta.
     expect(merged[1]).not.toBe(later);
     expect(
       withHumanMentionEdit(next, [], input, () =>
@@ -61,6 +59,22 @@ describe("human mention text ownership", () => {
         updateHumanMentions(previous, next, [alex, later], input),
       ),
     ).toEqual([alex, later]);
+  });
+
+  it("restores the outer mention edit when a nested edit throws", () => {
+    const text = "@Alex";
+    const input = { value: text, start: 0, end: text.length, inputType: "insertFromPaste" };
+    const recipients = () => updateHumanMentions(text, text, [alex], input);
+    const restored = withHumanMentionEdit(text, [alex], input, () => {
+      expect(() =>
+        withHumanMentionEdit(text, [], input, () => {
+          throw new Error("edit interrupted");
+        }),
+      ).toThrow("edit interrupted");
+      return recipients();
+    });
+    expect(restored).toEqual([alex]);
+    expect(recipients()).toEqual([]);
   });
 
   it("normalizes submission whitespace without changing UTF-16 recipient positions", () => {

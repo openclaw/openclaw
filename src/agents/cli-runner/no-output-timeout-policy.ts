@@ -20,8 +20,6 @@ export function resolveCliNoOutputTimeoutDecision(params: CliNoOutputTimeoutPoli
   error: FailoverError;
 } {
   const toolWork = params.cliTimeout.activeToolCount + params.cliTimeout.backgroundTaskCount > 0;
-  // Native compaction is silent but busy, so it is outstanding work like any blocked
-  // call and inherits the same grace that work already holds on this path.
   const outstandingWork = toolWork || params.cliTimeout.compactionActive === true;
   const graceMs = params.outstandingWorkGraceMs;
   const deferMs =

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-// Discord tests cover agent components.wildcard plugin behavior.
 import { describe, expect, it } from "vitest";
 import { buildDiscordComponentCustomId, buildDiscordModalCustomId } from "../components.js";
 import { createDiscordComponentControls, createDiscordComponentModal } from "./agent-components.js";

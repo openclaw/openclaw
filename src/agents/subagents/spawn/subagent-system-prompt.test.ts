@@ -13,21 +13,33 @@ function buildEnvelope(overrides: Partial<Parameters<typeof buildSubagentSpawnEn
   });
 }
 
-it("gives child and requester the same collector contract", () => {
+it("tells the requester how to collect and keeps the child's collector contract neutral", () => {
   const { systemPrompt, message, acceptedNote } = buildEnvelope({ completionMode: "collector" });
   for (const guidance of [message, acceptedNote ?? ""]) {
     expect(guidance).toMatch(/Collector run: no completion notification/);
-    expect(guidance).toContain("collector wait capability");
-    expect(guidance).not.toMatch(
-      /auto-announce|auto-reported|sessions_yield|agents_wait|`message`|NO_REPLY/,
-    );
+    expect(guidance).not.toMatch(/auto-announce|auto-reported|sessions_yield|`message`|NO_REPLY/);
   }
-  expect(systemPrompt).toContain("Your final reply is the task result.");
+  expect(message).toContain("collector wait capability");
+  expect(message).not.toContain("agents_wait");
+  expect(acceptedNote).toMatch(/agents_wait, passing this receipt's runId in ids/);
+  expect(acceptedNote).toMatch(
+    /If this receipt is JSON text, parse it first and use JSON\.parse\(receipt\)\.runId/,
+  );
+  expect(systemPrompt).toContain(
+    "- When the task is done, your final reply is the task result. If you are blocked on a fact or decision you cannot get from available information or permitted tools, finish independent work, then stop and say exactly what you need.",
+  );
+  expect(message).not.toContain("the requester can answer it in this session");
+  const askHint = 'waitFor:"message" and the question as acknowledgment';
+  expect(message).not.toContain(askHint);
+  expect(buildEnvelope({ completionMode: "quiet" }).message).not.toContain(askHint);
+  const announced = buildEnvelope({ completionMode: "announce" });
+  expect(announced.message).toContain(askHint);
+  expect(announced.acceptedNote).not.toContain(askHint);
   expect(systemPrompt.length).toBeLessThan(4_000);
   expect(stripInternalRuntimeContext(message)).toBe(task);
   expect(`${systemPrompt}\n${message}`.match(/UNIQUE_TASK/g)).toHaveLength(1);
   expect(systemPrompt).toMatch(/\[Subagent Task\].*current child session/);
-  expect(systemPrompt).toMatch(/inherited task envelopes.*background reference/);
+  expect(systemPrompt).toMatch(/Inherited task envelopes.*background reference/);
   expect(buildEnvelope({ completionMode: "collector", soleCollectorChild: true })).toEqual({
     systemPrompt,
     message,
@@ -37,12 +49,12 @@ it("gives child and requester the same collector contract", () => {
 
 it("preserves leaf worker ownership at depth 2/2", () => {
   const { systemPrompt } = buildEnvelope({ childDepth: 2, maxSpawnDepth: 2 });
-  expect(systemPrompt).toContain("spawned by parent orchestrator");
-  expect(systemPrompt).not.toContain("May delegate descendants");
-  expect(systemPrompt).toContain("Leaf worker: cannot spawn");
-  expect(systemPrompt).toContain("Truncation notice");
+  expect(systemPrompt).toContain("The parent orchestrator spawned you as a subagent");
+  expect(systemPrompt).not.toContain("You may delegate");
+  expect(systemPrompt).toContain("You are a leaf worker and cannot spawn children.");
+  expect(systemPrompt).toContain("After a truncation notice");
   expect(systemPrompt).toContain("offset/limit");
-  expect(systemPrompt).toContain("no full cat");
+  expect(systemPrompt).toContain("not a full cat");
 });
 
 it("describes private completion consistently for child and parent", () => {
@@ -86,23 +98,41 @@ it("limits cron receipt suppression to announcing runs", () => {
 
 it("keeps per-spawn identity out of the system prompt so prompts stay cacheable", () => {
   const stablePrompt = buildEnvelope().systemPrompt;
+  expect(buildEnvelope({ runTimeoutSeconds: 0 }).message).not.toContain("Run budget:");
   for (const id of ["first", "second"]) {
     const envelope = buildEnvelope({
       childSessionKey: `agent:main:subagent:${id}`,
       requesterSessionKey: `agent:main:dashboard:${id}`,
       requesterOrigin: { channel: "webchat" },
       label: `worker-${id}`,
+      runTimeoutSeconds: 42,
     });
     for (const fact of [
       `- Your session: agent:main:subagent:${id}.`,
       `- Requester session: agent:main:dashboard:${id}.`,
       "- Requester channel: webchat.",
       `- Label: worker-${id}`,
+      "Run budget: at most 42 seconds",
     ]) {
       expect(envelope.systemPrompt).not.toContain(fact);
       expect(envelope.message).toContain(fact);
     }
     expect(stripInternalRuntimeContext(envelope.message)).toBe(task);
     expect(envelope.systemPrompt).toBe(stablePrompt);
+  }
+});
+
+it("promises continuation only to announced children of a non-subagent requester", () => {
+  const note =
+    "If you stop with a question or a missing value, the requester can answer it in this session when it may message this session and the session is kept after your run.";
+  expect(buildEnvelope().message).toContain(note);
+  expect(buildEnvelope({ completionTarget: "parent" }).message).toContain(note);
+  for (const overrides of [
+    { completionMode: "quiet" },
+    { completionMode: "thread-direct" },
+    { childDepth: 2, maxSpawnDepth: 2 },
+    { requesterSessionKey: "agent:main:cron:nightly" },
+  ] as const) {
+    expect(buildEnvelope(overrides).message).not.toContain(note);
   }
 });

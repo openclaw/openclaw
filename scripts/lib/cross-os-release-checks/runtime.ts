@@ -123,7 +123,9 @@ export async function exerciseManagedGatewayLifecycle(
   });
 }
 
-export async function startGateway(params: LaneCommandParams): Promise<GatewayHandle> {
+export async function startGateway(
+  params: LaneCommandParams & { force?: boolean },
+): Promise<GatewayHandle> {
   const launchLogOffset = readLogFileSize(params.logPath);
   const gatewayLog = createWriteStream(params.logPath, { flags: "a" });
   const useProcessGroup = process.platform !== "win32";
@@ -137,7 +139,7 @@ export async function startGateway(params: LaneCommandParams): Promise<GatewayHa
       "loopback",
       "--port",
       String(params.lane.gatewayPort),
-      "--force",
+      ...(params.force === false ? [] : ["--force"]),
     ],
     {
       cwd: params.lane.homeDir,

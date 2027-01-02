@@ -1,4 +1,3 @@
-/** Cache keys that decide which acquisitions share one physical Codex app-server client. */
 import { createHash } from "node:crypto";
 import {
   resolveCodexAppServerFallbackApiKeyCacheKey,
@@ -9,11 +8,6 @@ import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import { codexAppServerStartOptionsKey } from "./config-runtime.js";
 import type { CodexDesktopGeneration } from "./desktop-generation-owner.js";
 
-/**
- * Returns the shared-client key for start options under one acquisition's
- * auth identity, desktop generation, and runtime-artifact mode. Callers key
- * their resolved start options, and rekey after a managed fallback.
- */
 export function createSharedCodexAppServerClientKeyResolver(params: {
   startOptions: CodexAppServerStartOptions;
   agentDir?: string;
@@ -38,8 +32,6 @@ export function createSharedCodexAppServerClientKeyResolver(params: {
               allowNativeAuthFile: authRequirement === "api-key",
             })
           : undefined));
-  // Capture turns cannot inherit a normal client whose loaded bytes predate the
-  // filesystem snapshot. Keep their physical process generation separate.
   const expectedRuntimeArtifactKey = params.expectedRuntimeArtifact
     ? createHash("sha256")
         .update(params.expectedRuntimeArtifact.id)

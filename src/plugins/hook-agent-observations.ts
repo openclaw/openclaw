@@ -11,7 +11,6 @@ export function withAgentRunId<TEvent extends { runId?: string }>(
   return { ...event, runId: ctx.runId };
 }
 
-/** Terminal hooks release per-run state and settle work, even for private runs. */
 export function projectAgentEndEvent(
   event: PluginHookAgentEndEvent,
   ctx: PluginHookAgentContext,
@@ -22,7 +21,6 @@ export function projectAgentEndEvent(
   return withAgentRunId(observedEvent, ctx);
 }
 
-/** Exclude optional prompt/response observers without changing policy hooks. */
 export function withoutIncognitoLlmContent<TEvent>(
   run: (event: TEvent, ctx: PluginHookAgentContext) => Promise<void>,
 ) {

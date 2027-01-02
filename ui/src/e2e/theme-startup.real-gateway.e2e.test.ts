@@ -121,8 +121,6 @@ suite.define(() => {
             entries: { "ui.theme": "knot", "ui.themeMode": "dark" },
           }),
         ).toMatchObject({ status: "ok" });
-        // Exercise the generation overlap with genuine server responses. Only delivery
-        // timing is controlled: no preference/catalog response is manufactured.
         await suite.withPage(
           { serviceWorkers: "block", permissions: ["local-network-access"] },
           async ({ page }) => {
@@ -209,8 +207,6 @@ suite.define(() => {
                 entries: { "ui.theme": "knot", "ui.themeMode": "dark" },
               });
               await expect.poll(() => driver.evaluate(({ held }) => held)).toBe(true);
-              // The event-triggered read is now in flight when config admission
-              // advances the generation. This is the distinct regression boundary.
               await driver.evaluate((probe) => {
                 probe.ready = probe.owner.ensureRuntimeConfig(
                   probe.app.gateway.snapshot,
@@ -243,7 +239,6 @@ suite.define(() => {
             }
           },
         );
-        // A clean browser has no settings record or last-seen profile mirror.
         await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
           const url = new URL("settings/appearance", suite.server.baseUrl);
           url.hash = new URLSearchParams({ gatewayUrl: gatewayUrl.href }).toString();
@@ -325,7 +320,6 @@ suite.define(() => {
             }
           },
         );
-        // Native retargeting must preserve the target mirror before server hydration.
         await suite.withPage(
           { colorScheme: "light", viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
           async ({ page }) => {
@@ -340,7 +334,6 @@ suite.define(() => {
                 );
                 localStorage.setItem(
                   `openclaw.control.settings.v1:${scope}`,
-                  // v2026.11.4 settings.ts writes these fields under the same v1 key.
                   JSON.stringify({
                     gatewayUrl: url,
                     theme: "knot",

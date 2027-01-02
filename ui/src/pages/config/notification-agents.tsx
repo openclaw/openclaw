@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { WebPushAgentSelection } from "../../app/web-push.runtime.ts";
 import { ModalDialog } from "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
@@ -35,14 +36,12 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   const scope = createMemo(() => ({ retired: props.presentationScope }), {
     equals: (previous, next) => previous.retired === next.retired,
   });
-  // A new page/connection lifetime must not carry a selection into another target.
   const [draft, setDraft] = createSignal<Selection | undefined>(() => {
     scope();
     return undefined;
   });
   const submit = (selection: Selection) => {
     setDraft(undefined);
-    // The command owner publishes both the failure and the selection to retry.
     void Promise.resolve(
       props.onChange(
         selection.mode === "inherit" ? undefined : selection.mode === "all" ? [] : selection.ids,
@@ -80,16 +79,8 @@ export function NotificationAgentsRow(props: AgentRowProps) {
         setting={props.setting}
         title={t("configView.notifications.agents")}
         description={
-          <Show when={props.submission}>
-            {(attempt) => (
-              <span role="status">
-                {t(
-                  attempt().state === "pending"
-                    ? "common.saving"
-                    : "configView.notifications.retryAgentSelection",
-                )}
-              </span>
-            )}
+          <Show when={props.submission?.state === "pending"}>
+            <span role="status">{t("common.saving")}</span>
           </Show>
         }
         control={
@@ -129,6 +120,10 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   );
 }
 
+function normalizeAgentSearchText(value: string): string {
+  return foldSearchCase(value.normalize("NFC").toLocaleLowerCase());
+}
+
 function AgentSelectionDialog(
   props: AgentRowProps & {
     selection: Selection;
@@ -138,6 +133,7 @@ function AgentSelectionDialog(
   },
 ) {
   const [query, setQuery] = createSignal("");
+  const selectedIds = createMemo(() => new Set(props.selection.ids));
   const roster = createMemo(() => {
     const rows = (props.agentCatalog?.agentsList?.agents ?? []).map((agent) => ({
       id: agent.id,
@@ -146,7 +142,6 @@ function AgentSelectionDialog(
     }));
     return { rows, ids: new Set(rows.map((row) => row.id)) };
   });
-  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
   const options = createMemo(() => {
     const { rows, ids } = roster();
     const missing = [...new Set([...(props.agentIds ?? []), ...props.selection.ids])]
@@ -155,12 +150,19 @@ function AgentSelectionDialog(
     return missing.length ? rows.concat(missing) : rows;
   });
   const rows = createMemo(() => {
-    const search = query().trim().toLocaleLowerCase();
-    return search
-      ? options().filter((agent) =>
-          [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
-        )
-      : options();
+    const trimmed = query().trim();
+    if (!trimmed) {
+      return options();
+    }
+    const rawSearch = trimmed.toLocaleLowerCase();
+    const search = normalizeAgentSearchText(trimmed);
+    return options().filter((agent) =>
+      [agent.name, agent.id].some(
+        (value) =>
+          value.toLocaleLowerCase().includes(rawSearch) ||
+          normalizeAgentSearchText(value).includes(search),
+      ),
+    );
   });
   const blocked = () =>
     props.disabled ||
@@ -233,11 +235,10 @@ function AgentSelectionDialog(
                 {(row) => (
                   <label class="settings-row notification-agents__option" data-settings-info>
                     <Checkbox
-                      checked={props.selection.ids.includes(row().id)}
+                      checked={selectedIds().has(row().id)}
                       disabled={
                         props.disabled ||
-                        (!props.selection.ids.includes(row().id) &&
-                          props.selection.ids.length >= 128)
+                        (props.selection.ids.length >= 128 && !selectedIds().has(row().id))
                       }
                       onChange={(event) =>
                         props.onDraft({
@@ -311,16 +312,10 @@ function AgentSelectionDialog(
                 : t("configView.notifications.selectAgentRequired")}
             </div>
           </Show>
-          <Show when={props.submission}>
-            {(submission) => (
-              <p class="muted" role="status">
-                {t(
-                  submission().state === "pending"
-                    ? "common.saving"
-                    : "configView.notifications.reviewAgentSelection",
-                )}
-              </p>
-            )}
+          <Show when={props.submission?.state === "pending"}>
+            <p class="muted" role="status">
+              {t("common.saving")}
+            </p>
           </Show>
         </div>
         <openclaw-modal-actions class="oc-dialog__footer">

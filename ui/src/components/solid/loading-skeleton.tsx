@@ -8,11 +8,8 @@ import {
 import { beginNativeWindowDrag } from "../../app/native-window-drag.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-// Every chat loading frame shows the document's one boot composer in its
-// composer slot, so typing continues across frames until the chat pane adopts it.
 function BootComposer() {
   const textarea = bootComposerElement();
-  // JSX moves the existing node before the old frame's cleanup can capture it.
   snapshotBootComposerScroll();
   onSettled(() => {
     settleBootComposer();
@@ -38,8 +35,6 @@ export function LoadingSkeleton(
 ) {
   let skeleton: HTMLDivElement;
   onSettled(() => () => {
-    // Retire CSS-owned effects before detachment. Script cancel() leaves their
-    // native records retained in WebKit; keep the boot composer's geometry intact.
     skeleton.style.setProperty("--skeleton-animation", "none");
     skeleton.getAnimations({ subtree: true });
   });
@@ -91,26 +86,39 @@ export function LoadingSkeleton(
   );
 }
 
+export function LoadingSidebar() {
+  const sidebar = document.getElementById("openclaw-status-sidebar");
+  return (
+    <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
+      {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
+    </aside>
+  );
+}
+
+export function loadingRoute() {
+  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
+  const pathname = location.pathname.slice(basePath.length) || "/";
+  return /^\/new\/?$/.test(pathname)
+    ? "new"
+    : /^\/(?:(?:settings\/)?(?:sessions|worktrees)|systems|projects)\/?$/.test(pathname)
+      ? "sessions"
+      : /^\/activity\/?$/.test(pathname)
+        ? "activity"
+        : /^\/(?:automations|cron)\/?$/.test(pathname)
+          ? "cron"
+          : /^\/settings(?:\/|$)/.test(pathname)
+            ? "settings"
+            : /^\/chat(?:\/|$)/.test(pathname) &&
+                !new URLSearchParams(location.search).has("catalog")
+              ? "chat"
+              : "other";
+}
+
 export function ConnectingSplash(props: {
   status?: string;
   renderContent?: () => SolidJSX.Element;
 }) {
-  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
-  const pathname = location.pathname.slice(basePath.length) || "/";
-  // The document's inline boot frame uses this same data-free route selection.
-  const route = /^\/new\/?$/.test(pathname)
-    ? "new"
-    : /^\/(?:settings\/)?sessions\/?$/.test(pathname)
-      ? "sessions"
-      : /^\/(?:automations|cron)\/?$/.test(pathname)
-        ? "cron"
-        : /^\/settings(?:\/|$)/.test(pathname)
-          ? "settings"
-          : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
-            ? "chat"
-            : "other";
-  // The recovery document owns this static artwork and remains in the DOM across mounts.
-  const sidebar = document.getElementById("openclaw-status-sidebar");
+  const route = loadingRoute();
   return (
     <main
       class="connect-splash connect-splash--skeleton"
@@ -121,9 +129,7 @@ export function ConnectingSplash(props: {
       aria-label={props.status ?? t("common.loading")}
     >
       <div class="connect-splash__layout" onMouseDown={beginNativeWindowDrag}>
-        <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
-          {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
-        </aside>
+        <LoadingSidebar />
         <div class="connect-splash__main">
           <LoadingSkeleton composer={route === "chat"} renderContent={props.renderContent} />
           {props.status && !props.renderContent ? (

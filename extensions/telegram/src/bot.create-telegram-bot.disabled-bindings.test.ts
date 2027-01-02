@@ -43,7 +43,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   try {
-    // Also release an owner leaked by a failing constructor in the pre-fix run.
     await getTelegramThreadBindingManager(accountId)?.stop();
   } finally {
     resetInboundDedupe();

@@ -90,9 +90,12 @@ struct ControlUIHubScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.gatewayPageRecovery) private var recovery
     @State private var failedAccessBoundaryIdentity: Int?
+    @State private var documentState = AuthenticatedControlUIDocumentState()
     let page: ControlUIHubPage
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var usesNativeNavigationChrome = false
+    var isPresented = true
+    var onReturnToChat: (() -> Void)?
 
     var body: some View {
         let config = self.appModel.activeGatewayConnectConfig
@@ -104,7 +107,7 @@ struct ControlUIHubScreen: View {
         let url = self.page.url(config: config)
         let accessCookieAdmission = AuthenticatedControlUI.dashboardAccessCookieAdmission(
             url: url,
-            requiresCookie: authorization != nil,
+            requiresCookie: authorization?.requiresForegroundSignIn == true,
             cookieForURL: { authorization?.dashboardCookie($0) })
         let authScript: String?
         let authScriptProvider: (@MainActor () async -> String?)?
@@ -133,13 +136,19 @@ struct ControlUIHubScreen: View {
                     basicProxyCredentialProvider: {
                         AuthenticatedControlUI.basicProxyCredential(config: config)
                     },
+                    basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
+                    allowedMainFramePathPrefix: self.onReturnToChat == nil ? nil : url.path,
+                    onMainFrameNavigationOutsideScope: self.onReturnToChat,
+                    isPresented: self.isPresented,
+                    documentState: self.documentState,
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,
                     accessResponseCheck: authorization?.checkResponse,
                     onAccessCookieBoundaryFailure: { self.failedAccessBoundaryIdentity = webContentIdentity })
                     // Unrelated SwiftUI updates must not reload a live desktop or shell.
-                        .id(webContentIdentity)
                         .ignoresSafeArea(.container, edges: .bottom)
+                        .modifier(DashboardDocumentPresentation(state: self.documentState, page: self.page))
+                        .id(webContentIdentity)
             } else {
                 self.unavailableCard
             }

@@ -9,7 +9,20 @@ struct ChatInfoGallery: View {
     enum Tab: Hashable { case media, files }
 
     let visit: ChatInfoVisit
-    let items: [ArtifactSummary]
+    @Environment(NodeAppModel.self) private var app
+    @Environment(ChatInfoCatalog.self) private var catalog
+    private var items: [ArtifactSummary] {
+        if case let .loaded(items) = self.catalog.media { return items }
+        return []
+    }
+
+    private struct Refresh: Equatable {
+        let catalog: UUID
+        let attempt: UUID
+        let authority: UInt64
+    }
+
+    @State private var attempt = UUID()
     @State private var tab = Tab.media
     @State private var requestedID: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -24,9 +37,19 @@ struct ChatInfoGallery: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            switch self.tab {
-            case .media: self.grid
-            case .files: self.list
+            switch self.catalog.media {
+            case .loaded:
+                switch self.tab {
+                case .media: self.grid
+                case .files: self.list
+                }
+            case .loading:
+                self.visit.mediaDiscovery(.loading) {}.padding(.horizontal, 16)
+            case .failed:
+                self.visit.mediaDiscovery(.failed) {
+                    self.catalog.media = .loading
+                    self.attempt = UUID()
+                }.padding(.horizontal, 16)
             }
         }
         .safeAreaBar(edge: .top) {
@@ -41,12 +64,21 @@ struct ChatInfoGallery: View {
         .navigationTitle(Text("Media and files"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+        .task(id: Refresh(
+            catalog: self.catalog.id,
+            attempt: self.attempt,
+            authority: self.app.operatorAuthorityGeneration))
+        {
+            if case .loading = self.catalog.media {
+                await self.catalog.refreshMedia(for: self.visit, in: self.app)
+            }
+        }
         .modifier(ChatInfoArtifactViewer(visit: self.visit, items: self.items, requestedID: self.$requestedID))
     }
 
     @ViewBuilder private var grid: some View {
         if self.media.isEmpty {
-            self.empty(String(localized: "No images yet"))
+            self.empty(String(localized: "No images yet"), systemImage: "photo.on.rectangle")
         } else {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 4), spacing: 3) {
                 ForEach(self.media, id: \.id) { item in
@@ -64,15 +96,15 @@ struct ChatInfoGallery: View {
 
     @ViewBuilder private var list: some View {
         if self.files.isEmpty {
-            self.empty(String(localized: "No files yet"))
+            self.empty(String(localized: "No files yet"), systemImage: "doc")
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(self.files, id: \.id) { item in
-                    if item.id != self.files.first?.id { Divider().padding(.leading, 70) }
+                    if item.id != self.files.first?.id { Divider().padding(.leading, 52) }
                     self.row(item)
                 }
             }
-            .background(OpenClawBrand.surfaceRaised, in: .rect(cornerRadius: 24))
+            .chatSectionSurface(OpenClawBrand.surfaceRaised)
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
         }
     }
@@ -82,9 +114,7 @@ struct ChatInfoGallery: View {
         return Button { self.requestedID = item.id } label: {
             HStack(spacing: 14) {
                 Image(systemName: ChatInfoMedia.symbol(for: item)).font(OpenClawType.body)
-                    .foregroundStyle(OpenClawBrand.textSecondary)
-                    .frame(width: 40, height: 40).background(OpenClawBrand.selection, in: .rect(cornerRadius: 10))
-                    .accessibilityHidden(true)
+                    .foregroundStyle(OpenClawBrand.textSecondary).frame(width: 22).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: item.title).font(OpenClawType.subhead).lineLimit(1).truncationMode(.middle)
                     if let size = item.sizebytes {
@@ -101,8 +131,8 @@ struct ChatInfoGallery: View {
         .disabled(!supported || self.requestedID != nil)
     }
 
-    private func empty(_ text: String) -> some View {
-        Text(verbatim: text).font(OpenClawType.body).foregroundStyle(OpenClawBrand.textSecondary)
-            .frame(maxWidth: .infinity).padding(.top, 48)
+    private func empty(_ title: String, systemImage: String) -> some View {
+        OpenClawUnavailableView(systemImage: systemImage, title: title)
+            .containerRelativeFrame([.horizontal, .vertical])
     }
 }

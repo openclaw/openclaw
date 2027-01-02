@@ -15,7 +15,6 @@ type BindingSelection =
   | { kind: "plugin"; binding: SessionBindingRecord; pluginId: string; pluginRoot: string }
   | { kind: "agent"; binding: SessionBindingRecord; sessionKey: string };
 
-/** The same normalization governs initial projection and later ownership comparison. */
 export function resolveConversationBindingSelection(
   binding: SessionBindingRecord | null,
 ): BindingSelection {
@@ -67,8 +66,6 @@ type ConversationBindingRouteFacts = Readonly<{
     | (BindingIdentity & Readonly<{ kind: "plugin"; pluginId: string; pluginRoot: string }>)
   );
 
-// SDK route production and core context construction can live in separate build entries.
-// Enumerable symbol facts survive route/context spreads without entering serialized payloads.
 const BINDING_ROUTE_FACTS = Symbol.for("openclaw.conversationBindingRouteFacts");
 type Carrier = {
   SessionKey?: string;
@@ -140,7 +137,6 @@ export function copyConversationBindingRouteFacts(
   context: { SessionKey?: string; AgentId?: string },
 ): void {
   const facts = readConversationBindingRouteFacts(route);
-  // Derived thread keys retain the observation, but another agent's broadcast must not.
   const selectedSessionKey = route.dispatchSessionKey ?? route.sessionKey;
   if (facts && selectedSessionKey === context.SessionKey && facts.agentId === context.AgentId) {
     Object.assign(context, { [BINDING_ROUTE_FACTS]: facts });
@@ -183,7 +179,6 @@ export function matchesConversationBindingRouteFacts(
           expected.observedAgentId;
 }
 
-/** Configured routing changes the dispatch owner without changing the inspected selection. */
 export function projectConfiguredConversationBindingRouteFacts<
   T extends { sessionKey: string; agentId: string },
 >(route: T): T {

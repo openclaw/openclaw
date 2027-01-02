@@ -3,8 +3,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -38,7 +42,7 @@ vi.mock("../../media/input-files.js", async (importOriginal) => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("prepareHarnessContextMedia", () => {
-  it("restores a cold assistant image only for its owning source and image-capable host", () =>
+  it("restores saved assistant images for their reply and for forks that outlive it", () =>
     withOpenClawTestState({ label: "assistant-context-media" }, async (state) => {
       const target = {
         agentId: "main",
@@ -46,16 +50,24 @@ describe("prepareHarnessContextMedia", () => {
         sessionId: "saved-image-session",
         storePath: state.statePath("sessions.sqlite"),
       };
-      const config = { session: { store: target.storePath } };
+      const config = {
+        session: { store: target.storePath },
+      };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const png = createSolidPngBuffer(2, 2, { r: 34, g: 51, b: 68 });
+      const pngs = [
+        createSolidPngBuffer(2, 2, { r: 34, g: 51, b: 68 }),
+        createSolidPngBuffer(2, 2, { r: 85, g: 102, b: 119 }),
+      ];
       const blocks = await createManagedOutgoingMediaBlocks({
         ...target,
-        items: [{ url: `data:image/png;base64,${png.toString("base64")}`, trustedLocal: false }],
+        items: pngs.map((png) => ({
+          url: `data:image/png;base64,${png.toString("base64")}`,
+          trustedLocal: false,
+        })),
       });
-      expect(blocks).toHaveLength(1);
+      expect(blocks).toHaveLength(2);
       const message = {
         ...makeAssistantMessageFixture({
           content: [{ type: "text", text: "Your saved badge." }],
@@ -66,12 +78,32 @@ describe("prepareHarnessContextMedia", () => {
         openclawDisplayContent: blocks,
       };
       const manager = await SessionManager.openAsync(target, state.workspaceDir);
+      const fork = async (sessionKey: string, parentSessionKey = target.sessionKey) => {
+        const result = await forkSessionEntryFromParent({
+          ...target,
+          parentSessionKey,
+          sessionKey,
+          fallbackEntry: { sessionId: sessionKey, updatedAt: 1 },
+        });
+        if (result.status !== "forked") {
+          throw new Error(`Fork failed: ${result.status}`);
+        }
+        return { sessionKey, sessionId: result.fork.sessionId };
+      };
+      const questionId = await manager.appendMessageAsync({
+        role: "user",
+        content: "Make a badge.",
+        timestamp: 1,
+      });
+      const earlierFork = await fork("agent:main:subagent:earlier");
       const messageId = await manager.appendMessageAsync(message);
       expect(messageId).toBeTruthy();
       expect(await attachManagedOutgoingMediaToMessage({ messageId: messageId!, blocks })).toBe(
         true,
       );
-      const [saved] = await SessionManager.readSessionContextAsync(target, (items) => [...items]);
+      const saved = await SessionManager.readSessionContextAsync(target, (items) =>
+        [...items].at(-1),
+      );
       expect(saved?.role).toBe("assistant");
       if (!saved) {
         throw new Error("Saved assistant answer was not reloaded");
@@ -106,9 +138,23 @@ describe("prepareHarnessContextMedia", () => {
       const request = { message: saved, maxChars: 10_000 };
       const prepare = bind();
       const restored = await prepare(request);
-      expect(restored.images).toEqual([
-        { type: "image", mimeType: "image/png", data: png.toString("base64") },
-      ]);
+      expect(restored.images).toEqual(
+        pngs.map((png) => ({
+          type: "image",
+          mimeType: "image/png",
+          data: png.toString("base64"),
+        })),
+      );
+      expect((await bind(earlierFork)(request)).images).toEqual([]);
+      await manager.appendMessageAsync({ role: "user", content: "Describe it.", timestamp: 2 });
+      const inherited = await fork("agent:main:subagent:inherited");
+      expect((await bind(inherited)(request)).images).toEqual(restored.images);
+      const child = await SessionManager.openAsync({ ...target, ...inherited }, state.workspaceDir);
+      await child.appendLeafControlAsync({ targetId: messageId!, appendParentId: messageId! });
+      const nested = await fork("agent:main:subagent:nested", inherited.sessionKey);
+      await child.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
+      expect((await bind(inherited)(request)).images).toEqual([]);
+      expect((await bind(nested)(request)).images).toEqual(restored.images);
       for (const overrides of [
         { sessionId: "different-physical-session" },
         { sessionKey: "agent:main:other" },
@@ -134,6 +180,16 @@ describe("prepareHarnessContextMedia", () => {
         text: "[Attachment images omitted: this model does not support image input]",
       });
       expect(JSON.stringify(saved)).toBe(source);
+      for (const { sessionKey, sessionId } of [target, inherited]) {
+        await deleteSessionEntryLifecycle({
+          archiveTranscript: false,
+          storePath: target.storePath,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+          expectedSessionId: sessionId,
+        });
+      }
+      expect((await prepare(request)).images).toEqual([]);
+      expect((await bind(nested)(request)).images).toEqual(restored.images);
       active = false;
       await expect(prepare(request)).rejects.toThrow("host closed");
     }));
@@ -207,7 +263,6 @@ describe("prepareHarnessContextMedia", () => {
     const loaded = { images: [image], refused: false };
     const refused = { images: [], refused: true };
 
-    // The agent's canonical workspace is the shared state workspace by default, or a configured one.
     const makeWorld = (state: { root: string; stateDir: string }, configured: boolean) => {
       const canonicalWorkspace = configured
         ? path.join(state.root, "agent-home")
@@ -226,7 +281,6 @@ describe("prepareHarnessContextMedia", () => {
           await fs.writeFile(file, png);
           return file;
         },
-        // A later turn rebuilds the retained fact exactly as staging recorded it.
         replay: async (params: {
           workspaceDir: string;
           imagePath: string;
@@ -328,7 +382,6 @@ describe("prepareHarnessContextMedia", () => {
             factWorkspaceDir: string,
             admittedRunContext: EmbeddedRunAttemptParams["admittedRunContext"],
           ) => replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, admittedRunContext });
-          // Control: the same admitted operator path without a ceiling widens.
           const operator = createTestOperatorAuthority({ profileId: "guest", scopes: [] });
           const open = prepareSystemAgentRunAdmission(
             {},
@@ -366,7 +419,6 @@ describe("prepareHarnessContextMedia", () => {
                 );
           await fs.mkdir(path.dirname(foreign), { recursive: true });
           await fs.writeFile(foreign, png);
-          // The ../ form is relative to the session's own worktree.
           const imagePath = where === "../ path" ? path.relative(worktree, foreign) : foreign;
           const factWorkspaceDir = where === "sibling worktree" ? siblingWorktree : worktree;
           expect(await replay({ workspaceDir: worktree, imagePath, factWorkspaceDir })).toEqual(

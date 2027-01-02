@@ -471,9 +471,6 @@ function assertGatewayRunning(child: GatewayReadyChild, tail = "") {
   return child.pid;
 }
 
-/**
- * Readiness corroborates the launched PID; a port never selects a process owner.
- */
 export async function waitForGatewayReady({
   child,
   port,
@@ -724,7 +721,6 @@ async function main() {
       ...SKIP_GATEWAY_ENV,
       OPENCLAW_CONFIG_PATH: configPath,
       OPENCLAW_GATEWAY_TOKEN: token,
-      // The measured PID must not respawn for compile-cache activation.
       NODE_DISABLE_COMPILE_CACHE: "1",
     };
     env.OPENCLAW_DEV_SOURCE_ROOT ??= process.cwd();
@@ -750,9 +746,7 @@ async function main() {
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
       signal: stop.signal,
-      // Cancel measurement without replacing the managed owner's signal outcome.
       onSignal: () => invokeStop.abort(),
-      // The shared owner adds its separate 5s output/group drainage allowance.
       abortKillGraceMs: 5_000,
       requireProcessTreeExit: process.platform !== "win32",
       onReady(launched) {
@@ -773,8 +767,6 @@ async function main() {
             captureOutputError(error);
           }
         };
-        // Observe both error channels before data listeners start flowing;
-        // read failures must retire the owner through the same cleanup path.
         launched.stdout!.on("error", captureOutputError);
         launched.stderr!.on("error", captureOutputError);
         launched.stdout!.on("data", append);
@@ -784,8 +776,6 @@ async function main() {
       (code) => ({ code }),
       (error: unknown) => ({ error }),
     );
-    // onReady is synchronous. Observe completion immediately, then measure
-    // outside that callback so setup, measurement and teardown share one owner.
     if (!child) {
       const result = await completion;
       throw "error" in result ? result.error : new Error("gateway failed to launch");
@@ -824,8 +814,6 @@ async function main() {
   } catch (error) {
     errors.push(error);
   } finally {
-    // A sampling failure must also retire the request it started, before
-    // releasing either the Gateway's inputs or the measurement owner.
     invokeStop.abort();
     await pendingInvoke;
     if (completion) {
@@ -834,7 +822,6 @@ async function main() {
       }
       const result = await completion;
       if ("error" in result) {
-        // Only this owner's abort, after the helper verified cleanup, is expected.
         if (
           !stop.signal.aborted ||
           !(result.error instanceof Error) ||
@@ -873,8 +860,6 @@ async function main() {
     if (!measurementPassed) {
       errors.unshift(new Error(formatFailure({ invokePassed, options, peak })));
     }
-    // Retain completed measurements after settlement, even when cleanup failed.
-    // Report-only exempts thresholds, never ownership or cleanup.
     const summary = {
       generatedAt,
       platform: process.platform,

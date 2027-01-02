@@ -7,6 +7,7 @@ import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { ModelDialogHost } from "./model-dialog.tsx";
 import type { ModelSetupWizardState } from "./state.ts";
 import { ModelSetupWizard } from "./wizard-view-solid.tsx";
 
@@ -152,6 +153,81 @@ it("shows live sign-in activity and focuses the primary action as each step chan
   expect(primary.querySelector(".btn__spinner")).not.toBeNull();
 });
 
+it.each(["error", "cancelled"] as const)(
+  "distinguishes retained %s feedback dismissal from closing the provider flow",
+  async (phase) => {
+    const [state, setState] = createSignal<ModelSetupWizardState>({
+      phase,
+      message: "Synthetic terminal result",
+    });
+    const [open, setOpen] = createSignal(true);
+    const dismiss = vi.fn(() => setState({ phase: "idle" }));
+    const close = vi.fn(() => setOpen(false));
+    const { container } = mountSolid(() => (
+      <ModelDialogHost open={open()} onClose={close}>
+        <ModelSetupWizard {...wizardDefaults} state={state()} value={undefined} onClose={dismiss} />
+      </ModelDialogHost>
+    ));
+    flush();
+    await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+    const dialog = container.querySelector("openclaw-modal-dialog");
+    const feedbackClose = container.querySelector<HTMLButtonElement>(
+      "openclaw-modal-actions button",
+    );
+    expect(feedbackClose?.textContent?.trim()).toBe("Close");
+    feedbackClose!.click();
+    flush();
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(container.querySelector("openclaw-modal-dialog")).toBe(dialog);
+    setState({ phase, message: "Synthetic terminal result" });
+    flush();
+    await waitForFast(() =>
+      expect(container.querySelector(".model-provider-flow__close")).not.toBeNull(),
+    );
+    container.querySelector<HTMLButtonElement>(".model-provider-flow__close")!.click();
+    flush();
+    await waitForFast(() => expect(close).toHaveBeenCalledOnce());
+    expect(dismiss).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each<StepState["step"]>([
+  {
+    id: "reuse",
+    type: "select",
+    message: "How do you want to continue?",
+    options: [
+      { label: "Reuse my existing account", value: "reuse" },
+      { label: "Sign in with a different account", value: "new" },
+    ],
+  },
+  { id: "overwrite", type: "confirm", message: "Replace the saved key?" },
+])("leaves cancelling a $type question to the close button", async (step) => {
+  const cancel = vi.fn();
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={stepState(step)}
+      value={undefined}
+      onCancel={cancel}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const answers =
+    step.type === "confirm" ? ["No", "Yes"] : step.options!.map((option) => option.label);
+  await waitForFast(() =>
+    expect(
+      Array.from(container.querySelectorAll(".model-setup-wizard__body button"), (button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(answers),
+  );
+  container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
 const redirectStep = {
   id: "oauth",
   type: "progress" as const,
@@ -173,7 +249,6 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   flush();
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
-  expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
   expect(container.querySelector(".wizard-sign-in__title")?.textContent).toBe(
     "Continue in your browser",
   );
@@ -203,7 +278,7 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   vi.advanceTimersByTime(45_000);
   flush();
   expect(container.querySelector(".wizard-sign-in__callout")?.textContent).toContain(
-    "another browser or profile",
+    "OpenClaw is still waiting for sign-in to finish. If you haven’t approved access, select Try again to reopen the sign-in page.",
   );
   expect([link.textContent, link.classList.contains("primary")]).toEqual(["Try again", true]);
 });
@@ -227,7 +302,7 @@ it("shows device-code expiry only near the end and retires an expired code", asy
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
   expect(container.querySelector(".wizard-sign-in__lead")?.textContent).toBe(
-    "GitHub is open in a new tab. Make sure it shows the same code before you approve.",
+    "GitHub is open in a new tab. Enter the code shown here if prompted, or check that the codes match. After approving, return to this OpenClaw window to see the result.",
   );
   expect(container.querySelector("code")?.textContent).toBe("WDJB-MJHT");
   expect(container.textContent).not.toContain("Expires in");
@@ -238,17 +313,18 @@ it("shows device-code expiry only near the end and retires an expired code", asy
 
   vi.advanceTimersByTime(4 * 60_000);
   flush();
-  expect(container.querySelector("code")).toBeNull();
+  expect(container.querySelector(".wizard-sign-in__ring, .wizard-sign-in code")).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-    "This code expired. No account was added.",
+    "The sign-in timer ended. If you haven’t approved access, select Cancel sign-in and start again.",
   );
-  expect(container.querySelector(".wizard-sign-in__ring")).toBeNull();
+  expect(container.querySelector(".wizard-sign-in__title, .wizard-sign-in__lead")).toBeNull();
 });
 
 it.each([
   ["device_code_expired", "Start sign-in again", "retry"],
   ["consent_denied", "Retry this step", "retry"],
   ["callback_port_busy", "Open settings", "settings"],
+  [undefined, "Start sign-in again", "retry"],
   ["rate_limited", undefined, "Wait a few minutes, then start sign-in again."],
   ["admin_blocked", undefined, "Ask your administrator to allow this sign-in."],
 ] as const)("offers the one recovery core owns for %s", async (reason, button, outcome) => {
@@ -275,8 +351,39 @@ it.each([
   expect(
     outcome === "settings" ? recovery.onOpenSettings : recovery.onRetry,
   ).toHaveBeenCalledOnce();
-  // The failure shows only its own sentence: no CLI command and no earlier notes.
   expect(container.textContent).not.toMatch(/openclaw models auth login/);
+});
+
+it("offers no retry when the page no longer knows which sign-in failed", async () => {
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={{ phase: "error", message: "This sign-in session ended." }}
+      busy={false}
+      value={undefined}
+      recovery={{ onOpenSettings: vi.fn() }}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  expect(container.querySelector(".model-setup-wizard__footer")).toBeNull();
+  expect(container.querySelector(".oc-dialog__close")).not.toBeNull();
+});
+
+it("links the page a failed sign-in sends people to", async () => {
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={{ phase: "error", message: "Change them at https://provider.example/privacy." }}
+      busy={false}
+      value={undefined}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const text = container.querySelector(".model-setup-wizard__error-text")!;
+  expect(text.textContent).toBe("Change them at https://provider.example/privacy.");
+  expect(text.querySelector("a")?.getAttribute("href")).toBe("https://provider.example/privacy");
 });
 
 it.each([
@@ -307,7 +414,6 @@ it.each([
   await waitForFast(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
   const alert = container.querySelector("[role=alert]");
   expect(alert?.textContent).toBe(message);
-  // The waiting dialog keeps its way back to the provider; the paste field shows it beneath.
   expect(container.querySelector(".wizard-sign-in, .wizard-sign-in--paste")?.contains(alert!)).toBe(
     !externalAuthInput,
   );

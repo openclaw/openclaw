@@ -5,13 +5,19 @@ import type {
   MusicGenerationProviderCapabilities,
 } from "./types.js";
 
-/** Validate an explicitly declared model duration without changing the caller's value. */
+export function getOwnModelEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  model: string,
+): T | undefined {
+  return record && Object.hasOwn(record, model) ? record[model] : undefined;
+}
+
 export function validateMusicGenerationDuration(params: {
   capabilities: MusicGenerationModeCapabilities;
   model: string;
   durationSeconds: number | undefined;
 }): boolean {
-  const constraint = params.capabilities.durationConstraintsByModel?.[params.model];
+  const constraint = getOwnModelEntry(params.capabilities.durationConstraintsByModel, params.model);
   const duration = params.durationSeconds;
   if (constraint === undefined) {
     return false;
@@ -35,7 +41,6 @@ export function validateMusicGenerationDuration(params: {
   return true;
 }
 
-/** List modes supported by a provider in stable display order. */
 export function listSupportedMusicGenerationModes(provider: {
   capabilities: MusicGenerationProviderCapabilities;
 }): MusicGenerationMode[] {
@@ -47,7 +52,6 @@ export function listSupportedMusicGenerationModes(provider: {
   return modes;
 }
 
-/** Resolve the provider capability contract for one request. */
 export function resolveMusicGenerationModeCapabilities(params: {
   provider: { capabilities: MusicGenerationProviderCapabilities };
   inputImageCount: number;

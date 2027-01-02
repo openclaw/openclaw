@@ -1,8 +1,8 @@
-// Linux-only quiet forest: every descendant is spawned by a nonleader thread.
-// cc -O2 -pthread child-memory-thread-fixture.c -o /tmp/thread-fixture
-// /tmp/thread-fixture forest 20 14 24 /tmp/roots.json
-// The default example produces 280 processes and 6,720 threads, excluding the
-// controller. Use an isolated container; SIGTERM cleans up owned process groups.
+
+
+
+
+
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

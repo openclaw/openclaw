@@ -1,21 +1,12 @@
-import { afterEach, expect, it, vi } from "vitest";
-import type { GatewayEventListener } from "../../api/gateway.ts";
+import { expect, it } from "vitest";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { click, fillInput } from "./cron-assertions.test-support.ts";
-import {
-  createContext,
-  createGateway,
-  createPage,
-  waitForCronPage,
-} from "./cron-page.test-support.tsx";
-import { catalogModel, cronRpc, emitEvent } from "./cron-rpc.test-support.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { fillInput, waitForElement } from "./cron-assertions.test-support.ts";
+import { waitForCronPage } from "./cron-page.test-support.tsx";
+import { catalogModel, cronRpc, emitEvent, mountCronPage } from "./cron-rpc.test-support.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("clears a failed catalog refresh during retry without holding the task draft", async () => {
   const failed = Promise.withResolvers<{ models: { id: string }[] }>();
@@ -31,9 +22,9 @@ it("clears a failed catalog refresh during retry without holding the task draft"
             : retry.promise,
     }),
   );
-  const page = createPage(createContext(createGateway(client, true)), { render: true });
+  const { page } = mountCronPage(client);
   try {
-    click(page, '[data-test-id="cron-new-task"]');
+    (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
     await waitForCronPage(() => expect(page.querySelector("#cron-payload-text")).not.toBeNull());
     await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/initial-model"]));
     const prompt = fillInput(page, "#cron-payload-text", "Retained task draft");
@@ -70,35 +61,24 @@ it("keeps the editor free of page errors when one provider's background refresh 
   const client = createTestGatewayClient(
     cronRpc({ "models.list": () => ({ models, refreshFailed }) }),
   );
-  const gateway = createGateway(client, true);
-  const listeners = new Set<GatewayEventListener>();
-  vi.spyOn(gateway, "subscribeEvents").mockImplementation((listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  });
-  const page = createPage(createContext(gateway), { render: true });
-  click(page, '[data-test-id="cron-new-task"]');
+  const { gateway, page } = mountCronPage(client);
+  (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
   await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/current"]));
 
   models = [catalogModel("current"), catalogModel("retained")];
   refreshFailed = true;
-  for (const listener of listeners) {
-    listener({ type: "event", event: "chat.metadata.changed", payload: {} });
-  }
-  invalidateChatMetadataStore(client);
+  emitEvent(gateway, "chat.metadata.changed");
   await waitForCronPage(() =>
     expect(page.cronCatalogModels).toEqual(["fixture/current", "fixture/retained"]),
   );
   await page.settle();
   expect(page.querySelector(".callout")).toBeNull();
-  expect(page.textContent).not.toContain("Couldn’t refresh some models");
+  expect(page.textContent).not.toContain("Couldn’t refresh the model list.");
 });
 
 it("loads the catalogue only for an open editor and retires closed-editor invalidations", async () => {
   const request = cronRpc({ "models.list": () => ({ models: [catalogModel("editor-model")] }) });
-  const client = createTestGatewayClient(request);
-  const gateway = createGateway(client, true);
-  const page = createPage(createContext(gateway), { render: true });
+  const { gateway, page } = mountCronPage(createTestGatewayClient(request));
   const modelCalls = () => request.mock.calls.filter(([method]) => method === "models.list");
   try {
     await page.settle();
@@ -106,7 +86,7 @@ it("loads the catalogue only for an open editor and retires closed-editor invali
     emitEvent(gateway, "chat.metadata.changed");
     await page.settle();
     expect(modelCalls()).toHaveLength(0);
-    click(page, '[data-test-id="cron-new-task"]');
+    (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
     await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/editor-model"]));
     expect(modelCalls()).toHaveLength(1);
     page.closePanel();
@@ -114,7 +94,7 @@ it("loads the catalogue only for an open editor and retires closed-editor invali
     emitEvent(gateway, "chat.metadata.changed");
     await page.settle();
     expect(modelCalls()).toHaveLength(1);
-    click(page, '[data-test-id="cron-new-task"]');
+    (await waitForElement(page, '[data-test-id="cron-new-task"]')).click();
     await waitForCronPage(() => expect(modelCalls()).toHaveLength(2));
     await waitForCronPage(() => expect(page.cronCatalogModels).toEqual(["fixture/editor-model"]));
   } finally {

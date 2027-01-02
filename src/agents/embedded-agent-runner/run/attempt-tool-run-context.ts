@@ -37,6 +37,7 @@ type AttemptToolRunFacts = Pick<
   | "senderIsOwner"
   | "gitContributorProfileId"
   | "requesterOrigin"
+  | "toolPolicyCeilingOrigin"
   | "operatorProfileId"
   | "conversationId"
   | "scheduledToolPolicy"
@@ -52,10 +53,6 @@ type AttemptToolRunFacts = Pick<
   | "taskSuggestionDeliveryMode"
 >;
 
-/**
- * Builds the shared tool-run context for embedded and plugin harness attempts.
- * Pass per-run overrides separately to avoid copying the complete attempt.
- */
 export function buildEmbeddedAttemptToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
@@ -86,7 +83,6 @@ export function buildEmbeddedAttemptToolRunContext(
     (currentOwner?.sessionId === params.sessionId && currentOwner?.key === params.sessionKey
       ? currentOwner
       : undefined);
-  // Collector output is mandatory result transport, even on a narrowed tool surface.
   const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.toolsAllow, {
     forceMessageTool: overrides.forceMessageTool,
     forceToolNames:
@@ -115,6 +111,7 @@ export function buildEmbeddedAttemptToolRunContext(
     senderIsOwner: params.senderIsOwner,
     gitContributorProfileId: params.gitContributorProfileId,
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
     scheduledToolPolicy: params.scheduledToolPolicy,
@@ -132,7 +129,6 @@ export function buildEmbeddedAttemptToolRunContext(
     requesterThinkingLevel: params.thinkLevel,
     requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,
-    // modelId may still be a configured alias; children need the prepared identity.
     requesterModel: params.model
       ? { provider: params.model.provider, model: params.model.id }
       : undefined,
@@ -143,15 +139,12 @@ export function buildEmbeddedAttemptToolRunContext(
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
     currentInboundAudio,
-    // Read accepted steering from the captured owner when the tool executes.
     hasCurrentInboundAudio: () =>
       currentInboundAudio === true || replyOperation?.acceptedSteeredInboundAudio === true,
     ...(runtimeToolAllowlist ? { runtimeToolAllowlist } : {}),
     ...(params.conversationToolPolicy
       ? { conversationToolPolicy: params.conversationToolPolicy }
       : {}),
-    // Freeze trace metadata at the attempt boundary so later mutable diagnostic updates do not
-    // rewrite the facts attached to tool calls already in flight.
     ...(overrides.trace ? { trace: freezeDiagnosticTraceContext(overrides.trace) } : {}),
   };
 }

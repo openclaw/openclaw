@@ -3,9 +3,8 @@ import { finished } from "node:stream/promises";
 import type { Page } from "playwright";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
+import { installPaintedFrames } from "./painted-frames.test-support.ts";
 
-// Only inference is synthetic. Gateway traffic, custody, persistence and
-// renderer reconciliation are never intercepted or replaced.
 export async function startScrollInferenceFixture() {
   type Turn = {
     index: number;
@@ -231,6 +230,7 @@ type ScrollProbeElement = HTMLElement & {
   };
 };
 export async function startScrollProbe(page: Page) {
+  await installPaintedFrames(page);
   return page.locator(".chat-pane-cache__pane--active .chat-thread").evaluate((element) => {
     const viewport = element.getBoundingClientRect();
     const paragraph = [...element.querySelectorAll<HTMLElement>(".chat-text p")].find(
@@ -268,16 +268,20 @@ export async function startScrollProbe(page: Page) {
     };
     const before = sample();
     const samples = [before];
-    let frame = 0;
+    let stopped = false;
     const tick = () => {
-      samples.push(sample());
-      frame = requestAnimationFrame(tick);
+      if (!stopped) {
+        samples.push(sample());
+        window.requestPaintedFrame(tick);
+      }
     };
     (element as ScrollProbeElement).scrollProof = {
       samples,
-      stop: () => cancelAnimationFrame(frame),
+      stop: () => {
+        stopped = true;
+      },
     };
-    frame = requestAnimationFrame(tick);
+    window.requestPaintedFrame(tick);
     return before;
   });
 }

@@ -171,7 +171,6 @@ export function insertWorkerWorkspacePendingResult(
     ) {
       throw new Error(`Worker workspace result is already pending for ${claim.sessionId}`);
     }
-    // A retry retains the originally accepted authority, including a legacy mirror result.
     return placement;
   }
   const repository = findSessionRepositoryWorkspaceInDatabase(db, placement);
@@ -363,8 +362,6 @@ export function createPlacementWorkspaceResultOps(runtime: PlacementStoreRuntime
           throw new Error(`Cannot accept stale worker workspace result for ${claim.sessionId}`);
         }
         publishPendingResult(db, placement, result.rows[0]!);
-        // Keep the applied journal as the crash-safe marker until this fence is
-        // accepted. Recovery then inspects reality instead of replaying a result.
         clearWorkerWorkspaceReconciliation(db, claim.sessionId);
         return placement;
       });

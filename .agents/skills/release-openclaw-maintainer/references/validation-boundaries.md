@@ -2,7 +2,7 @@
 
 Absent an explicit [approved fast-track](../SKILL.md#fast-track-publication-uses-github-approval),
 FRV must conclude **success** with trusted P evaluating pinned Q’s
-[checked-in release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers).
+[checked-in release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers).
 Record the approved release version, child role, and short reason. Include a
 candidate SHA only for candidate-specific approval. Name a job to waive only
 that job, regardless of outcome or whether it ran. Optional `step` narrows the

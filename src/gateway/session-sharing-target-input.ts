@@ -4,6 +4,9 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
+import { getLatestSubagentRunByChildSessionKeyFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
+import { isSameSubagentTask } from "../agents/subagents/registry/subagent-run-generation.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
@@ -50,7 +53,6 @@ function resolveChatSendAuthorizationTarget(
     : err(agent.error);
 }
 
-/** Match mutation guards with the normalized identity captured at admission. */
 export function resolveSessionMutationGuardTarget<T extends SessionMutationTarget>(
   method: string,
   cfg: OpenClawConfig,
@@ -77,7 +79,6 @@ export function resolveSessionMutationGuardTarget<T extends SessionMutationTarge
   };
 }
 
-/** Authorization selects the same chat target without rewriting the raw request's replay aliases. */
 export function resolveChatSendAuthorizationParams(
   cfg: OpenClawConfig,
   params: unknown,
@@ -136,7 +137,6 @@ export function resolveDirectIncognitoTargets(
   );
 }
 
-/** Share the core's non-disclosing read boundary with worker preparation. */
 export function resolveProtectedSessionTargets(params: {
   client: GatewayClient | null;
   method: string;
@@ -223,7 +223,6 @@ function resolveApprovalSessionTarget(
     : undefined;
 }
 
-/** Realtime creates authorize their effective default; transcription stays sessionless. */
 export function resolveTalkSessionTargetInput(
   method: string,
   params: unknown,
@@ -245,6 +244,7 @@ export function resolveTalkSessionTargetInput(
     method !== "talk.client.create" &&
     method !== "talk.client.toolCall" &&
     method !== "talk.session.create" &&
+    method !== "talk.dictation.recovery" &&
     method !== "talk.client.transcript" &&
     method !== "talk.client.close" &&
     method !== "talk.client.steer" &&
@@ -267,6 +267,37 @@ export function resolveTalkSessionTargetInput(
     return { kind: "request" };
   }
   return undefined;
+}
+
+function resolveGlobalRecoveryParent(
+  context: GatewayRequestContext,
+  requestParams: unknown,
+  childAgentId: string | undefined,
+) {
+  const input = asOptionalRecord(requestParams);
+  const key = readSessionSharingStringParam(input, "key");
+  const projection = getSessionRowProjection(context);
+  if (
+    !key ||
+    !childAgentId ||
+    context.getRuntimeConfig().session?.scope !== "global" ||
+    !projection
+  ) {
+    return undefined;
+  }
+  const taskRunId =
+    input?.action === "inspect" && input.operation
+      ? readSessionSharingStringParam(input.target, "taskRunId")
+      : undefined;
+  const run = getLatestSubagentRunByChildSessionKeyFromRuns(
+    projection.state.rowContext.subagentRunsByChildSessionKey.get(key) ?? [],
+    key,
+    taskRunId ? (candidate) => isSameSubagentTask(candidate, { runId: taskRunId }) : undefined,
+    childAgentId,
+  );
+  return run?.requesterSessionKey === "global" && run.controllerSessionKey === "global"
+    ? resolveRecordedRequester(run)
+    : undefined;
 }
 
 export function resolveSessionMutationTargets(params: {
@@ -328,11 +359,27 @@ export function resolveSessionMutationTargets(params: {
     if (!sessionKey) {
       continue;
     }
-    // sessions.create applies its selected agent to the parent only for the
-    // unqualified global sentinels; other parents resolve their own store. A voice
-    // call's requester is the same kind of parent and may belong to another agent.
+    if (
+      params.method === "sessions.subagentRecovery" &&
+      field === "parentKey" &&
+      sessionKey === "global"
+    ) {
+      const agentId = resolveGlobalRecoveryParent(
+        params.context,
+        params.requestParams,
+        requestedAgentId,
+      );
+      if (!agentId) {
+        return undefined;
+      }
+      directTargets.push({ sessionKey, agentId });
+      continue;
+    }
     const parentUsesRequestedAgent =
-      (field !== "parentSessionKey" && field !== "requesterSessionKey") ||
+      (field !== "parentSessionKey" &&
+        field !== "parentKey" &&
+        field !== "requesterSessionKey" &&
+        field !== "sidebarParentKey") ||
       ["global", "unknown"].includes(sessionKey.toLowerCase());
     directTargets.push({
       sessionKey,
@@ -343,8 +390,6 @@ export function resolveSessionMutationTargets(params: {
     return directTargets;
   }
   if (params.method === "wake") {
-    // A keyless wake runs in its agent's main session, the cron wake target; admit that exact
-    // session like a named one. An unresolvable owner is refused by the wake handler.
     const cfg = params.context.getRuntimeConfig();
     const agentId = tryResolveAmbientOwnerAgentId(
       cfg,

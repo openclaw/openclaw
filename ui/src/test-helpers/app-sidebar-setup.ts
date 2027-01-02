@@ -25,10 +25,7 @@ export function setupSidebarTest() {
       "cancelAnimationFrame",
       "localStorage",
     ].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-    // Settle jsdom frames in microtasks; yield recursive overlay frames to avoid starvation.
     if (!("__vitest_browser__" in globalThis)) {
-      // Domain fixtures inspect the full supplied page. Browser tests own bounded
-      // viewport/scroll proof; jsdom otherwise reports a zero-sized viewport.
       for (const property of [
         "clientHeight",
         "offsetHeight",
@@ -45,7 +42,6 @@ export function setupSidebarTest() {
             : 0;
         });
       }
-      // Keep our frame scheduler; jsdom may retire a native timer after fake-clock installation.
       vi.setConfig({
         fakeTimers: {
           shouldClearNativeTimers: true,
@@ -109,7 +105,6 @@ export function setupSidebarTest() {
       configurable: true,
       value: createStorageMock(),
     });
-    // Most cases assert expanded contents; collapse tests override this preference.
     localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", JSON.stringify([]));
   });
 
@@ -119,14 +114,12 @@ export function setupSidebarTest() {
     vi.useRealTimers();
     vi.resetConfig();
     const sidebars = document.body.querySelectorAll<AppSidebarElement>("openclaw-app-sidebar");
-    // Dismiss upgraded menus before settling imports; lazy shells may retain an unupgraded tag.
     for (const sidebar of sidebars) {
       if (sidebar.matches(":defined")) {
         sidebar.dismissTransientMenus();
       }
     }
     await vi.dynamicImportSettled();
-    // Removing a prompt's DOM does not settle its promise or release its reentrancy guard.
     for (const modal of document.body.querySelectorAll("openclaw-modal-dialog")) {
       modal.dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
     }
@@ -135,7 +128,6 @@ export function setupSidebarTest() {
     await Promise.resolve();
     flush();
     disposeSidebarContextLifecycles();
-    // A disconnected Solid sidebar resolves abandoned rendering as false, not another update.
     await Promise.all(Array.from(sidebars, (sidebar) => sidebar.updateComplete));
     frameChannel?.port1.close();
     frameChannel?.port2.close();
@@ -150,7 +142,6 @@ export function setupSidebarTest() {
   });
 }
 
-// Model jsdom's missing :focus-visible only while the keyboard-intent target is focused.
 export function focusSidebarPersonWithKeyboard(target: HTMLElement): void {
   const matches = target.matches.bind(target);
   const keyboardFocus = vi
@@ -166,7 +157,6 @@ export async function selectSidebarView(
   sidebar: HTMLElement & Pick<AppSidebarElement, "updateComplete">,
   view: "pages" | "sessions" | "online",
 ): Promise<void> {
-  // Pages is the rail's "more" menu; Sessions and People are view buttons.
   const button = sidebar.querySelector<HTMLButtonElement>(
     view === "pages" ? "[data-rail-more]" : `[data-navigation-view="${view}"]`,
   );
@@ -176,13 +166,11 @@ export async function selectSidebarView(
   button.click();
   await sidebar.updateComplete;
   if (view === "pages") {
-    // The page menu body is a lazy chunk mounted on first open.
     await vi.dynamicImportSettled();
     await sidebar.updateComplete;
   }
 }
 
-// General sidebar cases exercise all rows; default-owner regressions mount directly.
 export function seedSidebarEveryonePreference(gateway: ApplicationGateway): void {
   const selfUserId = gateway.snapshot.selfUser?.id;
   if (!selfUserId) {

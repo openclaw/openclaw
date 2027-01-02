@@ -12,7 +12,6 @@ const wordmarkLightText = new URL(
   import.meta.url,
 ).href;
 
-/** Cold connections use the real shell; presented conversations retain their own feedback. */
 export function GatewayConnectionView(props: {
   kind: GatewayStatus;
   retryPending: boolean;
@@ -44,7 +43,6 @@ export function GatewayConnectionView(props: {
   };
   const busy = () => !["offline", "paused", "reload"].includes(state());
   const canRetry = () => state() === "offline" && !props.retryPending;
-  // The mascot is the busy indicator; settled, it looks toward the button or up at the news.
   const pose = () =>
     busy() ? "busy" : state() === "offline" ? "error" : state() === "reload" ? "updated" : "rest";
   return (
@@ -76,7 +74,6 @@ export function GatewayConnectionView(props: {
   );
 }
 
-/** The OpenClaw mascot from the brand wordmark, split so its claws, eyes and lids can move. */
 export function GatewayMascot(props: { pose: "busy" | "error" | "updated" | "rest" }): JSX.Element {
   return (
     <span class="gateway-mascot mount-fallback__mascot" data-pose={props.pose} aria-hidden="true">
@@ -141,6 +138,19 @@ export function GatewayWordmarkText(props: {
   );
 }
 
+export function GatewaySidebarRows(): JSX.Element {
+  return (
+    <For each={[0, 1, 2, 3]}>
+      {() => (
+        <span class="sidebar-connection-skeleton__row">
+          <span />
+          <span />
+        </span>
+      )}
+    </For>
+  );
+}
+
 export function GatewaySidebarSkeleton(): JSX.Element {
   return (
     <div class="sidebar-connection-skeleton" aria-hidden="true">
@@ -149,14 +159,7 @@ export function GatewaySidebarSkeleton(): JSX.Element {
         <img class="sidebar-connection-skeleton__brand-dark" src={wordmarkLightText} alt="" />
       </span>
       <div class="sidebar-connection-skeleton__rows">
-        <For each={[0, 1, 2, 3]}>
-          {() => (
-            <span class="sidebar-connection-skeleton__row">
-              <span />
-              <span />
-            </span>
-          )}
-        </For>
+        <GatewaySidebarRows />
       </div>
     </div>
   );

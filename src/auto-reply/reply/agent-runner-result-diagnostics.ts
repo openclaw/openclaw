@@ -9,7 +9,6 @@ import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunResult,
 } from "../../agents/embedded-agent-runner/types.js";
-import { resolveModelAuthModeAsync } from "../../agents/model-auth.js";
 import { deriveContextPromptTokens, type NormalizedUsage } from "../../agents/usage.js";
 import {
   resolveSessionPluginStatusLines,
@@ -38,7 +37,6 @@ const TRACE_USAGE_FIELDS = [
   ["total", "🔢"],
 ] as const;
 
-/** Builds the same authorized diagnostic supplement for immediate and queued replies. */
 export async function buildReplyDiagnosticsPayload(params: {
   activeSessionEntry: SessionEntry | undefined;
   followupRun: Pick<FollowupRun, "run">;
@@ -68,7 +66,6 @@ export async function buildReplyDiagnosticsPayload(params: {
     preflightCompactionApplied,
   } = params;
   const { runResult, providerUsed, modelUsed, contextTokensUsed, promptTokens } = accounting;
-  // Explicit turn choices win over the terminal owner's session preferences.
   const verboseEnabled =
     (normalizeVerboseLevel(
       followupRun.run.verboseLevelOverride ??
@@ -101,13 +98,7 @@ export async function buildReplyDiagnosticsPayload(params: {
       : (runResult.meta?.finalAssistantRawText ?? runResult.meta?.finalAssistantVisibleText);
     const executionTrace = runResult.meta?.executionTrace;
     const requestShaping = {
-      authMode:
-        runResult.meta?.requestShaping?.authMode ??
-        (cfg?.models?.providers && providerUsed in cfg.models.providers
-          ? await resolveModelAuthModeAsync(providerUsed, cfg, undefined, {
-              workspaceDir: followupRun.run.workspaceDir,
-            })
-          : undefined),
+      authMode: runResult.meta?.requestShaping?.authMode,
       thinking:
         runResult.meta?.requestShaping?.thinking ??
         normalizeOptionalString(followupRun.run.thinkLevel),
@@ -168,9 +159,7 @@ export async function buildReplyDiagnosticsPayload(params: {
             total: usage.totalTokens,
           };
         }
-      } catch {
-        // Session usage is an optional diagnostic; rendering must still complete.
-      }
+      } catch {}
     }
     const usage = runResult.meta?.agentMeta?.usage;
     const lastTurnCompactions =
@@ -426,9 +415,6 @@ function derivePromptSegments(prompt: string | undefined): EmbeddedAgentRunMeta[
       }
     } else if (line.trim().endsWith(INBOUND_CONTEXT_MARKER)) {
       const fence = lines[index + 1] ?? "";
-      // Generated metadata blocks always use ```json fences (inbound-meta.ts,
-      // channel-prompt-context.ts); other fence languages are user content and must
-      // stay attributed to user_message.
       if (fence.trim() === "```json") {
         while (end < lines.length && !(lines[end] ?? "").startsWith("```")) {
           end += 1;

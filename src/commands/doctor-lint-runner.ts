@@ -92,9 +92,6 @@ const HEARTBEAT_SOURCE_CHECK_IDS = new Set([
   "core/doctor/heartbeat-cadence-migration",
   "core/doctor/heartbeat-scratch-migration",
 ]);
-// Auth profiles and client credentials are secret stores bound to the source state file's
-// identity: a private copy can never prove their migration, so checks that read them (device
-// pairing, and gateway health through its device-identity handshake) read the source state.
 const SOURCE_STATE_CHECK_IDS = new Set([
   "core/doctor/auth-profiles",
   "core/doctor/device-pairing",
@@ -102,7 +99,6 @@ const SOURCE_STATE_CHECK_IDS = new Set([
   ...HEARTBEAT_SOURCE_CHECK_IDS,
 ]);
 
-/** Only the rehearsal worker reports before disposal and inherits its CLI's budget anchor. */
 export async function runDoctorLintCliInProcess(
   runtime: RuntimeEnv,
   opts: DoctorLintCliOptions,
@@ -146,7 +142,6 @@ export async function runDoctorLintCliInProcess(
   }
 }
 
-/** Collect advisory doctor findings without writing output or repairing operator state. */
 export async function collectDoctorFindings(
   runtime: RuntimeEnv,
 ): Promise<readonly HealthFinding[]> {
@@ -176,9 +171,6 @@ async function prepareDoctorLintExecution(
   maybeLoadDotEnvForConfig(process.env);
   const sourceEnv = { ...process.env };
   if (resolveUpdateRehearsalRoot(sourceEnv) && !opts.onlyIds?.length) {
-    // The preceding repair and following config/plugin/startup gates own required
-    // admission. Lint is advisory inspection; admit it before plugin registration
-    // or private inspection snapshots consume the old driver's shared budget.
     const snapshot = await createConfigIO({
       env: sourceEnv,
       observe: false,
@@ -227,7 +219,6 @@ async function prepareDoctorLintExecution(
         }
       }
     }
-    // The copied repair and readiness gates do not need optional agent tool projections.
     const prepareRuntimeValidation =
       !deferredCheckIds.has(RUNTIME_TOOL_SCHEMA_CHECK_ID) &&
       (pluginStateMode === "isolated" ||
@@ -296,7 +287,6 @@ async function prepareDoctorLintExecution(
               checksReported = onChecksComplete !== undefined;
               return execution;
             } finally {
-              // This join stays inside the private state/env scope, including when output fails.
               for (const dispose of disposals) {
                 try {
                   await dispose();
@@ -462,7 +452,6 @@ async function executeDoctorLint(
     : listExtensionHealthChecksForDoctor(coreChecks, availabilityFindings);
   const runWithPrivateStateSnapshot: DoctorLintStateRunner = async (run) =>
     await stateView.runWithPluginStateSnapshot(async () => await run());
-  // Update readiness keeps every declared check private until restart.
   const runWithSourceState: DoctorLintStateRunner = async (run) =>
     opts.updateReadiness ? run() : withDoctorLintStateEnv(sourceEnv, run, "captured");
   const coreCtx = {
@@ -503,7 +492,6 @@ async function executeDoctorLint(
             }
           };
           if (check.id === SKILLS_READINESS_CHECK_ID) {
-            // Discovery needs source-profile eligibility; generated links use the private install roots.
             return inspectPrivate(() => checkCtx.runWithSourceState(detect));
           }
           if (
@@ -575,7 +563,6 @@ async function executeDoctorLint(
           findings: visible,
           databaseStores: databaseStores.length ? databaseStores : undefined,
           recoveryCopies,
-          // Ordinary reports include settled cleanup warnings; rehearsal workers report before disposal.
           warnings: [...warnings, ...(stateView.cleanupWarnings ?? [])],
         });
         return;

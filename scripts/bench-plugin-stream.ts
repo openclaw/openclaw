@@ -1,4 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs scripts/bench-plugin-stream.ts.
 import { Session } from "node:inspector/promises";
 import { performance } from "node:perf_hooks";
 import { PluginInstance } from "../src/plugins/plugin-instance.js";

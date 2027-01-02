@@ -71,13 +71,24 @@ function shouldConsiderSlackNativeForwardingSuppression(
   return turnSourceChannel === "slack";
 }
 
+function slackOriginTargetsMatch(a: SlackOriginTarget, b: SlackOriginTarget): boolean {
+  if (slackTargetsMatch(a, b)) {
+    return true;
+  }
+  const hasThread = (target: SlackOriginTarget) => String(target.threadId ?? "").trim() !== "";
+  return (
+    hasThread(a) !== hasThread(b) &&
+    slackTargetsMatch({ ...a, threadId: undefined }, { ...b, threadId: undefined })
+  );
+}
+
 const resolveSlackOriginTarget = createChannelNativeOriginTargetResolverAsync({
   channel: "slack",
   shouldHandleRequest: shouldHandleSlackNativeApprovalRequest,
   resolveTurnSourceTarget: resolveTurnSourceSlackOriginTarget,
   resolveSessionTarget: resolveSessionSlackOriginTarget,
   normalizeTargetForMatch: normalizeSlackOriginTarget,
-  targetsMatch: slackTargetsMatch,
+  targetsMatch: slackOriginTargetsMatch,
   resolveFallbackTarget: resolveSlackFallbackOriginTarget,
 });
 
@@ -115,8 +126,6 @@ const baseSlackApprovalCapability = createApproverRestrictedNativeApprovalCapabi
     isSlackPluginApprovalAuthorizedSender(params) &&
     (!params.request ||
       resolvePluginApprovalSlackApprovers(params.cfg, params.request) === undefined ||
-      // Custody must use the same account eligibility as delivery so a dormant
-      // sibling account cannot make an unbound request impossible to approve.
       (await shouldHandleSlackNativeApprovalRequest({
         cfg: params.cfg,
         accountId: params.accountId,
@@ -157,8 +166,6 @@ export const slackApprovalCapability: ChannelApprovalCapability = {
   getActionAvailabilityStateAsync: async (params) =>
     params.approvalKind === "plugin" &&
     params.cfg.approvals?.plugin?.slack &&
-    // An unmatched override retains legacy /approve availability even when
-    // native exec delivery is off; only a selected list changes that route.
     (!params.request ||
       !isSlackPluginApprovalRequest(params.request) ||
       resolvePluginApprovalSlackApprovers(params.cfg, params.request) !== undefined)
@@ -180,8 +187,6 @@ export const slackApprovalCapability: ChannelApprovalCapability = {
       shouldConsiderSlackNativeForwardingSuppression(input) &&
       input.approvalKind === "plugin" &&
       isSlackPluginApprovalRequest(input.request) &&
-      // Selected reviewers receive native DMs. A generic target might be a
-      // different user or channel, and cannot enforce that recipient list.
       resolvePluginApprovalSlackApprovers(input.cfg, input.request) !== undefined,
     shouldSuppressForwardingFallbackAsync: async (input) => {
       if (!shouldConsiderSlackNativeForwardingSuppression(input)) {
@@ -215,8 +220,6 @@ export const slackApprovalCapability: ChannelApprovalCapability = {
           if (approvalKind !== "plugin" || !isSlackPluginApprovalRequest(request)) {
             return described;
           }
-          // A selected reviewer list owns the card destination even when
-          // forwarding would otherwise use the origin session.
           if (resolvePluginApprovalSlackApprovers(params.cfg, request) !== undefined) {
             return {
               ...described,

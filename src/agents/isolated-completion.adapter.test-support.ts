@@ -26,7 +26,6 @@ export type IsolatedCompletionBoundaryFixture = {
   run(request: Parameters<typeof runIsolatedCompletion>[0]): Promise<IsolatedCompletionResult>;
 };
 
-/** Fixture-owned admission and discovery; auth planning and isolated dispatch remain real. */
 export function createIsolatedCompletionBoundaryFixture(
   params: IsolatedCompletionBoundaryFixtureParams,
 ): IsolatedCompletionBoundaryFixture {

@@ -1,4 +1,3 @@
-// Cron protocol conformance tests cover schema compatibility for cron messages.
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { FAILOVER_REASONS } from "../../packages/gateway-protocol/src/failover-reasons.js";

@@ -20,7 +20,6 @@ declare module "@solidjs/web" {
   }
 }
 
-/** Keep focus on the same button when the unported document rerenders its label. */
 export function createLegacyFocusEscape(close: () => void): (label: string) => HTMLElement | null {
   let button: HTMLButtonElement | undefined;
   return (label) => {

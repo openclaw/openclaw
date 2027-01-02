@@ -7,6 +7,7 @@ import { pathForRoute } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { hasNativeBrowserBridge } from "../../app/native-browser-host.ts";
 import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { localizedHintForPath } from "../../components/config-form.shared.ts";
 import {
   SettingsPageHeader,
@@ -34,7 +35,6 @@ registerRouteSubtitlesEnglish();
 export type { ConfigPageId } from "./config-sections.ts";
 
 const Mcp = lazy(() => import("./mcp.tsx"), { export: "Mcp" });
-// Stays lazy: it pulls in the schema form, which pages without an editor never load.
 const McpServerEditor = lazy(() => import("./mcp-server-editor.tsx"), {
   export: "McpServerEditor",
 });
@@ -172,28 +172,33 @@ function ConfigBody(props: {
     </>
   );
   const config = createMemo(() => ({ ...props.config, renderSection, sectionPrelude: prelude }));
-  const editor = (section: string, label: string, schema = config().schema) => (
-    <Config
-      {...config()}
-      schema={schema}
-      uiHints={
-        section === "talk"
-          ? {
-              ...config().uiHints,
-              "talk.realtime.speakerVoiceId": {
-                ...config().uiHints["talk.realtime.speakerVoiceId"],
-                advanced: false,
-              },
-            }
-          : config().uiHints
-      }
-      activeSection={section}
-      activeSubsection={null}
-      showModeToggle={false}
-      embeddedEditor
-      navRootLabel={label}
-    />
-  );
+  const EmbeddedEditor = (editor: { section: "memory" | "talk"; label: string }) => {
+    const schema = createMemo(() =>
+      (editor.section === "talk" ? talkSettingsSchema : memorySettingsSchema)(config().schema),
+    );
+    return (
+      <Config
+        {...config()}
+        schema={schema()}
+        uiHints={
+          editor.section === "talk"
+            ? {
+                ...config().uiHints,
+                "talk.realtime.speakerVoiceId": {
+                  ...config().uiHints["talk.realtime.speakerVoiceId"],
+                  advanced: false,
+                },
+              }
+            : config().uiHints
+        }
+        activeSection={editor.section}
+        activeSubsection={null}
+        showModeToggle={false}
+        embeddedEditor
+        navRootLabel={editor.label}
+      />
+    );
+  };
   return (
     <>
       <Show when={props.pageId === "updates"}>
@@ -213,13 +218,11 @@ function ConfigBody(props: {
         <MemorySettingsPage
           configObject={props.configObject}
           mutationDisabled={props.state.mutationDisabled()}
-          pluginsHref={pathForRoute("plugins", context().basePath)}
+          pluginsHref={`${pathForRoute("plugins", context().basePath)}?category=memory`}
           memoryImportHref={pathForRoute("memory-import", context().basePath)}
           routeData={props.routeData}
           admittedRoute={props.state.admittedRoute}
-          buildEditor={() =>
-            editor("memory", t("tabs.memory"), memorySettingsSchema(config().schema))
-          }
+          buildEditor={() => <EmbeddedEditor section="memory" label={t("tabs.memory")} />}
         />
       </Show>
       <Show when={props.pageId === "talk"}>
@@ -229,7 +232,7 @@ function ConfigBody(props: {
           settingsDisclosed={props.config.configReadAccess !== "denied"}
           mutationDisabled={props.state.mutationDisabled()}
           schema={config().schema}
-          buildEditor={() => editor("talk", t("tabs.talk"), talkSettingsSchema(config().schema))}
+          buildEditor={() => <EmbeddedEditor section="talk" label={t("tabs.talk")} />}
         />
       </Show>
       <Show when={props.pageId === "mcp"}>
@@ -272,7 +275,7 @@ function ConfigBody(props: {
               <McpServerEditor
                 config={config()}
                 linkedSetting={props.routeData?.targetBlockId}
-                server={server}
+                server={server()}
                 onRenamed={onRenamed}
               />
             </Loading>
@@ -324,10 +327,14 @@ function ConfigPage(props: ConfigPageProps) {
   return (
     <openclaw-config-page>
       <Show when={props.pageId !== "memory"}>
-        <SettingsPageHeader
-          title={titleForRoute(props.pageId, t)}
-          subtitle={renderConfigPageSubtitle(props.pageId)}
-        />
+        <ShellLayoutBoundary
+          traits={{ settingsPage: true, settingsWide: props.pageId === "updates" }}
+        >
+          <SettingsPageHeader
+            title={titleForRoute(props.pageId, t)}
+            subtitle={renderConfigPageSubtitle(props.pageId)}
+          />
+        </ShellLayoutBoundary>
       </Show>
       <SettingsWorkspace>
         <Errored
@@ -352,10 +359,7 @@ function ConfigPage(props: ConfigPageProps) {
 
 export type ConfigPageRouteData = ConfigRouteData & { pageId: ConfigPageId };
 
-// Keep renderer identity shared across subpages so route changes preserve this owner.
 export function ConfigRoute(props: SolidRouteProps<ConfigPageRouteData>) {
-  // A link to one setting names its section through the setting list or its config path. The
-  // list stays out of the boot bundle, so the route resolves it here rather than in its loader.
   const routeData = createMemo(() => {
     const data = props.data;
     const place = data?.targetBlockId ? findControlUiSetting(data.targetBlockId) : undefined;
@@ -364,7 +368,6 @@ export function ConfigRoute(props: SolidRouteProps<ConfigPageRouteData>) {
       ? {
           ...data,
           section: data.section ?? section,
-          // Hand-built rows sit outside the advanced group; only generic form rows need it open.
           advanced: data.advanced || !place,
         }
       : data;

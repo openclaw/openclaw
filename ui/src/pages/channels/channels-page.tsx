@@ -1,14 +1,17 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { action, createMemo, createOptimisticStore, createSignal, onSettled } from "solid-js";
 import type { ChannelsPairingListResult, ChannelsPairingRequest } from "../../api/types.ts";
 import { openAgentMainChat, openDefaultAgentMainChat } from "../../app/agent-main-chat.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import {
   createChannelCapability,
+  reefDeclineApproval,
   resolveChannelConfigValue,
   resolveChannelPairingAuthSignature,
   type ChannelConfigEdit,
@@ -20,6 +23,7 @@ import {
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../lib/gateway-page-binding.ts";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectChannels, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -69,10 +73,10 @@ export function ChannelsPage() {
   const [pairingChannelFilter, setPairingChannelFilter] = createSignal<string | null>(null);
   const [pairingAccountFilter, setPairingAccountFilter] = createSignal<string | null>(null);
   const [pairingNotice, setPairingNotice] = createSignal<string | null>(null);
-  // Prompt identity admits asynchronous mutations before Solid flushes.
   const operations: {
     prompt: ChannelPairingPrompt | null;
-  } = { prompt: null };
+    checkingPairing: boolean;
+  } = { prompt: null, checkingPairing: false };
   let publishOperations = () => {};
   const operationState = projectMutableSource(operations, (source) => source);
   publishOperations = operationState.publish;
@@ -81,6 +85,7 @@ export function ChannelsPage() {
     publishOperations();
   }
   let active = true;
+  let settleUnansweredPairing: ((unread?: boolean) => void) | undefined;
   const pairingPoll = useVisiblePoll(CHANNEL_PAIRING_POLL_INTERVAL_MS, pollPairing);
   let pairingRoot: HTMLElement | undefined;
   const gatewayProjection = projectGateway(context.gateway);
@@ -89,7 +94,6 @@ export function ChannelsPage() {
   const people = projectPairingPeople(context.gateway);
   const settings = projectSource(context.theme, {
     read: () => loadSettings().showAdvancedSettings === true,
-    // The projection owns theme observation for the persisted advanced-settings preference.
     subscribe: (theme, notify) => theme?.subscribe(notify) ?? (() => {}),
     equality: "revision",
   });
@@ -125,7 +129,6 @@ export function ChannelsPage() {
     getGateway: () => context.gateway,
     onSnapshot: handleGatewaySnapshot,
   });
-  // Presents admitted work without changing its owner's write or settlement policy.
   const epoch = createMemo(() => {
     gatewayProjection.read();
     return connection.epoch;
@@ -146,24 +149,23 @@ export function ChannelsPage() {
     whatsapp: Promise.withResolvers<void>(),
     wizard: Promise.withResolvers<void>(),
   };
-  const isCurrent = (view: ReturnType<typeof presentation>) =>
-    active && view.epoch === connection.epoch;
+  const isCurrent = (capturedEpoch: number) => active && capturedEpoch === connection.epoch;
   const present = action(function* (
     view: ReturnType<typeof presentation>,
     kind: ChannelMutation,
     pending: Promise<unknown>,
     retired: Promise<void>,
+    failureEpoch: number,
   ) {
     try {
-      if (isCurrent(view)) {
+      if (isCurrent(view.epoch)) {
         view.setBusy((busy) => {
           busy[kind] = true;
         });
       }
-      // Leaving the presentation never cancels an already admitted write.
       yield Promise.race([pending, retired]);
     } catch (error) {
-      if (isCurrent(view)) {
+      if (isCurrent(failureEpoch)) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
     }
@@ -179,11 +181,11 @@ export function ChannelsPage() {
   async function runMutation(kind: ChannelMutation, pending: Promise<unknown>) {
     const view = presentation();
     const retired = lifetimes[kind].promise;
-    // Let owner publication and any newly opened modal mount before joining the action.
+    const failureEpoch = kind === "wizard" ? connection.epoch : view.epoch;
     await new Promise<void>((resolve) => {
       onSettled(resolve);
     });
-    return present(view, kind, pending, retired);
+    return present(view, kind, pending, retired, failureEpoch);
   }
 
   function handleGatewaySnapshot(change: GatewayPageChange) {
@@ -214,7 +216,8 @@ export function ChannelsPage() {
     }
     if (identityChanged || pairingAuthChanged || (connected && !pairingAccess)) {
       retireMutation("pairing");
-      updateOperations({ prompt: null });
+      settleUnansweredPairing = undefined;
+      updateOperations({ prompt: null, checkingPairing: false });
       setPairingFilter(null, null);
       setPairingNotice(null);
     }
@@ -222,7 +225,7 @@ export function ChannelsPage() {
     canManagePairing = !identityChanged || connected ? pairingAccess : false;
     canAdmin = !identityChanged || connected ? adminAccess : false;
     pluginPresentation.details.sync();
-    if (snapshot.phase === "connected" && snapshot.client && pairingAccess) {
+    if (connected && snapshot.client && pairingAccess) {
       pairingPoll.start();
     } else {
       pairingPoll.stop();
@@ -241,10 +244,20 @@ export function ChannelsPage() {
         (identityChanged || transportChanged || pairingAuthChanged) &&
         pairingAccess
       ) {
-        void channelCapability.refreshPairing();
+        void channelCapability.refreshPairing().then(() => {
+          const { connected: online, pairingLoading } = channelCapability.state;
+          if (operations.checkingPairing && online && !pairingLoading) {
+            updateOperations({ checkingPairing: false });
+            settleUnansweredPairing?.(true);
+          }
+        });
       }
     } else {
       schemaLoadStarted = false;
+      const channelId = savingChannel();
+      if (channelId) {
+        setSaveFeedback({ channelId, kind: "interrupted" });
+      }
     }
   }
 
@@ -282,10 +295,11 @@ export function ChannelsPage() {
     const snapshot = context.gateway.snapshot;
     if (
       active &&
+      context.sidebarAttention.reefReviews === undefined &&
       snapshot.phase === "connected" &&
       hasOperatorPairingAccess(snapshot.hello?.auth ?? null)
     ) {
-      void channelCapability.refreshPairing();
+      void channelCapability.refreshPairing({ background: true });
     }
   }
 
@@ -298,7 +312,6 @@ export function ChannelsPage() {
     return Boolean(channelCapability.state.configEdits[channelId]);
   }
 
-  /** The one place these edits reach the config. Returns whether nothing is left unsaved. */
   async function saveChannelConfig(
     channelId: string,
     onSaved?: () => void,
@@ -322,14 +335,11 @@ export function ChannelsPage() {
       .patchFromSnapshot((snapshot) => {
         conflicts = findChannelConfigConflicts(bases, snapshot);
         if (conflicts.length > 0) {
-          // Lists go out whole and removed keys as deletions, so writing over a field that
-          // changed elsewhere would silently drop that change. Nothing is written.
           return { options: { raw: {}, note: "", canDispatch: () => false } };
         }
         const built = buildChannelConfigPatch({
           base: resolveChannelConfigValue(snapshot, channelId),
           channelId,
-          // A reference that arrived while editing is never written over, nor a secret emptied.
           edits: keptChannelEdits(config, channelId, snapshot, edits),
           schema: config.configSchema,
         });
@@ -346,8 +356,9 @@ export function ChannelsPage() {
         };
       })
       .finally(() => setSavingChannel(null));
+    setSaveFeedback(null);
     if (patched) {
-      await finishChannelSave(channelId, edits, onSaved);
+      finishChannelSave(channelId, edits, onSaved);
       return true;
     }
     if (conflicts.length > 0) {
@@ -355,9 +366,10 @@ export function ChannelsPage() {
       return false;
     }
     if (client && !isCurrentConfigConnection(config, client, configEpoch)) {
-      // A dropped connection settles the request without an answer; only a fresh read says
-      // whether the write landed.
-      if (sent) {
+      if (channelCapability.state.configEdits[channelId] !== edits) {
+        return false;
+      }
+      if (sent && !(config.connected && config.client === client)) {
         interruptedSave = { channelId, edits };
         setSaveFeedback({ channelId, kind: "interrupted" });
         void confirmInterruptedSave();
@@ -367,8 +379,6 @@ export function ChannelsPage() {
       return false;
     }
     if (retry && config.configAutoSaveStatus === "conflict" && !config.configFormDirty) {
-      // The file moved on before this page heard of it. Re-read it; Save goes ahead only if
-      // none of the edited fields changed.
       await context.runtimeConfig.discardDraft({ reloadOnly: true });
       return saveChannelConfig(channelId, onSaved, false);
     }
@@ -378,7 +388,7 @@ export function ChannelsPage() {
     return false;
   }
 
-  async function finishChannelSave(
+  function finishChannelSave(
     channelId: string,
     edits: readonly ChannelConfigEdit[],
     onSaved?: () => void,
@@ -388,10 +398,9 @@ export function ChannelsPage() {
       setSavedChannel(channelId);
       onSaved?.();
     }
-    await channelCapability.refresh(true);
+    channelCapability.invalidateStatus();
   }
 
-  /** Once reconnected, a fresh read decides how an interrupted Save ended. */
   async function confirmInterruptedSave() {
     const pending = interruptedSave;
     if (!pending || !active || context.gateway.snapshot.phase !== "connected") {
@@ -402,13 +411,15 @@ export function ChannelsPage() {
     const config = context.runtimeConfig.state;
     const previous = config.configSnapshot;
     await context.runtimeConfig.refresh();
-    if (config.configSnapshot === previous || !config.connected) {
-      // The read failed; the next reconnect tries again.
+    if (
+      config.configSnapshot === previous ||
+      !config.connected ||
+      config.configSnapshot?.valid === false
+    ) {
       interruptedSave ??= pending;
       return;
     }
     const saved = resolveEditableSnapshotConfig(config.configSnapshot);
-    // Edited or discarded meanwhile: a later Save or Discard reports instead.
     if (!active || !saved || channelCapability.state.configEdits[channelId] !== edits) {
       return;
     }
@@ -421,11 +432,10 @@ export function ChannelsPage() {
       }) === null;
     setSaveFeedback(landed ? null : { channelId, kind: "notSaved" });
     if (landed) {
-      await finishChannelSave(channelId, edits);
+      finishChannelSave(channelId, edits);
     }
   }
 
-  /** Overwrite keeps the edits to fields changed elsewhere; Reload takes the newer values. */
   function resolveConfigConflict(channelId: string, choice: "keep" | "latest") {
     const edits = channelCapability.state.configEdits[channelId] ?? [];
     const bases = channelCapability.state.configEditBases[channelId] ?? [];
@@ -462,8 +472,6 @@ export function ChannelsPage() {
     setSavedChannel(null);
     setSaveFeedback(null);
     onDiscarded?.();
-    // Config changes elsewhere already refresh the form; a re-read is only left to clear what a
-    // rejected Save reported. Other pages' unsaved edits in the shared draft would not survive it.
     const config = context.runtimeConfig.state;
     if (config.lastError && !config.configFormDirty) {
       await context.runtimeConfig.discardDraft({ reloadOnly: true });
@@ -488,7 +496,6 @@ export function ChannelsPage() {
     setSelectedChannel(null);
   }
 
-  /** Setup reloads config when it finishes, so resolve every channel’s edits first. */
   async function startChannelSetup(channelId: string | null) {
     const open = selectedChannel();
     const edited = Object.keys(channelCapability.state.configEdits).toSorted(
@@ -523,7 +530,6 @@ export function ChannelsPage() {
             }),
       actionLabel: t("channels.config.review"),
       onAction: () => {
-        // One channel reopens with its edits; several return to the list, where each row says so.
         if (only !== undefined) {
           channelCapability.requestConfigReview(only);
         }
@@ -561,8 +567,9 @@ export function ChannelsPage() {
     setSelectedChannel(null);
     setPairingFilter(channel, accountId);
     onSettled(() => {
-      if (active) {
-        pairingRoot?.scrollIntoView({
+      if (active && pairingRoot) {
+        focusProgrammatically(pairingRoot, { preventScroll: true });
+        pairingRoot.scrollIntoView({
           behavior: resolveScrollBehavior(),
           block: "start",
         });
@@ -578,7 +585,7 @@ export function ChannelsPage() {
     updateOperations({
       prompt: {
         kind,
-        request,
+        request: { ...request },
         notify: false,
         bootstrapCommandOwner: false,
         linkProfileId: null,
@@ -603,29 +610,84 @@ export function ChannelsPage() {
       accountId: prompt.request.accountId,
       requestId: prompt.request.requestId,
     };
-    if (prompt.kind === "dismiss") {
-      const dismissed = await channelCapability.dismissPairing(target);
-      if (dismissed && operations.prompt === prompt) {
-        updateOperations({ prompt: null });
-        setPairingNotice(t("channels.pairing.dismissedNotice"));
+    settleUnansweredPairing = undefined;
+    try {
+      if (prompt.kind === "dismiss") {
+        const approval = reefDeclineApproval(channelCapability.state, prompt.request);
+        const dismissed = await channelCapability.dismissPairing(target, approval);
+        if (dismissed && operations.prompt === prompt) {
+          updateOperations({ prompt: null });
+          setPairingNotice(approval ? null : t("channels.pairing.dismissedNotice"));
+        }
+        return;
       }
-      return;
-    }
 
-    const linked = prompt.linkProfileId
-      ? pairingLinkLabel(people.read(), prompt.linkProfileId)
-      : "";
-    const result = await channelCapability.approvePairing({
-      ...target,
-      notify: prompt.notify,
-      bootstrapCommandOwner: prompt.bootstrapCommandOwner,
-      ...(prompt.linkProfileId ? { linkProfileId: prompt.linkProfileId } : {}),
-    });
-    if (!result || operations.prompt !== prompt) {
-      return;
+      const linked = prompt.linkProfileId
+        ? pairingLinkLabel(people.read(), prompt.linkProfileId)
+        : "";
+      const result = await channelCapability.approvePairing({
+        ...target,
+        notify: prompt.notify,
+        bootstrapCommandOwner: prompt.bootstrapCommandOwner,
+        ...(prompt.linkProfileId ? { linkProfileId: prompt.linkProfileId } : {}),
+      });
+      if (result && operations.prompt === prompt) {
+        updateOperations({ prompt: null });
+        setPairingNotice(
+          target.channel === "reef" ? null : formatPairingApprovalNotice(result, linked),
+        );
+      }
+    } catch (error) {
+      if (!active || operations.prompt?.request !== prompt.request) {
+        return;
+      }
+      const responseCode = isGatewayProtocolResponseError(error) ? error.gatewayCode : undefined;
+      const forbidden = responseCode === ErrorCodes.FORBIDDEN;
+      const rejected = forbidden || responseCode === ErrorCodes.INVALID_REQUEST;
+      const report = () =>
+        showToast({
+          severity: "error",
+          message: t(
+            prompt.kind === "approve"
+              ? rejected
+                ? "channels.pairing.approveFailed"
+                : "channels.pairing.approveUnconfirmed"
+              : rejected
+                ? "channels.pairing.dismissFailed"
+                : "channels.pairing.dismissUnconfirmed",
+          ),
+          description: t(
+            forbidden
+              ? "channels.pairing.permissionDeniedNextStep"
+              : "channels.pairing.checkRequestBeforeRetry",
+          ),
+        });
+      if (responseCode || context.gateway.snapshot.phase === "connected") {
+        report();
+        return;
+      }
+      const before = channelCapability.state.pairingSnapshot;
+      updateOperations({ checkingPairing: true });
+      let reported = false;
+      settleUnansweredPairing = (unread) => {
+        const list = channelCapability.state.pairingSnapshot;
+        const unchanged = !list || list === before;
+        if (unchanged && !unread) {
+          return;
+        }
+        if (!unchanged) {
+          settleUnansweredPairing = undefined;
+        }
+        if (unchanged || list.requests.some((row) => row.requestId === target.requestId)) {
+          if (!reported && operations.prompt?.request === prompt.request) {
+            reported = true;
+            report();
+          }
+        } else if (operations.prompt?.request.requestId === target.requestId) {
+          updateOperations({ prompt: null });
+        }
+      };
     }
-    updateOperations({ prompt: null });
-    setPairingNotice(formatPairingApprovalNotice(result, linked));
   }
 
   const whatsapp = createWhatsAppSetupActions(
@@ -637,11 +699,12 @@ export function ChannelsPage() {
 
   function viewProps(): ChannelsProps {
     operationState.read();
-    gatewayProjection.read();
+    const { snapshot } = gatewayProjection.read();
     const channels = channelsProjection.read();
     const config = configProjection.read().state;
     return {
       channels,
+      connecting: snapshot.phase === "connecting" && !snapshot.lastError,
       config,
       configEdits: channels.configEdits,
       savingChannel: savingChannel(),
@@ -652,10 +715,10 @@ export function ChannelsPage() {
       pairingChannelFilter: pairingChannelFilter(),
       pairingAccountFilter: pairingAccountFilter(),
       pairingPrompt: operations.prompt,
+      checkingPairing: operations.checkingPairing,
       pairingNotice: pairingNotice(),
       canManagePairing,
       canAdmin,
-      // Only an administrator approving a request reads the people directory.
       pairingLinkTargets:
         canAdmin && operations.prompt?.kind === "approve"
           ? readPairingLinkTargets(people.read(), context.gateway.snapshot.selfUser?.id)
@@ -698,9 +761,7 @@ export function ChannelsPage() {
       onConfigConflict: resolveConfigConflict,
     };
   }
-  // The application owns these services for this mounted page's lifetime.
   onSettled(() => {
-    // Gateway receipts retire plugin operations and pairing prompts synchronously.
     connection.connect();
     void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     const applyChannels = () => {
@@ -710,23 +771,29 @@ export function ChannelsPage() {
       }
       pluginPresentation.details.sync();
       reconcilePairingFilter(channelCapability.state.pairingSnapshot);
+      settleUnansweredPairing?.();
       pluginPresentation.ensure(context.gateway.snapshot.client);
     };
-    // Channel receipts reconcile pairing selections and start presentation loads as channel identities arrive.
     const stopChannels = channelsProjection.subscribe(applyChannels);
     applyChannels();
     const applyConfig = () => {
       pluginPresentation.details.sync();
       ensureInitialData();
     };
-    // Configuration completion receipts drive the initial channel and schema loading state machine.
     const stopConfig = configProjection.subscribe(applyConfig);
     applyConfig();
     let location = context.router.getState().location;
-    // Navigation intent releases presentation before Solid parks the departing page.
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
-        setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        if (
+          state.location.hash.startsWith("#channelsPage.") ||
+          state.location.hash.startsWith("#reefInvite=")
+        ) {
+          setSelectedChannel(null);
+          setPairingFilter(null, null);
+        } else {
+          setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        }
         if (state.location.hash !== location.hash || state.location.search !== location.search) {
           pluginPresentation.details.sync();
         }
@@ -747,10 +814,12 @@ export function ChannelsPage() {
   const presentedProps = createMemo(viewProps);
   return (
     <openclaw-channels-page>
-      <SettingsPageHeader
-        title={t("tabs.channels")}
-        subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
-      />
+      <ShellLayoutBoundary traits={{ settingsPage: true }}>
+        <SettingsPageHeader
+          title={t("tabs.channels")}
+          subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
+        />
+      </ShellLayoutBoundary>
       <SettingsWorkspace>
         <ChannelsView {...presentedProps()} mutationBusy={presentation().busy} />
       </SettingsWorkspace>

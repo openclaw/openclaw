@@ -28,8 +28,6 @@ function normalizeRelayLifecycleKey(relay: string): string {
   return new URL(relay).toString();
 }
 
-// Plain-text projection must see the whole Markdown message: a fragment holds only half of a
-// span crossing a chunk boundary, and projected text must not be parsed as Markdown again.
 function projectNostrText(text: string, cfg: OpenClawConfig, accountId?: string | null): string {
   const core = getNostrRuntime();
   const tableMode = core.channel.text.resolveMarkdownTableMode({
@@ -53,7 +51,6 @@ function resolveAdmissionPubkeys(account: ResolvedNostrAccount): string[] | unde
       return undefined;
     }
     const normalized = normalizeNostrAllowEntry(entry);
-    // Dynamic, wildcard, and invalid entries must keep the full canonical policy path.
     if (!normalized || !/^[0-9a-f]{64}$/.test(normalized)) {
       return undefined;
     }
@@ -201,8 +198,6 @@ export async function startNostrGatewayAccount(
             turnAdoptionLifecycle:
               bindIngressLifecycleToReplyOptions(lifecycle).turnAdoptionLifecycle,
             deliver: async (payload) => {
-              // Inbound DM replies bypass the outbound adapter; sanitize before
-              // Markdown conversion so private tool traces cannot reach a relay.
               const message = projectNostrText(payload.text ?? "", ctx.cfg, account.accountId);
               if (message) {
                 await reply(message);
@@ -225,7 +220,6 @@ export async function startNostrGatewayAccount(
         },
         onConnect: (relay) => {
           connectedRelays.add(normalizeRelayLifecycleKey(relay));
-          // One connected relay is enough for partial availability, not an all-relay quorum.
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           ctx.log?.debug?.(`[${account.accountId}] Connected to relay: ${relay}`);
         },
@@ -255,7 +249,6 @@ export async function startNostrGatewayAccount(
 
       return {
         stop: async () => {
-          // Retire before fallible async shutdown so new work cannot reacquire this bus.
           if (activeBuses.get(account.accountId) === bus) {
             activeBuses.delete(account.accountId);
           }
@@ -303,8 +296,6 @@ export const nostrPairingTextAdapter = {
 export const nostrOutboundAdapter = {
   deliveryMode: "direct",
   textChunkLimit: 4000,
-  // The outbound planner ignores textChunkLimit unless the adapter also
-  // supplies its chunker, causing oversized encrypted events to be rejected.
   chunker: chunkTextForOutbound,
   sanitizeText: ({ text, cfg, accountId }) => projectNostrText(text, cfg ?? {}, accountId),
   deliveryCapabilities: {
@@ -326,7 +317,6 @@ export const nostrOutboundAdapter = {
     if (!bus) {
       throw new Error(`Nostr bus not running for account ${aid}`);
     }
-    // sanitizeText already projected the whole message before the planner chunked it.
     const message = text ?? "";
     if (!message) {
       throw new Error("Nostr send requires non-empty text after markdown stripping.");

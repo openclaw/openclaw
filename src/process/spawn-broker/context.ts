@@ -7,11 +7,9 @@ import type { SpawnBrokerHost } from "./host.js";
 
 export { getSpawnBroker, runWithSpawnBroker } from "./context-state.js";
 
-/** A failed startup optimization stays disabled across Gateway restarts in this process. */
 export async function startGatewaySpawnBroker(options: {
   onReady: (pid: number, restarted: boolean) => void;
   onStartupFailure: (message: string) => void | Promise<void>;
-  /** The profile this start will resolve; lean keeps the broker's memory for requests. */
   profile?: ResourceProfile;
 }): Promise<SpawnBrokerHost | undefined> {
   if (gatewaySpawnBrokerState.startupDisabled || options.profile === "lean") {
@@ -19,8 +17,6 @@ export async function startGatewaySpawnBroker(options: {
   }
   const constrained = process.constrainedMemory();
   const memory = constrained > 0 ? Math.min(os.totalmem(), constrained) : os.totalmem();
-  // On small hosts, keep the broker's resident memory available to requests.
-  // Direct spawning retains the existing lifecycle at the cost of Linux fork latency.
   if (memory <= 1024 ** 3) {
     return undefined;
   }

@@ -26,6 +26,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { createHostSandboxFsBridge } from "../../test-helpers/host-sandbox-fs-bridge.js";
 import { createUnsafeMountedSandbox } from "../../test-helpers/unsafe-mounted-sandbox.js";
+import { registerAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import { describedImageUnderstanding } from "./image-description.test-support.js";
 import {
@@ -345,24 +346,70 @@ describe("detectAndLoadPromptImages", () => {
     expect(result.images).toEqual([pngImage()]);
   });
 
-  it("keeps inline fact indexes aligned when an earlier attachment is suppressed", async () => {
-    const kept = gifImage();
-    const result = await loadImages({
-      prompt: "describe the remaining image",
-      workspaceDir: "/tmp",
-      existingImages: [pngImage(), kept],
+  it.each([
+    {
+      label: "an explicitly omitted attachment",
       media: [{ contentType: "image/png" }, { contentType: "image/gif" }],
-      mediaImageLayout: {
+      layout: {
         slots: [
-          { kind: "inline", factIndex: 0 },
-          { kind: "inline", factIndex: 1 },
+          { kind: "inline" as const, factIndex: 0 },
+          { kind: "inline" as const, factIndex: 1 },
         ],
         suppressedFactIndexes: [0],
       },
-    });
-    expect(result.images).toEqual([kept]);
-    expect(result.imageFactIndexes).toEqual([1]);
-  });
+      existingImages: [pngImage(), gifImage()],
+      expectedImages: [gifImage()],
+      expectedIndexes: [1],
+    },
+    {
+      label: "hydration-suppressed steered inline facts",
+      media: [
+        { contentType: "image/png", hydrationSuppressed: true },
+        { contentType: "image/gif", hydrationSuppressed: true },
+      ],
+      layout: {
+        slots: [
+          { kind: "inline" as const, factIndex: 0 },
+          { kind: "inline" as const, factIndex: 1 },
+        ],
+        suppressedFactIndexes: [],
+      },
+      existingImages: [pngImage(), gifImage()],
+      expectedImages: [pngImage(), gifImage()],
+      expectedIndexes: [0, 1],
+    },
+    {
+      label: "a hydration-suppressed offloaded fact with a missing source",
+      media: [
+        {
+          path: "/tmp/openclaw-missing-steer-source.png",
+          contentType: "image/png",
+          hydrationSuppressed: true,
+        },
+      ],
+      layout: {
+        slots: [{ kind: "offloaded" as const, factIndex: 0 }],
+        suppressedFactIndexes: [],
+      },
+      existingImages: [],
+      expectedImages: [],
+      expectedIndexes: [],
+    },
+  ])(
+    "keeps inline fact indexes aligned with $label",
+    async ({ media, layout, existingImages, expectedImages, expectedIndexes }) => {
+      const result = await loadImages({
+        prompt: "describe the remaining image",
+        workspaceDir: "/tmp",
+        existingImages,
+        media,
+        mediaImageLayout: layout,
+      });
+      expect(result.images).toEqual(expectedImages);
+      expect(result.imageFactIndexes).toEqual(expectedIndexes);
+      expect(result.failedMediaCount).toBe(0);
+    },
+  );
 
   it("classifies prompt and attachment refs while preserving mixed attachment order", async () => {
     const stateDir = await imageWorkspace({
@@ -711,6 +758,54 @@ describe("admitted media references", () => {
     });
     expect(result.images[0]).toMatchObject(image());
   });
+  it.each([
+    { source: "sandbox copy", sandboxRead: true },
+    { source: "managed URI", sandboxRead: false },
+    { source: "Gateway remote cache", sandboxRead: false },
+  ])(
+    "loads a staged $source with turn attachment preparation bound",
+    async ({ source, sandboxRead }) => {
+      const sandbox = sandboxAt(tempDirs.make("openclaw-native-image-bound-"));
+      const read = vi.spyOn(sandbox.bridge, "readFile");
+      const relative = "media/inbound/telegram-photo.png";
+      const stateDir = tempDirs.make("openclaw-native-image-state-");
+      setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+      let location: { path?: string; workspaceDir?: string } = {};
+      if (source === "sandbox copy") {
+        await writeImage(sandbox.root, relative);
+        location = { path: relative };
+      } else if (source === "Gateway remote cache") {
+        const workspaceDir = path.join(stateDir, "media", "remote-cache", "session");
+        location = { path: await writeImage(workspaceDir, "input-photo.png"), workspaceDir };
+      } else {
+        await writeImage(stateDir, relative);
+      }
+      const release = registerAgentWorkspaceAccess(sandbox.root, {
+        bridge: sandbox.bridge,
+        prepareTurnAttachments: async () => undefined,
+      });
+      try {
+        const result = await loadImages({
+          prompt: "",
+          media: [
+            {
+              ...location,
+              url: "media://inbound/telegram-photo.png",
+              staged: true,
+              contentType: "image/png",
+            },
+          ],
+          workspaceDir: sandbox.root,
+          workspaceOnly: true,
+          sandbox,
+        });
+        expect(result).toMatchObject({ images: [image()], failedMediaCount: 0 });
+        expect(read.mock.calls.length > 0).toBe(sandboxRead);
+      } finally {
+        release();
+      }
+    },
+  );
   it.each([false, true])(
     "rejects encoded traversal claim-check facts (sandbox=%s)",
     async (sandboxed) => {
@@ -847,7 +942,6 @@ describe("persisted image replay", () => {
   });
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
-    // A steered inline copy above the model limit is resized again on every request.
     const inline = image(createSolidPngBuffer(40, 100, { r: 255, g: 0, b: 0 }).toString("base64"));
     const text = { type: "text" as const, text: "inspect" };
     const message = persistedMessage([text, inline], [{ kind: "image" }, ...mediaAt(imagePath)]);
@@ -855,7 +949,6 @@ describe("persisted image replay", () => {
       ...options(),
       workspaceOnly: true,
       maxDimensionPx: 50,
-      // Every request of an embedded run passes this callback (attempt-setup).
       onCurrentTurnImageFailure: () => {},
       imageSessionKey: promptImageSessionKey({ sessionId: "first", agentId: "main", workspaceDir }),
     };

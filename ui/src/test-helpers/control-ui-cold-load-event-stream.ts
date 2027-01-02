@@ -1,6 +1,5 @@
 import type { ColdLoadProbeInput } from "./control-ui-cold-load-probe-init.ts";
 
-/** Serialized with the probe; mock event identity and scheduling stay in one owner. */
 export function createColdLoadEventStream(input: ColdLoadProbeInput) {
   let progressId: string | undefined;
   let instanceId: string | undefined;

@@ -9,6 +9,7 @@ import {
   isDiagnosticsTimelineEnabled,
 } from "../infra/diagnostics-timeline.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { takeGatewayStartupDiagnostic } from "../infra/gateway-boot-restart.js";
 import {
   isUpdateCanaryStartupMilestone,
   supportsUpdateCanaryProgress,
@@ -37,7 +38,17 @@ const STARTUP_PROGRESS_PHASES = new Set([
   "startup.maintenance.plugin-registry",
   "state.desktop-approval-admission",
   "sessions.admission",
+  "sessions.admission-import",
+  "gateway.subagent-registry",
+  "plugins.bootstrap",
+  "plugins.config-publish",
+  "gateway.kernel-state",
+  "gateway.shutdown-runtime-import",
+  "gateway.lifecycle",
+  "gateway.core-runtime",
+  "gateway.request-runtime",
   "sessions.projection",
+  "sessions.projection-import",
   "gateway.owner-profile",
   "sessions.materialize",
   "gateway.lifetime-sidecars",
@@ -66,6 +77,10 @@ const STARTUP_PROGRESS_PHASES = new Set([
   "sidecars.channels",
   "sidecars.plugin-services",
   "runtime.worker-pool-metrics",
+  "post-attach.durable-processes",
+  "post-attach.agent-deletions",
+  "post-attach.subagent-registry",
+  "post-attach.restart-discovery",
   "ready",
 ]);
 
@@ -89,6 +104,7 @@ export function createGatewayStartupTrace(
   updateCanary = false,
 ) {
   const progressEnabled = updateCanary && supportsUpdateCanaryProgress(process.argv);
+  const diagnostic = takeGatewayStartupDiagnostic(Math.round(performance.timeOrigin + startedAt));
   const logEnabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
   let timelineConfig: OpenClawConfig | undefined;
   let eventLoopDelay: ReturnType<typeof monitorEventLoopDelay> | undefined;
@@ -114,6 +130,7 @@ export function createGatewayStartupTrace(
     eventLoopDelay = undefined;
     closed = true;
     pluginWorkers.clear();
+    diagnostic.finish("close");
   };
   const started = startedAt;
   let last = started;
@@ -177,7 +194,6 @@ export function createGatewayStartupTrace(
     ];
     recordGatewayRestartTraceSpan(`restart.ready.${name}`, durationMs, totalMs, metrics);
     if (logEnabled || (serviceOutcome && durationMs >= 250)) {
-      // Bootstrap steps are replayed later; current memory would misattribute their peak.
       const memory = name.startsWith("process.bootstrap.")
         ? ""
         : ` ${formatGatewayStartupMemoryUsage()}`;
@@ -249,6 +265,9 @@ export function createGatewayStartupTrace(
       );
       emitEventLoopTimelineSample(name, eventLoopSample);
       last = now;
+      if (name === "sidecars.ready") {
+        diagnostic.finish(name);
+      }
       if (name === "ready") {
         close();
       }
@@ -307,7 +326,12 @@ export function createGatewayStartupTrace(
       emitDiagnosticsTimelineEvent({ ...span, type: "span.start" }, timelineOptions());
       let outcome: "success" | "failure" = "success";
       try {
-        const result = await withDiagnosticPhase(mappedName, run, { traceName: name });
+        const result = await withDiagnosticPhase(
+          mappedName,
+          run,
+          { traceName: name },
+          diagnostic.record,
+        );
         reportProgress(name);
         const now = performance.now();
         emitDiagnosticsTimelineEvent(

@@ -16,8 +16,10 @@ import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-ad
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { toolUsageOrderKeys } from "./session-actor-command.js";
 import { prepareSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 import type { AgentToolUsageImportResult, AgentToolUsageStatus } from "./tool-usage.types.js";
@@ -37,6 +39,10 @@ export type {
 
 type UsageOperation = Extract<keyof AgentDatabaseOperations, `toolUsage.${string}`>;
 
+function usageKeys(sessionKey: string | undefined, resources: readonly string[]) {
+  return sessionKey?.trim() ? [sessionKey, ...resources] : undefined;
+}
+
 function withDatabase<T>(
   input: AgentToolUsageOptions,
   operation: (options: OpenClawAgentDatabaseOptions, assertCurrent: () => void) => Promise<T>,
@@ -45,7 +51,6 @@ function withDatabase<T>(
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const agentId = normalizeAgentId(input.agentId);
   input.assertCurrent?.();
-  // Ranking belongs to the executing agent, not a configured shared transcript store.
   const options = { agentId, env };
   return operation(
     { ...options, path: resolveOpenClawAgentSqlitePath(options) },
@@ -53,10 +58,6 @@ function withDatabase<T>(
   );
 }
 
-/**
- * Runs one usage operation in a write admission. `create` lets a live agent's
- * write create its store; without it a missing store yields undefined.
- */
 async function runUsageOperation<Key extends UsageOperation>(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
@@ -65,8 +66,6 @@ async function runUsageOperation<Key extends UsageOperation>(
   create: boolean,
 ): Promise<{ value: AgentDatabaseOperations[Key]["output"] } | undefined> {
   assertCurrent();
-  // Creation authority and prepare go together; the store refuses a creating
-  // capture that never prepares.
   const captured = captureOpenClawAgentDatabaseExecutionAsync(
     options,
     {},
@@ -77,7 +76,9 @@ async function runUsageOperation<Key extends UsageOperation>(
   );
   const source = createSessionWorkerExecutionSource(assertCurrent, "Tool usage database changed");
   try {
-    return await runOpenClawAgentWorkerWrite(options, async () => {
+    const chatKeys = "postgresSessionKey" in input ? input.postgresSessionKey : undefined;
+    const admissionScope = chatKeys && { chatKeys };
+    return await runOpenClawAgentWorkerWrite({ ...options, admissionScope }, async () => {
       const acquired = await captured;
       if (!acquired.ok) {
         throw acquired.error;
@@ -116,8 +117,10 @@ export function readAgentToolUsageStatus(
 ): Promise<AgentToolUsageStatus> {
   const now = input.now ?? Date.now();
   return withDatabase(input, (options) =>
-    withSessionHistoryWorkerDatabase(options, (owner) =>
-      owner.readAgentToolUsage({ now, env: options.env ?? {} }),
+    withSessionHistoryWorkerDatabase(
+      options,
+      (owner) => owner.readAgentToolUsage({ now, env: options.env ?? {} }),
+      sessionStoreLane,
     ),
   );
 }
@@ -126,12 +129,11 @@ export async function readAgentToolUsage(input: AgentToolUsageOptions): Promise<
   return (await readAgentToolUsageStatus(input)).rows;
 }
 
-/**
- * Ranking boundaries read scores and record this session's sighting time for
- * each offered tool the agent has not recorded yet.
- */
 export async function readAgentToolUsageForRanking(
-  input: AgentToolUsageOptions & { sightings: Readonly<Record<string, number>> },
+  input: AgentToolUsageOptions & {
+    sessionKey?: string;
+    sightings: Readonly<Record<string, number>>;
+  },
 ): Promise<Pick<AgentToolUsageStatus, "rows" | "firstSeen">> {
   const now = input.now ?? Date.now();
   const status = await readAgentToolUsageStatus({ ...input, now });
@@ -142,13 +144,18 @@ export async function readAgentToolUsageForRanking(
     return status;
   }
   const firstSeen = await withDatabase(input, (options, current) =>
-    write(options, current, "toolUsage.firstSeen", { sightings, now }),
+    write(options, current, "toolUsage.firstSeen", {
+      sightings,
+      now,
+      postgresSessionKey: usageKeys(input.sessionKey, ["resource:tool-first-seen"]),
+    }),
   );
   return { rows: status.rows, firstSeen };
 }
 
 export function flushAgentToolUsage(
   input: AgentToolUsageOptions & {
+    sessionKey?: string;
     rows: readonly ToolUsageRow[];
     generation: number;
     runId?: string;
@@ -156,10 +163,10 @@ export function flushAgentToolUsage(
   },
 ): Promise<boolean> {
   const now = input.now ?? Date.now();
-  // Copy only the small turn accumulator before yielding to writer admission.
   const rows = input.rows.map((row) => ({ ...row }));
   return withDatabase(input, (options, current) =>
     write(options, current, "toolUsage.flush", {
+      postgresSessionKey: usageKeys(input.sessionKey, toolUsageOrderKeys(input.runId, rows)),
       rows,
       generation: input.generation,
       runId: input.runId,
@@ -169,7 +176,6 @@ export function flushAgentToolUsage(
   );
 }
 
-/** A stale run's pending batch cannot recreate reset rows, even after an in-flight import. */
 export async function resetAgentToolUsage(input: AgentToolUsageOptions) {
   const { discardPendingAgentToolUsage } = await import("../../agents/tool-usage-recorder.js");
   const now = input.now ?? Date.now();
@@ -247,7 +253,6 @@ export async function importAgentToolUsage(
   });
 }
 
-/** Existing Gateway maintenance owns scheduling and joins these admitted writes at shutdown. */
 export async function pruneRegisteredAgentToolUsage(input: {
   env?: NodeJS.ProcessEnv;
   now: number;
@@ -275,8 +280,6 @@ export async function pruneRegisteredAgentToolUsage(input: {
     ) {
       continue;
     }
-    // Retention only maintains existing stores: an operator may have removed a retired
-    // agent's directory while its registration stays, so never create one here.
     await runUsageOperation(
       { agentId: entry.agentId, path: entry.path, env },
       input.assertCurrent,

@@ -2,9 +2,7 @@ import { sql } from "kysely";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
@@ -65,6 +63,7 @@ import {
 import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
+import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 export { canonicalSessionKeyMigrationRequiredError } from "./session-canonical-row.js";
@@ -76,19 +75,19 @@ type CanonicalSessionDatabase = Pick<
   | "session_windows"
   | "session_canonical_validation_pending"
 >;
-const mainKeyReader = createSqliteQueryCache((db) =>
+const mainKeyReader = createTranscriptQueryCache((db) =>
   prepareSqliteQueryTakeFirstSync<void, { main_key: string }>(db, () =>
-    getNodeSqliteKysely<CanonicalSessionDatabase>(db)
+    getTranscriptKysely<CanonicalSessionDatabase>(db)
       .selectFrom("session_key_contract")
       .select("main_key")
       .where("id", "=", 1),
   ),
 );
-const startupContractReader = createSqliteQueryCache((db) =>
+const startupContractReader = createTranscriptQueryCache((db) =>
   prepareSqliteQueryTakeFirstSync<void, { main_key: string; canonical_ready: string | null }>(
     db,
     () =>
-      getNodeSqliteKysely<CanonicalSessionDatabase>(db)
+      getTranscriptKysely<CanonicalSessionDatabase>(db)
         .selectFrom("session_key_contract")
         .select(["main_key", "canonical_ready"])
         .where("id", "=", 1),
@@ -147,7 +146,6 @@ function requireCanonicalReadSnapshot(scope: CanonicalReadScope): never {
   throw scope.snapshotRequired;
 }
 
-/** Only first admission needs a shared snapshot; warm materialized reads keep their existing cost. */
 export function readWithCanonicalSessionAdmission<T>(
   database: { db: EngineConnection },
   read: () => T,
@@ -167,8 +165,6 @@ export function readWithCanonicalSessionAdmission<T>(
   } finally {
     canonicalReadScope.current = previous;
   }
-  // The actual guard requested admission before validation or publication. Retry
-  // the materialized read under one snapshot, including policy/receipt changes.
   return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
     runSqliteReadSnapshotSync(database.db, read),
   );
@@ -214,7 +210,6 @@ function rememberReaderAdmission(database: EngineConnection, proof: ReaderAdmiss
       },
     });
     if (!staged) {
-      // Without a transaction owner, neither commit nor rollback can retain this admission.
       revokeReaderContinuations(owned);
       owned.proof = undefined;
       owned.committed = false;
@@ -273,7 +268,6 @@ function matchesReaderContinuationDatabase(
   );
 }
 
-/** Borrow only existing committed admission; capture never opens or queries SQLite. */
 function captureCanonicalSessionReaderAdmission(
   database: {
     agentId: string;
@@ -335,14 +329,12 @@ function captureCanonicalSessionReaderAdmission(
   };
 }
 
-/** Synchronous native consumers keep the physical comparison at their immediate boundary. */
 export function captureCanonicalSessionReaderContinuation(
   database: Parameters<typeof captureCanonicalSessionReaderAdmission>[0],
 ) {
   return captureCanonicalSessionReaderAdmission(database, "sync");
 }
 
-/** Capture admission before yielding; recheck the same logical owner after each physical lookup. */
 export async function prepareCanonicalSessionReaderContinuation(
   database: Parameters<typeof captureCanonicalSessionReaderAdmission>[0],
 ) {
@@ -370,7 +362,6 @@ export async function prepareCanonicalSessionReaderContinuation(
   }
 }
 
-/** Continue one retained reader without admitting unrelated reads on a pooled handle. */
 export function readWithCanonicalSessionReaderContinuation<T>(
   database: { agentId: string; db: EngineConnection; path?: string },
   receipt: CanonicalSessionReaderContinuation | undefined,
@@ -425,7 +416,6 @@ export function readCanonicalSessionMainKey(database: { db: EngineConnection }):
   return normalizeMainKey(readStoredCanonicalSessionMainKey(database) ?? undefined);
 }
 
-/** Startup also loads canonical proof; historical readers keep the main-key projection. */
 export function readStoredCanonicalSessionMainKey(
   database: { db: EngineConnection },
   startupAgentId?: string,
@@ -464,11 +454,9 @@ export function readStoredCanonicalSessionMainKey(
   } else {
     stored = mainKeyReader(database.db)()?.main_key ?? null;
   }
-  // Schema repair can seed a missing row; only existing policy survives unrelated DDL.
   if (stored !== null) {
     publishSqliteDatabaseAdmission(database.db, mainKeyAdmission, stored);
   }
-  // A reader that finished after a config commit cannot replace its postimage.
   const committed = getSqliteDatabaseAdmission(database.db, mainKeyPublication);
   if (committed !== undefined) {
     return committed;
@@ -482,16 +470,27 @@ export function readStoredCanonicalSessionMainKey(
   return stored;
 }
 
-/** Query shape shared by complete inventories and bounded canonical validation. */
 export function canonicalSessionValidationQuery(
   database: { db: EngineConnection },
-  options: { metadata?: boolean } = {},
+  options: { metadata?: boolean; placeholderWindowsOnly?: boolean } = {},
 ) {
-  return getNodeSqliteKysely<CanonicalSessionDatabase>(database.db)
+  const placeholdersOnly = options.placeholderWindowsOnly && !isPostgresSqlConnection(database.db);
+  return getTranscriptKysely<CanonicalSessionDatabase>(database.db)
     .selectFrom("session_nodes")
     .leftJoin("session_windows as retained_window", (join) =>
       join
-        .onRef("retained_window.session_id", "=", "session_nodes.current_session_id")
+        .onRef(
+          "retained_window.session_id",
+          "=",
+          placeholdersOnly
+            ? (eb) =>
+                eb
+                  .case()
+                  .when("session_nodes.entry_valid", "=", -1)
+                  .then(eb.ref("session_nodes.current_session_id"))
+                  .end()
+            : "session_nodes.current_session_id",
+        )
         .onRef("retained_window.session_key", "=", "session_nodes.session_key"),
     )
     .select([
@@ -517,7 +516,6 @@ export function canonicalSessionValidationQuery(
     .orderBy("session_nodes.session_key");
 }
 
-/** Older supported maintenance readers keep their existing full-validation path. */
 export function hasCanonicalSessionValidationProjection(database: {
   db: EngineConnection;
 }): boolean {
@@ -541,15 +539,15 @@ export function scanCanonicalSqliteSessionEntries(
   visit?: (summary: { entry: SessionEntry; sessionKey: string }) => void,
   metadata?: CanonicalSessionMetadata,
 ): number {
-  // Doctor visitors and full inventories retain complete validation and source JSON semantics.
   let count = 0;
   for (const row of iterateSqliteQuerySync(
     database.db,
     canonicalSessionValidationQuery(database, {
       metadata: Boolean(metadata),
+      // Only placeholders need window evidence here. Certification compares every window binding.
+      placeholderWindowsOnly: true,
     }).$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
   )) {
-    // Retained windows have no entry, but their keys remain part of a listing snapshot.
     metadata?.keys.push(row.session_key);
     const entry = validateCanonicalSessionRowEntry(
       row,
@@ -564,7 +562,6 @@ export function scanCanonicalSqliteSessionEntries(
       continue;
     }
     if (metadata && entry.updatedAt === row.updated_at) {
-      // Raw repair rows can retain unsplit snapshots; metadata views still omit them.
       const {
         sessionDiffBaseline: _baseline,
         skillsSnapshot: _skills,
@@ -581,7 +578,6 @@ export function scanCanonicalSqliteSessionEntries(
   return count;
 }
 
-/** Validate the root's database and key together within its synchronous writer transaction. */
 export function assertCanonicalSqliteSessionRootWrite(
   database: { agentId: string; db: EngineConnection },
   sessionKey: string,
@@ -624,8 +620,6 @@ export function assertCanonicalSqliteSessionKeysCurrent(
     return undefined;
   }
   const admitted = readerAdmissions.get(database.db)?.proof;
-  // Preserve admitted-reader parsing for raw metadata edits; new handles and
-  // policy/owner changes must cross canonical admission again. Rows are never cached here.
   if (
     admitted?.mainKey === storedMainKey &&
     admitted.physicalValidation === physicalValidation &&
@@ -643,13 +637,11 @@ export function assertCanonicalSqliteSessionKeysCurrent(
       canonicalReady: hasOpenClawAgentCanonicalValidation(database),
     });
   if (incremental) {
-    // Canonical writers preserve readiness; offline imports revoke the shared proof.
     if (canonicalReady) {
       remember();
       return undefined;
     }
   }
-  // A list already needs the whole inventory; hand its parsed rows through once.
   const metadata: ValidatedSessionMetadata | undefined = collectMetadata
     ? { writeRevision: readSqliteDatabaseWriteRevision(database.db), entries: new Map(), keys: [] }
     : undefined;
@@ -661,12 +653,11 @@ export function assertCanonicalSqliteSessionKeysCurrent(
   return metadata;
 }
 
-/** Offline imports and repairs queue unvalidated rows before releasing their custody. */
 export function markCanonicalSessionValidationPending(
   database: { agentId: string; db: EngineConnection },
   sessionKeys?: readonly string[],
 ): void {
-  const db = getNodeSqliteKysely<CanonicalSessionDatabase>(database.db);
+  const db = getTranscriptKysely<CanonicalSessionDatabase>(database.db);
   const insert = db.insertInto("session_canonical_validation_pending").columns(["session_key"]);
   const pending = sessionKeys
     ? insert.values(sessionKeys.map((session_key) => ({ session_key })))
@@ -689,7 +680,7 @@ export function setCanonicalSqliteSessionMainKey(
   if (readStoredCanonicalSessionMainKey(database) === canonicalMainKey) {
     return;
   }
-  const db = getNodeSqliteKysely<CanonicalSessionDatabase>(database.db);
+  const db = getTranscriptKysely<CanonicalSessionDatabase>(database.db);
   markCanonicalSessionValidationPending(database);
   executeSqliteQuerySync(
     database.db,

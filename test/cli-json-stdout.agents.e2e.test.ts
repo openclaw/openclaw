@@ -10,8 +10,6 @@ import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
 describe("cli json stdout contract", () => {
-  // Command-level suites own the individual validation branches. Keep one
-  // built-process proof per agent command family and output finalizer here.
   it.each([
     {
       name: "add without an interactive terminal in human mode",

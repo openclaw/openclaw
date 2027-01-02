@@ -20,7 +20,6 @@ import { DraftSubmissionFlow } from "./draft-submission-flow.ts";
 import { isPlaceTopologyEvent, nodePresenceStateSignature } from "./new-session-runtime.ts";
 import type { SubmissionOutcomeReason } from "./session-placement-recovery-state.ts";
 
-/** Shared creation owners; route retention and draft restoration stay with each surface. */
 export class NewSessionDraft {
   readonly gateway: DraftGatewayState;
   readonly browser: DraftPlaceBrowser;
@@ -158,6 +157,7 @@ export class NewSessionDraft {
           recoveryScope: "",
         },
         agentsHydrated: this.place?.agentsHydrated ?? false,
+        agentId: this.place?.agentId,
         runtimeId: this.place?.devicePlacementRuntime()?.id ?? "",
       }),
       {
@@ -251,7 +251,6 @@ export class NewSessionDraft {
     this.synchronize();
   }
 
-  /** Refresh derived discovery at the owning surface's read boundary. */
   synchronize() {
     if (!this.stopLifetime) {
       return;
@@ -262,7 +261,6 @@ export class NewSessionDraft {
       this.stopGateway = undefined;
       this.boundGateway = gateway;
       if (gateway) {
-        // Connection receipts synchronously retire stale discovery and submission authority.
         const stopStore = gateway.subscribe(() => {
           if (this.read().context?.gateway === gateway) {
             this.gateway.synchronize(gateway);

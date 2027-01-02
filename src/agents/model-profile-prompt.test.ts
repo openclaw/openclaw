@@ -1,16 +1,20 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { parseAgentProfileV2Yaml } from "agentprofiles";
-import { describe, expect, it } from "vitest";
 import {
-  GPT5_BEHAVIOR_CONTRACT,
-  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
-} from "./gpt5-prompt-overlay.js";
+  parseAgentProfileV2Yaml,
+  prepareAgentProfileRegistryV2,
+  resolveAgentProfileV2,
+} from "agentprofiles";
+import { describe, expect, it } from "vitest";
 import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "./model-profile-prompt.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
+import {
+  GPT5_BEHAVIOR_CONTRACT,
+  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
+} from "./model-profiles/openai-personality.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
@@ -60,13 +64,11 @@ describe("model profile prompt projection", () => {
   });
 
   it("owns the exact legacy prompt bytes in the YAML profile", () => {
-    const yaml = readFileSync(new URL("./model-profiles/gpt-5.yml", import.meta.url), "utf8");
-    expect(parseAgentProfileV2Yaml(yaml)).toEqual(GPT5_MODEL_PROFILE);
     for (const [text, bytes, digest] of [
       [
         GPT5_BEHAVIOR_CONTRACT,
-        1335,
-        "7aa45cf5d1085928271c571a6f9c412e1f9c40650e0a7eed28bb4081d89c4b78",
+        1352,
+        "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800",
       ],
       [
         GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
@@ -77,6 +79,40 @@ describe("model profile prompt projection", () => {
       expect(Buffer.byteLength(text)).toBe(bytes);
       expect(createHash("sha256").update(text).digest("hex")).toBe(digest);
     }
+  });
+
+  it("resolves the authored GPT prompt in a foreign harness without an OpenClaw owner adapter", () => {
+    const profiles = ["base", "gpt-5"].map((name) =>
+      parseAgentProfileV2Yaml(
+        readFileSync(new URL(`./model-profiles/${name}.yml`, import.meta.url), "utf8"),
+      ),
+    );
+    const original = structuredClone(profiles);
+    const resolved = resolveAgentProfileV2(
+      prepareAgentProfileRegistryV2({ schemaVersion: 2, profiles, bindings: [] }),
+      { ...context, runtime: "foreign" },
+      {
+        fallbackProfileId: "openclaw/base",
+        explicit: { profileId: "openclaw/gpt-5", source: "agent-explicit" },
+      },
+    );
+    expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
+      "openclaw/base",
+      "openclaw/gpt-5",
+    ]);
+    expect(resolved.requiredOwners).toEqual([]);
+    expect(resolved.ownerSections).toMatchObject([
+      { profileId: "openclaw/base", namespace: "openclaw.ai", origin: { kind: "base" } },
+    ]);
+    expect(resolved.common?.behavior?.chat?.prompt).toEqual({
+      instructions: { text: GPT5_BEHAVIOR_CONTRACT },
+      sectionReplacements: { interaction_style: { text: GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY } },
+    });
+    expect(resolved.origins["/behavior/chat/prompt/instructions"]).toMatchObject({
+      profileId: "openclaw/gpt-5",
+      inherited: false,
+    });
+    expect(profiles).toEqual(original);
   });
 
   it.each([

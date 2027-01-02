@@ -1,12 +1,11 @@
 import { createMemo, Show } from "solid-js";
-import {
-  BUILTIN_THEMES,
-  resolveThemeBranding,
-} from "../../../../packages/gateway-protocol/src/theme.ts";
+import { resolveThemeBranding } from "../../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
+import { BUILTIN_THEMES } from "../../../../packages/gateway-protocol/src/theme-builtins.ts";
 import { previewLobsterChirp } from "../../components/lobster-pet-audio.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
+import { isMobileBrowserPlatform } from "../../lib/browser-platform.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { projectLobsterdex } from "../../lib/reactive/events-browser.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -23,6 +22,7 @@ export function LobsterPetSection(props: ConfigProps) {
       props.themeCatalog?.themes.find((theme) => theme.id === props.theme),
   );
   const branding = createMemo(() => resolveThemeBranding(activeTheme()));
+  const mobile = isMobileBrowserPlatform();
   const themeHiddenDescription = createMemo(() =>
     branding().mascot === "none" ? (
       <>
@@ -53,11 +53,13 @@ export function LobsterPetSection(props: ConfigProps) {
                 preference="lobsterPetVisits"
                 title={t("quickSettings.appearance.lobsterVisits")}
                 hint={t(
-                  props.lobsterPetVisits
-                    ? "quickSettings.appearance.lobsterVisitsOn"
-                    : "quickSettings.appearance.lobsterVisitsOff",
+                  mobile
+                    ? "quickSettings.appearance.lobsterVisitsMobile"
+                    : props.lobsterPetVisits
+                      ? "quickSettings.appearance.lobsterVisitsOn"
+                      : "quickSettings.appearance.lobsterVisitsOff",
                 )}
-                extraDescription={themeHiddenDescription()}
+                extraDescription={mobile ? undefined : themeHiddenDescription()}
               />
               <LocalToggleRow
                 config={props}

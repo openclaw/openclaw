@@ -1,7 +1,8 @@
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
-import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { getSkillDisplayName, SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { skillOutsideWebAddresses } from "../../../lib/chat/skill-reference-token.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
@@ -24,7 +25,7 @@ class SkillChip extends WidgetType {
     const node = document.createElement("span");
     node.className = "chat-composer-skill";
     node.dataset.skillName = this.name;
-    node.append(createIconElement("pencilSparkles", node.ownerDocument), this.label);
+    node.append(createIconElement("sparkles", node.ownerDocument), this.label);
     return node;
   }
   override ignoreEvent() {
@@ -35,20 +36,60 @@ class SkillChip extends WidgetType {
 const noSkillDecorations = {
   ranges: Decoration.none,
   editing: undefined,
-  hasDollar: false,
+  hasSkillSyntax: false,
   plain: true,
   images: false,
+  webProse: undefined,
   firstContent: -1,
+  leadingEnd: -1,
   maxCommandNameLength: 0,
 };
 
+export function readComposerSkillChips(
+  value: string,
+  editingAt?: number,
+): ComposerSkillReference[] {
+  const leading = /^\s*\/(s_[a-z0-9_]{1,9}_[a-f0-9]{20})(?=\s|$)/u.exec(value);
+  const start = value.search(/\S/u);
+  const end = leading?.[0].length ?? -1;
+  const command = leading
+    ? SLASH_COMMANDS.find(
+        (entry) =>
+          entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
+      )
+    : undefined;
+  if (command && (editingAt === undefined || editingAt <= start || editingAt > end)) {
+    return [{ start, end, name: command.name, label: getSkillDisplayName(command) }];
+  }
+  const skills = readComposerSkillReferences(value, editingAt);
+  return skills.length ? skills.filter(skillOutsideWebAddresses(value)) : skills;
+}
+
+function proseEdges(text: string) {
+  if (!text.includes("$") || !text.includes("//")) {
+    return undefined;
+  }
+  const first = text.search(/[^a-zA-Z0-9 ]/u);
+  let last = text.length;
+  while (last && /[a-zA-Z0-9 ]/u.test(text[last - 1]!)) {
+    last--;
+  }
+  const space = text.indexOf(" ", last);
+  return {
+    prefixEnd: /^[a-zA-Z]/u.test(text) ? text.lastIndexOf(" ", first) : -1,
+    suffixStart: space < 0 || text.includes("]:") ? text.length + 1 : space + 1,
+  };
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
-  if (!value.includes("$")) {
+  if (!value.includes("$") && !value.includes("/")) {
     return noSkillDecorations;
   }
+  const firstContent = value.search(/\S/u);
+  const leadingEnd = /^\s*\/\S*/u.exec(value)?.[0].length ?? -1;
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
-    readComposerSkillReferences(value).flatMap((reference) => {
+    readComposerSkillChips(value).flatMap((reference) => {
       const { start, end, name, label } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
@@ -60,10 +101,12 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
   return {
     ranges,
     editing,
-    hasDollar: true,
+    hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
     images: value.includes("!["),
-    firstContent: value.search(/\S/u),
+    webProse: proseEdges(value),
+    firstContent,
+    leadingEnd,
     maxCommandNameLength:
       maxCommandNameLength ??
       SLASH_COMMANDS.reduce((max, command) => Math.max(max, command.name.length), 0),
@@ -77,7 +120,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   update(value, transaction) {
     const refreshed = transaction.effects.find((effect) => effect.is(skillCatalogChanged));
     if (refreshed) {
-      if (!value.hasDollar && !transaction.docChanged) {
+      if (!value.hasSkillSyntax && !transaction.docChanged) {
         return value;
       }
       return decorations(transaction.newDoc.toString(), refreshed.value ?? value.editing?.end);
@@ -86,8 +129,6 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const editing = value.editing;
       const head = transaction.newSelection.main.head;
       if (editing && transaction.selection && (head <= editing.start || head > editing.end)) {
-        // Promote only the completed token left by the caret; no document scan or
-        // follow-up transaction is needed for selection and owner echoes.
         return {
           ...value,
           editing: undefined,
@@ -104,21 +145,31 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
       return value;
     }
-    let hasDollar = value.hasDollar;
-    if (!hasDollar) {
-      transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
-        hasDollar ||= inserted.toString().includes("$");
+    if (value.leadingEnd >= 0) {
+      let commandChanged = false;
+      transaction.changes.iterChangedRanges((from) => {
+        commandChanged ||= from <= value.leadingEnd;
       });
-      // Mention-only editing keeps its existing document-read budget.
-      if (!hasDollar) {
+      return commandChanged
+        ? decorations(
+            transaction.newDoc.toString(),
+            transaction.isUserEvent("input.type")
+              ? transaction.state.selection.main.head
+              : undefined,
+          )
+        : value;
+    }
+    if (!value.hasSkillSyntax) {
+      let hasSkillSyntax = false;
+      transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
+        hasSkillSyntax ||= /[$/]/u.test(inserted.toString());
+      });
+      if (!hasSkillSyntax) {
         return value;
       }
     }
-    // Map ordinary edits. Token and Markdown-structure changes still use the
-    // canonical parser, including combined changes in the resulting document.
-    // Image reference labels can change code interpretation at a distance, so
-    // image-bearing drafts deliberately retain the full parse.
     let reparse = value.images || value.editing !== undefined;
+    let webProse = value.webProse;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
         return;
@@ -126,16 +177,35 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const doc = transaction.startState.doc;
       const removed = doc.sliceString(from, to);
       const added = inserted.toString();
+      if (webProse) {
+        if (
+          from !== to ||
+          !/^[a-zA-Z0-9 ]+$/u.test(added) ||
+          transaction.newDoc.length !== doc.length + added.length
+        ) {
+          reparse = true;
+          return;
+        }
+        if (from <= webProse.prefixEnd && (from > 0 || /^[a-zA-Z]/u.test(added))) {
+          webProse = {
+            prefixEnd: webProse.prefixEnd + added.length,
+            suffixStart: webProse.suffixStart + added.length,
+          };
+        } else if (from < webProse.suffixStart) {
+          reparse = true;
+          return;
+        }
+      }
       const line = !value.plain ? doc.lineAt(from) : undefined;
       reparse =
         from <= value.firstContent ||
-        /[$`~\t\\[\]!|]/u.test(removed + added) ||
+        /[$/`~\t\\[\]!|]/u.test(removed + added) ||
         (line !== undefined &&
           (from <= line.from + 4 ||
             /^[ \t]/u.test(line.text) ||
             /^ {0,3}(?:[\d>#*+_=:-]|`{3,}|~{3,})/u.test(line.text) ||
             /[\r\n]/u.test(removed + added))) ||
-        /[$`~\\[\]!|]/u.test(
+        /[$/`~\\[\]!|]/u.test(
           doc.sliceString(Math.max(0, from - 1), from) + doc.sliceString(to, to + 1),
         ) ||
         / {4}/u.test(transaction.newDoc.sliceString(Math.max(0, newFrom - 3), newTo + 3));
@@ -143,21 +213,19 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
         const start = Math.max(0, from - value.maxCommandNameLength - 2);
         const prefix = doc.sliceString(start, from);
         const boundary = /[^-a-zA-Z0-9_:][-a-zA-Z0-9_:]*$/u.exec(prefix);
-        // A name reaching beyond the window can only resolve if its excess is
-        // all trailing colons, which the canonical parser strips.
         reparse = boundary
           ? boundary[0].startsWith("$")
           : start > 0 && !/[^:]/u.test(prefix.slice(value.maxCommandNameLength));
       }
     });
     if (!reparse) {
-      return { ...value, ranges: value.ranges.map(transaction.changes) };
+      return { ...value, webProse, ranges: value.ranges.map(transaction.changes) };
     }
     const text = transaction.newDoc.toString();
     return decorations(
       text,
       transaction.isUserEvent("input.type") ? transaction.state.selection.main.head : undefined,
-      value.hasDollar ? value.maxCommandNameLength : undefined,
+      value.hasSkillSyntax ? value.maxCommandNameLength : undefined,
     );
   },
   provide: (field) => [
@@ -170,7 +238,6 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
   return [
     skillDecorations,
     ViewPlugin.define((view) => ({
-      // Catalog replacement is an explicit invalidation, not per-key polling.
       destroy: subscribeSlashCommands(() => {
         view.dispatch({
           effects: skillCatalogChanged.of(
@@ -181,9 +248,8 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
     })),
     composerAtomicEditing(
       (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
-      // The skill protocol permits text immediately before $, but not inside its name.
       undefined,
-      /^[-a-zA-Z0-9_:]/u,
+      (state, from) => (state.sliceDoc(from, from + 1) === "/" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
       () => !input.disabled && !input.readOnly,
     ),
   ];

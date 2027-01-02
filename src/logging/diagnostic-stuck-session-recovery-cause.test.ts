@@ -13,7 +13,6 @@ const blockedToolCall: SessionAttentionClassification = {
 
 const stopDecision: SessionWatchdogDecision = { action: "stop", reason: "semantic_stall" };
 
-/** Minimal watchdog stub whose tick settles with the supplied decision. */
 function stubOperation(tick: SessionWatchdogDecision = stopDecision) {
   return {
     watchdog: {

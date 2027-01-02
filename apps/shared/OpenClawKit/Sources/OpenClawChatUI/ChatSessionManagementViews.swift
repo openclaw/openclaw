@@ -227,7 +227,12 @@ struct ChatSessionInspectorSheet: View {
 
                 Section("Run") {
                     self.optionalRow("Status", self.details.runState)
-                    self.optionalRow("Model", self.details.model)
+                    self.optionalRow("Model", self.details.model.map {
+                        ChatModelDisplayName.name(
+                            $0,
+                            provider: self.details.provider,
+                            choices: self.viewModel.modelChoices)
+                    })
                     self.optionalRow("Provider", self.details.provider)
                     self.optionalRow("Runtime", self.details.runtime)
                     if let duration = self.details.runDurationMs {
@@ -602,7 +607,7 @@ final class ChatNewSessionAgentOptions {
 }
 
 @MainActor
-public struct ChatNewSessionOptionsPopover: View {
+struct ChatNewSessionOptionsPopover: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let onComplete: () -> Void
 
@@ -611,7 +616,7 @@ public struct ChatNewSessionOptionsPopover: View {
     @State private var baseRef = ""
     @State private var isCreating = false
 
-    public init(viewModel: OpenClawChatViewModel, onComplete: @escaping () -> Void) {
+    init(viewModel: OpenClawChatViewModel, onComplete: @escaping () -> Void) {
         self.viewModel = viewModel
         self.onComplete = onComplete
     }
@@ -622,7 +627,7 @@ public struct ChatNewSessionOptionsPopover: View {
         }
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("New Thread")
                 .font(OpenClawChatTypography.headline)

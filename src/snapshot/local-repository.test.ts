@@ -7,9 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLargeDirectoryId } from "../../test/helpers/fs-large-directory-id.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runExec } from "../process/exec.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_V25_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import {
   createAgentDatabase,
   createGlobalDatabase,
@@ -82,7 +85,6 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
 import { createLocalSqliteSnapshotProvider } from "./local-repository.js";
 
 const success = ({ manifest }: SnapshotResult) => ({ ok: true, manifest });
-// Restore filesystem spies before the fixture tracker removes their directories.
 afterEach(() => vi.restoreAllMocks());
 const {
   createTempDir,
@@ -1090,7 +1092,6 @@ it.each([
     });
 
     const provider = createLocalSqliteSnapshotProvider({ repositoryPath: path.join(root, "repo") });
-    // Capture historical bytes without asking this build's current-schema creation validator.
     const snapshot = await createSnapshot(provider, source, role);
     const artifactPath = path.join(snapshot.ref.path, SNAPSHOT_SQLITE_FILENAME);
     let manifest: SnapshotManifest = {
@@ -1126,7 +1127,9 @@ it.each([
       await writeManifest(true);
     }
 
-    await rewriteVersion(currentVersion + 1);
+    const newestKnownVersion =
+      role === "global" ? Math.max(currentVersion, WITHDRAWN_STATE_SCHEMA_VERSION) : currentVersion;
+    await rewriteVersion(newestKnownVersion + 1);
     await expect(provider.verify(snapshot.ref)).rejects.toThrow(/newer/u);
     const refusedTarget = path.join(root, "refused.sqlite");
     await expect(provider.restoreFresh(snapshot.ref, refusedTarget)).rejects.toThrow(/newer/u);

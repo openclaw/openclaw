@@ -4,7 +4,9 @@ import type {
   SessionsPatchManyResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSessionRecoveryEnglish } from "../../i18n/locales/en-session-recovery.ts";
 import { formatUiError } from "../format-error.ts";
 import { showToast } from "../toast.ts";
 import {
@@ -12,12 +14,14 @@ import {
   type SessionCreateParams,
   type SessionCreateRequestOptions,
 } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
+import { expectedPlacement, isPlacementExpectation } from "./placement-guards.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import { resolveSessionCreateParams } from "./session-create-params.ts";
 import { releaseSessionPatchPreview, type SessionPatchPreview } from "./session-deferred-patch.ts";
@@ -29,11 +33,12 @@ import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import { projectSessionPatchRowFields } from "./session-patch-row-facts.ts";
 import {
   type PendingRowTarget,
+  type createOptimisticRowField,
   type SessionPinFields,
   resolvePendingConversation,
 } from "./session-pending-rows.ts";
 import type { SessionPermissionClaim } from "./session-permission-projection.ts";
-import { requestSessionPatch } from "./session-requests.ts";
+import { buildSessionRequestParams, requestSessionPatch } from "./session-requests.ts";
 import type { createSessionRowLocalPatch } from "./session-row-local-patch.ts";
 import type {
   SessionConnectionScope,
@@ -42,8 +47,9 @@ import type {
   SessionRequestClient,
 } from "./session-types.ts";
 
-/** Only definitive protocol rejection proves that the requested mutation did not commit. */
-function isRejectedSessionMutation(error: unknown): boolean {
+registerSessionRecoveryEnglish();
+
+export function isRejectedSessionMutation(error: unknown): boolean {
   return (
     error instanceof GatewayProtocolRequestError &&
     (error.gatewayCode === ErrorCodes.INVALID_REQUEST ||
@@ -52,7 +58,105 @@ function isRejectedSessionMutation(error: unknown): boolean {
   );
 }
 
-/** Reconcile committed mutations without confusing refresh failures with failed writes. */
+function holdsPlacement(
+  row: GatewaySessionRow,
+  patch: { category?: string | null; sidebarParentKey?: string | null; sidebarRoot?: boolean },
+) {
+  return (
+    (patch.category === undefined || (row.category ?? null) === (patch.category?.trim() || null)) &&
+    (patch.sidebarParentKey === undefined ||
+      (row.sidebarParentKey ?? null) === patch.sidebarParentKey) &&
+    (patch.sidebarRoot === undefined || (row.sidebarRoot === true) === patch.sidebarRoot)
+  );
+}
+
+async function readPlacementForRetry(
+  client: SessionRequestClient,
+  key: string,
+  patch: SessionPatch,
+  options: SessionPatchOptions,
+  before: GatewaySessionRow | undefined,
+  lost: unknown,
+) {
+  const { session } = await client.request<{ session?: GatewaySessionRow | null }>(
+    "sessions.describe",
+    buildSessionRequestParams(key, options.agentId),
+  );
+  const saved = Boolean(session && holdsPlacement(session, patch));
+  const unchanged =
+    session &&
+    before &&
+    session.sessionId === before.sessionId &&
+    Boolean(session.sidebarParentHidden) === Boolean(before.sidebarParentHidden) &&
+    (!before.sidebarParentHidden || session.updatedAt === before.updatedAt) &&
+    holdsPlacement(session, {
+      category: before.category ?? null,
+      sidebarParentKey: before.sidebarParentKey ?? null,
+      sidebarRoot: before.sidebarRoot === true,
+    });
+  if (!session || (!saved && !unchanged)) {
+    throw lost;
+  }
+  const current = expectedPlacement(session);
+  return { saved, patch: saved ? { ...patch, ...current } : { ...current, ...patch } };
+}
+
+function finishPlacementAfterReconnect(
+  host: SessionMutationsHost,
+  key: string,
+  patch: SessionPatch,
+  options: SessionPatchOptions,
+  owner: {
+    placementBefore: GatewaySessionRow | undefined;
+    ownsPlacement: () => boolean;
+    resendPlacement: (patch: SessionPatch) => Promise<SessionPatchResult | null>;
+  },
+  lost: unknown,
+): void {
+  const before = owner.placementBefore;
+  const agentId = before?.agentId ?? options.agentId ?? "";
+  const fail = (error: unknown) =>
+    showToast({
+      severity: "error",
+      message: t("connection.sessionMoveFailed", { error: formatUiError(error) }),
+    });
+  const queued = host.defer({
+    key: `sessions.patch:${agentId}:${key}:${Object.keys(patch).toSorted().join(",")}`,
+    group: `sessions.lifecycle:${agentId}:${key}`,
+    run: async (client) => {
+      if (!owner.ownsPlacement()) {
+        return;
+      }
+      let resend: SessionPatch;
+      try {
+        const retry = await readPlacementForRetry(client, key, patch, options, before, lost);
+        if (!owner.ownsPlacement()) {
+          return;
+        }
+        resend = retry.patch;
+      } catch (error) {
+        if (!owner.ownsPlacement()) {
+          return;
+        }
+        if (host.snapshot().phase === "connected" || isRejectedSessionMutation(error)) {
+          fail(error);
+        } else {
+          finishPlacementAfterReconnect(host, key, patch, options, owner, lost);
+        }
+        return;
+      }
+      try {
+        await owner.resendPlacement(resend);
+      } catch (error) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+    },
+  });
+  if (!queued) {
+    fail(lost);
+  }
+}
+
 export async function reconcileConfirmedSessionConnection(
   host: SessionMutationsHost,
   scope: SessionConnectionScope,
@@ -86,6 +190,66 @@ export async function reconcileConfirmedSessionConnection(
   return true;
 }
 
+export type SessionPlacement = {
+  identity: (row: import("../../api/types.ts").GatewaySessionRow) => string | null;
+  rowPatches: Pick<
+    ReturnType<typeof createOptimisticRowField>,
+    "hasPending" | "observe" | "clear" | "applyRow"
+  >[];
+  roots?: ReturnType<typeof createRootPreviews>;
+};
+
+function createRootPreviews(host: SessionMutationsHost, placement: SessionPlacement) {
+  const pending = new Map<string, { sessionId: string; uncertain: boolean }>();
+  placement.rowPatches.push({
+    hasPending: (identity?: string) =>
+      identity === undefined ? pending.size > 0 : pending.has(identity),
+    applyRow: (row) => row,
+    clear: () => pending.clear(),
+    observe(row, names, identity) {
+      const entry = identity && pending.get(identity);
+      if (
+        identity &&
+        entry &&
+        entry.uncertain &&
+        entry.sessionId === row.sessionId &&
+        names.includes("sidebarRoot")
+      ) {
+        pending.delete(identity);
+      }
+    },
+  });
+  return {
+    /** Every fact preview() reads besides the row. */
+    facts: () => [...pending].map(([identity, entry]) => `root\0${identity}\0${entry.sessionId}`),
+    preview(row: import("../../api/types.ts").GatewaySessionRow) {
+      if (!pending.size) {
+        return false;
+      }
+      const identity = placement.identity(row);
+      return Boolean(
+        identity && row.sessionId && pending.get(identity)?.sessionId === row.sessionId,
+      );
+    },
+    start(target: PendingRowTarget) {
+      const entry = { sessionId: target.sessionId, uncertain: false };
+      pending.set(target.identity, entry);
+      host.notifyPendingChange();
+      return (uncertain: boolean) => {
+        if (pending.get(target.identity) !== entry) {
+          return;
+        }
+        if (uncertain) {
+          entry.uncertain = true;
+          return;
+        }
+        pending.delete(target.identity);
+        host.notifyPendingChange();
+      };
+    },
+  };
+}
+
 export async function runSessionPatch(
   host: SessionMutationsHost,
   scope: SessionConnectionScope,
@@ -103,7 +267,11 @@ export async function runSessionPatch(
     settingsTargetWasReplaced: () => boolean;
     canDispatchSettings: () => boolean;
     ownsSettingsPatch: () => boolean;
+    placement: SessionPlacement;
     releaseUncertainCategory: () => void;
+    ownsPlacement: () => boolean;
+    placementBefore: GatewaySessionRow | undefined;
+    resendPlacement: (patch: SessionPatch) => Promise<SessionPatchResult | null>;
     patchRowLocal: ReturnType<typeof createSessionRowLocalPatch>;
   },
 ): Promise<SessionPatchResult | null> {
@@ -117,10 +285,7 @@ export async function runSessionPatch(
     canDispatchSettings,
     patchRowLocal,
   } = owner;
-  // Placement receipts complete immediately; the roster owner reconciles asynchronously.
   const refreshCategory = (refreshScope: SessionConnectionScope, agentId?: string | null): void => {
-    // A scoped read cannot acquire error ownership by later selecting its agent.
-    // A replacement foreground snapshot retires this warning, not row reconciliation.
     const foreground = host.readState();
     const ownsForeground = sessionListAgentMatcher(agentId)(foreground.agentId);
     const isErrorCurrent = () => {
@@ -150,20 +315,21 @@ export async function runSessionPatch(
       })
       .catch((error: unknown) => report(formatUiError(error)));
   };
-  // Reconcile the original owner after transport loss without retrying its write.
-  const reportUncertainCategory = (error: unknown, agentId?: string | null): Error => {
+  const reportFailedPlacement = (error: unknown, agentId?: string | null): Error => {
     void host.reconcileMutation(agentId).catch(() => undefined);
-    const uncertainty = new Error(
-      t("connection.sessionMoveUncertain", { error: formatUiError(error) }),
-    );
-    host.publish({ ...host.readState(), error: uncertainty.message }, "operation");
-    return uncertainty;
+    const failure = new Error(t("connection.sessionMoveFailed", { error: formatUiError(error) }));
+    host.publish({ ...host.readState(), error: failure.message }, "operation");
+    return failure;
   };
   let rowPatchConfirmed = false;
   let writeConfirmed = false;
+  let savedPlacement = false;
   let permissionProjection: SessionPermissionClaim | undefined;
-  const settleOptimisticPatch = (completed: boolean) =>
+  let finishPreview: ((uncertain: boolean) => void) | undefined;
+  const settleOptimisticPatch = (completed: boolean) => {
+    finishPreview?.(false);
     owner.settleOptimisticPatch(completed, rowPatchConfirmed);
+  };
   try {
     if (options.waitFor) {
       await options.waitFor;
@@ -187,6 +353,18 @@ export async function runSessionPatch(
       return null;
     }
     startOptimisticPatch();
+    if (
+      options.previewSidebarRoot &&
+      pendingTarget &&
+      options.expectedSessionId === pendingTarget.sessionId &&
+      patchParams.sidebarRoot === true &&
+      Object.keys(patchParams).every(
+        (field) => field === "sidebarRoot" || isPlacementExpectation(field),
+      )
+    ) {
+      const roots = (owner.placement.roots ??= createRootPreviews(host, owner.placement));
+      finishPreview = roots.start(pendingTarget);
+    }
     if (Object.hasOwn(patchParams, "permissionMode")) {
       permissionProjection = host.claimPermissionProjection(
         key,
@@ -195,14 +373,39 @@ export async function runSessionPatch(
       );
     }
     const confirmFields = pendingTarget ? host.capturePatchFields(pendingTarget) : undefined;
-    const result = await requestSessionPatch(
-      scope.client,
-      key,
-      patchParams,
+    const requestOptions =
       hasSettingsPatch && pendingTarget
         ? { ...options, expectedSessionId: pendingTarget.sessionId }
-        : options,
-    );
+        : options;
+    const request = requestSessionPatch(scope.client, key, patchParams, requestOptions);
+    const result = await (changesSessionPlacement(patchParams)
+      ? request.catch(async (error: unknown) => {
+          if (
+            isRejectedSessionMutation(error) ||
+            !host.connection.isCurrent(scope) ||
+            !owner.ownsPlacement()
+          ) {
+            throw error;
+          }
+          const retry = await readPlacementForRetry(
+            scope.client,
+            key,
+            patchParams,
+            options,
+            owner.placementBefore,
+            error,
+          );
+          if (!owner.ownsPlacement()) {
+            throw error;
+          }
+          return requestSessionPatch(scope.client, key, retry.patch, requestOptions).catch(
+            (retryError: unknown) => {
+              savedPlacement = retry.saved;
+              throw retryError;
+            },
+          );
+        })
+      : request);
     writeConfirmed = true;
     if (!host.connection.isCurrent(scope)) {
       settleOptimisticPatch(false);
@@ -211,7 +414,6 @@ export async function runSessionPatch(
         : null;
     }
     options.onConfirmed?.(result);
-    // The receipt can bind a previously unbound settings target synchronously.
     pendingTarget = owner.pendingTarget();
     rowPatchConfirmed =
       pendingTarget !== null &&
@@ -221,7 +423,8 @@ export async function runSessionPatch(
     if (pendingTarget && rowPatchConfirmed) {
       const confirm = confirmFields ?? host.capturePatchFields(pendingTarget);
       const readCutoff = host.readRevision();
-      for (const fields of projectSessionPatchRowFields(patchParams, result)) {
+      const rowFields = projectSessionPatchRowFields(patchParams, result);
+      for (const fields of rowFields) {
         confirm({
           key: pendingTarget.key,
           agentId: pendingTarget.agentId,
@@ -242,8 +445,6 @@ export async function runSessionPatch(
         settleOptimisticPatch(true);
         return result;
       }
-      // The successful RPC is the first durable acknowledgement; events may
-      // drop and the follow-up list may fail, so record its fenced fact now.
       const confirmedTarget = resolvePendingConversation(patchSnapshot, key, options.agentId);
       if (confirmation === "confirmed" && confirmedTarget && result.entry?.sessionId) {
         patchRowLocal(
@@ -256,11 +457,11 @@ export async function runSessionPatch(
         );
       }
     }
-    // Placement is settled by its durable receipt, not a roster round trip.
-    // The existing refresh owner still reconciles membership in the background.
     if (
       patchParams.category !== undefined &&
-      Object.keys(patchParams).every((name) => name === "category" || name === "pinned")
+      Object.keys(patchParams).every(
+        (name) => name === "category" || name === "pinned" || isPlacementExpectation(name),
+      )
     ) {
       settleOptimisticPatch(true);
       if (!options.deferListRefresh) {
@@ -268,10 +469,7 @@ export async function runSessionPatch(
       }
       return result;
     }
-    // Commit and list reconciliation are separate outcomes. Callers must not
-    // turn a failed refresh into an apparent rollback of the committed patch.
     let refreshOutcome: SessionRefreshOutcome = { status: "refreshed" };
-    // Read receipts settle their row fields; events still invalidate roster membership.
     const confirmedRead =
       rowPatchConfirmed && patchParams.unread === false && Object.keys(patchParams).length === 1;
     if (!options.deferListRefresh && !confirmedRead) {
@@ -299,11 +497,12 @@ export async function runSessionPatch(
       ? { ...result, listRefreshError: refreshOutcome.error }
       : result;
   } catch (error) {
-    // Transport loss is not evidence of rollback. Release the tentative value
-    // without restoring its predecessor, then reconcile the original owner.
-    const uncertainCategory =
-      patchParams.category !== undefined && !writeConfirmed && !isRejectedSessionMutation(error);
-    if (uncertainCategory) {
+    const uncertainPlacement =
+      changesSessionPlacement(patchParams) && !writeConfirmed && !isRejectedSessionMutation(error);
+    const superseded = !owner.ownsPlacement();
+    if (uncertainPlacement) {
+      finishPreview?.(true);
+      finishPreview = undefined;
       owner.releaseUncertainCategory();
     }
     try {
@@ -319,10 +518,17 @@ export async function runSessionPatch(
       settleOptimisticPatch(writeConfirmed);
     }
     if (!host.connection.isCurrent(scope)) {
+      if (uncertainPlacement && !superseded) {
+        finishPlacementAfterReconnect(host, key, patchParams, options, owner, error);
+      }
       return null;
     }
-    if (uncertainCategory) {
-      throw reportUncertainCategory(error, options.agentId);
+    if (uncertainPlacement && (superseded || savedPlacement)) {
+      void host.reconcileMutation(options.agentId).catch(() => undefined);
+      return null;
+    }
+    if (uncertainPlacement) {
+      throw reportFailedPlacement(error, options.agentId);
     }
     if (options.ownsModelOverride?.() !== false && !settingsTargetWasReplaced()) {
       host.publish({ ...host.readState(), error: formatUiError(error) }, "operation");
@@ -346,7 +552,6 @@ export async function runSessionDeferredPatch(
       ...options,
       agentId: target.agentId,
       expectedSessionId: target.sessionId,
-      // The initiating dialog or batch has completed; replay owns refresh.
       deferListRefresh: false,
     });
     const error = host.readState().error;
@@ -403,8 +608,6 @@ export async function createSessionResult(
   if (!host.connection.isCurrent(scope)) {
     return (await reconcileConfirmedSessionConnection(host, scope, params.agentId)) ? result : null;
   }
-  // Creation precedes canonical rows; claim placement before any event or
-  // list publication can assign this key an ordinary roster position.
   host.notifyCreated(result.key, result.entry, requestParams.agentId);
   if (requestParams.worktree === true || Boolean(requestParams.execNode?.trim())) {
     owner.preparedWorkSessionKeys.add(result.key.trim());
@@ -439,7 +642,6 @@ export async function patchSessionBatch(
     return null;
   }
   const { archived, pinned } = patchParams;
-  // Batch outcomes confirm pin intent without returning the Gateway's pin timestamp.
   const pin: SessionPinFields | { pinned: true } | undefined =
     pinned === true
       ? { pinned: true }

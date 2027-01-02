@@ -1,5 +1,6 @@
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { clearAllCliSessions } from "./cli-session.js";
+import { keepOwedNotes } from "./prompt-cache-idle-summary-store.js";
 
 export function clearRotatedSessionMetadata(entry: InternalSessionEntry): InternalSessionEntry {
   const next = {
@@ -18,6 +19,7 @@ export function clearRotatedSessionMetadata(entry: InternalSessionEntry): Intern
     sessionDiffBaselineCapture: undefined,
     lastInteractionAt: undefined,
     pendingTranscriptRepair: undefined,
+    idleSummary: keepOwedNotes(entry),
   };
   clearAllCliSessions(next);
   return next;

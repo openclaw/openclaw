@@ -264,7 +264,6 @@ function dispatcherSelectsTool(input, toolSelectors) {
     return false;
   }
   const selectors = keys.filter((key) => Object.hasOwn(params, key));
-  // Other aliases can be target arguments; the correlated receipt identifies what ran.
   return selectors.some((key) => toolSelectors.has(readNonEmptyString(params[key])));
 }
 
@@ -287,8 +286,6 @@ function createToolEvidenceTracker(toolName, expected) {
           dispatcherCalls.add(call.id);
         }
       }
-      // The package-only harness cannot import the core TS reader. Consume its
-      // durable terminal projection, never a marker echoed by the outer dispatcher.
       if (matchesNestedToolEvidence(message, toolName, expected, dispatcherCalls)) {
         return true;
       }

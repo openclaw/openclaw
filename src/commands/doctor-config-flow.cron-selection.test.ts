@@ -140,7 +140,7 @@ it("defers an admitted automatic update heartbeat repair without consuming its s
       observe: false,
       doctorOnlyStateMigrations: true,
       repairPrefixedConfig: true,
-      automaticHeartbeatRepair: { snapshot },
+      automaticHeartbeatRepair: { snapshot, pendingJobs: false },
     });
     await result.pluginCache?.[Symbol.asyncDispose]();
     expect(result.heartbeatMigrationDeferred).toBe(true);
@@ -198,7 +198,6 @@ it.each([false, true])(
           expect(ctx.configResult.warnings?.join("\n")).toContain(
             "cron and heartbeat data migration is deferred",
           );
-          // Doctor can retire cached handles; observe state through its current owner.
           const db = openOpenClawStateDatabase().db;
           expect(
             db

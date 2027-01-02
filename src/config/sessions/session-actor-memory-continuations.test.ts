@@ -1,7 +1,6 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { lookupSessionGoalOperation } from "./goals-operations-read.js";
 import { mutateSessionGoal } from "./goals-operations.js";
 import { buildCreatedSessionGoal } from "./goals-transitions.js";
 import {
@@ -14,6 +13,7 @@ import {
   releaseSessionPendingInputOwner,
   assertSessionPendingInputLifetimeCurrent,
 } from "./session-accessor.sqlite-pending-inputs.js";
+import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { commitMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
 import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.js";
@@ -28,18 +28,11 @@ import { preparePendingInputStore } from "./session-pending-input-store.js";
 import { discardSessionPendingInput } from "./session-pending-input-withdrawal.js";
 import type { SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory continuation opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory continuation allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory continuation opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory continuation allocated a worker"));
 
 const scope = {
   agentId: "main",
@@ -115,7 +108,7 @@ async function fixture(patch: Partial<SessionEntry> = {}) {
 }
 
 describe("memory continuation adapters", () => {
-  it("replays an unbound Goal operation without overwriting a newer edit", async () => {
+  it("writes an unbound Goal operation through the memory actor, idempotently by state", async () => {
     const now = Date.now();
     const { owner, binding, replace } = await fixture({
       goal: {
@@ -135,27 +128,20 @@ describe("memory continuation adapters", () => {
         action: "edit" as const,
         goalId: "goal-1",
         operationId: "edit-1",
-        requestFingerprint: "request-1",
-        issuedAtMs: now,
         objective: "First",
       },
     };
     await binding.actor.release();
-    expect(await mutateSessionGoal(input)).toMatchObject({ replayed: false });
+    const first = await mutateSessionGoal(input);
+    expect(first.result.goal?.objective).toBe("First");
+    expect(await mutateSessionGoal(input)).toEqual({ result: first.result });
     await mutateSessionGoal({
       ...input,
       operation: { ...input.operation, operationId: "edit-2", objective: "Second" },
     });
-    expect(await lookupSessionGoalOperation(input)).toMatchObject({
-      goal: { objective: "First" },
-    });
-    expect(await mutateSessionGoal(input)).toMatchObject({ replayed: true });
     expect(owner.readSession(scope.sessionKey, authority)?.entry?.goal?.objective).toBe("Second");
-    await expect(
-      mutateSessionGoal({ ...input, operation: { ...input.operation, objective: "Conflict" } }),
-    ).rejects.toMatchObject({ name: "SessionGoalOperationError", code: "operation-conflict" });
     await replace({ sessionId: "window-2" });
-    await expect(lookupSessionGoalOperation(input)).rejects.toMatchObject({
+    await expect(mutateSessionGoal(input)).rejects.toMatchObject({
       name: "SessionGoalOperationError",
       code: "session-rebound",
     });
@@ -267,6 +253,42 @@ describe("memory continuation adapters", () => {
       await store.release();
     }
   });
+
+  it.each(["stage", "append"])(
+    "rejects a different run before an Incognito recording %s",
+    async (operation) => {
+      const { binding } = await fixture();
+      await binding.actor.release();
+      const first = await appendTranscriptMessage(scope, {
+        message: userMessage("start", "start:user"),
+      });
+      assert(first);
+      await appendTranscriptMessage(scope, {
+        message: {
+          role: "assistant",
+          content: "reply",
+          timestamp: 2,
+          __openclaw: { runId: "turn" },
+        },
+      });
+      const send = (runId: string) => {
+        const options = {
+          message: userMessage("clip", "clip:user"),
+          recordingLeaf: { leaf: first.messageId, runId },
+        };
+        return operation === "append"
+          ? appendTranscriptMessage(scope, options)
+          : stageSessionPendingInput(scope, { ...options, runId: "clip", assertCurrent() {} });
+      };
+      await expect(send("other")).rejects.toThrow("active-leaf-changed");
+      const accepted = await send("turn");
+      assert(accepted);
+      if ("finish" in accepted) {
+        accepted.finish("interrupted", "failed");
+        await accepted.settled?.();
+      }
+    },
+  );
 
   it("acquires unbound input custody and retains it through collected receipt callbacks", async () => {
     const { owner, binding } = await fixture();

@@ -1,6 +1,7 @@
+import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-/** Why a run's plugin runtime is being refreshed: its own plugins tool, or a reload from outside. */
 export type PluginRuntimeRefreshSource = "tool" | "reload";
 
 type Refresh = {
@@ -9,16 +10,21 @@ type Refresh = {
   consumer?: () => boolean;
   requested: boolean;
   source?: PluginRuntimeRefreshSource;
-  // A reload-sourced request stays wanted only while its reload is still pending.
-  stillWanted?: () => boolean;
-  // Set when an attempt actually stopped before another model request for this refresh.
+  stillWanted?: Set<() => boolean>;
   stopped?: boolean;
   getSupersededRuntimeRetries?: () => number;
 };
 
 const refreshScope = new AsyncContext<Refresh>(Symbol.for("openclaw.agentPluginRuntimeRefresh"));
 
-/** Captured host control survives plugin callbacks without becoming run authority. */
+export function runOutsideAgentPluginRefresh<T>(run: () => T): T {
+  return refreshScope.exit(run);
+}
+
+function canHandOver(owner: Refresh | undefined): boolean {
+  return owner?.active === true && owner.holds === 0 && owner.consumer?.() === true;
+}
+
 export function captureAgentPluginRuntimeRefresh() {
   const owner = refreshScope.getStore();
   return {
@@ -35,45 +41,39 @@ export function captureAgentPluginRuntimeRefresh() {
         return false;
       }
       owner.requested = true;
-      // The run's own tool request wins: the continuation should verify that change.
       owner.source = owner.source === "tool" ? "tool" : source;
-      owner.stillWanted = owner.source === "tool" ? undefined : stillWanted;
+      if (owner.source === "tool" || !stillWanted) {
+        owner.stillWanted = undefined;
+      } else {
+        (owner.stillWanted ??= new Set()).add(stillWanted);
+      }
       return true;
     },
-    /**
-     * The step boundary: stop before another model request when a refresh is
-     * pending. A reload that was cancelled or rolled back since its request is
-     * dropped here instead of stopping the turn.
-     */
-    stopAtStep: (): boolean => {
+    stopAtStep: (needsNextStep = true): boolean => {
       if (!owner?.active || !owner.requested || owner.holds !== 0) {
         return false;
       }
-      if (owner.stillWanted && !owner.stillWanted()) {
+      if (owner.stillWanted && ![...owner.stillWanted].some((wanted) => wanted())) {
         owner.requested = false;
         owner.source = undefined;
         owner.stillWanted = undefined;
         return false;
       }
+      if (owner.source === "reload" && !needsNextStep && !owner.stopped) {
+        return false;
+      }
       owner.stopped = true;
       return true;
     },
-    /**
-     * Whether the finished attempt hands its turn to a refresh continuation. A
-     * reload can arrive during the final model step, so a reload-sourced refresh
-     * continues only if the attempt actually stopped at a step boundary.
-     */
     continuesAfterAttempt: (): boolean =>
       owner?.active === true &&
       owner.requested &&
       owner.holds === 0 &&
       (owner.source === "tool" || owner.stopped === true),
-    /** Why the pending refresh was requested, while the run still owns it. */
     requestSource: () => (owner?.active ? owner.source : undefined),
     isRequested: () => owner?.active === true && owner.requested,
-    /** True when captured inside an active run's refresh scope. */
     isOwned: () => owner?.active === true,
-    /** Number of superseded prepared-runtime refreshes already consumed by this logical run. */
+    canHandOver: () => canHandOver(owner),
     supersededRuntimeRetries: () =>
       owner?.active === true ? (owner.getSupersededRuntimeRetries?.() ?? 0) : undefined,
     isPending: () => owner?.active === true && owner.requested && owner.holds === 0,
@@ -95,11 +95,6 @@ export function captureAgentPluginRuntimeRefresh() {
         throw new Error("Plugin runtime changed. Continue with the refreshed tool catalog.");
       }
     },
-    /**
-     * Rejects calls once the run's own plugins tool changed the runtime. A reload's
-     * handover request does not: the reloading plugin keeps serving this generation
-     * until the turn reaches its step boundary, so admitted steps finish first.
-     */
     assertCurrent: () => {
       if (owner && (!owner.active || (owner.requested && owner.source === "tool"))) {
         throw new Error(
@@ -110,12 +105,38 @@ export function captureAgentPluginRuntimeRefresh() {
   };
 }
 
-/** One visible run owns refresh requests across all of its prepared runtime generations. */
+const refreshCheckpoints = resolveGlobalSingleton(
+  Symbol.for("openclaw.pluginRuntimeRefreshCheckpoints"),
+  () => new WeakMap<() => boolean, (needsNextStep: boolean) => boolean>(),
+);
+
+export function bindPluginRuntimeRefreshPending(
+  refresh: Pick<ReturnType<typeof captureAgentPluginRuntimeRefresh>, "stopAtStep">,
+): () => boolean {
+  const pending = () => refresh.stopAtStep();
+  refreshCheckpoints.set(pending, refresh.stopAtStep);
+  return pending;
+}
+
+export function checkPluginRuntimeRefreshPending(
+  pending: (() => boolean) | undefined,
+  needsNextStep: boolean,
+): boolean {
+  if (!pending) {
+    return false;
+  }
+  const checkpoint = refreshCheckpoints.get(pending);
+  return checkpoint ? checkpoint(needsNextStep) : pending();
+}
+
 export function createAgentPluginRuntimeRefresh(options?: {
   getSupersededRuntimeRetries?: () => number;
 }) {
   let owner: Refresh | undefined;
+  let leaveScope: (() => void) | undefined;
+  const turnCanHandOver = () => canHandOver(owner);
   const close = () => {
+    leaveScope?.();
     if (owner) {
       owner.active = false;
       owner.consumer = undefined;
@@ -135,6 +156,7 @@ export function createAgentPluginRuntimeRefresh(options?: {
         requested: false,
         getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
       };
+      leaveScope = pluginInvocationContext.getStore()?.admitTurn?.(turnCanHandOver);
       return refreshScope.run(owner, run);
     },
     close,

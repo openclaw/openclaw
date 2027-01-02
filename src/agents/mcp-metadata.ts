@@ -11,6 +11,7 @@ import type { McpCatalogTool } from "./agent-bundle-mcp-catalog.types.js";
 
 const MCP_METADATA_TEXT_LIMIT = 1_200;
 const MCP_APPS_CLIENT_EXTENSION = "io.modelcontextprotocol/ui";
+const MCP_TASKS_CLIENT_EXTENSION = "io.modelcontextprotocol/tasks";
 const MCP_APP_RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 const MCP_HTTP_PROBE_TIMEOUT_MS = 5_000;
 
@@ -22,7 +23,7 @@ export function buildMcpClientCapabilities(
     ? { [MCP_APPS_CLIENT_EXTENSION]: { mimeTypes: [MCP_APP_RESOURCE_MIME_TYPE] } }
     : undefined;
   if (era === "modern") {
-    return appExtensions ? { extensions: appExtensions } : {};
+    return { extensions: { [MCP_TASKS_CLIENT_EXTENSION]: {}, ...appExtensions } };
   }
   return appExtensions
     ? {
@@ -35,10 +36,6 @@ export function buildMcpClientCapabilities(
     : { elicitation: { url: {} } };
 }
 
-/**
- * Streamable HTTP probes for protocol 2026-07-28 and falls back to the `initialize` handshake.
- * Stdio and SSE stay on that handshake; native views probe every transport.
- */
 export function buildMcpClientProtocol(
   server: { transportType: string; connectionTimeoutMs: number },
   mcpAppsEnabled: boolean,
@@ -51,7 +48,6 @@ export function buildMcpClientProtocol(
     capabilities: native?.capabilities ?? buildMcpClientCapabilities(mcpAppsEnabled),
     versionNegotiation: {
       mode: probes && !legacy ? "auto" : "legacy",
-      // Leaves time to fall back when a server never answers the probe.
       ...(http
         ? {
             probe: {
@@ -103,7 +99,6 @@ export function summarizeServerCapabilities(capabilities: ServerCapabilities | u
   };
 }
 
-/** Scrubs untrusted MCP metadata before exposing it to a model. */
 export function sanitizeMcpMetadataText(value: string | undefined): string | undefined {
   const normalized = normalizeOptionalString(value);
   if (!normalized) {

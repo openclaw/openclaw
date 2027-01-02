@@ -65,10 +65,12 @@ if (!isMainThread) {
   DatabaseSync.prototype.prepare = function(sql) {
     const thisDatabase = this;
     const statement = Reflect.apply(prepare, this, [sql]);
-    const stats = /^select\\b.*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/is.test(sql);
+    const summary = sql.includes('as "event_bytes"') && sql.includes('as "lastSeq"');
+    const stats = summary || /^select\\b(?:(?!\\bfrom\\b)[\\s\\S])*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/i.test(sql);
     const watermark = sql.includes('as "is_cold"') && sql.includes('"transcript_rewrite_watermarks"');
     const cache = /^select\\b.*\\bfrom\\s+["\\x60]?cache_entries["\\x60]?/is.test(sql);
-    if (stats || watermark || cache) {
+    const archives = /^select "rollup_key", "rollup_updated_at"(?:, "rollup_facts")? from "session_usage_sources"/.test(sql) && !sql.includes("json_extract");
+    if (stats || watermark || cache || archives) {
       for (const method of ["all", "get", "iterate"]) {
         const original = statement[method];
         statement[method] = function(...args) {
@@ -78,9 +80,14 @@ if (!isMainThread) {
           if (partitions) record({ kind: "partitions", plan: Reflect.apply(prepare, thisDatabase, ["EXPLAIN QUERY PLAN " + sql]).all(...args).map(row => row.detail) });
           if (rollup) record({ kind: "cache" });
           if (watermark) record({ kind: "hot-watermark" });
-          if (stats) record({ kind: "transcript-stats", bounded: /"seq" > /.test(sql) });
-          if (!rollup && !partitions && !quarters) return Reflect.apply(original, this, args);
+          if (stats) record({ kind: "transcript-stats", summary, bounded: /"seq" > /.test(sql) });
+          if (archives) record({ kind: "archive-query" });
+          if (!archives && !rollup && !partitions && !quarters) return Reflect.apply(original, this, args);
           const observeRow = (row) => {
+            if (archives) {
+              record({ kind: "archive-row", key: row.rollup_key });
+              return;
+            }
             if (quarters) {
               if (row.rollup_key !== undefined) record({ kind: "quarter-row", key: row.rollup_key });
               return;
@@ -123,10 +130,10 @@ if (!isMainThread) {
         .map(
           (line) =>
             JSON.parse(line) as
-              | { kind: "transcript-stats"; bounded: boolean }
-              | { kind: "hot-watermark" | "cache" }
+              | { kind: "transcript-stats"; summary: boolean; bounded: boolean }
+              | { kind: "hot-watermark" | "cache" | "archive-query" }
               | { kind: "partitions"; plan: string[] }
-              | { kind: "quarter-row"; key: string }
+              | { kind: "quarter-row" | "archive-row"; key: string }
               | { kind: "decompress"; outputLimit: number }
               | {
                   kind: "cache-row" | "partition-row";

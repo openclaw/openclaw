@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { upsertAcpSessionMeta } from "../acp/runtime/session-meta.js";
 import { bindActiveOperatorTurnAuthority } from "../agents/cron-creator-authority-context.js";
@@ -247,11 +251,23 @@ async function requestControlUiChat(
 }
 
 async function startPendingChat(
+  signal: AbortSignal,
   context: GatewayRequestContext,
   params: ReturnType<typeof makeChatSendParams>,
   options: Pick<Parameters<typeof callDirectChat>[1], "client"> & { id?: string } = {},
 ) {
   const responses: CapturedChatResponse[] = [];
+  const pendingKey = pendingChatSendDedupeKey(params.idempotencyKey);
+  const registered = createDeferred();
+  const insert = context.dedupe.set.bind(context.dedupe);
+  using reservation = vi.spyOn(context.dedupe, "set");
+  reservation.mockImplementation((key, value) => {
+    const result = insert(key, value);
+    if (key === pendingKey) {
+      registered.resolve();
+    }
+    return result;
+  });
   const send = callDirectChat("chat.send", {
     id: "send",
     ...options,
@@ -259,9 +275,15 @@ async function startPendingChat(
     context,
     respond: captureChatResponse(responses),
   });
-  await waitForFast(() => {
-    expect(context.dedupe.has(pendingChatSendDedupeKey(params.idempotencyKey))).toBe(true);
-  }, FAST_WAIT_OPTS);
+  await withinTest(
+    awaitGateBeforeSettlement(
+      registered.promise,
+      send,
+      "chat.send settled before pending admission",
+    ),
+    signal,
+  );
+  expect(context.dedupe.has(pendingKey)).toBe(true);
   return { send, responses };
 }
 
@@ -340,7 +362,6 @@ async function resetDirectChatSession() {
   resetConfigRuntimeState();
 }
 
-// An authless Gateway: a local socket on it is admitted as the local host.
 const NO_AUTH = { authMethod: "none" };
 function createControlUiClient(
   scopes = ["operator.write", "operator.admin"],
@@ -628,8 +649,6 @@ describe("gateway server chat", () => {
     );
 
     expect(responses[0]?.ok).toBe(true);
-    // Clients merge this row into the same store sessions.list fills, so a
-    // missing placement here silently erases a live worker placement.
     expect(
       (responses[0]?.payload as { sessionInfo?: { placement?: { state?: string } } })?.sessionInfo
         ?.placement,
@@ -725,8 +744,6 @@ describe("gateway server chat", () => {
       });
       expect(JSON.stringify(inFlightRun)).not.toContain("SECRET");
 
-      // A queued chat source keeps its accepted identity when the runtime gets
-      // a new ID. History must use the same ID and buffer as live delivery.
       context.chatRunState.registry.add("run-embedded", {
         sessionKey: "main",
         clientRunId: "run-queued-client",
@@ -750,8 +767,6 @@ describe("gateway server chat", () => {
     const { sessionDir } = openDirectChatSession({ fresh: true });
     let source: Awaited<ReturnType<typeof registerActiveRpcSourceForTest>> | undefined;
     try {
-      // Per-agent stores: bare keys then carry no persisted fixed-store
-      // owner, so an explicit non-default agentId is a valid pairing.
       testState.sessionConfig = { store: path.join(sessionDir, "sessions-{agentId}.json") };
       const agents = {
         ownership: "explicit",
@@ -769,9 +784,6 @@ describe("gateway server chat", () => {
         session: { store: path.join(sessionDir, "sessions-{agentId}.json") },
       } satisfies OpenClawConfig;
       const context = createDirectChatContext({ getRuntimeConfig: () => writerConfig });
-      // chat.send registers the agent-scoped canonical key; the handler's
-      // in-flight adoption must resolve the same scoped key for the bare
-      // alias request or the streaming run renders idle on switch-back.
       source = await registerActiveRpcSourceForTest(
         "run-writer",
         { projectSessionActive: true },
@@ -1247,7 +1259,7 @@ describe("gateway server chat", () => {
     settle: getDirectChatSessionWorkRelease,
   });
 
-  test("chat.abort cancels chat.send while lifecycle admission waits", async () => {
+  test("chat.abort cancels chat.send while lifecycle admission waits", async ({ signal }) => {
     const { storePath } = openDirectChatSession();
     const releaseMutation = createDeferred();
     try {
@@ -1268,7 +1280,7 @@ describe("gateway server chat", () => {
         connId: "conn-owner",
         connect: { device: { id: "dev-owner" }, scopes: ["operator.write"] },
       } as never;
-      const { send, responses: sendResponses } = await startPendingChat(context, params, {
+      const { send, responses: sendResponses } = await startPendingChat(signal, context, params, {
         client,
       });
       expect(context.dedupe.get(collidingFinalKey)).toBe(collidingFinalEntry);
@@ -1316,9 +1328,9 @@ describe("gateway server chat", () => {
     }
   });
 
-  test.each(["restart", "reset"] as const)(
+  test.for(["restart", "reset"] as const)(
     "chat.send rejects %s replacement while lifecycle admission waits",
-    async (replacement) => {
+    async (replacement, { signal }) => {
       const { storePath } = openDirectChatSession();
       const releaseMutation = createDeferred();
       try {
@@ -1330,6 +1342,7 @@ describe("gateway server chat", () => {
         const context = createDirectChatContext();
         const runId = `idem-${replacement}-lifecycle`;
         const { send, responses } = await startPendingChat(
+          signal,
           context,
           makeChatSendParams({
             message: "do not enter replacement work",
@@ -1393,9 +1406,6 @@ describe("gateway server chat", () => {
         run: async () => {
           mutationStarted.resolve();
           await performDeletion.promise;
-          // Read the authoritative row inside the mutation. Admission startup
-          // may refresh metadata before it blocks, but this test deletes that
-          // same session generation rather than a stale pre-admission snapshot.
           const deletionSession = await loadGatewaySessionEntry("main");
           const deletionEntry = expectDefined(
             deletionSession.entry,
@@ -1468,7 +1478,7 @@ describe("gateway server chat", () => {
     }
   });
 
-  test("chat.send does not consume a replacement pending reservation", async () => {
+  test("chat.send does not consume a replacement pending reservation", async ({ signal }) => {
     const { storePath } = openDirectChatSession();
     const releaseMutation = createDeferred();
     const releaseTerminalMutation = createDeferred();
@@ -1483,7 +1493,7 @@ describe("gateway server chat", () => {
         message: "only the replacement may run",
         idempotencyKey: runId,
       });
-      const { send, responses: sendResponses } = await startPendingChat(context, params);
+      const { send, responses: sendResponses } = await startPendingChat(signal, context, params);
       const original = context.dedupe.get(pendingKey);
       const originalPayload = original?.payload as Record<string, unknown>;
       const replacement = {
@@ -1517,6 +1527,7 @@ describe("gateway server chat", () => {
         idempotencyKey: terminalRunId,
       });
       const { send: terminalSend, responses: terminalResponses } = await startPendingChat(
+        signal,
         context,
         terminalParams,
         { id: "terminal-send" },
@@ -1574,7 +1585,6 @@ describe("gateway server chat", () => {
           respond: captureChatResponse(responses),
         });
 
-      // Keep the retry in pending admission, before the first input is accepted.
       const outcomes = await Promise.allSettled([
         send(firstAdmission),
         (async () => {
@@ -1959,7 +1969,6 @@ describe("gateway server chat", () => {
           expect(isRpcSourceQueued(rpcSourceTesting.get(runId))).toBe(true);
           expect(followup.isWorkActive()).toBe(true);
 
-          // Live queued identity still fences replay if its receipt has been evicted.
           context.dedupe.delete(`chat:${runId}`);
           const replayRespond = vi.fn() as RespondFn;
           await sendQueuedInput("queued-followup-replay", replayRespond);
@@ -2162,7 +2171,6 @@ describe("gateway server chat", () => {
               content: expect.arrayContaining([expect.objectContaining({ text: "direct reply" })]),
             }),
           }),
-          // The final carries the run's notification facts, read before cleanup.
           { sessionKeys: ["agent:main:main"], notificationRun: { automation: false } },
         );
         const firstAssistantIndex = timingPayloads().findIndex(
@@ -2398,7 +2406,6 @@ describe("gateway server chat", () => {
         createTextTranscriptEvent("user", "reachable older message", { timestamp: Date.now() }),
         makeTranscriptTextEvent("NO_REPLY", {
           message: {
-            // Exceed the response budget while staying below raw-page admission.
             padding: "x".repeat(historyMaxBytes + 1024),
             timestamp: Date.now() + 1,
           },
@@ -2602,8 +2609,6 @@ describe("gateway server chat", () => {
       await writeSessionStore({
         entries: { main: { sessionId: "sess-main", updatedAt: Date.now(), sessionStartedAt } },
       });
-      // limit 2 reads a 60-record tail, and the scan then walks 100-record
-      // chunks, so record 239 of 400 is the first chunk's context boundary.
       const silent = (index: number, count: number) =>
         Array.from({ length: count }, (_, offset) =>
           createTextTranscriptEvent("assistant", "NO_REPLY", {
@@ -2825,7 +2830,6 @@ describe("gateway server chat", () => {
         ]);
 
         const firstPage = await historyPage(ws, {
-          // Keep the older row for paging while selecting every oversized sibling.
           limit: projectedSiblingCount,
           offset: 0,
           maxChars: 100_000,

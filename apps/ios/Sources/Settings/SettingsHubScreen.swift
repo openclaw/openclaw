@@ -5,12 +5,11 @@ import SwiftUI
 import UIKit
 
 struct SettingsHubScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(NodeAppModel.self) private var appModel
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage("screen.preventSleep") private var preventSleep = true
-    @AppStorage(LiveActivityPreference.key) private var liveActivitiesEnabled = false
-    @State private var showApprovalNotificationSettings = false
     @State private var embedCompatibility = DashboardEmbedCompatibility()
     @Binding var navigationPath: [SettingsRoute]
     var headerSidebarAction: OpenClawSidebarHeaderAction?
@@ -27,22 +26,12 @@ struct SettingsHubScreen: View {
         NavigationStack(path: self.$navigationPath) {
             self.root
                 .background(SidebarNavigationMarginAnchor())
+                .background(SettingsNavigationBarStyleAnchor(colorScheme: self.colorScheme))
                 .navigationDestination(for: SettingsRoute.self) { route in
                     self.destination(route)
                 }
         }
-        .preferredColorScheme(self.appearanceModel.preference.colorScheme)
         .tint(.primary)
-        .sheet(isPresented: self.$showApprovalNotificationSettings) {
-            DashboardPageScreen(
-                path: RootTabs.notificationSettingsPath(
-                    servingEnabled: NotificationServingPreference.isEnabled(),
-                    disclosureAccepted: !PushBuildConfig.current.usesOpenClawHostedRelay
-                        || PushEnrollmentConsent.disclosureAccepted),
-                title: String(localized: "Notifications"),
-                onClose: { self.showApprovalNotificationSettings = false })
-                .openClawSheetHeaderEdge()
-        }
         .onChange(of: self.navigationPath, initial: true) { _, path in
             self.onRouteChange?(path.last)
         }
@@ -55,10 +44,9 @@ struct SettingsHubScreen: View {
             }
 
             Section {
-                self.appearance
-                NativeNotificationSettingsRow()
+                self.appearanceRow
+                NotificationSettingsHubRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
-                self.liveActivitiesRow
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
                 self.link("Accessories", icon: "applewatch", route: .accessories)
                 Toggle(isOn: self.$preventSleep) {
@@ -187,6 +175,7 @@ struct SettingsHubScreen: View {
         if let memo = self.appModel.settingsAccountDiskMemo, memo.request == request { return memo.profile }
         // When connected, a missing viewer is not evidence that the last signed-in user is still here.
         guard !request.isConnected || request.profileID != nil else { return nil }
+        guard self.appModel.hasPreparedClientDatabases else { return nil }
         let profile: SettingsAccount.Profile? = self.appModel.sidebarCredentialBinding.flatMap { binding in
             try? self.appModel.makeChatOfflineStore()?.settingsProfile(binding: binding, profileID: request.profileID)
         }
@@ -211,8 +200,9 @@ struct SettingsHubScreen: View {
         if let current = profile, current.id == known?.id, current.avatarRevision == known?.avatarRevision {
             profile?.avatar = known?.avatar
         }
+        let store = await self.appModel.prepareChatOfflineStore()
+        guard !Task.isCancelled, request == self.accountRequest else { return }
         let binding = self.appModel.sidebarCredentialBinding
-        let store = self.appModel.makeChatOfflineStore()
         self.appModel.liveSettingsAccount = SettingsAccount(request: request, profile: profile)
         SettingsAccount.remember(answer, gatewayID: request.gatewayID)
         if let binding, profile != known || profile == nil {
@@ -266,33 +256,15 @@ struct SettingsHubScreen: View {
         return nil
     }
 
-    private var appearance: some View {
-        Picker(selection: Binding(
-            get: { self.appearanceModel.preference },
-            set: { self.appearanceModel.select($0) }))
-        {
-            Text("System").font(OpenClawType.body).tag(AppAppearancePreference.system)
-            Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)
-            Text("Dark").font(OpenClawType.body).tag(AppAppearancePreference.dark)
-        } label: {
-            self.label("Appearance", icon: "sun.max")
-        }
-        .settingsMenuPicker()
-        .accessibilityIdentifier("SettingsHub.Appearance")
-    }
-
-    /// Like Notifications, the row stays quiet once the feature is on and says Off until then.
-    private var liveActivitiesRow: some View {
-        NavigationLink(value: SettingsRoute.liveActivities) {
+    private var appearanceRow: some View {
+        NavigationLink(value: SettingsRoute.appearance) {
             HStack {
-                self.label("Live Activities", icon: "platter.filled.top.iphone")
-                if !self.liveActivitiesEnabled {
-                    Spacer(minLength: 8)
-                    SettingsValueText("Off")
-                }
+                self.label("Appearance", icon: "sun.max")
+                Spacer(minLength: 8)
+                SettingsValueText(.verbatim(ControlUIAppearance.shared.selection.displayName))
             }
         }
-        .accessibilityIdentifier("SettingsHub.LiveActivities")
+        .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
     private func label(_ title: LocalizedStringKey, icon: String) -> some View {
@@ -310,10 +282,14 @@ struct SettingsHubScreen: View {
     @ViewBuilder
     private func destination(_ route: SettingsRoute) -> some View {
         switch route {
+        case .appearance:
+            NativeAppearanceSettingsScreen()
         case .voiceAndTalk:
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
                 .navigationBarTitleDisplayMode(.inline)
+        case .notifications:
+            NotificationSettingsScreen()
         case .liveActivities:
             LiveActivitySettingsScreen()
         case .permissions:
@@ -357,7 +333,7 @@ struct SettingsHubScreen: View {
                 directRoute: route,
                 registersNavigationDestinations: false,
                 acceptsGatewaySetupRequests: route == .gateway,
-                onApprovalNotificationsRoute: { _ in self.showApprovalNotificationSettings = true },
+                onApprovalNotificationsRoute: { _ in self.navigationPath.append(.notifications) },
                 gatewaySetupRequest: self.gatewaySetupRequest,
                 onGatewaySetupRequestHandled: self.onGatewaySetupRequestHandled)
         }
@@ -427,6 +403,7 @@ struct SettingsHubScreen: View {
 }
 
 struct EmbeddedDashboardContent: View {
+    @State private var documentState = AuthenticatedControlUIDocumentState()
     @State private var bridge: IOSDeviceSettingsBridge
     @State private var failedAccessBoundaryIdentity: Int?
     private let appModel: NodeAppModel
@@ -468,13 +445,15 @@ struct EmbeddedDashboardContent: View {
             storedOperatorToken: storedOperatorToken,
             authorizationRevision: authorization?.revision)
         Group {
-            if let httpErrorStatus = self.embedCompatibility?.httpErrorStatus {
-                self.httpErrorView(statusCode: httpErrorStatus)
+            if let loadError = self.embedCompatibility?.loadError {
+                self.loadErrorView(loadError)
             } else {
                 VStack(spacing: 0) {
-                    self.gatewayUpgradeBanner
+                    if self.documentState.phase != .loading {
+                        self.gatewayUpgradeBanner
+                    }
                     self.ingressSignInGuidance
-                    if let authorization {
+                    if let authorization, authorization.requiresForegroundSignIn {
                         if let cookie = authorization.dashboardCookie(self.url) {
                             if self.failedAccessBoundaryIdentity == webContentIdentity {
                                 self.accessUnavailable
@@ -491,10 +470,17 @@ struct EmbeddedDashboardContent: View {
                             self.accessUnavailable
                         }
                     } else {
-                        self.dashboardWebView(
-                            accessCookie: nil,
-                            authorization: nil,
-                            webContentIdentity: webContentIdentity)
+                        if self.failedAccessBoundaryIdentity == webContentIdentity {
+                            self.accessUnavailable
+                        } else {
+                            self.dashboardWebView(
+                                accessCookie: nil,
+                                authorization: authorization,
+                                webContentIdentity: webContentIdentity,
+                                onAccessCookieBoundaryFailure: {
+                                    self.failedAccessBoundaryIdentity = webContentIdentity
+                                })
+                        }
                     }
                 }
             }
@@ -549,15 +535,26 @@ struct EmbeddedDashboardContent: View {
             basicProxyCredentialProvider: {
                 AuthenticatedControlUI.basicProxyCredential(config: config)
             },
+            basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
             deviceSettingsBridge: self.bridge,
             usesNativeEmbed: true,
             embedCompatibility: self.embedCompatibility,
+            documentState: self.documentState,
             accessCookie: accessCookie,
             accessAdmissionIsCurrent: authorization?.isCurrent,
             accessResponseCheck: authorization?.checkResponse,
             onAccessCookieBoundaryFailure: onAccessCookieBoundaryFailure)
+            .modifier(DashboardDocumentPresentation(state: self.documentState))
             .id(webContentIdentity)
             .accessibilityIdentifier("SettingsHub.Dashboard")
+            .toolbar {
+                if accessCookie != nil, let openGateway, !self.showsIngressSignInGuidance {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: openGateway) { Image(systemName: "gearshape") }
+                            .accessibilityLabel("Open Gateway settings")
+                    }
+                }
+            }
     }
 
     private var accessUnavailable: some View {
@@ -576,8 +573,14 @@ struct EmbeddedDashboardContent: View {
         .accessibilityIdentifier("SettingsHub.AccessUnavailable")
     }
 
+    private var showsIngressSignInGuidance: Bool {
+        self.documentState.phase != .loading &&
+            self.config?.ingressAuthorization?.requiresForegroundSignIn == true &&
+            self.embedCompatibility?.needsNativeSignInUpgrade == true
+    }
+
     @ViewBuilder private var ingressSignInGuidance: some View {
-        if self.config?.ingressAuthorization != nil {
+        if self.showsIngressSignInGuidance {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
                     "This page requires a Gateway web app that supports native app sign-in. " +
@@ -599,20 +602,19 @@ struct EmbeddedDashboardContent: View {
         }
     }
 
-    /// Replaces the web view so a Gateway error body never renders raw or reads as an outdated Dashboard;
-    /// Reload recreates the web view for a fresh load.
-    private func httpErrorView(statusCode: Int) -> some View {
-        let message = String(
-            format: String(localized: "The Gateway returned HTTP %ld (%@)."),
-            statusCode,
-            HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized)
-        return VStack(spacing: 12) {
+    private func loadErrorView(_ error: DashboardEmbedCompatibility.LoadError) -> some View {
+        VStack(spacing: 12) {
             Text("Web app unavailable")
                 .font(OpenClawType.subheadSemiBold)
-            Text(message)
-                .font(OpenClawType.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if case let .http(statusCode) = error {
+                Text(String(
+                    format: String(localized: "The Gateway returned HTTP %ld (%@)."),
+                    statusCode,
+                    HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized))
+                    .font(OpenClawType.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             Button {
                 self.embedCompatibility?.reload()
             } label: {
@@ -654,43 +656,30 @@ struct EmbeddedDashboardContent: View {
 
 private struct NativeStorageSettingsScreen: View {
     @Environment(NodeAppModel.self) private var appModel
-    @State private var usage: OpenClawClientDatabases.GatewayCacheUsage?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var bytes: Int64?
     @State private var updating = false
     @State private var confirmsClear = false
     @State private var failure: LocalizedStringKey?
 
     var body: some View {
         List {
-            if let usage {
+            if let bytes {
                 Section {
-                    SettingsDetailRow(
-                        "Cache size",
-                        value: .verbatim(ByteCountFormatter.string(fromByteCount: usage.bytes, countStyle: .file)))
-                    SettingsDetailRow("Cached conversations", value: .verbatim(usage.conversations.formatted()))
-                } header: {
-                    SettingsSectionTitle("Chat cache")
-                }
-                Section {
-                    Button(role: .destructive) {
-                        self.confirmsClear = true
-                    } label: {
-                        Text("Clear Cache").font(SettingsType.label)
-                    }
-                    .disabled(self.updating || !usage.hasCachedData)
-                    .accessibilityIdentifier("Storage.ClearCache")
+                    self.mediaCacheRow(bytes: bytes)
                 }
             }
             if let failure {
                 Section {
                     Text(failure).font(SettingsType.label).foregroundStyle(SettingsInk.secondary)
-                    if self.usage == nil {
+                    if self.bytes == nil {
                         Button { Task { await self.update() } } label: {
                             Text("Try again").font(OpenClawType.body)
                         }
                     }
                 }
             }
-            if self.updating || (self.usage == nil && self.failure == nil) {
+            if self.updating || (self.bytes == nil && self.failure == nil) {
                 ProgressView()
             }
         }
@@ -699,18 +688,50 @@ private struct NativeStorageSettingsScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("Storage.Native")
         .task { await self.update() }
-        .alert("Clear cache?", isPresented: self.$confirmsClear) {
+        .alert("Clear media cache?", isPresented: self.$confirmsClear) {
             Button(role: .cancel) {} label: { Text("Cancel").font(OpenClawType.body) }
             Button(role: .destructive) { Task { await self.update(clearing: true) } } label: {
-                Text("Clear Cache").font(OpenClawType.body)
+                Text("Clear").font(OpenClawType.body)
             }
         } message: {
-            // Names the device the way the root's section title does.
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                Text("Removes saved copies of chats from this iPad.").font(OpenClawType.body)
-            } else {
-                Text("Removes saved copies of chats from this iPhone.").font(OpenClawType.body)
+            (self.removedFromDevice + Text(verbatim: " ")
+                + Text("Conversations, drafts, and messages waiting to send are kept."))
+                .font(OpenClawType.body)
+        }
+    }
+
+    private var removedFromDevice: Text {
+        UIDevice.current.userInterfaceIdiom == .pad
+            ? Text("Removes downloaded media and files from this iPad.")
+            : Text("Removes downloaded media and files from this iPhone.")
+    }
+
+    private func mediaCacheRow(bytes: Int64) -> some View {
+        let layout = self.dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Media cache").font(SettingsType.label)
+                Text(verbatim: bytes.formatted(
+                    .byteCount(style: .file, allowedUnits: bytes == 0 ? .bytes : .all, spellsOutZero: false)))
+                    .font(SettingsType.description)
+                    .foregroundStyle(SettingsInk.secondary)
+                    .monospacedDigit()
             }
+            .accessibilityElement(children: .combine)
+            if !self.dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            Button(role: .destructive) {
+                self.confirmsClear = true
+            } label: {
+                Text("Clear")
+                    .font(SettingsType.label)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(self.updating || bytes == 0)
+            .accessibilityIdentifier("Storage.ClearCache")
         }
     }
 
@@ -720,10 +741,10 @@ private struct NativeStorageSettingsScreen: View {
         self.failure = nil
         defer { self.updating = false }
         do {
-            self.usage = if clearing {
-                try await self.appModel.clearLocalChatCache()
+            self.bytes = if clearing {
+                try await self.appModel.clearLocalMediaCache()
             } else {
-                try await self.appModel.localChatCacheUsage()
+                try await self.appModel.localMediaCacheBytes()
             }
         } catch {
             self.failure = clearing ? "Couldn’t clear the cache." : "Couldn’t read storage."
@@ -912,6 +933,38 @@ private struct SettingsAccountHeader: View {
                         .font(SettingsType.description)
                 }
             }
+        }
+    }
+}
+
+private struct SettingsNavigationBarStyleAnchor: UIViewRepresentable {
+    let colorScheme: ColorScheme
+
+    func makeUIView(context _: Context) -> AnchorView {
+        AnchorView()
+    }
+
+    func updateUIView(_ uiView: AnchorView, context _: Context) {
+        uiView.style = self.colorScheme == .dark ? .dark : .light
+    }
+
+    final class AnchorView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { self.applyStyle() }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            self.applyStyle()
+        }
+
+        private func applyStyle() {
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UINavigationController) {
+                responder = current.next
+            }
+            guard let navigation = responder as? UINavigationController else { return }
+            navigation.navigationBar.overrideUserInterfaceStyle = self.style
         }
     }
 }

@@ -19,7 +19,6 @@ type Grant = {
   questions: Map<string, AbortController>;
 };
 
-/** Only the issuer knows the turn's requester. The paired node can name its grant. */
 export class NodeMcpElicitationRegistry {
   private readonly grants = new Map<string, Grant>();
 
@@ -41,7 +40,6 @@ export class NodeMcpElicitationRegistry {
     const release = () => lifetime.abort();
     this.grants.set(id, {
       node,
-      // An incoming node event runs outside the tool caller's async context.
       handle: AsyncLocalStorage.bind(handle),
       signal,
       release,
@@ -80,7 +78,6 @@ export class NodeMcpElicitationRegistry {
       throw new Error("MCP elicitation is already pending or at capacity");
     }
     const question = new AbortController();
-    // Reserve before checking pairing so a subsequent cancellation reaches this request.
     grant.questions.set(requestId, question);
     const signal = AbortSignal.any([grant.signal, question.signal]);
     try {

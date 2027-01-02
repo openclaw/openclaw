@@ -78,7 +78,6 @@ function legacyFixture(tableName: string) {
   return { options, retained };
 }
 
-// Existing rows require bare nullable columns: constraints/defaults could rewrite or reject them.
 it.each(FIRST_USE_COLUMNS)(
   "keeps $tableName.$columnName bare and nullable in the canonical schema",
   ({ columnName, dataType, tableName }) => {
@@ -123,7 +122,6 @@ it.each([
     : tableName === "session_groups"
       ? ["cwd", "worktree"]
       : ["canonical_login"];
-  // Regression: STRICT rebuild rolled back and reported an unrelated audit migration.
   if (!doctor) {
     expect(() => openState(options)).toThrow(/backed-up migration custody/);
   }

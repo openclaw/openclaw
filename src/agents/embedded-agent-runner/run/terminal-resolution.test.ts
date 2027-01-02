@@ -5,6 +5,8 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../../../auto-reply/reply-payload.js";
+import { buildEmbeddedRunContext } from "../../../auto-reply/reply/agent-runner-utils.js";
+import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.test-fixtures.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
@@ -435,6 +437,38 @@ describe("terminal resolution", () => {
     expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
   });
 
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output as the required result=%s",
+    async (_label, recorded) => {
+      const input = makeTerminalInput({
+        assistant: emptyAssistant(),
+        attemptOverrides: {
+          toolMetas: [
+            {
+              toolName: "structured_output",
+              isError: false,
+              replaySafe: false,
+              ...(recorded ? { terminate: true } : {}),
+            },
+          ],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        },
+        runParams: { terminalReplyExpectation: "result-required" },
+      });
+
+      const resolved = await resolveEmbeddedRunTerminal(input);
+
+      expectComplete(resolved);
+      expect(resolved.result.meta.error?.kind).toBe(recorded ? undefined : "incomplete_turn");
+      if (recorded) {
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("completes an empty post-tool turn after committed media delivery", async () => {
     const input = makeTerminalInput({
       assistant: emptyAssistant(),
@@ -501,6 +535,11 @@ describe("terminal resolution", () => {
         expect(resolved.result.meta.executionTrace?.attempts ?? []).not.toContainEqual(
           expect.objectContaining({ result: "success" }),
         );
+        if (output === "empty") {
+          expect(resolved.result.payloads).toMatchObject([
+            { text: "OpenClaw couldn’t finish this reply.", isError: true },
+          ]);
+        }
         if (cleanupFailed) {
           expect(resolved.result.payloads ?? []).toEqual(payloads ?? []);
           expect(resolved.result.messagingToolSentTexts).toEqual(attempt.messagingToolSentTexts);
@@ -1032,7 +1071,6 @@ describe("terminal resolution", () => {
           stopReason,
           content: [{ type: "thinking", thinking: "Partial reasoning.", thinkingSignature }],
         });
-        // Both replay owners omit a token-limited reasoning-only turn from the next request.
         const replay = stopReason === "stop" ? [user, assistant] : [user];
         expect(normalizeAssistantReplayContent([user, assistant])).toEqual(replay);
         expect(transformTransportMessages([user, assistant], model)).toEqual(replay);
@@ -1165,6 +1203,11 @@ describe("terminal resolution", () => {
     async (_kind, text, toolMediaUrls, truncated) => {
       const resolved = await resolveTerminal({
         assistant: textAssistant(text, { stopReason: "length" }),
+        runParams: buildEmbeddedRunContext({
+          run: createTestFollowupRun({ sessionKey: "agent:main:game" }).run,
+          sessionCtx: { Provider: "webchat", OriginatingChannel: "webchat", ChatType: "direct" },
+          hasRepliedRef: undefined,
+        }),
         attemptOverrides: {
           assistantTexts: [text],
           finalPresentation,
@@ -1185,6 +1228,13 @@ describe("terminal resolution", () => {
         }),
       ).toBeNull();
       if (truncated) {
+        const notice = resolved.result.payloads?.[1];
+        expect(
+          notice && getReplyPayloadMetadata(notice)?.sourceReplyTranscriptMirror,
+        ).toMatchObject({
+          sessionKey: "agent:main:game",
+          text: TRUNCATED_REPLY_NOTICE_TEXT,
+        });
         expect(resolved.result.meta.error).toBeUndefined();
         expect(resolved.result.meta.livenessState).toBe("working");
       }

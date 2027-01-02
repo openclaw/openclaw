@@ -24,7 +24,6 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService, type CronEvent } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
 import { cronStoreKey } from "./store/key.js";
-// Keep lazy execution imports outside cron's setup deadline.
 import "./isolated-agent/run-executor.runtime.js";
 
 vi.doUnmock("./isolated-agent/model-preflight.runtime.js");
@@ -164,7 +163,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       let drained: Awaited<ReturnType<typeof abortAndDrainEmbeddedAgentRun>> | undefined;
       removeCronRunContinuationSessionIfIdleMock.mockImplementation(async (sessionKey) => {
         const sessionId = sessionKey.slice(sessionKey.lastIndexOf(":run:") + 5);
-        // Exercise the native deletion drain with a virtual deadline, without a paid provider.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         try {
           const cleanup = abortAndDrainEmbeddedAgentRun({ sessionId, settleMs: 100 });
@@ -202,7 +200,9 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       status: "skipped",
       provider: "ollama",
       model: "diagnostic-model",
-      error: expect.stringContaining("Start the local provider or correct its configured endpoint"),
+      error: expect.stringContaining(
+        "Start the local provider or correct its configured endpoint. If this automation has no further scheduled run, use Run Now.",
+      ),
       diagnostics: diagnostic(
         "model-preflight",
         "warn",
@@ -211,20 +211,20 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
     });
   });
 
-  it("persists and emits the canonical terminal timeout diagnostic", async () => {
+  it("keeps the timeout error stable and saves the nested lane detail in diagnostics", async () => {
+    const message = 'Command lane "cron-nested" task timed out after 330000ms';
     runWithModelFallbackMock.mockRejectedValueOnce(
-      Object.assign(new Error('Command lane "cron-nested" task timed out after 330000ms'), {
-        name: "CommandLaneTaskTimeoutError",
-      }),
+      Object.assign(new Error(message), { name: "CommandLaneTaskTimeoutError" }),
     );
 
-    const { finished, history } = await runCase("nested lane timeout");
+    const { finished, history, lastError } = await runCase("nested lane timeout");
 
+    expect(lastError).toBe("cron: job execution timed out");
     expectOutcomes([finished, history], {
       status: "error",
       ...defaultModel,
       error: "cron: job execution timed out",
-      diagnostics: diagnostic("cron-setup", "error", "cron: job execution timed out"),
+      diagnostics: { summary: message, ...diagnostic("cron-setup", "error", message) },
     });
   });
 
@@ -361,7 +361,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
 
     const { finished, history, lastError } = await runCase("renamed mcp tool");
 
-    // The scheduler's failure alert and repair request read this error.
     expect(lastError).toBe(cause);
     expectOutcomes([finished, history], {
       status: "error",

@@ -9,7 +9,6 @@ import { listManifestInstalledChannelIds } from "./channel-setup/trusted-catalog
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Status also checks sandbox containers; keep that unrelated host probe hermetic.
 vi.mock("../agents/sandbox/docker.js", () => ({
   execDockerRaw: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })),
 }));

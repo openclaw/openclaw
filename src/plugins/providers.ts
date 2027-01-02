@@ -388,8 +388,6 @@ function resolvePreferredManifestPluginIds(
 function resolveProviderOwnershipIndex(
   params: ProviderOwnershipLookupParams,
 ): ReturnType<typeof getProviderOwnerIndex> {
-  // Provider and CLI-backend ownership are one fallback decision. Prepare their
-  // process-stable metadata once so a miss cannot rebuild discovery for each branch.
   const metadataSnapshot =
     params.metadataSnapshot ??
     (params.manifestRegistry
@@ -564,7 +562,31 @@ export function resolveCatalogHookProviderPluginIds(
 type UsageHookProviderPluginContract = {
   pluginId: string;
   providerIds: string[];
+  profileTypes?: Record<string, string[]>;
 };
+
+function usageProfileTypes(
+  manifest: PluginManifestRecord | undefined,
+  config: ProviderManifestLoadParams["config"],
+) {
+  const types = manifest?.providerUsageProfileTypes;
+  const policies = manifest?.providerRequest?.providers;
+  if (!types || !policies) {
+    return types;
+  }
+  return Object.fromEntries(
+    Object.entries(types).filter(([id]) => {
+      if (!policies[id]?.appliesToUsage) {
+        return true;
+      }
+      const request = config?.models?.providers?.[id]?.request;
+      return (
+        (!request?.auth || request.auth.mode === "provider-default") &&
+        !Object.keys(request?.headers ?? {}).some((name) => name.toLowerCase() === "authorization")
+      );
+    }),
+  );
+}
 
 export function resolveUsageHookProviderPluginContracts(
   params: Pick<ProviderManifestLoadParams, "config" | "workspaceDir" | "env">,
@@ -588,11 +610,12 @@ export function resolveUsageHookProviderPluginContracts(
   );
   const manifestsById = new Map(manifestRegistry.plugins.map((plugin) => [plugin.id, plugin]));
   return pluginIds.flatMap((pluginId) => {
+    const manifest = manifestsById.get(pluginId);
     const providerIds = sortUniqueStrings(
-      (manifestsById.get(pluginId)?.contracts?.usageProviders ?? [])
-        .map(normalizeProviderId)
-        .filter(Boolean),
+      (manifest?.contracts?.usageProviders ?? []).map(normalizeProviderId).filter(Boolean),
     );
-    return providerIds.length > 0 ? [{ pluginId, providerIds }] : [];
+    return providerIds.length > 0
+      ? [{ pluginId, providerIds, profileTypes: usageProfileTypes(manifest, params.config) }]
+      : [];
   });
 }

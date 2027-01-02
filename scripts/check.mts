@@ -1,4 +1,3 @@
-// Runs the repository check lanes selected by CLI arguments.
 import { performance } from "node:perf_hooks";
 import { booleanFlag, parseFlagArgs, stringFlag, stringListFlag } from "./lib/arg-utils.mts";
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
@@ -15,6 +14,7 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "environment variable count ratchet", args: ["check:env-var-count"], usesBase: true },
   { name: "blanket lint disables", args: ["check:lint-disables"] },
   { name: "assertion SAFETY comment ratchet", args: ["check:assertion-safety"], usesBase: true },
+  { name: "configurable timeouts", args: ["check:configurable-timeouts"], usesBase: true },
   { name: "test timeout race ratchet", args: ["check:test-timeout-race-ratchet"], usesBase: true },
   { name: "first-party mock export ratchet", args: ["check:test-mock-exports"], usesBase: true },
   { name: "changelog attributions", args: ["check:changelog-attributions"] },
@@ -38,6 +38,7 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "tool display", args: ["tool-display:check"] },
   { name: "host env policy", args: ["check:host-env-policy:swift"] },
   { name: "browser inspect script", args: ["check:browser-inspect-script:swift"] },
+  { name: "iOS theme palettes", args: ["check:ios-theme-palettes:swift"] },
   { name: "native conversation privacy defaults", args: ["native-catalogs:check"] },
   { name: "opengrep rule metadata", args: ["check:opengrep-rule-metadata"] },
   { name: "duplicate scan target coverage", args: ["dup:check:coverage"] },
@@ -123,7 +124,6 @@ export async function main(argv = process.argv.slice(2)) {
     args.includeArchitecture
       ? {
           name: "architecture import cycles",
-          // The completed preflight already enforced the legacy-store guard.
           args: [runsPreflight ? "check:architecture:after-preflight" : "check:architecture"],
         }
       : { name: "runtime import cycles", args: ["check:import-cycles"] },

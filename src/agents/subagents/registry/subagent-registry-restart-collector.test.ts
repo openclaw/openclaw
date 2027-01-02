@@ -16,9 +16,9 @@ import {
   testing,
 } from "./subagent-registry.test-helpers.js";
 
-it.each(["crash", "shutdown"] as const)(
+it.for(["crash", "shutdown"] as const)(
   "collects recorded child outcomes after %s",
-  async (restart) => {
+  async (restart, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       await resetSubagentRegistryForTests({ persist: false });
       await captureRuntimeConfigAsyncReader()();
@@ -79,9 +79,10 @@ it.each(["crash", "shutdown"] as const)(
           config: { tools: { swarm: true } },
         });
         const args = { ids: entries.map((entry) => entry.runId), awaitResults: true };
-        const signal = AbortSignal.timeout(1500);
-        const waiting = tool.execute("wait", args, signal);
-        await testing.sweepOnceForTests();
+        const [collected] = await Promise.all([
+          tool.execute("wait", args, signal),
+          testing.sweepOnceForTests(),
+        ]);
         const expected = {
           completed: [
             { runId: "captured", status: "done", result: "saved result" },
@@ -93,7 +94,7 @@ it.each(["crash", "shutdown"] as const)(
           ],
           pending: [],
         };
-        expect((await waiting).details).toMatchObject(expected);
+        expect(collected.details).toMatchObject(expected);
         const restoredParticipant = subagentRuns.get("captured")!;
         expect(restoredParticipant.requiresCompletionAuthority).toBe(true);
         const ownerEffect = () => {
@@ -105,13 +106,15 @@ it.each(["crash", "shutdown"] as const)(
         expect(() =>
           subagentRuns.runWithCompletionBatchAuthority([restoredParticipant], ownerEffect),
         ).toThrow("Constrained completion requires");
-        // A late waiter must read the durable result without a new completion event.
         expect((await tool.execute("late-wait", args, signal)).details).toMatchObject(expected);
         for (const entry of entries) {
           expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(entry.runId)!)).toBe(
             true,
           );
         }
+        await resetSubagentRegistryForTests({ persist: false });
+        await restore();
+        expect((await tool.execute("restored-wait", args, signal)).details).toMatchObject(expected);
       } finally {
         await resetSubagentRegistryForTests({ persist: false });
       }
@@ -155,13 +158,9 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         },
       }),
     );
-    // These frozen rows record main as the requester. Even a verified child revision
-    // cannot tell us whether a wake on the shared global key had a requester at launch.
-    const globalWakeRows = [
-      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
-      { runId: "unverified-global-wake", lifecycleRevision: undefined },
-    ].map(({ runId, lifecycleRevision }) =>
-      createSubagentRunRecord({
+    const storePath = resolvePhysicalSessionStorePath({ sessionKey: "global", agentId: "main" });
+    const globalChild = (runId: string, lifecycleRevision: string | undefined) =>
+      ({
         runId,
         childAgentId: "work",
         childSessionKey: "global",
@@ -170,96 +169,46 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         requesterSessionKey: "global",
         requesterDisplayKey: "global",
         requesterAgentId: "main",
-        requesterStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        controllerStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        label: "plugin:memory-core",
-        spawnMode: "run",
+        requesterStorePath: storePath,
+        controllerStorePath: storePath,
         cleanup: "keep",
-        expectsCompletionMessage: false,
         execution: {
           status: "terminal",
           startedAt: endedAt - 10,
           endedAt,
           outcome: { status: "ok" },
         },
+      }) as const;
+    const globalWakeRows = [
+      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
+      { runId: "unverified-global-wake", lifecycleRevision: undefined },
+    ].map(({ runId, lifecycleRevision }) =>
+      createSubagentRunRecord({
+        ...globalChild(runId, lifecycleRevision),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        expectsCompletionMessage: false,
       }),
     );
     entries.push(
       ...globalWakeRows,
       createSubagentRunRecord({
-        runId: "requester-bound-global",
-        childAgentId: "work",
-        childSessionKey: "global",
-        childSessionIdentity: {
-          sessionId: "requester-bound-global",
-          lifecycleRevision: "requester-bound-global",
-        },
-        controllerSessionKey: "global",
-        requesterSessionKey: "global",
-        requesterDisplayKey: "global",
-        requesterAgentId: "main",
-        requesterStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        controllerStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
+        ...globalChild("requester-bound-global", "requester-bound-global"),
         label: "plugin:memory-core",
         spawnMode: "run",
-        cleanup: "keep",
         expectsCompletionMessage: true,
         completion: { required: true, resultText: "done", capturedAt: endedAt },
         delivery: { status: "delivered" },
-        execution: {
-          status: "terminal",
-          startedAt: endedAt - 10,
-          endedAt,
-          outcome: { status: "ok" },
-        },
       }),
-      // Inline acknowledgment clears the completion flag on a requester-bound run.
       createSubagentRunRecord({
-        runId: "acknowledged-bound-global",
-        childAgentId: "work",
-        childSessionKey: "global",
-        childSessionIdentity: {
-          sessionId: "acknowledged-bound-global",
-          lifecycleRevision: "acknowledged-bound-global",
-        },
-        controllerSessionKey: "global",
-        requesterSessionKey: "global",
-        requesterDisplayKey: "global",
-        requesterAgentId: "main",
-        requesterStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
-        controllerStorePath: resolvePhysicalSessionStorePath({
-          sessionKey: "global",
-          agentId: "main",
-        }),
+        ...globalChild("acknowledged-bound-global", "acknowledged-bound-global"),
         requesterTurnRunId: "turn-acknowledged",
         completionTarget: "parent",
         completionRequesterSessionId: "requester-session",
         spawnMode: "session",
-        cleanup: "keep",
         expectsCompletionMessage: false,
         completion: { required: false, resultText: "inline reply", capturedAt: endedAt },
         delivery: { status: "delivered", announcedAt: endedAt },
-        execution: {
-          status: "terminal",
-          startedAt: endedAt - 10,
-          endedAt,
-          outcome: { status: "ok" },
-        },
       }),
     );
     try {
@@ -313,7 +262,6 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         completionTarget: "parent",
         delivery: { status: "not_required" },
       });
-      // Restoring metadata grants no authority to deliver historical work.
       for (const entry of subagentRuns.values()) {
         expect(subagentRuns.isCompletionAuthorityRetired(entry)).toBe(true);
       }

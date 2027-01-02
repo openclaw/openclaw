@@ -119,6 +119,8 @@ export function createProfileCard(
     const lastError = () => nostr()?.lastError ?? primaryAccount()?.lastError;
 
     const profile = () => state().primary.profile;
+    let editButton: HTMLButtonElement | undefined;
+    let usernameInput: HTMLInputElement | undefined;
     function ProfileSection() {
       const hasDisplayedProfileData = () =>
         profile()?.picture || PROFILE_FIELDS.some((field) => profile()?.[field]);
@@ -140,7 +142,13 @@ export function createProfileCard(
                 <button
                   class="btn btn--sm"
                   disabled={!state().snapshot.canAdmin}
-                  onClick={() => controller.edit()}
+                  ref={(element) => {
+                    editButton = element;
+                  }}
+                  onClick={() => {
+                    controller.edit();
+                    onSettled(() => usernameInput?.focus());
+                  }}
                 >
                   {t("channels.nostr.editProfile")}
                 </button>
@@ -219,11 +227,17 @@ export function createProfileCard(
                 state={formState()}
                 connected={state().snapshot.connected}
                 accountId={state().primary.accountId}
+                usernameRef={(element) => {
+                  usernameInput = element;
+                }}
                 callbacks={{
                   onFieldChange: (field, value) => controller.field(field, value),
-                  onSave: () => void controller.save(),
+                  onSave: controller.save,
                   onImport: () => void controller.import(),
-                  onCancel: () => controller.cancel(),
+                  onCancel: () => {
+                    controller.cancel();
+                    onSettled(() => editButton?.focus());
+                  },
                   onToggleAdvanced: () => controller.toggleAdvanced(),
                 }}
               />

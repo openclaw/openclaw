@@ -223,6 +223,69 @@ describe("feishu directory (config-backed)", () => {
     });
   });
 
+  it.each([
+    { query: "orion", match: { id: "oc_101", name: "Orion" }, pages: 2 },
+    { query: "OC_10000", match: { id: "oc_10000", name: "Team" }, pages: 100 },
+    { query: "missing", match: undefined, pages: 100 },
+  ])(
+    "searches full live group pages for $query with a one-result limit",
+    async ({ query, match, pages }) => {
+      const chats = Array.from({ length: 10_001 }, (_, i) => ({
+        chat_id: `oc_${i + 1}`,
+        name: i === 100 ? "Orion" : "Team",
+      }));
+      const list = vi.fn(
+        async ({ params }: { params: { page_size: number; page_token?: string } }) => {
+          const start = Number(params.page_token ?? 0);
+          const end = start + params.page_size;
+          return page(chats.slice(start, end), end < chats.length ? String(end) : undefined);
+        },
+      );
+      mockGroupList(list);
+
+      const result = listFeishuDirectoryGroupsLive({
+        cfg: makeConfiguredCfg(),
+        query,
+        limit: 1,
+        fallbackToStatic: false,
+      });
+      if (match) {
+        await expect(result).resolves.toEqual([{ kind: "group", ...match }]);
+      } else {
+        await expect(result).rejects.toThrow(
+          "Feishu live group directory pagination limit exceeded",
+        );
+      }
+      expect(list).toHaveBeenCalledTimes(pages);
+      expect(list).toHaveBeenNthCalledWith(2, {
+        params: { page_size: 100, page_token: "100" },
+      });
+    },
+  );
+
+  it.each([
+    ["empty", ""],
+    ["repeated", "next"],
+  ])(
+    "detects a bad group continuation (%s) even when the query limit is met",
+    async (error, token) => {
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce(page([], "next"))
+        .mockResolvedValueOnce(page([{ chat_id: "oc_1", name: "Orion" }], token, true));
+      mockGroupList(list);
+
+      await expect(
+        listFeishuDirectoryGroupsLive({
+          cfg: makeConfiguredCfg(),
+          query: "Orion",
+          limit: 1,
+          fallbackToStatic: false,
+        }),
+      ).rejects.toThrow(`${error} page token`);
+    },
+  );
+
   it("finds live peers matching the query on later pages before applying the limit", async () => {
     const list = vi
       .fn()

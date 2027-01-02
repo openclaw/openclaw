@@ -100,7 +100,7 @@ defineDiscordVoiceTests(
     });
 
     it.each(["stt-tts", "agent-proxy"] as const)(
-      "explains a destination identity failure without starting a %s turn",
+      "explains a speaker identity failure without starting a %s turn",
       async (mode) => {
         sendMessageDiscord.mockReset().mockImplementation(async (_to, _text, options) => {
           options.assertPlatformSendAuthorized();
@@ -112,12 +112,7 @@ defineDiscordVoiceTests(
           guild: { id: channelId === "2002" ? "g2" : "g1", name: "Guild" },
           type: ChannelType.GuildVoice,
         }));
-        client.fetchMember.mockImplementation(async (guildId: string, userId: string) => {
-          if (guildId === "g2") {
-            throw new Error("Missing Access");
-          }
-          return { user: { id: userId, username: userId }, roles: [] };
-        });
+        client.fetchMember.mockRejectedValue(new Error("Missing Access"));
         const manager = createManager(
           makeVoiceConfig(
             {
@@ -273,7 +268,7 @@ defineDiscordVoiceTests(
             );
             const result = await tool.execute("voice-non-owner-" + name, {});
             expect(result.details).toMatchObject({ gated: true });
-            expect(JSON.stringify(result.content)).toContain(`I did not run ${name}.`);
+            expect(JSON.stringify(result.content)).toContain(`OpenClaw did not run ${name}.`);
           }
         }
       },
@@ -366,7 +361,6 @@ defineDiscordVoiceTests(
       );
       try {
         await receiveVoiceUtterance(manager, "u-guest");
-        // Playback owns the reply file until its releaseAudio finally completes.
         await withinTest(Promise.resolve(getSessionEntry(manager).playbackQueue), signal);
         const exists = await fs.access(audioPath).then(
           () => true,
@@ -609,7 +603,6 @@ defineDiscordVoiceTests(
         guild: { id: "g1", name: "" },
         type: ChannelType.GuildVoice,
       });
-      client.fetchGuild.mockResolvedValue({ id: "g1", name: "Guild One" });
       client.fetchMember.mockResolvedValue({
         nickname: "Owner Nick",
         user: {
@@ -624,7 +617,7 @@ defineDiscordVoiceTests(
           voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "allowlist",
           guilds: {
-            "guild-one": {
+            g1: {
               channels: {
                 "*": {
                   users: ["discord:u-owner"],
@@ -761,6 +754,7 @@ defineDiscordVoiceTests(
       );
       const audio = { on: vi.fn(), off: vi.fn(), send: vi.fn() };
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
+        agentContexts: new Map(),
         accountId: "default",
         cfg: {},
         discordConfig: { voice: { enabled: true, mode: "agent-proxy", realtime: {} } },

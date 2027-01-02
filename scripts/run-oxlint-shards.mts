@@ -1,10 +1,10 @@
-// Splits oxlint into resource-aware shards with heartbeat and timeout handling.
 import { randomUUID } from "node:crypto";
 import fs, { type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
 import {
+  assertDistArtifactWorkJoined,
   distArtifactEntryArgs,
   withDistArtifactOwnership,
 } from "./lib/dist-artifact-ownership.mts";
@@ -65,6 +65,7 @@ type ShardBatchOptions = RunnerOptions & {
   concurrency: number;
   entries: OxlintShard[];
   evidenceId?: string;
+  stopOnTermination?: boolean;
 };
 let parentTerminationSignal: NodeJS.Signals | null = null;
 
@@ -74,7 +75,6 @@ const CORE_SHARD = {
 };
 const CORE_TS_CONFIG = "config/tsconfig/oxlint.core.json";
 const CORE_SPLIT_TARGETS = ["ui", "packages"];
-// Combining these targets with neighbors exceeds hosted RAM despite Go's soft heap limit.
 const ISOLATED_CORE_TARGETS = new Set(["src/agents", "src/gateway", "src/infra", "ui"]);
 const EXTENSIONS_SHARD = {
   name: "extensions",
@@ -97,7 +97,6 @@ export function isOxlintSourcePath(file: string, cwd: string) {
   );
 }
 
-/** Filtering follows canonical stripe assignment, so a narrowed row cannot steal another row's files. */
 export function createOxlintFileScope(files: readonly string[], cwd = process.cwd()) {
   if (
     new Set(files).size !== files.length ||
@@ -127,7 +126,6 @@ export function createOxlintFileScope(files: readonly string[], cwd = process.cw
   };
 }
 
-/** Package roots narrow reported targets after their canonical stripe and chunk ownership. */
 export function createOxlintExtensionRootScope(roots: readonly string[], cwd = process.cwd()) {
   const available = new Set(
     listOxlintRootEntries(EXTENSIONS_DIR, { cwd, readDir: fs.readdirSync }).dirs,
@@ -179,7 +177,6 @@ export function createOxlintShards({
     shouldRunOxlintShardsSerial({ env, platform, hostResources });
   const coreGroups =
     splitCore || constrainedSerial ? createCoreOxlintShards({ cwd, readDir }) : [CORE_SHARD];
-  // Bound semantic checker caches without rebuilding the full type graph for every directory.
   const coreShards =
     constrainedSerial && !splitCore
       ? Array.from({ length: DEFAULT_CONSTRAINED_CORE_STRIPES }, (_, index) =>
@@ -196,15 +193,10 @@ export function createOxlintShards({
           ),
         ).flat()
       : coreGroups;
-  // Core-only jobs do not need inventories for the discarded shard families.
   if (only?.size === 1 && only.has("core")) {
     return coreShards;
   }
-  // Unsplit plugin lint can exceed small-host RAM even with a single lint thread.
-  // Chunk serial runs; explicit stripes use independently bounded Programs that stay serial.
   const chunkExtensions = splitExtensions || platform === "win32" || constrainedSerial;
-  // Larger serial Programs amortize type-graph startup on the measured Linux CI
-  // class. Unknown/ancestor-constrained memory and explicit stripes retain eight.
   const extensionChunkSize =
     !splitExtensions && isLargeExtensionCiHost({ env, platform, hostResources })
       ? LARGE_CI_EXTENSION_CHUNK_SIZE
@@ -213,8 +205,6 @@ export function createOxlintShards({
     ? createExtensionOxlintShards({ cwd, env, platform, readDir, chunkSize: extensionChunkSize })
     : [EXTENSIONS_SHARD];
 
-  // CI retains --only=scripts even when hosted jobs own core/extension stripes.
-  // Keep test and root-script resource safety there without a second full type-aware lint pass.
   const rootFiles = listOxlintRootEntries(".", { cwd, readDir }).rootFiles;
   const resourceTargets = ["test", ...rootFiles];
   const resourceSafety = {
@@ -251,9 +241,6 @@ function createCoreShard(target: string) {
   };
 }
 
-/**
- * Chunks plugin lint targets for Windows and memory-constrained serial runs.
- */
 export function createExtensionOxlintShards({
   cwd = process.cwd(),
   env = process.env,
@@ -366,6 +353,27 @@ function listSourceRootTargetGroups(options: DirectoryLookup) {
   return [...dirs.map((target) => [target]), ...(rootFiles.length > 0 ? [rootFiles] : [])];
 }
 
+export function selectScopedOxlintShards(
+  shards: OxlintShard[],
+  args: Pick<
+    ReturnType<typeof parseShardRunnerArgs>,
+    "extensionStripes" | "extensionRoots" | "files"
+  >,
+  options: ResourceOptions = {},
+) {
+  const scope = args.extensionRoots
+    ? createOxlintExtensionRootScope(args.extensionRoots)
+    : args.files
+      ? createOxlintFileScope(args.files)
+      : undefined;
+  const stripes = args.extensionStripes;
+  return (stripes.length ? stripes : [undefined]).flatMap((stripe) => {
+    const selected = selectExtensionOxlintStripe(shards, stripe);
+    const scoped = scope ? scope.selectShards(selected) : selected;
+    return stripe ? compactExtensionOxlintShards(scoped, options) : scoped;
+  });
+}
+
 export async function main(
   extraArgs: string[] = process.argv.slice(2),
   runtimeEnv: NodeJS.ProcessEnv = process.env,
@@ -375,7 +383,7 @@ export async function main(
   const env = resolveLocalCheckEnv(runtimeEnv);
   const hostResources = resolveHostResources();
   const splitExtensions =
-    shardArgs.extensionStripe !== undefined || shardArgs.extensionRoots !== undefined;
+    shardArgs.extensionStripes.length > 0 || shardArgs.extensionRoots !== undefined;
   const shards = createOxlintShards({
     cwd: process.cwd(),
     env,
@@ -392,8 +400,10 @@ export async function main(
     splitCore: shardArgs.splitCore,
     splitExtensions,
   });
-  const stripedShards = selectExtensionOxlintStripe(
-    selectCoreOxlintStripe(filterOxlintShards(shards, shardArgs.only), shardArgs.coreStripe, {
+  const coreShards = selectCoreOxlintStripe(
+    filterOxlintShards(shards, shardArgs.only),
+    shardArgs.coreStripe,
+    {
       isolateLargeTargets: true,
       splitGateway:
         process.platform === "linux" &&
@@ -402,21 +412,13 @@ export async function main(
         !shardArgs.files &&
         shardArgs.oxlintArgs.length === 1 &&
         shardArgs.oxlintArgs[0] === "--threads=1",
-    }),
-    shardArgs.extensionStripe,
+    },
   );
-  const scopedShards = shardArgs.extensionRoots
-    ? createOxlintExtensionRootScope(shardArgs.extensionRoots).selectShards(stripedShards)
-    : shardArgs.files
-      ? createOxlintFileScope(shardArgs.files).selectShards(stripedShards)
-      : stripedShards;
-  const selectedShards = shardArgs.extensionStripe
-    ? compactExtensionOxlintShards(scopedShards, {
-        env,
-        platform: process.platform,
-        hostResources,
-      })
-    : scopedShards;
+  const selectedShards = selectScopedOxlintShards(coreShards, shardArgs, {
+    env,
+    platform: process.platform,
+    hostResources,
+  });
 
   const needsArtifacts = shouldPrepareExtensionPackageBoundaryArtifactsForShards(
     selectedShards,
@@ -425,7 +427,6 @@ export async function main(
   const evidenceId = env.OPENCLAW_CI_STATIC_EVIDENCE === "1" ? randomUUID() : undefined;
   let completed = 0;
   const run = async () => {
-    // Children skip preparation; generate shared types once before any core stripe starts.
     if (
       selectedShards.some((shard) =>
         shouldPrepareOxlintArtifacts([...shard.args, ...shardArgs.oxlintArgs]),
@@ -448,7 +449,6 @@ export async function main(
         return code;
       }
     }
-    // stderr: stdout may carry machine-readable oxlint output for callers.
     console.error(
       `[oxlint] shard concurrency ${Math.max(1, Math.min(shardConcurrency, selectedShards.length))} ` +
         `(cpus=${hostResources.logicalCpuCount}, memGB=${Math.round(hostResources.totalMemoryBytes / 1024 ** 3)})`,
@@ -460,12 +460,11 @@ export async function main(
       extraArgs: shardArgs.oxlintArgs,
       runner,
       evidenceId,
+      stopOnTermination: shardArgs.extensionStripes.length > 1,
     });
     completed = results.completed;
-    return results.statuses.find((status) => status !== 0) ?? 0;
+    return results.terminationStatus || results.statuses.find((status) => status !== 0) || 0;
   };
-  // One batch owner lets lint children overlap without exposing their transient
-  // configuration files to a concurrent compiler's input snapshot.
   const status = await withDistArtifactOwnership(process.cwd(), run);
   if (evidenceId && completed === selectedShards.length && !isParentTerminationRequested()) {
     console.log(
@@ -482,7 +481,6 @@ export async function main(
 }
 
 if (import.meta.main) {
-  // Imported batches leave final reporting to their outer pipeline, after ownership settles.
   await runWithFailedTrailer("oxlint", async () => {
     process.exitCode = await main();
   });
@@ -505,7 +503,7 @@ export function parseShardRunnerArgs(args: string[]) {
   const only = new Set<string>();
   const oxlintArgs: string[] = [];
   let coreStripe: ShardStripe | undefined;
-  let extensionStripe: ShardStripe | undefined;
+  const extensionStripes: ShardStripe[] = [];
   let splitCore = false;
   let files: string[] | undefined;
   let extensionRoots: string[] | undefined;
@@ -555,14 +553,13 @@ export function parseShardRunnerArgs(args: string[]) {
       continue;
     }
     if (arg === "--extension-stripe") {
-      extensionStripe = parseShardStripe(args[index + 1], "--extension-stripe");
+      extensionStripes.push(parseShardStripe(args[index + 1], "--extension-stripe"));
       index += 1;
       continue;
     }
     if (arg.startsWith("--extension-stripe=")) {
-      extensionStripe = parseShardStripe(
-        arg.slice("--extension-stripe=".length),
-        "--extension-stripe",
+      extensionStripes.push(
+        parseShardStripe(arg.slice("--extension-stripe=".length), "--extension-stripe"),
       );
       continue;
     }
@@ -581,12 +578,17 @@ export function parseShardRunnerArgs(args: string[]) {
   if (coreStripe && !splitCore) {
     throw new Error("--core-stripe requires --split-core");
   }
+  if (extensionStripes.some((stripe) => stripe.total !== extensionStripes[0]?.total)) {
+    throw new Error("--extension-stripe selections must use the same stripe total");
+  }
   if (extensionRoots && (files || only.size !== 1 || !only.has("extensions"))) {
     throw new Error("--extension-roots-json requires --only=extensions without --files-json");
   }
   return {
     coreStripe,
-    extensionStripe,
+    extensionStripes: [
+      ...new Map(extensionStripes.map((stripe) => [stripe.index, stripe])).values(),
+    ],
     only,
     oxlintArgs,
     splitCore,
@@ -631,7 +633,6 @@ export function filterOxlintShards<T extends { name: string }>(shards: T[], only
   );
 }
 
-/** Keep stripe coverage stable while bounding the largest targets' semantic caches. */
 export function selectCoreOxlintStripe(
   shards: OxlintShard[],
   stripe: ShardStripe | undefined,
@@ -647,15 +648,12 @@ export function selectCoreOxlintStripe(
     throw new Error("--core-stripe requires a non-empty core-only shard selection");
   }
   const targets = shards
-    // The five-row CI plan otherwise puts both Gateway and UI on its longest row.
     .filter((shard, index) =>
       stripe.total === 5 && shard.name === "core:ui"
         ? stripe.index === 4
         : index % stripe.total === stripe.index - 1,
     )
     .flatMap((shard) => shard.args.slice(2));
-  // Remote full gates and explicit CI stripes can run large targets separately.
-  // Published Git updaters keep full lint aggregated under their fixed command deadline.
   const isolatedTargets = isolateLargeTargets
     ? targets.filter((target) => ISOLATED_CORE_TARGETS.has(target))
     : [];
@@ -675,7 +673,6 @@ export function selectCoreOxlintStripe(
       if (target !== "src/gateway" || !splitGateway) {
         return [{ name, args }];
       }
-      // Keep native directory traversal and nested ignores in both smaller checker processes.
       const subtrees = ["src/gateway/server-methods", "src/gateway/worker-environments"];
       return [
         {
@@ -689,12 +686,12 @@ export function selectCoreOxlintStripe(
   ];
 }
 
-/** Select one deterministic, disjoint stripe of independently bounded extension Programs. */
 export function selectExtensionOxlintStripe(
   shards: OxlintShard[],
-  stripe: ShardStripe | undefined,
+  stripe: ShardStripe | ShardStripe[] | undefined,
 ) {
-  if (!stripe) {
+  const stripes = stripe === undefined ? [] : Array.isArray(stripe) ? stripe : [stripe];
+  if (stripes.length === 0) {
     return shards;
   }
   if (shards.length === 0) {
@@ -703,7 +700,13 @@ export function selectExtensionOxlintStripe(
   if (shards.some((shard) => !shard.name.startsWith("extensions:"))) {
     throw new Error("--extension-stripe requires an extension-only shard selection");
   }
-  return shards.filter((_, index) => index % stripe.total === stripe.index - 1);
+  return [
+    ...new Set(
+      stripes.flatMap((selected) =>
+        shards.filter((_, index) => index % selected.total === selected.index - 1),
+      ),
+    ),
+  ];
 }
 
 function isLargeExtensionCiHost({ env, platform, hostResources }: Required<ResourceOptions>) {
@@ -718,7 +721,6 @@ function isLargeExtensionCiHost({ env, platform, hostResources }: Required<Resou
   );
 }
 
-/** Fill the root stripe's existing eight-target Programs after canonical selection. */
 export function compactExtensionOxlintShards(
   shards: OxlintShard[],
   {
@@ -806,18 +808,20 @@ async function runShards({
   extraArgs,
   runner,
   evidenceId,
+  stopOnTermination = false,
 }: ShardBatchOptions) {
-  // Dependency-less worktrees establish their primary-checkout toolchain link
-  // before this lazy import, avoiding a top-level package-resolution failure.
   const { default: pMap } = await import("p-map");
   let completed = 0;
+  let terminationStatus = 0;
   const results = await pMap(
     entries,
     async (shard, index) => {
-      if (isParentTerminationRequested()) {
+      if (terminationStatus || isParentTerminationRequested()) {
         return undefined;
       }
-      // File projection must retain the measured parent Program's resource bounds.
+      if (stopOnTermination) {
+        assertDistArtifactWorkJoined(process.cwd());
+      }
       const targets = shard.canonicalTargets ?? shard.args.slice(2);
       const boundedTargets =
         (shard.name.startsWith("core:") &&
@@ -827,7 +831,7 @@ async function runShards({
       const boundedArgs =
         boundedTargets &&
         extraArgs.every((arg) => /^--(?:threads=[12]|format=(?:json|stylish))$/u.test(arg));
-      return await runShard({
+      const status = await runShard({
         env: {
           ...env,
           ...(evidenceId ? { OPENCLAW_CI_STATIC_EVIDENCE_ID: `${evidenceId}:${index}` } : {}),
@@ -844,10 +848,18 @@ async function runShards({
           completed++;
         },
       });
+      if (stopOnTermination && (status === 124 || status >= 128)) {
+        terminationStatus ||= status;
+      }
+      return status;
     },
-    { concurrency, stopOnError: false },
+    { concurrency, stopOnError: stopOnTermination },
   );
-  return { statuses: results.filter((status) => status !== undefined), completed };
+  return {
+    statuses: results.filter((status) => status !== undefined),
+    completed,
+    terminationStatus,
+  };
 }
 
 export async function runShard({
@@ -863,8 +875,6 @@ export async function runShard({
   const heartbeatMs = resolveShardHeartbeatMs(env);
   const timeoutMs = resolveShardTimeoutMs(env);
   const killGraceMs = resolveShardKillGraceMs(env);
-  // The batch owns reporting and artifacts; the managed runner joins nested
-  // compiler owners before releasing the shard and its artifact claim.
   const args =
     runner === path.resolve("scripts", "run-oxlint.mts")
       ? ownsArtifacts || shouldPrepareExtensionPackageBoundaryArtifactsForShards([shard], extraArgs)
@@ -907,7 +917,6 @@ export async function runShard({
           throw new Error("Oxlint shard output pipes are unavailable");
         }
         if (collectEvidence) {
-          // Concurrent shards publish each native JSON report and receipt together.
           child.stdout.setEncoding("utf8");
           child.stdout.on("data", (chunk: string) => {
             if (!outputOverflow && output.length + chunk.length > 16 * 1024 * 1024) {

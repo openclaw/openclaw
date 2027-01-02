@@ -2,10 +2,14 @@ import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "ope
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
-import type { CodexServerNotification, RpcRequest } from "./protocol.js";
+import type { CodexServerNotification, JsonValue, RpcRequest } from "./protocol.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-type ServerRequestHandler = (request: RpcRequest, signal: AbortSignal) => unknown;
+type ServerRequestHandler = (
+  request: RpcRequest,
+  signal: AbortSignal,
+  setExecutionTimeoutMs?: (timeoutMs: number | null) => void,
+) => Promise<JsonValue | undefined> | JsonValue | undefined;
 type NotificationHandler = (notification: CodexServerNotification) => Promise<void> | void;
 
 export function userMessage(text: string, timestamp: number) {
@@ -55,8 +59,6 @@ export function createCodexRequestRecorder() {
 export function createCronAuthorityCapabilityFixture(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["cronCreatorAuthorityCapability"]> {
-  // Mirror the gateway-minted capability instead of casting a partial fixture;
-  // transcript tools consume callerOrigin and future contract drift must type-fail.
   const abortController = new AbortController();
   return {
     active: true,
@@ -93,16 +95,17 @@ export function buildConnectorPluginApprovalElicitation(overrides: Record<string
   };
 }
 
-export function mockClientRuntimeMethods() {
+export function mockClientRuntimeMethods(disconnect = new AbortController()) {
   const getServerVersion = () => CODEX_APP_SERVER_VERSION;
   const waitForCloseWork: CodexAppServerClient["waitForCloseWork"] = async () => {};
-  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => ({
-    exited: true,
-    cleanup: "closed",
-  });
+  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => {
+    disconnect.abort();
+    return { exited: true, cleanup: "closed" };
+  };
   const protectPrivateTransportSecret =
     vi.fn<CodexAppServerClient["protectPrivateTransportSecret"]>();
   return {
+    disconnectSignal: disconnect.signal,
     closeAndWait,
     waitForCloseWork,
     protectPrivateTransportSecret,
@@ -164,9 +167,13 @@ export function turnStartResult(turnId = "turn-1", status = "inProgress") {
 }
 
 export function createFakeCodexAppServerClient(
-  requestImpl: (method: string, params?: unknown, options?: unknown) => unknown = async () =>
-    undefined,
+  requestImpl: (
+    method: string,
+    params?: unknown,
+    options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
+  ) => unknown = async () => undefined,
 ) {
+  const disconnect = new AbortController();
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
@@ -178,7 +185,7 @@ export function createFakeCodexAppServerClient(
   let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
-    ...mockClientRuntimeMethods(),
+    ...mockClientRuntimeMethods(disconnect),
     request,
     addNotificationHandler(handler: NotificationHandler) {
       notificationHandlers.add(handler);
@@ -225,9 +232,10 @@ export function createFakeCodexAppServerClient(
       this: void,
       serverRequest: RpcRequest,
       signal = new AbortController().signal,
+      setExecutionTimeoutMs?: (timeoutMs: number | null) => void,
     ) {
       for (const handler of requestHandlers) {
-        const result = await handler(serverRequest, signal);
+        const result = await handler(serverRequest, signal, setExecutionTimeoutMs);
         if (result !== undefined) {
           return result;
         }
@@ -236,6 +244,7 @@ export function createFakeCodexAppServerClient(
     },
     close(this: void, error?: Error) {
       closeError = error;
+      disconnect.abort();
       for (const handler of closeHandlers) {
         handler(client);
       }

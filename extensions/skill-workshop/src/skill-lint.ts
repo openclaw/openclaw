@@ -1,9 +1,7 @@
-// Advisory SKILL.md feedback for skill_workshop writes; never blocks a write.
 import { splitSkillFrontmatter } from "openclaw/plugin-sdk/skill-authoring-runtime";
 
 const MAX_DESCRIPTION_BYTES = 160;
 const MAX_BODY_LINES = 250;
-/** Body size past which a skill gets the sprawl advisory and becomes eligible for a diet. */
 export const MAX_BODY_BYTES = 12_000;
 const MIN_NEGATION_LINES = 3;
 const MAX_ADVISORIES = 3;
@@ -13,12 +11,53 @@ const NO_OP_WORDS =
 const SHOUTING = /\bIMPORTANT\b/g;
 const NEGATION_LINE = /^(?:[-*+]|\d+[.)])?\s*(?:\*\*)?(?:never|don['’]t|do not)\b/i;
 const NARRATIVE_LINE = /^(?:[-*+]\s*)?(?:\*\*)?(?:UPDATE|NOTE|EDIT)\b|\b20\d\d-\d\d-\d\d\b/;
+const INTERNAL_HARNESS_WRAPPER = /\b(?:openclaw_direct__[a-z0-9_]+|functions\.exec)\b/gi;
 
-/** Authoring-convention findings for one SKILL.md, most useful first. */
+function countInternalHarnessWrappers(
+  content: string,
+): Map<string, { raw: string; count: number }> {
+  const counts = new Map<string, { raw: string; count: number }>();
+  for (const match of content.matchAll(INTERNAL_HARNESS_WRAPPER)) {
+    const raw = match[0];
+    const key = raw.toLowerCase();
+    const existing = counts.get(key);
+    counts.set(key, { raw: existing?.raw ?? raw, count: (existing?.count ?? 0) + 1 });
+  }
+  return counts;
+}
+
+export function findBlockingSkillLintErrorInBundle(
+  contents: readonly string[],
+  previousContent = "",
+): string | undefined {
+  const previousCounts = previousContent
+    ? countInternalHarnessWrappers(previousContent)
+    : undefined;
+  const totalCounts = new Map<string, { raw: string; count: number }>();
+  for (const content of contents) {
+    for (const [key, { raw, count }] of countInternalHarnessWrappers(content)) {
+      const existing = totalCounts.get(key);
+      totalCounts.set(key, { raw: existing?.raw ?? raw, count: (existing?.count ?? 0) + count });
+    }
+  }
+  for (const [key, { raw, count }] of totalCounts) {
+    if (count > (previousCounts?.get(key)?.count ?? 0)) {
+      return `Skill references internal harness wrapper "${raw}"; name the portable tool or CLI command instead.`;
+    }
+  }
+  return undefined;
+}
+
+export function findBlockingSkillLintError(
+  content: string,
+  previousContent = "",
+): string | undefined {
+  return findBlockingSkillLintErrorInBundle([content], previousContent);
+}
+
 function lintSkillMarkdown(content: string): { rule: string; message: string }[] {
   const { frontmatter, body } = splitSkillFrontmatter(content);
   const description = (frontmatter.description ?? "").trim();
-  // Code is quoted material; only prose carries authoring style.
   const prose = body
     .replace(/```[\s\S]*?```/g, "")
     .replace(/`[^`\n]*`/g, "")
@@ -67,7 +106,6 @@ function lintSkillMarkdown(content: string): { rule: string; message: string }[]
   return checks.flatMap(([rule, message]) => (message ? [{ rule, message }] : []));
 }
 
-/** Advisory lines for a successful SKILL.md write: lint rules this write introduced. */
 export function skillWriteAdvisories(before: string, after: string): string[] {
   const standing = new Set(lintSkillMarkdown(before).map((finding) => finding.rule));
   return lintSkillMarkdown(after)

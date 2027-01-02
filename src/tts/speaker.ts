@@ -1,10 +1,7 @@
-// Speaker-selection compatibility helpers for plugins that renamed voice fields
-// over time but still need one normalized config object.
 import { normalizeOptionalString as readString } from "@openclaw/normalization-core/string-coerce";
 
 type SpeakerSelectionConfig = Record<string, unknown>;
 
-/** Populate canonical and legacy speaker voice fields together. */
 export function withSpeakerSelectionCompat(
   config: SpeakerSelectionConfig | undefined,
 ): SpeakerSelectionConfig {
@@ -14,8 +11,6 @@ export function withSpeakerSelectionCompat(
   const voice = readString(next.voice);
   const voiceName = readString(next.voiceName);
   const voiceId = readString(next.voiceId);
-  // Do not promote a legacy alias above an authored canonical selection of the
-  // other kind. Providers may accept both names and ids with their own precedence.
   const canonicalVoice = speakerVoice ?? (speakerVoiceId ? undefined : (voice ?? voiceName));
   const canonicalVoiceId = speakerVoiceId ?? (speakerVoice ? undefined : voiceId);
   if (canonicalVoice) {
@@ -30,7 +25,6 @@ export function withSpeakerSelectionCompat(
   return next;
 }
 
-/** Fill legacy speaker fields only when callers have not set them explicitly. */
 export function withSpeakerSelectionFallbackCompat(
   config: SpeakerSelectionConfig | undefined,
 ): SpeakerSelectionConfig {

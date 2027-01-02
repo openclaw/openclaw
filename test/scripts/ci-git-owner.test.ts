@@ -14,7 +14,6 @@ import {
   resolveGitOutsideFixtures,
 } from "./git-path-shim.test-support.js";
 
-// Each case owns its checkout and process trees; bound subprocess pressure on CI.
 beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
@@ -45,12 +44,6 @@ const expiredReleaseAncestryPolicy = releaseAncestryPolicy.replace(
   "max_total_seconds = 0",
 );
 
-type AncestryFixture = {
-  origin: string;
-  root: string;
-  source: string;
-  target: string;
-};
 type GitReport = Awaited<ReturnType<typeof runCiGitStep>>;
 const commandArgs = (report: GitReport, name: string) =>
   report.commands.filter(({ args }) => args[0] === name).map(({ args }) => args);
@@ -83,7 +76,6 @@ const authCleanupArgs = [
 function ancestryGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    // Detached Git maintenance can keep writing after the fixture starts cleanup.
     GIT_CONFIG_PARAMETERS:
       `${process.env.GIT_CONFIG_PARAMETERS ?? ""} 'maintenance.auto=false' 'gc.auto=0'`.trim(),
   };
@@ -106,14 +98,6 @@ function fixtureGit(cwd: string, args: string[], input?: string) {
   return result.stdout.trim();
 }
 
-function fixtureCommit(origin: string, tree: string, parent: string | undefined, label: string) {
-  return fixtureGit(
-    process.cwd(),
-    [`--git-dir=${origin}`, "commit-tree", tree, ...(parent ? ["-p", parent] : [])],
-    `${label}\n`,
-  );
-}
-
 function importCommit(ref: string, mark: number, parent?: string, message = "x\n", body = "") {
   return `commit ${ref}\nmark :${mark}\ncommitter fixture <fixture@example.invalid> ${mark} +0000\ndata ${Buffer.byteLength(message)}\n${message}${parent ? `from ${parent}\n` : ""}${body}\n`;
 }
@@ -123,10 +107,7 @@ function createAncestryFixture(
   sourceDistance: number,
   targetDistance: number,
   related = true,
-): AncestryFixture {
-  const root = command.createTempDir("openclaw-release-ancestry-");
-  const origin = join(root, "origin.git");
-  fixtureGit(root, ["init", "--quiet", "--bare", origin]);
+) {
   const commits: string[] = [];
   const commit = (ref: string, parent?: number) => {
     const mark = commits.length + 1;
@@ -135,31 +116,19 @@ function createAncestryFixture(
   };
   let source = commit(sourceRef);
   let target = related ? source : commit(mainRef);
+  if (related && targetDistance === 0) {
+    commits.push(`reset ${mainRef}\nfrom :${target}\n\n`);
+  }
   for (let index = 0; index < sourceDistance; index++) {
     source = commit(sourceRef, source);
   }
   for (let index = 0; index < targetDistance; index++) {
     target = commit(mainRef, target);
   }
-  fixtureGit(
-    origin,
-    ["fast-import", "--quiet"],
-    `${commits.join("")}reset ${sourceRef}\nfrom :${source}\n\nreset ${mainRef}\nfrom :${target}\n\n`,
-  );
-  return {
-    origin,
-    root,
-    source: fixtureGit(origin, ["rev-parse", sourceRef]),
-    target: fixtureGit(origin, ["rev-parse", mainRef]),
-  };
+  return checkoutAncestry(command, commits);
 }
 
-function createProvisionalMergeBaseFixture(
-  command: CommandFixture,
-): AncestryFixture & { base: string } {
-  const root = command.createTempDir("openclaw-release-ancestry-provisional-");
-  const origin = join(root, "origin.git");
-  fixtureGit(root, ["init", "--quiet", "--bare", origin]);
+function createProvisionalMergeBaseFixture(command: CommandFixture) {
   const commits = Array.from({ length: 341 }, (_, index) =>
     importCommit(mainRef, index + 1, index ? `:${index}` : undefined),
   );
@@ -169,33 +138,45 @@ function createProvisionalMergeBaseFixture(
     commits.push(importCommit(sourceRef, mark, `:${parent}`));
   }
   commits.push(importCommit(sourceRef, 563, ":562", "x\n", "merge :1\n"));
-  fixtureGit(origin, ["fast-import", "--quiet"], commits.join(""));
-  fixtureGit(origin, ["symbolic-ref", "HEAD", mainRef]);
-  return {
-    base: fixtureGit(origin, ["rev-parse", "refs/heads/main~221"]),
-    origin,
-    root,
-    source: fixtureGit(origin, ["rev-parse", sourceRef]),
-    target: fixtureGit(origin, ["rev-parse", mainRef]),
-  };
+  const fixture = checkoutAncestry(command, commits, true);
+  return { ...fixture, base: fixtureGit(fixture.origin, ["rev-parse", "refs/heads/main~221"]) };
 }
 
-function cloneAncestrySource(fixture: AncestryFixture, name: string) {
-  const checkout = join(fixture.root, name);
-  fixtureGit(fixture.root, [
+function checkoutAncestry(command: CommandFixture, commits: string[], provisional = false) {
+  const root = command.createTempDir(
+    provisional ? "openclaw-release-ancestry-provisional-" : "openclaw-release-ancestry-",
+  );
+  const origin = join(root, "origin.git");
+  fixtureGit(root, [
+    "init",
+    "--quiet",
+    "--bare",
+    ...(provisional ? ["--initial-branch=main"] : []),
+    origin,
+  ]);
+  fixtureGit(origin, ["fast-import", "--quiet"], commits.join(""));
+  const [source, target] = fixtureGit(origin, ["rev-parse", sourceRef, mainRef]).split("\n");
+  const checkout = join(root, "checkout");
+  fixtureGit(root, [
     "clone",
     "--quiet",
     "--depth=1",
     "--branch",
     "release-source",
-    pathToFileURL(fixture.origin).href,
+    pathToFileURL(origin).href,
     checkout,
   ]);
-  return checkout;
+  return {
+    root,
+    origin,
+    checkout,
+    source: expectDefined(source, sourceRef),
+    target: expectDefined(target, mainRef),
+  };
 }
 
 function writeGitProxy(
-  fixture: AncestryFixture,
+  fixture: ReturnType<typeof checkoutAncestry>,
   name: string,
   body: string,
 ): { binDir: string; realGit: string } {
@@ -248,7 +229,7 @@ releasePolicyIt.for([
   "hydrates $mode beyond shallow boundaries ($sourceDistance/$targetDistance)",
   ({ sourceDistance, targetDistance, mode, namedSource }, { command }) => {
     const fixture = createAncestryFixture(command, sourceDistance, targetDistance);
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     expectPolicySuccess(
       runReleaseAncestry(
         checkout,
@@ -267,21 +248,19 @@ releasePolicyIt.for([
 );
 
 releasePolicyIt("deepens past a provisional shallow merge base", ({ command }) => {
-  const fixture = createProvisionalMergeBaseFixture(command);
-  const checkout = cloneAncestrySource(fixture, "checkout");
+  const { checkout, source, base: expectedBase } = createProvisionalMergeBaseFixture(command);
   expectPolicySuccess(runReleaseAncestry(checkout, "merge-base"), "merge-base");
-  expect(fixtureGit(checkout, ["merge-base", fixture.source, remoteMain])).toBe(fixture.base);
+  expect(fixtureGit(checkout, ["merge-base", source, remoteMain])).toBe(expectedBase);
 });
 
 releasePolicyIt(
   "freezes the target SHA after the initial release ancestry fetch",
   ({ command }) => {
     const fixture = createAncestryFixture(command, 8, 220);
-    const moved = fixtureCommit(
+    const moved = fixtureGit(
       fixture.origin,
-      fixtureGit(fixture.root, [`--git-dir=${fixture.origin}`, "mktree"], ""),
-      fixture.target,
-      "moved target",
+      ["commit-tree", `${fixture.target}^{tree}`, "-p", fixture.target],
+      "moved target\n",
     );
     const marker = join(fixture.root, "target-moved");
     const proxy = writeGitProxy(
@@ -295,7 +274,7 @@ if [[ "$status" == 0 && " $* " == *" --depth=64 "* && ! -e "$MOVE_MARKER" ]]; th
 fi
 exit "$status"`,
     );
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     fixtureGit(checkout, [
       "config",
       "--add",
@@ -311,9 +290,7 @@ exit "$status"`,
       }),
       "merge-base",
     );
-    expect(fixtureGit(fixture.root, [`--git-dir=${fixture.origin}`, "rev-parse", "main"])).toBe(
-      moved,
-    );
+    expect(fixtureGit(fixture.origin, ["rev-parse", "main"])).toBe(moved);
     expect(fixtureGit(checkout, ["rev-parse", remoteMain])).toBe(fixture.target);
   },
 );
@@ -323,9 +300,6 @@ releasePolicyIt(
   ({ command }) => {
     const fixture = createAncestryFixture(command, 8, 1000);
     const marker = join(fixture.root, "count-observed");
-    // Git can replace shallow cuts when it reaches merged history, making fewer
-    // commits visible even though the frontier changed. Replay that observed
-    // count transition while keeping fetches and the final ancestry proof real.
     const proxy = writeGitProxy(
       fixture,
       "non-monotonic-count-git",
@@ -337,7 +311,7 @@ releasePolicyIt(
 fi
 exec "$REAL_GIT" "$@"`,
     );
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     expectPolicySuccess(
       runReleaseAncestry(checkout, "merge-base", {
         COUNT_MARKER: marker,
@@ -353,7 +327,6 @@ releasePolicyIt(
   "recovers stalled shallow hydration without changing the pinned ancestry proof",
   ({ command }) => {
     const fixture = createAncestryFixture(command, 8, 220);
-    // Replay the observed no-progress fetch; recovery and ancestry use real Git.
     const proxy = writeGitProxy(
       fixture,
       "recoverable-no-progress-git",
@@ -362,7 +335,7 @@ releasePolicyIt(
 fi
 exec "$REAL_GIT" "$@"`,
     );
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     expectPolicySuccess(
       runReleaseAncestry(checkout, "merge-base", proxyEnvironment(proxy)),
       "merge-base",
@@ -386,7 +359,7 @@ fi
 exec "$REAL_GIT" "$@"`,
         )
       : undefined;
-    const checkout = cloneAncestrySource(fixture, "checkout");
+    const { checkout } = fixture;
     const result = runReleaseAncestry(checkout, "merge-base", proxy ? proxyEnvironment(proxy) : {});
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(stalled ? 125 : 1);
     expect(result.stdout).toContain(
@@ -446,7 +419,6 @@ releasePolicyIt.for([
   },
 );
 
-// Ask Bash to decode the source independently of the generator and fixture codec.
 it("keeps exactly one byte-identical generated CI owner", () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
   const source = readFileSync(".github/actions/git-owner/owner.py", "utf8");
@@ -483,7 +455,6 @@ it("launches the Windows checkout owner below the native command-line limit", ({
   );
   expect(source).not.toBe(checkout);
   const result = spawnSync("bash", ["--noprofile", "--norc", "-e"], {
-    // Git for Windows prepends its tools; restore the Python probe boundary inside Bash.
     input:
       (process.platform === "win32"
         ? 'export PATH="$(cygpath -u "$OWNER_PROBE_BIN"):$PATH"\n'
@@ -503,7 +474,6 @@ it("launches the Windows checkout owner below the native command-line limit", ({
   expect(args.join(" ").length).toBeLessThan(1_024);
   const materialized = readFileSync(join(runnerTemp, "ci-git-owner.py"), "utf8");
   expect(materialized).toBe(owner);
-  // Fixed padding keeps the oversized-source regression meaningful if the owner shrinks.
   expect(materialized.length + (materialized.match(/"/gu)?.length ?? 0) + 2).toBeGreaterThan(
     32_767,
   );
@@ -652,7 +622,6 @@ it.for([
       join(fixtureOwnerPath, "owner.py"),
       readFileSync(join(actionPath, "../git-owner/owner.py")),
     );
-    // Intercept the public policy boundary without a batch layer altering native Git arguments.
     writeFileSync(
       join(fixtureActionPath, "policy.py"),
       `import json, os, runpy
@@ -727,7 +696,6 @@ runpy.run_path(os.environ["BASE_REAL_POLICY_PATH"], run_name="__main__")
     }
     expect(localProbe().status).toBe(0);
     expect(fixtureGit(checkout, ["diff", "--name-only", baseSha, "HEAD"])).toBe("fixture.txt");
-    // Normal downstream reads must still hydrate historical blobs after local-only probes.
     expect(fixtureGit(checkout, ["show", `${baseSha}:fixture.txt`])).toBe(
       shallow ? "fixture 0" : "remote update",
     );
@@ -1032,7 +1000,6 @@ posixIt.for([
   async ({ label: _label, code, ...options }, { signal }) => {
     const report = await sanity(signal, options);
     if (code === "launcher") {
-      // Bash versions differ for a found executable whose interpreter is missing.
       expect([126, 127], report.output).toContain(report.code);
     } else {
       expect(report.code, report.output).toBe(code);
@@ -1176,7 +1143,6 @@ posixIt(
   },
 );
 
-// The shared owner fences ordinary calls; push has its own typed recovery boundary.
 posixIt.for(["cleanup-failure", "cancel"] as const)(
   "generated publisher push %s is terminal before any continuation",
   { timeout: 55_000 },

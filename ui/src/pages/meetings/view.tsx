@@ -1,3 +1,4 @@
+/// <reference lib="esnext.temporal" />
 import type { TranscriptSessionSummary } from "@openclaw/gateway-protocol";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
@@ -25,7 +26,7 @@ import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
-import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { getLocale, t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../config/settings-targets.ts";
@@ -43,7 +44,6 @@ import type { TranscriptsViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerTranscriptsEnglish);
 registerEnglishCatalog(registerMeetingsEnglish);
 
-// Matches the phone breakpoint of the shared page header and meetings.css.
 const PHONE_LAYOUT_QUERY =
   "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
 
@@ -55,14 +55,16 @@ function createPhoneLayout() {
 }
 
 function transcriptTime(value: string | null | undefined) {
-  return value ? new Date(value).toLocaleString() : t("transcripts.unknown");
+  return value ? new Date(value).toLocaleString(getLocale()) : t("transcripts.unknown");
 }
 
 function SourceTime(props: { value: string | undefined }) {
   const label = () => t("transcripts.sourceTime", { time: transcriptTime(props.value) });
   return (
     <time datetime={props.value} title={label()} aria-label={label()}>
-      {props.value ? new Date(props.value).toLocaleTimeString() : t("transcripts.unknown")}
+      {props.value
+        ? new Date(props.value).toLocaleTimeString(getLocale())
+        : t("transcripts.unknown")}
     </time>
   );
 }
@@ -120,7 +122,7 @@ function ReadBoundary(props: {
 }) {
   return (
     <Show when={props.scope} keyed>
-      {/* A value-taking child lets keyed Show replace the error scope. */}
+      {}
       {(_scope) => (
         <Errored
           fallback={(error, reset) =>
@@ -148,7 +150,19 @@ function ReadBoundary(props: {
   );
 }
 
-function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSummary }) {
+function formatMeetingStart(value: string | number, formatter: Intl.DateTimeFormat) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? date.toString() : formatter.format(date);
+}
+
+function MeetingRow(
+  props: TranscriptsViewProps & {
+    entry: TranscriptSessionSummary;
+    timeFormatter: Intl.DateTimeFormat;
+  },
+) {
+  let row!: HTMLAnchorElement;
+  onSettled(() => props.onLibraryRow?.(props.entry.selector, row));
   const selection = () => ({ selector: props.entry.selector, find: null, tab: null });
   const participants = () => props.entry.participants.slice(0, 3).join(", ");
   const duration = () =>
@@ -160,6 +174,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
   return (
     <li>
       <a
+        ref={(element) => (row = element)}
         class={[
           "transcripts-list__entry",
           "meetings-row",
@@ -174,7 +189,9 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           pathForRoute("meetings", props.basePath) +
           transcriptRouteSearch(props.search, selection())
         }
-        onClick={(event) => handleNavigationClick(event, () => props.onNavigate(selection()))}
+        onClick={(event) =>
+          handleNavigationClick(event, () => props.onNavigate(selection(), event.currentTarget))
+        }
       >
         <span class="meetings-row__title">
           {props.entry.title || props.entry.providerName || props.entry.providerId}
@@ -183,10 +200,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           <span class="meetings-row__when">
             {props.entry.providerName || props.entry.providerId} ·{" "}
             <time datetime={props.entry.startedAt}>
-              {new Date(props.entry.startedAt).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              {formatMeetingStart(props.entry.startedAt, props.timeFormatter)}
             </time>
             {!props.entry.active && duration() ? ` · ${duration()}` : null}
           </span>{" "}
@@ -220,15 +234,44 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const days = createMemo(() =>
-    Map.groupBy(sessions, (entry) =>
-      new Date(entry.startedAt).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      }),
-    ),
+  const localTimeZone = createMemo(
+    () => {
+      void props.list;
+      return typeof Temporal !== "undefined"
+        ? Temporal.Now.timeZoneId()
+        : new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    },
+    { lazy: true },
   );
+  const formats = createMemo(
+    () => {
+      const locale = getLocale();
+      const timeZone = localTimeZone();
+      return {
+        day: new Intl.DateTimeFormat(locale, {
+          timeZone,
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+        }),
+        time: new Intl.DateTimeFormat(locale, {
+          timeZone,
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      };
+    },
+    { lazy: true },
+  );
+  const days = createMemo(() => {
+    void localTimeZone();
+    const groups = Map.groupBy(sessions, (entry) => new Date(entry.startedAt).setHours(0, 0, 0, 0));
+    return Array.from(groups, ([day, entries]) => ({
+      day,
+      entries,
+      key: new Date(day).toDateString(),
+    }));
+  });
   return (
     <>
       {props.listError ? (
@@ -244,16 +287,21 @@ function Library(props: TranscriptsViewProps) {
             <LoadingIndicator label={t("meetings.loadingMeetings")} />
           ) : (
             <>
-              {days().size ? (
+              {days().length ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
-                  <p class="transcripts-caption">{t("meetings.newestFirst")}</p>
-                  <For each={[...days().keys()]}>
-                    {(day) => (
+                  <For each={days()} keyed={(group) => group.key}>
+                    {(group) => (
                       <section class="meetings-day">
-                        <h2>{day}</h2>
+                        <h2>{formatMeetingStart(group().day, formats().day)}</h2>
                         <ol class="transcripts-list">
-                          <For each={days().get(day)} keyed={(entry) => entry.selector}>
-                            {(entry) => <MeetingRow {...props} entry={entry()} />}
+                          <For each={group().entries} keyed={(entry) => entry.selector}>
+                            {(entry) => (
+                              <MeetingRow
+                                {...props}
+                                entry={entry()}
+                                timeFormatter={formats().time}
+                              />
+                            )}
                           </For>
                         </ol>
                       </section>
@@ -398,7 +446,9 @@ function Reader(props: TranscriptsViewProps) {
                     scope={readScope()}
                     error={<p>{t("meetings.liveRetrying")}</p>}
                   >
-                    <p>{t(props.reader.error ? "meetings.liveRetrying" : "meetings.liveHint")}</p>
+                    <Show when={props.reader.error}>
+                      <p>{t("meetings.liveRetrying")}</p>
+                    </Show>
                   </ReadBoundary>
                 </div>
               ) : null}
@@ -437,20 +487,11 @@ function Reader(props: TranscriptsViewProps) {
                   )}
                 </For>
               </div>
-              <Loading
-                on={props.exportCompletion}
-                fallback={<p role="status">{t("transcripts.exporting")}</p>}
-              >
-                <Errored
-                  fallback={(error) => (
-                    <p role="alert">
-                      {t("transcripts.exportError")} {formatUiError(error())}
-                    </p>
-                  )}
-                >
-                  {props.exportRead() && <p role="status">{t("transcripts.downloadStarted")}</p>}
-                </Errored>
-              </Loading>
+              {props.exporting ? (
+                <p role="status">{t("transcripts.exporting")}</p>
+              ) : props.downloadStarted ? (
+                <p role="status">{t("transcripts.downloadStarted")}</p>
+              ) : null}
             </header>
             <HubTabs<TranscriptsViewProps["readerTab"]>
               id="transcript-reader"
@@ -472,13 +513,7 @@ function Reader(props: TranscriptsViewProps) {
               {props.readerTab === "summary" ? (
                 <Show when={props.reader.summary}>
                   {(summaryPage) => (
-                    <MeetingSummary
-                      page={summaryPage()}
-                      generating={props.summaryGenerating}
-                      completion={props.summaryCompletion}
-                      read={props.summaryRead}
-                      onRetry={props.onSummaryRetry}
-                    />
+                    <MeetingSummary page={summaryPage()} generating={props.summaryGenerating} />
                   )}
                 </Show>
               ) : (

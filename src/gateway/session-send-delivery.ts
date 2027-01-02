@@ -8,7 +8,6 @@ type SessionSendDeliveryEndpoint = {
   lifecycleRevision?: string;
 };
 
-/** Live communication facts identify an accepted input without durable restart custody. */
 type SessionSendDelivery = {
   version: 1;
   runId: string;
@@ -16,6 +15,7 @@ type SessionSendDelivery = {
   target: SessionSendDeliveryEndpoint;
   sandboxed: boolean;
   message: string;
+  oneWay?: boolean;
 };
 
 type Admission = { delivery: SessionSendDelivery };
@@ -24,15 +24,17 @@ const admission = resolveGlobalSingleton(
   () => new AsyncLocalStorage<Admission | undefined>(),
 );
 
-/** Only the in-process communication owner may attach live delivery facts. */
 export function withSessionSendDelivery<T>(value: Admission, run: () => T): T {
   return admission.run(value, run);
 }
 
-/** Carry invocation-time delivery facts through a previously captured caller context. */
 export function bindSessionSendDeliveryContext<T>(run: () => T): () => T {
   const value = admission.getStore();
   return () => admission.run(value, run);
+}
+
+export function sessionSendReplyBelongsToPeer({ source, target }: Admission["delivery"]): boolean {
+  return source.sessionKey !== target.sessionKey || source.agentId !== target.agentId;
 }
 
 export function readSessionSendDeliveryAdmission(params: {

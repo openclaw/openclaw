@@ -1,6 +1,3 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-// Command risk detection follows nested carriers, shell wrappers, and inline
-// interpreter eval paths used by approval policy and command explanations.
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
   isEnvAssignmentToken,
@@ -11,17 +8,17 @@ import {
 import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
-import {
-  isDirectShellPositionalCarrierCommand,
-  POSIX_INLINE_COMMAND_FLAGS,
-  resolveInlineCommandMatch,
-} from "../shell-inline-command.js";
+import { resolveShellPositionalCarrier } from "../shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "../shell-wrapper-resolution.js";
-import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
+import {
+  detectInterpreterInlineEvalArgv,
+  type InterpreterInlineEvalHit,
+  isInterpreterLikeAllowlistPattern,
+} from "./inline-eval.js";
 
 type CommandCarrierHit = {
   command: string;
@@ -30,7 +27,6 @@ type CommandCarrierHit = {
 
 type CarriedShellBuiltinHit = { kind: "eval" } | { kind: "source"; command: string };
 
-// Recurse through env, carriers, and shell wrappers while guarding argv cycles.
 function commandArgvKey(argv: readonly string[]): string {
   return argv.join("\0");
 }
@@ -85,65 +81,21 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
   return index > 0 ? argv.slice(index) : argv;
 }
 
-type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };
-
-function normalizeShellPositionalToken(
-  token: string,
-): { kind: "all" | "star" | "zero" } | { kind: "index"; index: number } | null {
-  const unquoted =
-    token.length >= 2 && token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token;
-  const match = unquoted.match(/^\$(?:([0-9@*])|\{([0-9@*])\})$/u);
-  const value = match?.[1] ?? match?.[2];
-  if (value === undefined) {
+function uncertainInterpreter(argv: string[], index: number): InterpreterInlineEvalHit | null {
+  const executable = argv[0];
+  if (
+    !executable ||
+    !isInterpreterLikeAllowlistPattern(executable) ||
+    argv.slice(1, index).some((arg) => !arg.startsWith("-") || arg === "--")
+  ) {
     return null;
   }
-  if (value === "@") {
-    return { kind: "all" };
-  }
-  if (value === "*") {
-    return { kind: "star" };
-  }
-  if (value === "0") {
-    return { kind: "zero" };
-  }
-  const index = parseStrictPositiveInteger(value);
-  return index === undefined ? null : { kind: "index", index };
-}
-
-function resolveShellPositionalCarrierPlan(command: string): ShellPositionalCarrierPlan | null {
-  const trimmed = command.trim();
-  if (!isDirectShellPositionalCarrierCommand(trimmed)) {
-    return null;
-  }
-
-  const tokens = trimmed.match(/"[^"]*"|\S+/gu) ?? [];
-  let index = 0;
-  if (tokens[index] === "exec") {
-    index += 1;
-    if (tokens[index] === "--") {
-      index += 1;
-    }
-  }
-  const zero = normalizeShellPositionalToken(tokens[index] ?? "");
-  if (zero?.kind !== "zero") {
-    return null;
-  }
-  index += 1;
-
-  const indexes = [0];
-  for (; index < tokens.length; index += 1) {
-    const positional = normalizeShellPositionalToken(tokens[index] ?? "");
-    if (positional === null || positional.kind === "zero" || positional.kind === "star") {
-      return null;
-    }
-    if (positional.kind === "all") {
-      return { kind: "all" };
-    }
-    if (positional.kind === "index") {
-      indexes.push(positional.index);
-    }
-  }
-  return { kind: "indexes", indexes };
+  return {
+    executable,
+    normalizedExecutable: normalizeExecutableToken(executable),
+    flag: "<program>",
+    argv,
+  };
 }
 
 function detectShellPositionalCarrierInlineEvalArgvInternal(
@@ -164,30 +116,24 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
   }
   seenArgv.add(key);
 
-  const inlineMatch = resolveInlineCommandMatch(executableArgv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
+  const carrier = resolveShellPositionalCarrier(executableArgv);
+  if (!carrier) {
     return null;
   }
-  const carrierPlan = resolveShellPositionalCarrierPlan(inlineMatch.command);
-  if (!carrierPlan) {
-    return null;
+  if (!carrier.args) {
+    return {
+      executable: executableArgv[0] ?? executable,
+      normalizedExecutable: executable,
+      flag: "<program>",
+      argv: executableArgv,
+    };
   }
-
-  const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
-  const carriedArgv = (
-    carrierPlan.kind === "all"
-      ? positionalArgv
-      : carrierPlan.indexes.map((index) => positionalArgv[index] ?? "")
-  )
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0);
-  if (carriedArgv.length === 0) {
-    return null;
+  const child = [carrier.executable, ...carrier.args];
+  const hit = detectInlineEvalArgvInternal(child, seenArgv);
+  if (hit || carrier.firstExpansion === undefined) {
+    return hit;
   }
-
-  return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
+  return uncertainInterpreter(child, carrier.firstExpansion);
 }
 
 function detectCarrierInlineEvalArgvInternal(
@@ -224,8 +170,6 @@ function detectInlineEvalArgvInternal(
   if (!Array.isArray(argv)) {
     return null;
   }
-  // Try direct interpreters first, then shell positional trampoline patterns,
-  // then transparent carriers such as sudo/env/exec.
   return (
     detectInterpreterInlineEvalArgv(argv) ??
     detectShellPositionalCarrierInlineEvalArgvInternal(argv, seenArgv) ??
@@ -239,12 +183,29 @@ export function detectInlineEvalArgv(
   return detectInlineEvalArgvInternal(argv, new Set());
 }
 
+export function segmentsForInspection(
+  segments: readonly ExecCommandSegment[],
+): readonly ExecCommandSegment[] {
+  if (!segments.some((segment) => segment.inspection)) {
+    return segments;
+  }
+  return segments.flatMap((segment) =>
+    segment.inspection ? [segment, ...segment.inspection] : segment,
+  );
+}
+
 export function detectInlineEvalInSegments(
   segments: readonly ExecCommandSegment[],
 ): InterpreterInlineEvalHit | null {
-  for (const segment of segments) {
+  for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const hit = detectInlineEvalArgv(effective) ?? detectInlineEvalArgv(segment.argv);
+    const hit =
+      detectInlineEvalArgv(effective) ??
+      detectInlineEvalArgv(segment.argv) ??
+      segment.nestedInlineEval ??
+      (segment.firstExpansion === undefined
+        ? null
+        : uncertainInterpreter(segment.argv, segment.firstExpansion));
     if (hit) {
       return hit;
     }
@@ -252,14 +213,12 @@ export function detectInlineEvalInSegments(
   return null;
 }
 
-/** What the command text shows about the programs that a script interpreter runs. */
 export type ExecProgramVisibility = { opaque: boolean };
 
 const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
 const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
 const NODE_NON_PROGRAM_FLAGS = new Set(["-v", "--version", "-h", "--help", "-c", "--check"]);
 
-// The program comes from a file or stdin, not from the argv (inline eval) or an installed module.
 function runsProgramOutsideArgv(argv: string[]): boolean {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   const args = argv.slice(1);
@@ -273,16 +232,11 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
   return detectInterpreterInlineEvalArgv(argv) === null;
 }
 
-/**
- * A Python or Node program from a file or stdin is opaque when a shell chain, pipeline or
- * wrapper starts it: the command text does not identify the program that runs. Approval
- * policy treats an opaque command as an allowlist miss. This is a fact, never a refusal.
- */
 export function detectOpaqueInterpreterProgram(
   command: string,
   segments: readonly ExecCommandSegment[],
 ): ExecProgramVisibility {
-  const opaque = segments.some((segment) => {
+  const opaque = segmentsForInspection(segments).some((segment) => {
     const candidates = buildCommandPayloadArgvCandidates(segment.argv);
     if (!candidates.some(runsProgramOutsideArgv)) {
       return false;

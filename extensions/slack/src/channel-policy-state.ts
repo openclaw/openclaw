@@ -1,5 +1,6 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const slackChannelPolicyBindings = resolveGlobalMap<string, Map<string, string>>(
   Symbol.for("openclaw.slack.channel-policy-bindings"),
@@ -10,7 +11,6 @@ export function setSlackChannelPolicyBindings(
   accountId: string,
   bindings: ReadonlyMap<string, string>,
 ): void {
-  // Each policy resolution replaces the account snapshot, including failed or empty lookups.
   slackChannelPolicyBindings.set(
     normalizeAccountId(accountId),
     new Map([...bindings].map(([key, id]) => [key, id.toUpperCase()])),
@@ -26,11 +26,22 @@ export function getSlackChannelPolicyKeys(accountId: string, channelId?: string 
   return [...(bindings ?? [])].filter(([, resolvedId]) => resolvedId === id).map(([key]) => key);
 }
 
-/**
- * Effective channel entries: each resolved key is merged under its channel ID.
- * Keys spelling the ID itself (any case, `channel:`/`slack:` prefix) win field by field over
- * name keys, whatever the config order; name keys then apply in config order.
- */
+export function parseSlackChannelMention(raw: string): { id?: string; name?: string } {
+  const trimmed = raw.trim();
+  const mention = trimmed.match(/^<#([A-Z0-9]+)(?:\|([^>]+))?>$/i);
+  if (mention) {
+    const id = mention[1]?.toUpperCase();
+    const name = mention[2]?.trim();
+    return { id, name };
+  }
+  const prefixed = trimmed.replace(/^(slack:|channel:)/i, "");
+  if (/^[CG][A-Z0-9]{8,}$/i.test(prefixed)) {
+    return { id: prefixed.toUpperCase() };
+  }
+  const name = normalizeLowercaseStringOrEmpty(prefixed.replace(/^#/, ""));
+  return name ? { name } : {};
+}
+
 export function mergeSlackBoundChannelEntries<T extends object>(
   channels: Record<string, T> | undefined,
   bindings: ReadonlyMap<string, string> | undefined,
@@ -38,7 +49,6 @@ export function mergeSlackBoundChannelEntries<T extends object>(
   if (!channels) {
     return channels;
   }
-  // Stable sort: ID keys first, so the first entry merged for a channel has precedence.
   const ordered = [...(bindings ?? [])]
     .map(([key, id]) => {
       const channelId = id.toUpperCase();
@@ -48,7 +58,6 @@ export function mergeSlackBoundChannelEntries<T extends object>(
     .toSorted((a, b) => Number(b.idKey) - Number(a.idKey));
   let merged = channels;
   for (const { key, channelId } of ordered) {
-    // A binding whose key left the config must not create an empty, allowing entry.
     if (!Object.hasOwn(channels, key)) {
       continue;
     }
@@ -58,7 +67,6 @@ export function mergeSlackBoundChannelEntries<T extends object>(
   return merged;
 }
 
-/** Channel entries as the account's monitor resolved them; inbound and actions share this view. */
 export function resolveSlackBoundChannelEntries<T extends object>(
   accountId: string,
   channels: Record<string, T> | undefined,
@@ -67,4 +75,22 @@ export function resolveSlackBoundChannelEntries<T extends object>(
     channels,
     slackChannelPolicyBindings.get(normalizeAccountId(accountId)),
   );
+}
+
+export function resolveSlackNamedChannelEntries<T extends object>(params: {
+  accountId: string;
+  channels: Record<string, T> | undefined;
+  channelId?: string | null;
+  channelName?: string | null;
+}): Record<string, T> | undefined {
+  const bindings = new Map(slackChannelPolicyBindings.get(normalizeAccountId(params.accountId)));
+  const savedName = normalizeLowercaseStringOrEmpty(params.channelName?.replace(/^#/, ""));
+  for (const key of params.channelId ? Object.keys(params.channels ?? {}) : []) {
+    const { id, name } = parseSlackChannelMention(key);
+    const matches = id ? id === params.channelId : name !== undefined && name === savedName;
+    if (matches && !bindings.has(key) && !/^team:/i.test(key)) {
+      bindings.set(key, params.channelId!);
+    }
+  }
+  return mergeSlackBoundChannelEntries(params.channels, bindings);
 }

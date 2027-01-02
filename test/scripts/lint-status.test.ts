@@ -33,7 +33,6 @@ async function prepareScripts() {
   const sourceEntries = [...entries, "run-oxlint.mts", "generate-kysely-types.mts", "tsx.mjs"].map(
     (entry) => `scripts/${entry}`,
   );
-  // Keep the native wrappers, but let the shared compiler own their static dependency graph.
   for (const file of collectRuntimeImportClosure(process.cwd(), sourceEntries)) {
     writeAt(root, file, fs.readFileSync(path.resolve(file)));
   }
@@ -57,6 +56,16 @@ async function prepareScripts() {
   writeAt(root, "node_modules/tsx/loader.mjs", "export {};\n");
   writeAt(
     root,
+    "scripts/check-source-comments.mts",
+    "export function main() { return Number(process.env.FIXTURE_COMMENTS_EXIT || 0); }\n",
+  );
+  writeAt(
+    root,
+    "scripts/check-model-profiles-lint.mts",
+    "export function main() { return Number(process.env.FIXTURE_MODEL_PROFILES_EXIT || 0); }\n",
+  );
+  writeAt(
+    root,
     "scripts/check-control-ui-controllers.mts",
     "export function main() { return Number(process.env.FIXTURE_CONTROLLER_GUARD_EXIT || 0); }\n",
   );
@@ -65,11 +74,15 @@ async function prepareScripts() {
     "scripts/check-control-ui-setting-ids.mts",
     "export function main() { return 0; }\n",
   );
+  writeAt(
+    root,
+    "scripts/check-control-ui-test-selectors.mts",
+    "export function main() { return 0; }\n",
+  );
   const compiled = ["run-lint", "run-oxlint", "run-oxlint-shards"];
   await prepareCopiedSourceModules(
     root,
     compiled.map((name) => `scripts/${name}.mts`),
-    // This linked CommonJS dependency stays external, as it does in the real wrappers.
     { externalModules: { json5: new URL(import.meta.resolve("json5")) } },
   );
   for (const name of compiled) {
@@ -174,6 +187,8 @@ process.stderr.write = (chunk, ...args) => {
     CI: "false",
     OPENCLAW_LINT_TOOL: "oxlint",
     FIXTURE_CONTROLLER_GUARD_EXIT: phase === "controllers" && mode === "nonzero" ? "7" : "0",
+    FIXTURE_COMMENTS_EXIT: phase === "comments" && mode === "nonzero" ? "7" : "0",
+    FIXTURE_MODEL_PROFILES_EXIT: phase === "profiles" && mode === "nonzero" ? "7" : "0",
     OPENCLAW_OXLINT_SHARDS_SERIAL: "1",
   };
   for (const key of [
@@ -198,12 +213,7 @@ type Step = {
 };
 
 const lintPhases = ["i18n", "prepare", "oxlint", "stylelint"];
-function expectTrailer(
-  trailers: { text: string }[],
-  code: number,
-  entry: Entry = "run-lint.mts",
-  owned = false,
-) {
+function expectTrailer(trailers: { text: string }[], code: number, entry: Entry, owned: boolean) {
   const tool = entry === "run-lint.mts" ? "lint" : "oxlint";
   expect(trailers).toEqual(
     code ? [{ text: `[${tool}] FAILED (exit ${code})`, owned, claims: [], live: [] }] : [],
@@ -230,7 +240,9 @@ async function runLintFixture(
     parallel = false,
     timeout = false,
     forwarded,
+    hostedProfiles = false,
   }: {
+    hostedProfiles?: boolean;
     entry?: Entry;
     phase?: string;
     parallel?: boolean;
@@ -258,6 +270,8 @@ async function runLintFixture(
       ],
       {
         ...env,
+        GITHUB_ACTIONS: String(hostedProfiles),
+        PROFILE_RATCHET_JOB: String(hostedProfiles),
         OPENCLAW_OXLINT_SHARDS_SERIAL: parallel ? "0" : "1",
         OPENCLAW_OXLINT_SHARD_HEARTBEAT_MS: "0",
         OPENCLAW_OXLINT_SHARD_TIMEOUT_MS: timeout ? "1500" : "0",
@@ -271,14 +285,11 @@ async function runLintFixture(
           if (forwarded) {
             const ready = createDeferred();
             const line = JSON.stringify({ step: phase, shard: "extensions" }) + "\n";
-            // Wait-mode tools emit their one stdout row only after installing
-            // signal handlers. The managed command joins this same output pipe.
             child.stdout?.on("data", () => {
               if (readOutput().stdout.includes(line)) {
                 ready.resolve();
               }
             });
-            // The lifetime schedules this after command is initialized and joins it during cleanup.
             readiness = fixture.run(async () => {
               const file = path.join(root, phase === "oxlint" ? "extensions.pid" : `${phase}.pid`);
               await withinTest(
@@ -320,7 +331,6 @@ async function runLintFixture(
   expect(fs.existsSync(path.join(root, ".artifacts/dist-artifacts.lock/owner.json")), details).toBe(
     mode === "unjoined",
   );
-  // Every stdout line remains machine-readable, including parallel sibling output.
   expect(
     result.stdout
       .trim()
@@ -401,12 +411,20 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
     claim?: boolean;
     stderr?: string[];
   };
+  it("leaves hosted profile scanning to the selected baseline job", ({ signal }) =>
+    fixture.run(async () => {
+      const { result, details } = await runLintFixture("nonzero", signal, {
+        phase: "profiles",
+        hostedProfiles: true,
+      });
+      expect(result.status, details).toBe(0);
+    }));
   const scenarios: Scenario[] = [
     { entry: "run-oxlint.mjs", mode: "nonzero", code: 7, claim: false },
     { entry: "run-oxlint-shards.mts", mode: "nonzero", code: 7, claim: true },
     { mode: "success", code: 0, allPhases: true, claim: true },
     { mode: "signal", code: 143, claim: true },
-    ...["controllers", "i18n", "oxlint"].map((phase): Scenario => ({
+    ...["comments", "profiles", "controllers", "i18n", "oxlint"].map((phase): Scenario => ({
       mode: "nonzero",
       code: 7,
       phase,

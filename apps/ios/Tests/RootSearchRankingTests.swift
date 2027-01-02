@@ -57,6 +57,23 @@ struct RootSearchRankingTests {
         #expect(messages.last?.snippet == "turn on speech for walking")
     }
 
+    @Test(arguments: [("now", "m7"), ("before-reset", nil)] as [(String, String?)])
+    func `a message result opens its message only in the transcript the chat still has`(
+        transcript: String, expected: String?) async
+    {
+        let model = RootSearchModel()
+        model.query = "Orchid"
+        await model.runServerSearch(agentID: nil) { request in
+            if request.method == "sessions.list" { return Data(#"{"sessions":[]}"#.utf8) }
+            return Data("""
+            {"sessions":[{"key":"a","sessionId":"now"}],"results":[
+              {"sessionKey":"a","sessionId":"\(transcript)","messageId":"m7","snippet":"Orchid","score":1}]}
+            """.utf8)
+        }
+        #expect(model.messages.map(\.id) == ["a"])
+        #expect(model.messages.first?.messageID == expected)
+    }
+
     @Test func `removing a title match refreshes archived chats and discards stale transcript hits`() async {
         let model = RootSearchModel()
         model.query = "Orchid"
@@ -100,7 +117,7 @@ struct RootSearchRankingTests {
         #expect(model.archived.map(\.key) == (supersedeQuery ? [] : ["a"]))
     }
 
-    @Test func allResultsShowPagesThenSessionsThenMessages() {
+    @Test func `all results show pages then sessions then messages`() {
         var results = RootSearchScreen.Results(
             pages: [Self.page("Notes")],
             sessions: [Self.session("a", label: "Notes", updatedAt: 2)],
@@ -117,9 +134,9 @@ struct RootSearchRankingTests {
         #expect(RootSearchRanking.tabCount(3, isSettled: true) == 3)
     }
 
-    @Test(arguments: [true, false]) func retryOnlyRequestsMessages(archiveHasMatch: Bool) async {
-        let model = RootSearchModel()
+    @Test(arguments: [true, false]) func `retry only requests messages`(archiveHasMatch: Bool) async {
         let gateway = SearchGateway(archiveHasMatch: archiveHasMatch)
+        let model = RootSearchModel(debounce: { await gateway.debounce() })
         let request: RootSearchModel.Request = { try await gateway.request($0) }
         let expectedKeys = archiveHasMatch ? ["agent:main:archived"] : []
         model.query = "speech"
@@ -136,6 +153,7 @@ struct RootSearchRankingTests {
         #expect(model.messagePhase == .done)
         #expect(await gateway.archiveCalls == 1)
         #expect(await gateway.messageQueries == ["speech", "speech"])
+        #expect(await gateway.debounceCalls == 1)
 
         let id = model.serverSearchID
         model.refreshServerSearch()
@@ -148,15 +166,60 @@ struct RootSearchRankingTests {
         await model.runServerSearch(agentID: "main", request: request)
         #expect(await gateway.archiveCalls == 2)
         #expect(await gateway.messageQueries == ["speech", "speech", "another query"])
+        #expect(await gateway.debounceCalls == 2)
+    }
+
+    enum RetryInvalidation: CaseIterable, Sendable {
+        case query, offline, authority
+    }
+
+    @Test(arguments: RetryInvalidation.allCases)
+    func `Retry discards an obsolete response`(invalidation: RetryInvalidation) async {
+        let gateway = SearchGateway(archiveHasMatch: false)
+        let model = RootSearchModel(debounce: { await gateway.debounce() })
+        model.query = "speech"
+        await model.runServerSearch(agentID: "main") { try await gateway.request($0) }
+        #expect(model.messagePhase == .failed)
+
+        model.retryMessages()
+        await model.runServerSearch(agentID: "main") { request in
+            #expect(request.method == "sessions.search")
+            await MainActor.run {
+                switch invalidation {
+                case .query: model.query = "new query"
+                case .offline: model.setOffline(true)
+                case .authority: model.refreshServerSearch()
+                }
+            }
+            return Data(#"""
+            {"sessions":[{"key":"outside-roster"}],"results":[
+                {"sessionKey":"outside-roster","snippet":"speech","score":1}]}
+            """#.utf8)
+        }
+
+        #expect(model.messages.isEmpty)
+        #expect(model.messagePhase == (invalidation == .offline ? .idle : .loading))
+        #expect(await gateway.debounceCalls == 1)
+        if invalidation == .offline {
+            await model.runServerSearch(agentID: "main") { _ in
+                Issue.record("Offline search must not send a request")
+                return Data()
+            }
+        }
     }
 
     private actor SearchGateway {
         let archiveHasMatch: Bool
         private(set) var archiveCalls = 0
+        private(set) var debounceCalls = 0
         private(set) var messageQueries: [String] = []
 
         init(archiveHasMatch: Bool) {
             self.archiveHasMatch = archiveHasMatch
+        }
+
+        func debounce() {
+            self.debounceCalls += 1
         }
 
         func request(_ request: OpenClawChatGatewayRequest) throws -> Data {
@@ -174,6 +237,33 @@ struct RootSearchRankingTests {
                 throw CocoaError(.featureUnsupported)
             }
         }
+    }
+
+    @Test func `an empty search says when only recent messages were searched`() async {
+        let model = RootSearchModel(debounce: {})
+        for (query, truncated) in [("orchid", true), ("tulip", false)] {
+            model.query = query
+            #expect(!model.searchedRecentOnly)
+            await model.runServerSearch(agentID: "main") { request in
+                guard request.method == "sessions.search" else { return Data(#"{"sessions":[]}"#.utf8) }
+                return Data((truncated ? #"{"results":[],"truncated":true}"# : #"{"results":[]}"#).utf8)
+            }
+            #expect(model.messagePhase == .done)
+            #expect(model.searchedRecentOnly == truncated)
+        }
+    }
+
+    @Test func `a search during indexing says so until the next query`() async {
+        let model = RootSearchModel(debounce: {})
+        model.query = "orchid"
+        await model.runServerSearch(agentID: "main") { request in
+            guard request.method == "sessions.search" else { return Data(#"{"sessions":[]}"#.utf8) }
+            return Data(#"{"results":[],"indexing":true}"#.utf8)
+        }
+        #expect(model.messagePhase == .done)
+        #expect(model.isIndexing)
+        model.query = "tulip"
+        #expect(!model.isIndexing)
     }
 
     @Test func `the message search reports loading from the first keystroke it will ask about`() {
