@@ -394,7 +394,6 @@ function archiveAutomationRequest(
   scope: SessionArchiveConfirmScope,
 ) {
   return {
-    action: "archive" as const,
     sessions,
     gateway: scope.gateway,
     selectedAgentId: scope.selectedAgentId,

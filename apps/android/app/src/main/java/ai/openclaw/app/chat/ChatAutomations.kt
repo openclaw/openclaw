@@ -38,11 +38,15 @@ internal sealed interface ChatAutomationState {
   data object Deleted : ChatAutomationState
 }
 
-/** Null when the Gateway could not answer or does not let this person see it, which is not the same as deleted. */
+/**
+ * Null when the Gateway could not answer or does not let this person see it, which is not the same as deleted.
+ * The Gateway answers "not found" for both, so only a person who [seesAll] automations learns that it was deleted.
+ */
 internal suspend fun loadChatAutomation(
   lease: GatewaySession.RequestLease,
   json: Json,
   jobId: String,
+  seesAll: Boolean,
 ): ChatAutomationState? =
   try {
     val params = buildJsonObject { put("id", JsonPrimitive(jobId)) }
@@ -51,7 +55,7 @@ internal suspend fun loadChatAutomation(
   } catch (cancelled: CancellationException) {
     throw cancelled
   } catch (refused: GatewayRequestRejected) {
-    if (refused.gatewayError.details?.code == "CRON_JOB_NOT_FOUND") ChatAutomationState.Deleted else null
+    if (seesAll && refused.gatewayError.details?.code == "CRON_JOB_NOT_FOUND") ChatAutomationState.Deleted else null
   } catch (_: Exception) {
     null
   }

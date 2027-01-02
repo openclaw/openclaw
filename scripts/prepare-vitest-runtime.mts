@@ -79,7 +79,7 @@ export async function prepareTestRuntime(
                 "runtime",
               );
               fs.rmSync(path.join(cwd, "dist", RUNTIME_POSTBUILD_STAMP_FILE), { force: true });
-              runRuntimePostBuild({ cwd, env: runtimeEnv });
+              await runRuntimePostBuild({ cwd, env: runtimeEnv, signal });
               signal?.throwIfAborted();
               writeRuntimePostBuildStamp({ cwd, env: runtimeEnv, inputSignature });
             }

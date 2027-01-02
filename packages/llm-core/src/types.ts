@@ -610,6 +610,7 @@ export interface VercelGatewayRouting {
 export interface Model<TApi extends Api = Api> {
   id: string;
   wireModelId?: string;
+  promptCacheKeyScope?: "session";
   name: string;
   api: TApi;
   provider: Provider;
@@ -641,6 +642,7 @@ export interface Model<TApi extends Api = Api> {
         : never;
   mediaInput?: ModelDataMediaInputConfig;
   imageTokenProfile?: "openai-astra-patches";
+  textTokenProfile?: "openai";
 }
 
 export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<

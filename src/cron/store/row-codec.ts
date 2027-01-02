@@ -218,6 +218,7 @@ export function hashSavedLoginJob(jobId: string, stored: unknown): string | unde
 
 export function hashCronJobConfig(projected: CronStoredJob): string {
   const {
+    failureDeliveryIntent: _failureDeliveryIntent,
     pendingOwnerProfileId: _offer,
     updatedAtMs: _updatedAtMs,
     state: _state,

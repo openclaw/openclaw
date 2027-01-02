@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,11 +52,13 @@ internal fun rememberChatDeviceName(
   device: ChatSessionDevice?,
   connected: Boolean,
 ): String? {
-  val name by produceState<String?>(null, owner, device?.id, connected) {
-    val id = device?.id ?: return@produceState
-    if (connected) viewModel.chatRequestLease(owner)?.let { value = loadChatDeviceName(it, deviceJson, id) ?: value }
+  val id = device?.id ?: return null
+  return key(owner, id) {
+    val name by produceState<String?>(null, connected) {
+      if (connected) viewModel.chatRequestLease(owner)?.let { value = loadChatDeviceName(it, deviceJson, id) ?: value }
+    }
+    name
   }
-  return name
 }
 
 internal fun chatDeviceStatus(
@@ -78,7 +82,7 @@ internal fun SessionDeviceSheet(
   var shown by remember { mutableStateOf(device) }
   if (device != null && device != shown) shown = device
   val target = shown ?: return
-  var confirming by remember { mutableStateOf<ChatSessionDevice?>(null) }
+  var confirming by remember(owner, device) { mutableStateOf<ChatSessionDevice?>(null) }
   var progress by remember { mutableStateOf(ChatDeviceProgress.Idle) }
   var failure by remember { mutableStateOf<ChatDeviceStop?>(null) }
   val scope = rememberCoroutineScope()
@@ -93,7 +97,7 @@ internal fun SessionDeviceSheet(
     scope.launch {
       val result =
         viewModel.chatRequestLease(owner)?.let { lease ->
-          stopChatOnDevice(lease, owner.sessionKey, owner.agentId) {
+          stopChatOnDevice(lease, owner.sessionKey, owner.agentId, expected) {
             currentDevice == expected && expected.online && !currentReplying && viewModel.isCurrentChatComposerOwner(owner)
           }
         } ?: ChatDeviceStop.Failed
@@ -107,6 +111,10 @@ internal fun SessionDeviceSheet(
     }
   }
 
+  if (device == null && progress == ChatDeviceProgress.Idle) {
+    LaunchedEffect(owner) { onDismiss() }
+    return
+  }
   val confirm = confirming
   if (confirm != null) {
     SessionDeviceConfirmation(name, onCancel = { confirming = null }, onStop = { stop(confirm) }, onDismiss = onDismiss)
@@ -224,7 +232,6 @@ internal fun SessionDeviceConfirmation(
     title = if (name == null) nativeString("Stop session on this device?") else nativeString("Stop session on \${name}?", name),
     onDismissRequest = onDismiss,
     onBack = onCancel,
-    titleMaxLines = 2,
     footer = {
       ClawTextButton(nativeString("Cancel"), onCancel)
       ClawSecondaryButton(nativeString("Stop session"), onStop)

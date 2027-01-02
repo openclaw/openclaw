@@ -10,6 +10,7 @@ import ai.openclaw.app.chat.loadChatAutomation
 import ai.openclaw.app.chat.loadSessionAutomations
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
+import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawRowValue
 import ai.openclaw.app.ui.design.ClawTheme
@@ -52,12 +53,14 @@ internal fun ChatAutomationReceipts(
 ) {
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val jobs by viewModel.cronJobs.collectAsState()
-  var states by remember(owner, jobIds) { mutableStateOf<Map<String, ChatAutomationState>>(emptyMap()) }
+  val operatorScopes by viewModel.operatorScopes.collectAsState()
+  val seesAll = operatorScopesAllowAdmin(operatorScopes)
+  var states by remember(owner, jobIds, seesAll) { mutableStateOf<Map<String, ChatAutomationState>>(emptyMap()) }
   val revisions by viewModel.cronJobRevisions.collectAsState()
-  LaunchedEffect(owner, jobIds, connection.isConnected, jobs, jobIds.map(revisions::get)) {
+  LaunchedEffect(owner, jobIds, connection.isConnected, seesAll, jobs, jobIds.map(revisions::get)) {
     if (!connection.isConnected) return@LaunchedEffect
     val lease = viewModel.chatRequestLease(owner) ?: return@LaunchedEffect
-    for (id in jobIds) loadChatAutomation(lease, automationJson, id)?.let { states = states + (id to it) }
+    for (id in jobIds) loadChatAutomation(lease, automationJson, id, seesAll)?.let { states = states + (id to it) }
   }
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     jobIds.forEach { id -> ChatAutomationReceipt(states[id]) { onOpen(id) } }

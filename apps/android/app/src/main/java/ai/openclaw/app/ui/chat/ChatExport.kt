@@ -45,7 +45,6 @@ internal data class ChatExportEntry(
   val fromYou: Boolean,
   val text: String,
   val timestampMs: Long?,
-  val attachments: List<String>,
 )
 
 /** What a reader sees in the chat: no tool calls, notices or hidden text. */
@@ -58,11 +57,14 @@ internal fun chatExportEntries(
     val message = source.retiringPrivateCommandDisplay()
     if (message.isSyntheticDisplay || (message.role != "user" && message.role != "assistant")) return@mapNotNull null
     val content = message.content.filter { it.toolActivity == null }
-    val text = chatMessagePlainText(content).trimEnd()
-    val attachments = content.filter { it.type != "text" }.mapNotNull { part -> (part.fileName ?: part.alt)?.trim()?.takeIf(String::isNotEmpty) }
-    if (text.isEmpty() && attachments.isEmpty()) return@mapNotNull null
+    val text =
+      (
+        listOf(chatMessagePlainText(content)) +
+          content.filter { it.type != "text" }.mapNotNull { part -> (part.fileName ?: part.alt)?.trim()?.takeIf(String::isNotEmpty)?.let { "_[attachment: $it]_" } }
+      ).filter(String::isNotBlank).joinToString("\n\n")
+    if (text.isEmpty()) return@mapNotNull null
     val fromYou = message.role == "user"
-    ChatExportEntry(message.senderLabel?.takeIf(String::isNotBlank) ?: if (fromYou) you else agentName, fromYou, text, message.timestampMs, attachments)
+    ChatExportEntry(message.sender?.name?.takeIf(String::isNotBlank) ?: if (fromYou) you else agentName, fromYou, text, message.timestampMs)
   }
 
 internal fun chatExportMarkdown(
@@ -74,9 +76,7 @@ internal fun chatExportMarkdown(
     entries.forEach { entry ->
       append("\n### ").append(entry.author)
       entry.timestampMs?.let { append(" — ").append(Instant.ofEpochMilli(it).epochSecond.let(Instant::ofEpochSecond)) }
-      if (entry.text.isNotEmpty()) append("\n\n").append(entry.text)
-      entry.attachments.forEach { append("\n\n_[attachment: ").append(it).append("]_") }
-      append('\n')
+      append("\n\n").append(entry.text).append('\n')
     }
   }
 
@@ -162,8 +162,7 @@ internal fun ChatExportSheet(
       Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         shown.take(PREVIEW_MESSAGES).forEach { entry ->
           Text(entry.author, style = ClawTheme.type.body.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text)
-          if (entry.text.isNotEmpty()) Text(entry.text, style = ClawTheme.type.body, color = ClawTheme.colors.text)
-          entry.attachments.forEach { Text(it, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
+          Text(entry.text, style = ClawTheme.type.body, color = ClawTheme.colors.text)
         }
         if (shown.size > PREVIEW_MESSAGES) {
           Text(nativeString("\${count} more messages in the copy", shown.size - PREVIEW_MESSAGES), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)

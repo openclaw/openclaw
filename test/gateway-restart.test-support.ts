@@ -326,13 +326,15 @@ export async function connectProxiedRestartOperator(
         return frame.payload as T;
       }
       const retryAfterMs = frame.error?.retryAfterMs;
+      const historyChanged = method === "chat.history" && frame.error?.retryable === true;
       if (
-        !isRetryableGatewayStartupUnavailableError(frame.error) ||
-        typeof retryAfterMs !== "number"
+        !historyChanged &&
+        (!isRetryableGatewayStartupUnavailableError(frame.error) ||
+          typeof retryAfterMs !== "number")
       ) {
         throw new Error(`${method}: ${JSON.stringify(frame.error)}`);
       }
-      await delay(retryAfterMs, undefined, { signal: params.signal });
+      await delay(retryAfterMs ?? 250, undefined, { signal: params.signal });
     }
   };
   const close = async () => {

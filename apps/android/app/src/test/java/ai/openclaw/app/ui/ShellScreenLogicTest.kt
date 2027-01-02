@@ -9,8 +9,6 @@ import ai.openclaw.app.GatewayNodesDevicesSummary
 import ai.openclaw.app.GatewayPendingDeviceSummary
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gatewayConnectionDisplay
-import ai.openclaw.app.i18n.resolveNativeText
-import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.normalizeOperatorScopes
 import ai.openclaw.app.ui.design.ClawStatus
 import androidx.compose.runtime.saveable.SaverScope
@@ -99,8 +97,18 @@ class ShellScreenLogicTest {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
     nav.openSettingsRoute(SettingsRoute.Home)
-    nav.openSettingsRouteFromHome(SettingsRoute.Gateway)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
+    nav.openNestedSettingsRoute(SettingsRoute.Health)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
 
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    restored.back()
+    assertEquals(SettingsRoute.Advanced, restored.settingsRoute)
+
+    nav.back()
+    assertEquals(SettingsRoute.Advanced, nav.settingsRoute)
     nav.back()
     assertEquals(Tab.Settings, nav.activeTab)
     assertEquals(SettingsRoute.Home, nav.settingsRoute)
@@ -137,15 +145,47 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun hostedPageReturnsToTheListOrToTheScreenThatOpenedIt() {
+    val nav = ShellNavigation()
+    nav.openSettingsRoute(SettingsRoute.CronJobs)
+    nav.openDashboardPage(DashboardPage("/automations?job=a=b", "Edit automation"))
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    assertEquals(DashboardPage("/automations?job=a=b", "Edit automation"), restored.dashboardPage)
+    restored.back()
+    assertEquals(Tab.Settings, restored.activeTab)
+    assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
+
+    nav.selectTab(Tab.Settings)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
+    nav.openDashboardPages()
+    nav.openDashboardPage(DashboardPage("/systems", "Systems"))
+    nav.openDetailTab(Tab.Chat)
+    val behindChat = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!)!!
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertEquals("/systems", behindChat.dashboardPage?.path)
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertNull(behindChat.dashboardPage)
+    behindChat.back()
+    assertEquals(Tab.Settings, behindChat.activeTab)
+    assertEquals(SettingsRoute.Advanced, behindChat.settingsRoute)
+  }
+
+  @Test
   fun chatInfoReopensAfterADetailAndClosesBeforeLeavingTheChat() {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
     nav.openChatInfo()
-    nav.openAutomation("weekly-review")
+    nav.openAutomation("weekly-review", "east")
 
     val saveAnything = SaverScope { true }
     val restored = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { saveAnything.save(nav) }!!)!!
     assertEquals("weekly-review", restored.automationJobId)
+    assertTrue(restored.automationMatchesGateway("east"))
+    assertFalse(restored.automationMatchesGateway("west"))
+    assertFalse(restored.automationMatchesGateway(null))
     restored.back()
     assertEquals(null, restored.automationJobId)
     assertEquals(Tab.Chat, restored.activeTab)
@@ -212,7 +252,7 @@ class ShellScreenLogicTest {
 
     val saveAnything = SaverScope { true }
     val saved = with(ShellNavigation.Saver) { saveAnything.save(returnToVoice) }!!
-    assertEquals(listOf("Chat", "Home", "", "false", "main"), saved)
+    assertEquals(listOf("Chat", "Home", "", "", "main"), saved)
   }
 
   @Test
@@ -400,37 +440,6 @@ class ShellScreenLogicTest {
   }
 
   @Test
-  fun settingsSectionsSeparatePersonalConfigurationFromWorkspaceAndFeaturedRoutes() {
-    val sections =
-      settingsSections(
-        listOf(
-          settingsRow(SettingsRoute.Voice),
-          settingsRow(SettingsRoute.SystemAgent),
-          settingsRow(SettingsRoute.Gateway),
-          settingsRow(SettingsRoute.Appearance),
-          settingsRow(SettingsRoute.ProvidersModels),
-          settingsRow(SettingsRoute.Approvals),
-          settingsRow(SettingsRoute.NodesDevices),
-          settingsRow(SettingsRoute.CronJobs),
-          settingsRow(SettingsRoute.PhoneCapabilities),
-          settingsRow(SettingsRoute.Notifications),
-          settingsRow(SettingsRoute.Health),
-        ),
-      )
-
-    assertEquals(
-      listOf(
-        "Profile & appearance" to listOf(SettingsRoute.Appearance),
-        "This phone" to listOf(SettingsRoute.Voice, SettingsRoute.PhoneCapabilities, SettingsRoute.Notifications),
-        "Connections" to listOf(SettingsRoute.Gateway, SettingsRoute.NodesDevices),
-        "Configuration" to listOf(SettingsRoute.ProvidersModels, SettingsRoute.Approvals),
-        "System" to listOf(SettingsRoute.Health),
-      ),
-      sections.map { section -> section.title.resolveNativeText() to section.rows.map { it.route } },
-    )
-  }
-
-  @Test
   fun gatewaySummaryUsesStructuredProblemForCurrentAuthFailure() {
     assertEquals(
       "Gateway token needed",
@@ -493,8 +502,6 @@ class ShellScreenLogicTest {
   }
 
   private fun emptyNodesDevices(): GatewayNodesDevicesSummary = GatewayNodesDevicesSummary(nodes = emptyList(), pendingDevices = emptyList(), pairedDevices = emptyList())
-
-  private fun settingsRow(route: SettingsRoute): SettingsRow = SettingsRow(route, verbatimText("Value"))
 
   private fun authProblem(code: String): GatewayConnectionProblem =
     GatewayConnectionProblem(
