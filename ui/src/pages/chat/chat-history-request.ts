@@ -146,6 +146,7 @@ type SharedChatHistoryArgs = [
   compactOpening?: boolean,
   fresh?: boolean,
   commandRevision?: string,
+  reconnectCap?: boolean,
 ];
 
 export function requestSharedHistory(
@@ -173,6 +174,7 @@ export function requestSharedHistory(
     compactOpening,
     fresh = false,
     commandRevision,
+    reconnectCap,
   ]: SharedChatHistoryArgs
 ): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
   consumerObservation.signal?.throwIfAborted();
@@ -185,8 +187,10 @@ export function requestSharedHistory(
     historyState,
     compactOpening,
     commandRevision,
+    reconnectCap,
   );
-  const requestKey = baseRequestKey + JSON.stringify([params.limit, params.knownState]);
+  const requestKey =
+    baseRequestKey + JSON.stringify([params.limit, params.maxBytes, params.knownState]);
   let owners = sharedChatHistoryRequests.get(client);
   if (!owners) {
     owners = new WeakMap();

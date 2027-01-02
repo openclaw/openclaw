@@ -21,6 +21,10 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { isCompletedAssistantReply, hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
+  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+  CHAT_HISTORY_REQUEST_MAX_BYTES,
+} from "./chat-history-request-params.ts";
+import {
   type ChatHistoryRecovery,
   captureChatHistoryRun,
   chatHistoryRequestParams,
@@ -53,6 +57,7 @@ import {
   retireInitialChatSnapshot,
   setChatHistoryLoad,
   setChatHistoryRetrying,
+  shouldCapReconnectHistory,
   shouldRequestCompactOpening,
 } from "./chat-history-state.ts";
 import { readRunProjections, applyHistoryRun } from "./chat-history-stream.ts";
@@ -402,6 +407,8 @@ export async function hydrateChatHistory(
     state.resetChatInputHistoryNavigation?.();
   }
   state.chatLoading = true;
+  const reconnectCap = shouldCapReconnectHistory(state);
+  let reconnectCapped = false;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
     return (
@@ -418,6 +425,7 @@ export async function hydrateChatHistory(
             undefined,
             compactOpening,
             receipt.commandRevision,
+            reconnectCap,
           ),
         )
     );
@@ -425,6 +433,7 @@ export async function hydrateChatHistory(
   const request = async (cursor?: string, compactOpening = false) => {
     const matchesReceipt = matchesOpeningReceipt(compactOpening);
     const requestedCursor = matchesReceipt ? undefined : cursor;
+    reconnectCapped = reconnectCap && requestedCursor === undefined;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
@@ -468,6 +477,7 @@ export async function hydrateChatHistory(
         : method === "chat.startup"
           ? readStartupCommands(state)?.revision
           : undefined,
+      reconnectCap,
     );
     retainedHistory = undefined;
     return response;
@@ -652,6 +662,7 @@ export async function hydrateChatHistory(
         response,
         isCurrent,
         read.signal,
+        reconnectCapped ? "compact" : "bulk",
       );
       if (!isCurrent()) {
         return undefined;
@@ -674,7 +685,7 @@ export async function hydrateChatHistory(
     }
     const displayed = resetRunId && beforeReset && completedReply(state.chatMessages, resetRunId);
     const decision =
-      displayed && resetRunId && heldSession && !isHistoryCursor(response)
+      displayed && resetRunId && heldSession && !reconnectCapped && !isHistoryCursor(response)
         ? historyReplacement?.(
             state,
             response,
@@ -861,7 +872,8 @@ export async function hydrateChatHistory(
     }
     const res = response;
     requests.compactOpeningSessionKey =
-      compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0
+      (compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0) ||
+      reconnectCapped
         ? sessionKey
         : undefined;
     requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;
@@ -957,6 +969,55 @@ export async function hydrateChatHistory(
     }
 
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
+    if (reconnectCapped && run && !run.text) {
+      const targetRunId = run.runId;
+      const priorEvents = run.events?.length ?? 0;
+      void client
+        .request<ChatHistoryResult>(
+          "chat.history",
+          {
+            sessionKey,
+            ...(requestAgentId ? { agentId: requestAgentId } : {}),
+            limit: 1,
+            maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+            toolResultMaxChars: CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+          },
+          { signal: read.signal },
+        )
+        .then(async (liveSnapshot) => {
+          const recoveredRun = liveSnapshot?.inFlightRun;
+          if (
+            state.client !== client ||
+            state.currentSessionId !== nextSessionId ||
+            state.chatRunId !== targetRunId ||
+            recoveredRun?.runId !== targetRunId ||
+            ((recoveredRun.text?.length ?? 0) <= (state.chatStream?.length ?? 0) &&
+              (recoveredRun.events?.length ?? 0) <= priorEvents)
+          ) {
+            return;
+          }
+          const { prepareHistoryStream } =
+            recoveredRun.events?.length === 0
+              ? await import("./chat-history-live-stream.ts")
+              : await import("./chat-history-progress.ts");
+          const applyRecovered = await prepareHistoryStream(recoveredRun, liveSnapshot.messages);
+          if (
+            state.client !== client ||
+            state.currentSessionId !== nextSessionId ||
+            state.chatRunId !== targetRunId
+          ) {
+            return;
+          }
+          applyRecovered(
+            state,
+            targetRunId,
+            readRuns()[targetRunId],
+            (recoveredRun.text?.length ?? 0) > (state.chatStream?.length ?? 0),
+            observedRunActivity,
+          );
+        })
+        .catch(() => undefined);
+    }
     switchTiming?.finish("ok");
 
     return res;

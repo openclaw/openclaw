@@ -39,8 +39,10 @@ import {
   reuseQuestionProjection,
 } from "./chat-child-questions.ts";
 import {
+  chatHistoryRequests,
   getChatHistoryLoadState,
   isChatHistoryLoading,
+  markReconnectHistoryCap,
   synchronizeInitialChatSnapshotConnection,
 } from "./chat-history-state.ts";
 import {
@@ -463,6 +465,17 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     this.refreshBoardSubscriptions();
     const routeSessionKey = this.sessionKey.trim();
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
+    if (
+      wasConnected &&
+      (snapshot.phase !== "connected" || sourceChanged) &&
+      (snapshot.phase === "reconnecting" ||
+        snapshot.phase === "offline" ||
+        Boolean(state.currentSessionId) ||
+        state.chatMessages.length > 0 ||
+        chatHistoryRequests(state).acceptedHistory !== undefined)
+    ) {
+      markReconnectHistoryCap(state);
+    }
     if (
       snapshot.client &&
       (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&

@@ -4,9 +4,11 @@ import {
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal } from "solid-js";
 import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import {
@@ -31,6 +33,7 @@ import {
   sameChatHistoryPagination,
   trimmedChatHistoryPagination,
 } from "./chat-history-pagination.ts";
+import { CHAT_HISTORY_REQUEST_MAX_BYTES } from "./chat-history-request-params.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
@@ -204,10 +207,29 @@ export function createChatDisplayFacts(
           if (!row) {
             return;
           }
+          let messages = snapshot.messages;
           if (
             row.recoveredMessage &&
             new TextEncoder().encode(JSON.stringify(row.recoveredMessage)).byteLength > 64 * 1024
           ) {
+            const recovered = row.recoveredMessage.message;
+            const index = messages.findIndex((entry) => {
+              const record = asNullableRecord(entry);
+              const meta = asNullableRecord(record?.["__openclaw"]);
+              return (
+                record?.role === "user" &&
+                meta?.truncated === true &&
+                meta?.reason === "oversized" &&
+                readChatThreadMessageIdentity(entry)?.id === messageId
+              );
+            });
+            if (
+              index >= 0 &&
+              new TextEncoder().encode(JSON.stringify(recovered)).byteLength <=
+                CHAT_HISTORY_REQUEST_MAX_BYTES
+            ) {
+              messages = messages.with(index, recovered);
+            }
             delete row.recoveredMessage;
           }
           const { recoveredMessage: _recoveredMessage, ...display } = row;
@@ -216,6 +238,7 @@ export function createChatDisplayFacts(
           }
           cacheChatSessionSnapshot(cache, host, target, {
             ...snapshot,
+            messages,
             rowDisplay: { ...snapshot.rowDisplay, [messageId]: row },
           });
         },
