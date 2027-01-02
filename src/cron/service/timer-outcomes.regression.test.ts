@@ -1234,51 +1234,78 @@ it.each<CronStoredJob["schedule"]>([
   }
 });
 
-it.each(["channel-access-ended", "requester-access-ended"] as const)(
-  "keeps a due one-time automation waiting until its owner has access again (%s)",
-  (cause) => {
-    let now = startedAt;
-    const { job, apply, deferredNotifications } = outcomeFixture(
-      startedAt,
-      {
-        schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-        deleteAfterRun: true,
-        ownerProfileId: "gateway-owner",
-        delivery: { mode: "announce", channel: "telegram", to: "123" },
-      },
-      { nowMs: () => now },
-    );
-    const error = operatorRefusalText(cause, "run this automation");
-    const waits: number[] = [];
-    for (let refused = 0; refused < 6; refused++) {
-      const refusal = cronHostRefusal(new CronHostRefusalError(error));
-      expect(apply({ ...refusal, startedAt: now, endedAt: now })).toBe(false);
-      expect(job).toMatchObject({ enabled: true, state: { lastError: error } });
-      expect(job.state.oneShotEnded).toBeUndefined();
-      waits.push(job.state.nextRunAtMs! - now);
-      const afterRestart = { job: structuredClone(job), skipAtIfAlreadyRan: true };
-      expect(isRunnableJob({ ...afterRestart, nowMs: job.state.nextRunAtMs! - 1 })).toBe(false);
-      expect(isRunnableJob({ ...afterRestart, nowMs: job.state.nextRunAtMs! })).toBe(true);
-      now = job.state.nextRunAtMs!;
-    }
-    expect(waits).toEqual([30_000, 60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
-    expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
+const withdrawn = operatorRefusalText("requester-access-ended", "run this automation");
+it.each([
+  [
+    "a script whose creator left the chat",
+    cronHostRefusal(
+      new CronHostRefusalError(operatorRefusalText("channel-access-ended", "run this automation")),
+    ),
+  ],
+  ["a reminder or agent task", { status: "error", error: withdrawn, executionStarted: false }],
+  ["a command", cronHostRefusal(new CronHostRefusalError(withdrawn, true))],
+] as const)("keeps a due one-time automation waiting for access: %s", (_name, refusal) => {
+  let now = startedAt;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    {
+      schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+      deleteAfterRun: true,
+      ownerProfileId: "gateway-owner",
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    },
+    { nowMs: () => now },
+  );
+  const waits: number[] = [];
+  for (let refused = 0; refused < 6; refused++) {
+    expect(apply({ ...refusal, startedAt: now, endedAt: now })).toBe(false);
+    expect(job).toMatchObject({ enabled: true, state: { lastError: refusal.error } });
+    expect(job.state.oneShotEnded).toBeUndefined();
+    const nextRunAtMs = job.state.nextRunAtMs!;
+    const afterRestart = { job: structuredClone(job), skipAtIfAlreadyRan: true };
+    expect(isRunnableJob({ ...afterRestart, nowMs: nextRunAtMs - 1 })).toBe(false);
+    expect(isRunnableJob({ ...afterRestart, nowMs: nextRunAtMs })).toBe(true);
+    waits.push(nextRunAtMs - now);
+    now = nextRunAtMs;
+  }
+  expect(waits).toEqual([30_000, 60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
+  expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
 
-    const switchedOff = { ...structuredClone(job), enabled: false };
-    finalizeUpdatedJob({
-      job,
-      nextJob: switchedOff,
-      now,
-      schedulingInputsRequested: true,
-      scheduleChanged: false,
-    });
-    expect(switchedOff.state.nextRunAtMs).toBeUndefined();
-    expect(isRunnableJob({ job: switchedOff, nowMs: now + 3_600_000 })).toBe(false);
+  const switchedOff = { ...structuredClone(job), enabled: false };
+  finalizeUpdatedJob({
+    job,
+    nextJob: switchedOff,
+    now,
+    schedulingInputsRequested: true,
+    scheduleChanged: false,
+  });
+  expect(switchedOff.state.nextRunAtMs).toBeUndefined();
+  expect(isRunnableJob({ job: switchedOff, nowMs: now + 3_600_000 })).toBe(false);
 
-    expect(apply({ status: "ok", delivered: true, startedAt: now, endedAt: now })).toBe(true);
-    expect(job.state.nextRunAtMs).toBeUndefined();
-  },
-);
+  apply({ status: "error", error: "network timeout", startedAt: now, endedAt: now });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: now + 30_000 } });
+
+  now += 30_000;
+  expect(apply({ status: "ok", delivered: true, startedAt: now, endedAt: now })).toBe(true);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
+it("ends a waiting one-time automation after a successful Run now", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    ownerProfileId: "gateway-owner",
+  });
+  const refusal = { status: "error", error: withdrawn, executionStarted: false } as const;
+  apply({ ...refusal, startedAt, endedAt: startedAt });
+  const retryAtMs = job.state.nextRunAtMs!;
+  const manual = { startedAt: startedAt + 1_000, endedAt: startedAt + 1_000 };
+  apply({ ...refusal, ...manual }, { scheduleMode: "preserve" });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: retryAtMs } });
+  apply({ status: "ok", delivered: true, ...manual }, { scheduleMode: "preserve" });
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
+});
 
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
   const { job, apply } = outcomeFixture(startedAt, {
