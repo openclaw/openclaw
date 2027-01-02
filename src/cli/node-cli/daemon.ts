@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
@@ -188,13 +189,33 @@ function readInstalledGatewayEndpoint(installed: readonly string[] | undefined) 
 function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
-  configPath: string,
-  defaultConfigPath = resolveConfigPath({}, stateDir),
+  configPath: string | undefined,
+  defaultConfigPath?: string,
 ): string[] {
+  // A relative selector in the state .env resolves against the install
+  // shell's working directory, so matching it here does not prove the
+  // retry (or the wrapper) reads the same file: keep the absolute path.
+  const effectiveDefaultConfigPath =
+    defaultConfigPath ??
+    (process.env.OPENCLAW_CONFIG_PATH?.trim()
+      ? undefined
+      : (() => {
+          const startupEnv = resolveStartupEnv({
+            ...(env.HOME ? { HOME: env.HOME } : {}),
+            ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
+            OPENCLAW_STATE_DIR: stateDir,
+          });
+          return relativeConfigPath(startupEnv)
+            ? undefined
+            : resolveConfigPath(startupEnv, stateDir);
+        })());
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
-    ...(normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath)
+    ...(configPath &&
+    (!effectiveDefaultConfigPath ||
+      normalizePathForComparison(configPath) !==
+        normalizePathForComparison(effectiveDefaultConfigPath))
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),
   ];
@@ -213,7 +234,43 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 function relativeConfigPath(env: NodeJS.ProcessEnv): string | undefined {
   const selector = env.OPENCLAW_CONFIG_PATH?.trim();
-  return selector && !path.isAbsolute(selector) && !selector.startsWith("~") ? selector : undefined;
+  return selector && !path.isAbsolute(selector) && !/^~(?:[/\\]|$)/u.test(selector)
+    ? selector
+    : undefined;
+}
+
+function resolveServiceConfigPath(
+  serviceEnv: NodeJS.ProcessEnv,
+  managed: GatewayServiceCommandSnapshot,
+  effective: Pick<
+    GatewayServiceCommandConfig,
+    "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
+  > | null,
+): string | undefined | null {
+  const startupEnv = resolveStartupEnv(serviceEnv);
+  const relative = relativeConfigPath(startupEnv);
+  if (!relative) {
+    return resolveConfigPath(startupEnv);
+  }
+  const launcher = classifyNodeRunLauncher(
+    effective?.programArguments?.length ? effective.programArguments : managed.programArguments,
+  );
+  if (
+    !managed.workingDirectory ||
+    effective?.managedOverrides?.launcher ||
+    managed.environment?.OPENCLAW_WRAPPER?.trim() ||
+    (launcher && launcher.kind !== "standalone") ||
+    effective?.workingDirectory !== managed.workingDirectory
+  ) {
+    return undefined;
+  }
+  let physicalWorkingDirectory: string;
+  try {
+    physicalWorkingDirectory = realpathSync(managed.workingDirectory);
+  } catch {
+    return null;
+  }
+  return path.resolve(physicalWorkingDirectory, relative);
 }
 
 function checkNodeServiceConfig(
@@ -224,7 +281,6 @@ function checkNodeServiceConfig(
     "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
   > | null,
 ): "unknown" | "same" | { message: string; hints: string[] } {
-  const effectiveWorkingDirectory = effective?.workingDirectory;
   const launchOverride = effective?.managedOverrides?.launcher;
   const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
   if (
@@ -234,20 +290,7 @@ function checkNodeServiceConfig(
   ) {
     return "unknown";
   }
-  const startupEnv = resolveStartupEnv(serviceEnv);
-  const relative = relativeConfigPath(startupEnv);
-  if (
-    relative &&
-    (!managed.workingDirectory ||
-      launchOverride ||
-      effectiveWorkingDirectory !== managed.workingDirectory)
-  ) {
-    return "unknown";
-  }
-  const serviceConfig =
-    relative && managed.workingDirectory
-      ? path.resolve(managed.workingDirectory, relative)
-      : resolveConfigPath(startupEnv);
+  const serviceConfig = resolveServiceConfigPath(serviceEnv, managed, effective);
   const shellConfig = resolveConfigPath(process.env);
   const canonical = (file: string) => {
     const real = normalizePathForComparison(file);
@@ -255,6 +298,25 @@ function checkNodeServiceConfig(
       ? real
       : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
   };
+  if (serviceConfig === null) {
+    const relative = relativeConfigPath(resolveStartupEnv(serviceEnv));
+    if (
+      relative &&
+      managed.workingDirectory &&
+      canonical(path.resolve(managed.workingDirectory, relative)) === canonical(shellConfig)
+    ) {
+      return "same";
+    }
+    return {
+      message: `The node service reads its config from a relative OPENCLAW_CONFIG_PATH, but its working directory ${managed.workingDirectory} could not be confirmed. The service was not changed.`,
+      hints: [
+        `Verify the config file the service reads, then run the command again with OPENCLAW_CONFIG_PATH set to that verified absolute path. If the verified file is not ${relative && managed.workingDirectory ? path.resolve(managed.workingDirectory, relative) : "the file that path resolves to from the configured working directory"}, restore access to the configured working directory ${managed.workingDirectory} before retrying, or the retry will refuse again.`,
+      ],
+    };
+  }
+  if (!serviceConfig) {
+    return "unknown";
+  }
   if (canonical(serviceConfig) === canonical(shellConfig)) {
     return "same";
   }
@@ -536,8 +598,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     existingManagedCommand &&
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
+    const serviceConfig = resolveServiceConfigPath(
+      serviceEnv,
+      existingManagedCommand,
+      existingServiceCommand,
+    );
     const keep = [
-      ...formatNodeStateSelectors(serviceEnv, serviceState, resolveConfigPath(serviceEnv)).map(
+      ...formatNodeStateSelectors(serviceEnv, serviceState, serviceConfig ?? undefined).map(
         (value) => `${value} set`,
       ),
       ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
@@ -547,9 +614,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
-        ...(keep.length
-          ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
-          : []),
+        ...(serviceConfig
+          ? keep.length
+            ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
+            : []
+          : [
+              `To keep the current pairing, first verify the config file the service reads${serviceConfig === null && existingManagedCommand.workingDirectory ? `; if it is not ${path.resolve(existingManagedCommand.workingDirectory, relativeConfigPath(resolveStartupEnv(serviceEnv)) ?? ".")}, restore access to the configured working directory ${existingManagedCommand.workingDirectory} before retrying, or the retry will refuse again` : ""}, then reinstall the node with ${[...keep, "OPENCLAW_CONFIG_PATH set to that verified absolute path"].join(" and ")}. Do not reinstall with the state settings alone, or the service's relative OPENCLAW_CONFIG_PATH would be dropped.`,
+            ]),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
@@ -736,7 +807,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const updateSelectors =
     process.platform === "win32"
       ? []
-      : formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig);
+            : formatNodeStateSelectors(
+          environment,
+          shellState,
+          shellConfig,
+          relativeConfigPath(freshShellEnv) ? undefined : freshShellConfig,
+        );
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",
