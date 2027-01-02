@@ -196,17 +196,29 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         decode: (@Sendable (JSONDecoder, Data, Int64) throws -> Value)? = nil) async -> [Value]
     {
         do {
-            return try await self.databases.cacheQueue.write { db in
-                try Self.readCachedRows(
+            let result = try await self.databases.cacheQueue.read { db in
+                try Self.decodeCachedRows(
                     type,
                     in: db,
                     select: select,
-                    discard: discard,
                     arguments: StatementArguments(arguments),
-                    context: context,
                     decoder: self.databases.cacheDecoder,
                     decode: decode)
             }
+            if !result.malformedRowIDs.isEmpty {
+                return try await self.databases.cacheQueue.write { db in
+                    try Self.readCachedRows(
+                        type,
+                        in: db,
+                        select: select,
+                        discard: discard,
+                        arguments: StatementArguments(arguments),
+                        context: context,
+                        decoder: self.databases.cacheDecoder,
+                        decode: decode)
+                }
+            }
+            return result.decoded
         } catch is CancellationError {
             return []
         } catch {
@@ -226,23 +238,47 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         decoder: JSONDecoder = JSONDecoder(),
         decode: ((JSONDecoder, Data, Int64) throws -> Value)? = nil) throws -> [Value]
     {
+        let result = try Self.decodeCachedRows(
+            type,
+            in: db,
+            select: select,
+            arguments: arguments,
+            decoder: decoder,
+            decode: decode)
+        for rowID in result.malformedRowIDs {
+            try db.execute(sql: discard, arguments: [rowID])
+        }
+        if !result.malformedRowIDs.isEmpty {
+            let count = result.malformedRowIDs.count
+            cacheLogger.error("\(context, privacy: .public) discarded \(count, privacy: .public) malformed rows")
+        }
+        return result.decoded
+    }
+
+    private static func decodeCachedRows<Value: Decodable>(
+        _ type: Value.Type,
+        in db: Database,
+        select: String,
+        arguments: StatementArguments,
+        decoder: JSONDecoder,
+        decode: ((JSONDecoder, Data, Int64) throws -> Value)? = nil) throws
+        -> (decoded: [Value], malformedRowIDs: [Int64])
+    {
         let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
-        var discarded = 0
-        let decoded: [Value] = try rows.compactMap { row in
+        var decoded: [Value] = []
+        decoded.reserveCapacity(rows.count)
+        var malformedRowIDs: [Int64] = []
+        for row in rows {
             try Task.checkCancellation()
             let payload: Data = row["payload_json"]
             let rowID: Int64 = row["rowid"]
             if let value = try? decode?(decoder, payload, rowID) ?? decoder.decode(type, from: payload) {
-                return value
+                decoded.append(value)
+            } else {
+                malformedRowIDs.append(rowID)
             }
-            try db.execute(sql: discard, arguments: [rowID])
-            discarded += 1
-            return nil
         }
-        if discarded > 0 {
-            cacheLogger.error("\(context, privacy: .public) discarded \(discarded, privacy: .public) malformed rows")
-        }
-        return decoded
+        return (decoded, malformedRowIDs)
     }
 
     public func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {

@@ -129,7 +129,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     func discardRecentPage(sessionKey: String, agentID: String?, scope: String?) async throws {
-        guard !self.isRetired, let queue = self.databases.historyPageQueue else { return }
+        guard !self.isRetired, let queue = self.databases.existingHistoryPageQueue else { return }
         let gateway = self.gatewayID
         try await queue.write { db in
             let args: StatementArguments = [gateway, Self.normalizedAgentID(agentID), sessionKey, scope]
@@ -144,7 +144,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     func loadRecentPage(_ page: OpenClawChatRecentPage) async -> [OpenClawChatMessage]? {
-        guard !self.isRetired, let queue = self.databases.historyPageQueue else { return nil }
+        guard !self.isRetired, let queue = self.databases.existingHistoryPageQueue else { return nil }
         let gateway = self.gatewayID
         return try? await queue.read { db in
             let sql = """
@@ -243,7 +243,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     private func updateSavedActivity(for page: OpenClawChatRecentPage) async throws {
-        guard !self.isRetired, let queue = self.databases.historyPageQueue else { return }
+        guard !self.isRetired, let queue = self.databases.existingHistoryPageQueue else { return }
         let gateway = self.gatewayID
         let saved = try await queue.read { db in
             let sql = """

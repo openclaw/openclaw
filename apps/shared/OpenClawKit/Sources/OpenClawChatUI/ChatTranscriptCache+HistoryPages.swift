@@ -56,7 +56,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     static let maxHistoryPagesPerInstallation = maxHistoryPagesPerSession * maxCachedTranscripts
 
     func loadHistoryPage(sessionKey: String, agentID: String?, cursor: String) async -> [OpenClawChatMessage]? {
-        guard !self.isRetired, let queue = self.databases.historyPageQueue else { return nil }
+        guard !self.isRetired, let queue = self.databases.existingHistoryPageQueue else { return nil }
         do {
             let args: StatementArguments = [self.gatewayID, Self.normalizedAgentID(agentID), sessionKey, cursor]
             let data = try await queue.read { db in
@@ -196,7 +196,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     }
 
     func invalidateHistoryPages(sessionKey: String, agentID: String?) async {
-        guard !self.isRetired, let queue = self.databases.historyPageQueue else { return }
+        guard !self.isRetired, let queue = self.databases.existingHistoryPageQueue else { return }
         do {
             let args: StatementArguments = [self.gatewayID, Self.normalizedAgentID(agentID), sessionKey]
             try await queue.write { db in
