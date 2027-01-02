@@ -291,14 +291,27 @@ extension ChatViewModelOutboxTests {
         #expect(await patches.value == 1)
     }
 
-    @Test(arguments: [nil, "openai/other"]) @MainActor
-    func `a new chat sends its second message only after the first is recorded`(nextModel: String?) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [("first", nil), ("first", "openai/other"), ("/reset Plan", nil)])
+    @MainActor
+    func `a new or reset chat sends its second message only after the first is recorded`(
+        first: String,
+        nextModel: String?) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
             try? FileManager.default.removeItem(at: directory)
         }
-        let key = try await self.queueNewChat(["first", "second"], in: store, nextModel: nextModel)
+        let key: String
+        if first == "first" {
+            key = try await self.queueNewChat([first, "second"], in: store, nextModel: nextModel)
+        } else {
+            key = "agent:main:main"
+            for (index, text) in [first, "second"].enumerated() {
+                try #require(await store.enqueueCommand(outboxTestCommand(
+                    id: text, text: text, createdAt: Date().timeIntervalSince1970 + Double(index))))
+            }
+        }
 
         let transport = OutboxTestTransport(healthy: true)
         transport.releaseModelPatch()
@@ -306,12 +319,14 @@ extension ChatViewModelOutboxTests {
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
         model.applyTransportHealth(true)
-        await transport.state.waitForState { $0.historyRequestSessionKeys.filter { $0 == key }.count >= 3 }
-        #expect(await transport.state.startedMessages == ["first"])
+        await transport.state.waitForState {
+            $0.startedMessages.count > 1 || $0.historyRequestSessionKeys.filter { $0 == key }.count >= 3
+        }
+        #expect(await transport.state.startedMessages == [first])
 
         await transport.state.update { $0.staleHistoryRows = nil }
         await transport.state.waitForState { $0.sentMessages.count == 2 }
-        #expect(await transport.state.sentMessages == ["first", "second"])
+        #expect(await transport.state.sentMessages == [first, "second"])
     }
 
     @Test @MainActor func `a delivered message in another chat stops showing as failed`() async throws {

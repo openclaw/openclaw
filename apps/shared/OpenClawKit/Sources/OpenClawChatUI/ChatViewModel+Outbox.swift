@@ -1503,7 +1503,7 @@ extension OpenClawChatViewModel {
         var confirmationTargets: [OutboxDeliveryTarget: Set<String>] = [:]
         self.confirmStartingChats(in: sendable, routeLease: routeLease)
         for command in sendable where Self.needsOutboxDeliveryReconciliation(command) &&
-            command.newChatSettings == nil
+            !command.startsConversation
         {
             confirmationTargets[Self.deliveryTarget(for: command), default: []].insert(command.id)
         }
@@ -1574,7 +1574,7 @@ extension OpenClawChatViewModel {
                 case .continueFlush:
                     break
                 case let .continueAndReconcile(target):
-                    if command.newChatSettings == nil {
+                    if !command.startsConversation {
                         confirmationTargets[target, default: []].insert(command.id)
                     } else if let commands = await outbox.loadCommandsIfAvailable() {
                         self.confirmStartingChats(in: commands, routeLease: routeLease)
@@ -1673,7 +1673,7 @@ extension OpenClawChatViewModel {
         routeLease: OpenClawChatTransportRouteLease)
     {
         for command in commands
-            where command.newChatSettings != nil && Self.needsOutboxDeliveryReconciliation(command)
+            where command.startsConversation && Self.needsOutboxDeliveryReconciliation(command)
         {
             guard command.status != .failed || !self.answeredOutboxCommandIDs.contains(command.id) else { continue }
             let scope = Self.outboxBranchScope(for: command)
@@ -1687,7 +1687,7 @@ extension OpenClawChatViewModel {
     /// A Gateway can drop the first message of a chat when the next one arrives before the chat exists.
     private func continueStartingChats() async {
         guard self.healthOK, let commands = await self.outbox?.loadCommandsIfAvailable() else { return }
-        let unstarted = commands.filter { $0.newChatSettings != nil }
+        let unstarted = commands.filter(\.startsConversation)
         let starting = Set(unstarted.filter { $0.status == .awaitingConfirmation }.map(Self.outboxBranchScope(for:)))
         let unfinished = unstarted.filter { $0.status != .queued || Self.needsOutboxDeliveryReconciliation($0) }
         let started = Set(self.startingChatChecks.keys).subtracting(unfinished.map(Self.outboxBranchScope(for:)))
