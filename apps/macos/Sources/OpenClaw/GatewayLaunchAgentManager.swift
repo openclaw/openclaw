@@ -346,38 +346,57 @@ enum GatewayLaunchAgentManager {
         guard !self.isLaunchAgentWriteDisabled() else { return "Gateway service changes are disabled" }
         let label = custody.plist.deletingPathExtension().lastPathComponent
         self.logger.info("launchd disable requested via CLI for \(label)")
-        let runtime: BundledRuntime?
-        do { runtime = try BundledRuntime.isBundledApp ? self.uninstallRuntime() : nil } catch {
-            return error.localizedDescription
+        guard BundledRuntime.isBundledApp else {
+            return await self.runDaemonCommand(
+                ["uninstall"], expectedServiceAuthority: custody, checkCurrent: checkCurrent)
         }
-        return await self.runDaemonCommand(
-            ["uninstall"], runtime: runtime, expectedServiceAuthority: custody, checkCurrent: checkCurrent)
+        let started = Date()
+        let serving = self.installedServiceCLI()
+        let failure: String?
+        let unresolved: String?
+        do {
+            let bundled = try BundledRuntime.resolve(bundle: .main)
+            failure = await self.runDaemonCommand(
+                ["uninstall"], runtime: bundled, expectedServiceAuthority: custody, checkCurrent: checkCurrent)
+            unresolved = nil
+        } catch {
+            failure = error.localizedDescription
+            unresolved = failure
+        }
+        return await self.settleUninstall(failure, unresolved: unresolved) {
+            let timeout = max(1, Self.startupMigrationTolerance - Date().timeIntervalSince(started))
+            if let serving {
+                return await self.runDaemonCommand(
+                    ["uninstall", "--keep-environment"],
+                    timeout: timeout,
+                    installedCLI: serving,
+                    expectedServiceAuthority: custody,
+                    checkCurrent: checkCurrent)
+            }
+            guard let seeded = try? BundledRuntime.seeded() else { return failure }
+            return await self.runDaemonCommand(
+                ["uninstall"],
+                timeout: timeout,
+                runtime: seeded,
+                expectedServiceAuthority: custody,
+                checkCurrent: checkCurrent)
+        }
     }
 
-    private static func uninstallRuntime() throws -> BundledRuntime {
-        let info = Bundle.main.infoDictionary ?? [:]
-        if let seeded = try? BundledRuntime.seeded(),
-           let data = try? Data(contentsOf: seeded.packageRoot.appendingPathComponent("dist/build-info.json")),
-           let build = try? JSONDecoder().decode(BundledRuntime.BuildInfo.self, from: data),
-           self.seededRuntimeServesUninstall(
-               build,
-               appBuildID: info["OpenClawRuntimeBuildID"] as? String,
-               appVersion: GatewayEnvironment.appVersionString())
-        {
-            return seeded
-        }
-        return try BundledRuntime.resolve(bundle: .main)
-    }
-
-    static func seededRuntimeServesUninstall(
-        _ seeded: BundledRuntime.BuildInfo,
-        appBuildID: String?,
-        appVersion: String?) -> Bool
+    static func settleUninstall(
+        _ failure: String?,
+        unresolved: String? = nil,
+        servingRetry: () async -> String?) async -> String?
     {
-        if seeded.buildId == appBuildID { return true }
-        guard let appVersion else { return false }
-        return CLIInstallPrompter.isManagedUpgrade(found: appVersion, required: seeded.version)
+        let olderThanConfig = "is older than the config last written by"
+        guard unresolved != nil || failure?.contains(olderThanConfig) == true else { return failure }
+        guard let retry = await servingRetry() else { return nil }
+        guard retry.contains(olderThanConfig) || retry.contains("does not recognize option") else { return retry }
+        return unresolved ?? self.appOlderThanConfig
     }
+
+    static let appOlderThanConfig = "The Gateway service is still running: this app is older than the " +
+        "OpenClaw version that last wrote its configuration. Update OpenClaw.app, then try again."
 
     private static func serviceCLIForEnable(
         snapshot: LaunchAgentPlistSnapshot?,
@@ -1023,7 +1042,7 @@ extension GatewayLaunchAgentManager {
         let parsed = JSONObjectExtractionSupport.extract(from: response.stdout)
             ?? JSONObjectExtractionSupport.extract(from: response.stderr)
         let ok = parsed?.object["ok"] as? Bool
-        let message = parsed?.message
+        let message = parsed?.message ?? ((parsed?.object["error"] as? [String: Any])?["message"] as? String)
         let payload = parsed?.text.data(using: .utf8)
             ?? (response.stdout.isEmpty ? response.stderr : response.stdout).data(using: .utf8)
         if response.success, ok ?? true { return .success(payload) }

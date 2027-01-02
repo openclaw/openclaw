@@ -810,6 +810,29 @@ describe("launchd uninstall", () => {
         const expectedEnv = kind === "program override" ? replacement : undefined;
         expect(state.files.get(ENV_FILE)).toBe(keepEnvironment ? generated : expectedEnv);
         expect(fsSync.existsSync(custom)).toBe(true);
+        if (keepEnvironment) {
+          const edited = "#!/bin/sh\nexec /usr/bin/ssh -N gateway.example\n";
+          state.files.set(WRAPPER, edited);
+          let output = "";
+          const stdout = capturePassThroughOutput((text) => (output += text));
+          await uninstallLaunchAgent({ ...control(), stdout });
+          expect(output).toContain("OpenClaw kept the service environment files");
+          expect(state.files.get(ENV_FILE)).toBe(generated);
+          expect(state.files.get(WRAPPER)).toBe(edited);
+          state.files.set(WRAPPER, wrapper);
+          const unlink = vi.mocked(fs.unlink);
+          const remove = expectDefined(unlink.getMockImplementation(), "fixture unlink");
+          unlink
+            .mockImplementationOnce(remove)
+            .mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
+          await uninstallLaunchAgent({ ...control(), stdout });
+          expect(state.files.get(WRAPPER)).toBe(wrapper);
+          expect(state.files.get(ENV_FILE)).toBe(generated);
+          state.files.delete(ENV_FILE);
+          await uninstallLaunchAgent({ ...control(), stdout });
+          expect(output).toContain("Removed service environment files");
+          expect(state.files.has(WRAPPER)).toBe(false);
+        }
       }
     },
   );

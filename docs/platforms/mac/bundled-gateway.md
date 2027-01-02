@@ -92,13 +92,25 @@ or off.
 
 ### Switch hosting modes
 
-If the new mode fails to start, the app restores the previous one. Switching to
-app hosting, or pausing, keeps the service's generated environment file: the
-app-hosted Gateway uses its settings, and the service gets them back when you
-switch on or resume. If switching to app hosting would lose other service
-settings, the app leaves the service unchanged: move the reported settings into
-the profile's configuration or `.env` file, run
-`openclaw gateway install --force`, then retry.
+If the new mode fails to start, the app restores the previous one. If switching
+to app hosting would lose service settings, the app leaves the service
+unchanged: move the reported settings into the profile's configuration or
+`.env` file, run `openclaw gateway install --force`, then retry.
+
+When the packaged app switches to app hosting or pauses, it keeps the service's
+generated environment file: the app-hosted Gateway uses its settings, and the
+service gets them back when you switch on or resume. A development build
+removes the file with the service.
+
+With no service installed, `openclaw uninstall --service` or
+`openclaw gateway uninstall` removes the kept file. Quit OpenClaw.app first: an
+open app still holds the settings and puts them back when you resume or switch
+on. If OpenClaw can't confirm that it generated the file, the command keeps it
+and prints a warning, so check the output when you're removing a credential.
+
+If the app is older than the OpenClaw version that last wrote the configuration
+and can't remove the service, the service keeps running. The app asks you to
+update it.
 
 ### Manage the service from the CLI
 

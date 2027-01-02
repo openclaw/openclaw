@@ -36,6 +36,9 @@ describe("resolveFutureConfigActionBlock", () => {
     expect(actionBlock.message).toContain("Refusing to restart the gateway service");
     expect(actionBlock.message).toContain("2026.4.5");
     expect(actionBlock.message).toContain("2026.4.23");
+    const phraseMatchedByGatewayLaunchAgentManagerSwift =
+      "is older than the config last written by";
+    expect(actionBlock.message).toContain(phraseMatchedByGatewayLaunchAgentManagerSwift);
     expect(formatFutureConfigActionBlock(actionBlock)).toContain(
       ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV,
     );

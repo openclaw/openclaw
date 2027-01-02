@@ -1262,6 +1262,15 @@ struct GatewayProcessManagerTests {
             await manager.waitForStartupAttempt()
             #expect(manager.desiredActive)
             #expect(manager.lastFailureReason == "fixture uninstall failed")
+            @MainActor func pausedUpdateError() -> String? {
+                do {
+                    _ = try manager.preparePausedServiceUpdate()
+                    return nil
+                } catch { return error.localizedDescription }
+            }
+            #expect(pausedUpdateError()?.contains("did not finish pausing") == true)
+            manager.lastFailureReason = GatewayLaunchAgentManager.appOlderThanConfig
+            #expect(pausedUpdateError()?.hasSuffix("Update OpenClaw.app, then try again.") == true)
 
             GatewayLaunchAgentManager
                 .setTestingDaemonStatusPayload(

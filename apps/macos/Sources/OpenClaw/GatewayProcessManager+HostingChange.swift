@@ -29,8 +29,9 @@ extension GatewayProcessManager {
                 try await operations.recover()
                 try await operations.verifyHealth()
             } catch {
+                let recovery = error.localizedDescription
                 throw GatewayHostingError(
-                    message: "\(failure) Previous Gateway recovery: \(error.localizedDescription)")
+                    message: recovery == failure ? failure : "\(failure) Previous Gateway recovery: \(recovery)")
             }
             throw GatewayHostingError(message: failure)
         }

@@ -154,7 +154,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
       .command(name)
       .description(`${description} the Gateway service (launchd/systemd/schtasks)`)
       .option("--json", "Output JSON", false);
-    if (name === "uninstall") {
+    if (name === "uninstall" && process.platform === "darwin") {
       lifecycleCommand.addOption(
         new Option(
           "--keep-environment",
