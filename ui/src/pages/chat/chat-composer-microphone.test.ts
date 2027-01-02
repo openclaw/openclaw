@@ -125,9 +125,10 @@ it("keeps the microphone trigger and keyboard focus while its menu code loads", 
   const ready = createDeferred();
   const started = createDeferred();
   vi.doMock(import("./components/chat-composer-microphone-menu.tsx"), async (importOriginal) => {
+    const menu = await importOriginal();
     started.resolve();
     await ready.promise;
-    return importOriginal();
+    return menu;
   });
   onTestFinished(() => {
     ready.resolve();
