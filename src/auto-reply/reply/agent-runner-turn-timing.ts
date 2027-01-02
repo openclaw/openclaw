@@ -1,6 +1,6 @@
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { createReplyTimingTracker } from "./reply-timing-tracker.js";
+import { createReplyTimingTracker, REPLY_PROFILER_STAGE_WARN_MS } from "./reply-timing-tracker.js";
 
 type AgentTurnLogContext = {
   runId: string;
@@ -16,6 +16,22 @@ type AgentTurnLogParams = AgentTurnTerminalLogParams | AgentTurnMilestoneLogPara
 
 const agentTurnTimingLog = createSubsystemLogger("auto-reply/agent-turn-timing");
 
+function hasSlowPreparationStage(details: Record<string, unknown> | undefined): boolean {
+  const spans = details?.spans;
+  return (
+    Array.isArray(spans) &&
+    spans.some(
+      (stage) =>
+        typeof stage === "object" &&
+        stage !== null &&
+        stage.kind !== "execution" &&
+        "durationMs" in stage &&
+        typeof stage.durationMs === "number" &&
+        stage.durationMs >= REPLY_PROFILER_STAGE_WARN_MS,
+    )
+  );
+}
+
 export function createAgentTurnTimingTracker(options: { profilerEnabled?: boolean } = {}) {
   const observedExecutionPhases = new Set<EmbeddedAgentExecutionPhase>();
   const timing = createReplyTimingTracker<AgentTurnLogParams>({
@@ -24,7 +40,12 @@ export function createAgentTurnTimingTracker(options: { profilerEnabled?: boolea
         const isOutputMilestone =
           details?.milestone === "assistant_output_started" ||
           details?.milestone === "tool_execution_started";
-        if (isOutputMilestone && !options.profilerEnabled) {
+        const isQuietCompletedTurn =
+          details !== undefined &&
+          details.outcome === "completed" &&
+          !details.error &&
+          !hasSlowPreparationStage(details);
+        if (isQuietCompletedTurn || (isOutputMilestone && !options.profilerEnabled)) {
           agentTurnTimingLog.info(message, details);
         } else {
           agentTurnTimingLog.warn(message, details);
@@ -62,6 +83,9 @@ export function createAgentTurnTimingTracker(options: { profilerEnabled?: boolea
     },
     measure: timing.measure,
     measureSync: timing.measureSync,
+    measureExecution<T>(name: string, run: () => Promise<T> | T): Promise<T> {
+      return timing.measure(name, run, "execution");
+    },
     logIfSlow(params: AgentTurnTerminalLogParams) {
       if (!options.profilerEnabled) {
         return;
