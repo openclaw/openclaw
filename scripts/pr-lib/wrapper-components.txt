@@ -2993,6 +2993,7 @@ src/agents/failover/provider-access-failure.ts
 src/agents/failover/request-error-facets.ts
 src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts
+src/agents/failover/signal.ts
 src/agents/failover/temporary-authorization-copy.ts
 src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
