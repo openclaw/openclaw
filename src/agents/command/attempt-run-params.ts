@@ -82,6 +82,7 @@ export function buildCommonCommandRunParams(
     bashElevated: params.opts.bashElevated,
     cleanupBundleMcpOnRunEnd: params.opts.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.opts.oneShotCliRun,
+    cleanupMemoryOnRunEnd: params.opts.cleanupMemoryOnRunEnd,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
     modelWorkState: params.modelWorkState,

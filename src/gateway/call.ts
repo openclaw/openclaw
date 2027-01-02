@@ -495,9 +495,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     throw new Error("A bound session mutation target requires in-process Gateway dispatch.");
   }
   const context = await resolveGatewayCallContext(input);
-  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
-    input.timeoutMs,
-  );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
     env: process.env,
@@ -667,6 +664,10 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       return;
     }
     let settled = false;
+    const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
+      input.timeoutMs,
+      input.startupDeadlineMs,
+    );
     let timer: NodeJS.Timeout | undefined;
     const refreshTimeout = () => timer?.refresh();
     const wait = modelRunWaitOptions(opts, safeTimerTimeoutMs, refreshTimeout);

@@ -312,8 +312,8 @@ export async function prepareEmbeddedSessionState(params: {
         sessionKey,
       }),
     });
+    configuredPrompt = resolveConversationSystemPrompt({ cfg, conversation, recorded: true });
     if (sourceContext) {
-      configuredPrompt = resolveConversationSystemPrompt({ cfg, conversation, recorded: true });
       const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
       conversationPrompt = [
         deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
@@ -337,7 +337,7 @@ export async function prepareEmbeddedSessionState(params: {
     opts.inputProvenance?.kind === "inter_session" &&
     opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
-  if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
+  if (conversationPrompt || configuredPrompt || deliveryFormat || returnedResultPrompt) {
     const turnPrompt = [
       conversationPrompt,
       opts.extraSystemPrompt,

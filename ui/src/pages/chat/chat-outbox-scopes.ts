@@ -46,11 +46,9 @@ export function chatOutboxConversationKey(
 }
 
 export function chatOutboxDeliveryTarget(scope: StoredChatOutboxScope, item: ChatQueueItem) {
-  const reviewedRetry = item.retryLifecycleRevision !== undefined;
-  const storedSelection = item.routingSessionKey === undefined && !reviewedRetry;
+  const storedSelection = item.routingSessionKey === undefined;
   return {
     route: item.routingSessionKey ?? scope.sessionKey,
-    reviewedRetry,
     matches: storedSelection ? visibleStoredSessionMatches : visibleSessionMatches,
     keysMatch: storedSelection ? areStoredUiSessionKeysEquivalent : areUiSessionKeysEquivalent,
   };

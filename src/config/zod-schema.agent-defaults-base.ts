@@ -85,6 +85,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     .strictObject({
       decisionAssistance: z.boolean().optional(),
       usageRankedToolIndex: z.boolean().optional(),
+      skillWorkshopDecay: z.boolean().optional(),
       localModelLean: z.boolean().optional(),
     })
     .optional(),

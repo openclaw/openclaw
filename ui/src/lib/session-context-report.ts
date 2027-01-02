@@ -22,6 +22,7 @@ type SessionContextReportTarget = {
   model?: string;
   provider?: string;
   used?: number;
+  updatedAt?: number | null;
 };
 export type SessionCostTotal = {
   usd: number;
@@ -45,12 +46,14 @@ type Entry = {
   target: SessionContextReportTarget;
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
-  accepted?: number | null;
+  accepted?: SessionContextReportTarget;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
 const RETAINED_LIMIT = 32;
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
+const sameRevision = (left: SessionContextReportTarget, right: SessionContextReportTarget) =>
+  left.used === right.used && (left.updatedAt ?? null) === (right.updatedAt ?? null);
 const keyFor = (target: SessionContextReportTarget) =>
   JSON.stringify([
     target.sessionKey.trim(),
@@ -197,7 +200,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         entry.resolved = entry.target === target;
-        entry.accepted = usage && !settling ? (target.used ?? null) : undefined;
+        entry.accepted = usage && !settling ? target : undefined;
         if (sameInstance && (settling || unhydrated) && entry.resolved) {
           retryLater(key, entry);
         } else {
@@ -317,7 +320,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       const entry = entries.get(key);
       const snapshot =
         entry && gatewayPresentationScope(gateway).key === scope ? entry.snapshot : empty();
-      return snapshot.cost && !(entry?.resolved && entry.accepted === (target.used ?? null))
+      return snapshot.cost &&
+        !(entry?.resolved && entry.accepted && sameRevision(entry.accepted, target))
         ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
         : snapshot;
     },
@@ -341,7 +345,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           }),
         );
       }
-      if (entry.target.used !== target.used) {
+      if (!sameRevision(entry.target, target)) {
         entry.target = { ...target };
         entry.resolved = false;
         if (!entry.snapshot.failed) {

@@ -81,6 +81,7 @@ internal fun ChatDraftAttachments(
   attachments: List<PendingAttachment>,
   onRemove: (String) -> Unit,
   onRetry: (String) -> Unit,
+  loadPreview: (suspend (String, Int) -> ImageBitmap?)? = null,
 ) {
   val scroll = rememberScrollState()
   var shown by remember { mutableIntStateOf(attachments.size) }
@@ -106,7 +107,7 @@ internal fun ChatDraftAttachments(
       attachments.forEachIndexed { index, attachment ->
         key(attachment.id) {
           val peek = if (attachments.size > 1 && index != attachments.lastIndex) 48.dp else 0.dp
-          DraftAttachment(attachment, maximumWidth = available - peek, minimumWidth = minOf(available, 158.dp), onRemove = { onRemove(attachment.id) }, onRetry = { onRetry(attachment.id) })
+          DraftAttachment(attachment, maximumWidth = available - peek, minimumWidth = minOf(available, 158.dp), onRemove = { onRemove(attachment.id) }, onRetry = { onRetry(attachment.id) }, loadPreview = loadPreview)
         }
       }
     }
@@ -120,6 +121,7 @@ private fun DraftAttachment(
   minimumWidth: Dp,
   onRemove: () -> Unit,
   onRetry: () -> Unit,
+  loadPreview: (suspend (String, Int) -> ImageBitmap?)?,
 ) {
   val fontScale = LocalDensity.current.fontScale
   val height = maxOf(76.dp, 34.dp * fontScale + 14.dp)
@@ -128,7 +130,7 @@ private fun DraftAttachment(
   Box {
     val tile = Modifier.padding(top = 20.dp, end = 20.dp).height(height)
     if (attachment.isVisual) {
-      PhotoTile(attachment, name, onRetry, tile.width(height))
+      PhotoTile(attachment, name, onRetry, tile.width(height), loadPreview)
     } else {
       FileTile(attachment, name, onRetry, tile.width(IntrinsicSize.Max).widthIn(min = minimumWidth, max = maxOf(minimumWidth, minOf(maximumWidth, 218.dp * fontScale))))
     }
@@ -156,21 +158,32 @@ private fun PhotoTile(
   name: String,
   onRetry: () -> Unit,
   modifier: Modifier,
+  loadPreview: (suspend (String, Int) -> ImageBitmap?)? = null,
 ) {
   val ready = attachment.preparation == AttachmentPreparation.Ready
   val failed = attachment.preparation == AttachmentPreparation.Failed
   val video = attachment.mimeType.startsWith("video/", ignoreCase = true)
+  val base64State = if (ready && !video && attachment.base64.isNotEmpty()) rememberBase64ImageState(attachment.base64, Base64ImageSource.Composer) else null
   val image =
     when {
       !ready -> null
       video -> remember(attachment.videoThumbnailBase64) { attachment.videoThumbnailBase64?.let(::decodeBase64Bitmap)?.asImageBitmap() }
-      else -> rememberBase64ImageState(attachment.base64, Base64ImageSource.Composer).image
+      else -> base64State?.image
     }
   val context = LocalContext.current
   val previewPixels = with(LocalDensity.current) { 152.dp.roundToPx() }
-  val waitingUri = attachment.previewUri.takeUnless { ready }
-  val preview by produceState<ImageBitmap?>(null, waitingUri) { value = waitingUri?.let { loadImageBitmap(context, it, previewPixels, Scale.FILL) } }
-  val waiting = preview
+  val waitingUri = attachment.previewUri.takeIf { image == null }
+  var retainedPreview by remember(attachment.id) { mutableStateOf<ImageBitmap?>(null) }
+  val preview by produceState<ImageBitmap?>(retainedPreview, attachment.id, waitingUri) {
+    if (waitingUri != null) {
+      val loaded = loadPreview?.invoke(waitingUri, previewPixels) ?: loadImageBitmap(context, waitingUri, previewPixels, Scale.FILL)
+      loaded?.let {
+        retainedPreview = it
+        value = it
+      }
+    }
+  }
+  val waiting = preview ?: retainedPreview
   var viewing by remember { mutableStateOf(false) }
   var details by remember { mutableStateOf(false) }
   val description =
@@ -193,11 +206,12 @@ private fun PhotoTile(
       },
     contentAlignment = Alignment.Center,
   ) {
+    val showFallbackIcon = ready && (video || attachment.base64.isEmpty() || base64State?.failed == true)
     if (image != null) {
       Image(image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    } else if (waiting != null) {
+    } else if (waiting != null && !showFallbackIcon) {
       Image(waiting, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    } else if (ready) {
+    } else if (showFallbackIcon) {
       Icon(
         ImageVector.vectorResource(if (video) R.drawable.ic_symbol_videocam else R.drawable.ic_symbol_photo),
         contentDescription = null,

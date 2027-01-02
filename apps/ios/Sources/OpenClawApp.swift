@@ -662,6 +662,7 @@ struct OpenClawApp: App {
 
     init() {
         Self.installUncaughtExceptionLogger()
+        _ = InstanceIdentity.platformString
         GatewaySettingsStore.bootstrapPersistence()
         (UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard)
             .removeObject(forKey: "share.defaultInstruction")

@@ -860,7 +860,6 @@
   }
 
   &::before,
-  &:where(button) > svg,
   &:where(.chat-reply-attribution *) > .session-link-icon {
     position: absolute;
     inset-inline-start: 0.2em;

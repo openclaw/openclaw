@@ -22,6 +22,7 @@ import type {
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
+import { readHandoverSupervisor } from "../../config/sessions/session-entry-lineage.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
@@ -374,7 +375,8 @@ export async function prepareAgentRunDispatch(
           delivery?.oneWay === true &&
           controlUiVisible &&
           !params.delivery.deliver &&
-          params.sessionEntry?.spawnedBy !== delivery.source.sessionKey,
+          params.sessionEntry?.spawnedBy !== delivery.source.sessionKey &&
+          readHandoverSupervisor(params.sessionEntry) !== delivery.source.sessionKey,
         lifecycleGeneration: params.lifecycleGeneration,
         ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
         !params.request.deliver &&

@@ -15,13 +15,13 @@ import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent, handleMacControlClick } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
   canToggleSessionPin,
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
+import { canMoveSidebarSession } from "../lib/sessions/sidebar-move.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type {
@@ -150,22 +150,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const movable = createMemo(() => {
-    const row = session();
-    return (
-      !row.snapshot &&
-      !row.archived &&
-      !row.incognito &&
-      Boolean(row.sessionId) &&
+  const movable = createMemo(
+    () =>
       archiveAllowed() &&
-      readSessionMethodAccess(host().sessionDataContext?.gateway.snapshot, {
-        method: "sessions.patch",
-        params: { key: row.key, sidebarParentKey: row.key },
-        sessionScope: true,
-        session: row,
-      }).allowed
-    );
-  });
+      canMoveSidebarSession(session(), host().sessionDataContext?.gateway.snapshot),
+  );
   const rowDrag = (event: DragEvent) => {
     if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
