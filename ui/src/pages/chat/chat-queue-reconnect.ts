@@ -123,11 +123,7 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
 }
 
 function disconnectedSend(item: ChatQueueItem): ChatQueueItem {
-  return {
-    ...item,
-    sendState:
-      item.offlineTarget === "guarded" && item.retryAbortedAttempt ? "held" : "waiting-reconnect",
-  };
+  return { ...item, sendState: "waiting-reconnect" };
 }
 
 export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSessionHost) {

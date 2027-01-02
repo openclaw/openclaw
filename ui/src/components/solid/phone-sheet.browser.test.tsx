@@ -77,15 +77,18 @@ describe("PhoneSheet", () => {
     await phase(surface, "open");
     const panel = part("panel");
     const animate = panel.animate.bind(panel);
+    let slideEnd: Promise<Animation> | undefined;
     vi.spyOn(panel, "animate").mockImplementation((...args) => {
       const animation = animate(...args);
-      Object.defineProperty(animation, "finished", { value: new Promise(() => {}) });
+      animation.pause();
+      slideEnd = animation.finished;
       return animation;
     });
     vi.spyOn(panel, "getAnimations").mockReturnValue([]);
     expect(handle.hide()).toBe(true);
     await phase(surface, "hidden");
     expect(handle.overlay.open).toBe(false);
+    await expect(slideEnd).resolves.toBeInstanceOf(Animation);
 
     await userEvent.click(view.getByRole("button", { name: "Filters" }));
     await phase(surface, "open");

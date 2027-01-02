@@ -15,12 +15,8 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
-import {
-  hasValidQueuedRoutingSessionKey,
-  sameQueuedDeliveryVersion,
-} from "../../lib/chat/outbox-store-codec.ts";
+import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { withdrawQueuedChatInput } from "./chat-history-actions.ts";
 import {
@@ -47,7 +43,6 @@ import {
 } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { chatOfflineQueueStorageError, chatSendAdmissionHoldReason } from "./chat-send-support.ts";
 import {
@@ -472,50 +467,6 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     item.sendState === "sending" ||
     item.sendState === "waiting-model"
   ) {
-    return;
-  }
-  if (item.offlineTarget === "guarded" && item.retryAbortedAttempt) {
-    const owner = chatOutboxOwner(host);
-    const located = owner.locate(host, id);
-    if (
-      !userInitiated ||
-      !located?.durable ||
-      !item.sendRunId ||
-      item.sendState !== "held" ||
-      item.queueMode
-    ) {
-      return;
-    }
-    const decision = owner.admissions.beginRequest(host, located.scope, item.sendRunId);
-    const connected = captureChatConnectionOwner(host);
-    const current = () =>
-      connected() &&
-      !decision.signal.aborted &&
-      chatOutboxOwner(host) === owner &&
-      host.currentSessionId === item.sessionId &&
-      visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId);
-    try {
-      if (
-        !current() ||
-        (host.chatLoading && !(await waitForQueuedChatHistory(host, item, host.sessionKey)))
-      ) {
-        return;
-      }
-      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
-        await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
-      const latest = owner.locate(host, id);
-      if (!current() || !latest?.durable || !sameQueuedDeliveryVersion(latest.item, item)) {
-        return;
-      }
-      await scheduleStoredChatOutboxDrain(host, located.scope, chatOutboxDrainDependencies, id, {
-        routingSessionKey: host.sessionKey,
-        userInitiated,
-        canDispatch: current,
-        retryAbortedAttempt: item.retryAbortedAttempt,
-      });
-    } finally {
-      decision.release();
-    }
     return;
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
