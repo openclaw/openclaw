@@ -40,6 +40,23 @@ function isFireworksGlmModelId(modelId: string): boolean {
   return /^glm[-_.]/.test(lastSegment);
 }
 
+function resolveNativeStreamingUsage(
+  configured: ProviderResolveDynamicModelContext["providerConfig"],
+  modelId: string,
+  fallback?: { api?: string; baseUrl?: string; compat?: { supportsUsageInStreaming?: boolean } },
+) {
+  const selected = configured?.models?.find((row) => row.id.trim() === modelId);
+  const route = {
+    api: selected?.api ?? configured?.api ?? fallback?.api ?? "openai-completions",
+    baseUrl: selected?.baseUrl ?? configured?.baseUrl ?? fallback?.baseUrl ?? FIREWORKS_BASE_URL,
+  };
+  return isFireworksNativeModel(route)
+    ? (selected?.compat?.supportsUsageInStreaming ??
+        fallback?.compat?.supportsUsageInStreaming ??
+        true)
+    : undefined;
+}
+
 function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
   const modelId = ctx.modelId.trim();
   if (!modelId || isFireworksCatalogModelId(modelId)) {
@@ -55,10 +72,6 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
         match: () => true,
         templateIds: [FIREWORKS_DEFAULT_MODEL_ID],
         patch: ({ template }) => {
-          const route = {
-            api: ctx.providerConfig?.api ?? template?.api ?? "openai-completions",
-            baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? FIREWORKS_BASE_URL,
-          };
           const defaults = template
             ? undefined
             : {
@@ -67,17 +80,17 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
                 contextWindow: FIREWORKS_DEFAULT_CONTEXT_WINDOW,
                 maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
               };
-          if (!isFireworksNativeModel(route)) {
-            return defaults;
-          }
-          const selected = ctx.providerConfig?.models?.find((row) => row.id.trim() === modelId);
-          return {
-            ...defaults,
-            compat: {
-              ...template?.compat,
-              supportsUsageInStreaming: selected?.compat?.supportsUsageInStreaming ?? true,
+          const supportsUsageInStreaming = resolveNativeStreamingUsage(
+            ctx.providerConfig,
+            modelId,
+            {
+              api: template?.api,
+              baseUrl: template?.baseUrl,
             },
-          };
+          );
+          return supportsUsageInStreaming === undefined
+            ? defaults
+            : { ...defaults, compat: { ...template?.compat, supportsUsageInStreaming } };
         },
       },
     ],
@@ -125,13 +138,15 @@ export default defineSingleProviderPluginEntry({
         return model;
       }
       const providers = config?.models?.providers;
+      const providerId = provider ?? model.provider;
       const configured =
-        providers?.[provider] ??
-        Object.entries(providers ?? {}).find(([key]) => isFireworksProviderId(key))?.[1];
-      const selected = configured?.models?.find((row) => row.id.trim() === model.id);
+        providers?.[providerId] ??
+        Object.entries(providers ?? {}).find(
+          ([key]) => normalizeProviderId(key) === normalizeProviderId(providerId),
+        )?.[1];
       const normalized = applyModelCompatPatch(model, {
         supportsUsageInStreaming:
-          selected?.compat?.supportsUsageInStreaming ??
+          resolveNativeStreamingUsage(configured, model.id, model) ??
           model.compat?.supportsUsageInStreaming ??
           true,
         supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,

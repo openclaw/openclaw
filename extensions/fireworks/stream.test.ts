@@ -63,44 +63,63 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
   ).wrapStreamFn?.({ provider: model.provider, modelId: model.id, model, streamFn, sourceApi });
 }
 
-it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?, string?]>([
-  ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
-  ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
-  ["synthesized router", {}, { id: customId }, "synthetic-session"],
-  ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
-  ["templated proxy", {}, { id: customId, baseUrl: proxy, compat: {} }],
+type SavedOptOut = { id: string; provider?: string; baseUrl?: string };
+
+it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?, SavedOptOut?]>(
   [
-    "router independent of its template's opt-out",
-    {},
-    { id: customId, compat: {} },
-    "synthetic-session",
-    glmId,
+    ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
+    ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
+    ["synthesized router", {}, { id: customId }, "synthetic-session"],
+    ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
+    ["templated proxy", {}, { id: customId, baseUrl: proxy, compat: {} }],
+    [
+      "router independent of its template's opt-out",
+      {},
+      { id: customId, compat: {} },
+      "synthetic-session",
+      { id: glmId },
+    ],
+    ["configured router opt-out", {}, { id: customId }, "synthetic-session", { id: customId }],
+    ["configured catalog opt-out", {}, {}, "synthetic-session", { id: glmId }],
+    [
+      "native route with a proxy alias",
+      {},
+      {},
+      "synthetic-session",
+      { id: glmId, provider: "fireworks-ai", baseUrl: proxy },
+    ],
+    [
+      "native route with a different saved endpoint",
+      {},
+      {},
+      "synthetic-session",
+      { id: glmId, baseUrl: proxy },
+    ],
+    [
+      "stream usage opt-out",
+      {},
+      { compat: { supportsUsageInStreaming: false } },
+      "synthetic-session",
+    ],
+    ["non-streaming request", {}, { params: { streaming: false } }, "synthetic-session"],
+    ["disabled cache affinity", { cacheRetention: "none" }, {}],
+    ["no synthetic affinity without a session", { sessionId: undefined }, {}],
+    ["explicit capability opt-out", {}, { compat: { supportsPromptCacheKey: false } }],
+    ["no Fireworks affinity for a custom proxy", {}, { baseUrl: proxy }],
   ],
-  ["configured router opt-out", {}, { id: customId }, "synthetic-session", customId],
-  ["configured catalog opt-out", {}, {}, "synthetic-session", glmId],
-  [
-    "stream usage opt-out",
-    {},
-    { compat: { supportsUsageInStreaming: false } },
-    "synthetic-session",
-  ],
-  ["non-streaming request", {}, { params: { streaming: false } }, "synthetic-session"],
-  ["disabled cache affinity", { cacheRetention: "none" }, {}],
-  ["no synthetic affinity without a session", { sessionId: undefined }, {}],
-  ["explicit capability opt-out", {}, { compat: { supportsPromptCacheKey: false } }],
-  ["no Fireworks affinity for a custom proxy", {}, { baseUrl: proxy }],
-])("sends %s in the provider request", async (_name, options, overrides, affinity, optOutId) => {
+)("sends %s in the provider request", async (_name, options, overrides, affinity, optOut) => {
   const provider = await registerSingleProviderPlugin(plugin);
   const catalog = buildFireworksProvider();
   const template = catalog.models.find((row) => row.id === glmId);
   assert(template);
-  const config = optOutId
+  const config = optOut
     ? {
         models: {
           providers: {
-            fireworks: {
+            [optOut.provider ?? "fireworks"]: {
               ...catalog,
-              models: [{ ...template, id: optOutId, compat: { supportsUsageInStreaming: false } }],
+              baseUrl: optOut.baseUrl ?? catalog.baseUrl,
+              models: [{ ...template, id: optOut.id, compat: { supportsUsageInStreaming: false } }],
             },
           },
         },
@@ -118,7 +137,7 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
                     ...overrides,
                     id: glmId,
                     compat:
-                      optOutId === glmId ? { supportsUsageInStreaming: false } : overrides.compat,
+                      optOut?.id === glmId ? { supportsUsageInStreaming: false } : overrides.compat,
                   }),
                 ]
               : [],
@@ -162,7 +181,7 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
   expect(payload).not.toHaveProperty("prompt_cache_retention");
   if (
     overrides.baseUrl === proxy ||
-    optOutId === originalModel.id ||
+    (optOut?.id === originalModel.id && !optOut.baseUrl) ||
     overrides.compat?.supportsUsageInStreaming === false ||
     overrides.params?.streaming === false
   ) {
