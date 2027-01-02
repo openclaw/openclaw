@@ -221,7 +221,7 @@ it("does not trust provider codes as runtime coordination provenance", () => {
 
 it.each([
   ["ACPX_TOOL_OWNERSHIP_CHANGED", "ACP session tool ownership changed.", "tool binding changed"],
-  [ACPX_STALE_HANDLE, "ACP handle no longer owns this runtime record.", "was replaced"],
+  [ACPX_STALE_HANDLE, "ACP handle no longer owns this runtime record.", "A newer session replaced"],
   ["ACPX_GENERATION_SUPERSEDED", "ACP runtime operation was superseded by reset.", "was reset"],
   [
     "ACPX_PROCESS_LEASE_CONFLICT",

@@ -1565,9 +1565,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   async getStatus(
     input: Parameters<NonNullable<AcpRuntime["getStatus"]>>[0],
   ): Promise<AcpRuntimeStatus> {
-    return this.runWithOperationSnapshot(input.handle, (snapshot) =>
-      (snapshot.generation.delegate ?? this.delegate).getStatus(toAcpxResourceInput(input)),
-    );
+    return this.runWithOperationSnapshot(input.handle, async ({ generation }) => {
+      const delegate = generation.delegate ?? this.delegate;
+      try {
+        return await delegate.getStatus(toAcpxResourceInput(input));
+      } finally {
+        this.generationRegistry.assertCurrentGeneration(generation);
+      }
+    });
   }
 
   async setModel(input: Parameters<BaseAcpxRuntime["setModel"]>[0]): Promise<void> {

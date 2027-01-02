@@ -55,7 +55,7 @@ function getForeignAcpRuntimeError(value: unknown): {
   if (typeof code !== "string" || !ACP_ERROR_CODE_SET.has(code as AcpRuntimeErrorCode)) {
     return null;
   }
-  const detailCode = (value as { detailCode?: unknown }).detailCode;
+  const detailCode = "detailCode" in value ? value.detailCode : undefined;
   return {
     code: code as AcpRuntimeErrorCode,
     message: value.message,

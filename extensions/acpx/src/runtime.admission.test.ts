@@ -645,6 +645,40 @@ async function resetRuntime(id: string) {
 }
 
 describe("AcpxRuntime reset generation custody", () => {
+  it.each(["success", "failure"])(
+    "discards a status %s from a generation retired during the read",
+    async (outcome) => {
+      const { runtime, target, delegate, handle } = await resetRuntime("pending-status");
+      const status = createHeldCall(async () => {
+        if (outcome === "failure") {
+          throw new Error("ACP session not found");
+        }
+        return { backendSessionId: handle.backendSessionId };
+      });
+      vi.spyOn(delegate, "getStatus").mockImplementationOnce(status.call);
+      const pending = runtime.getStatus({ handle });
+      const rejected = expect(pending).rejects.toMatchObject({
+        detailCode: "ACPX_GENERATION_SUPERSEDED",
+      });
+      await atGate(status, [pending], runtime, async () => {
+        await runtime.prepareFreshSession(target);
+        status.release();
+        await rejected;
+      });
+    },
+  );
+
+  it("preserves a status failure when the generation stays current", async () => {
+    const { runtime, delegate, handle } = await resetRuntime("current-status");
+    const failure = new Error("ACP session not found");
+    vi.spyOn(delegate, "getStatus").mockRejectedValueOnce(failure);
+    try {
+      await expect(runtime.getStatus({ handle })).rejects.toBe(failure);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
   it("fences persistence from a runtime option that finishes after reset", async () => {
     const { runtime, wrappedStore, delegate, baseStore, oldRecord } =
       makePersistedRuntime("old-record");
