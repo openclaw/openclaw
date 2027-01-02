@@ -463,7 +463,7 @@ function proofConfig(params: {
         entries: {
           "first-turn-limit": {
             enabled: true,
-            hooks: { allowPromptInjection: true, allowConversationAccess: true },
+            hooks: { allowPromptModification: true, allowConversationAccess: true },
           },
         },
       }),

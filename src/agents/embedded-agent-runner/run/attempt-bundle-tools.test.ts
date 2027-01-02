@@ -630,10 +630,18 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   );
 
   it.each([
-    ["an unrestricted turn", undefined, [], ["server__read", "server__connect"]],
-    ["a turn limited to one tool", ["server__read"], [], ["server__read"]],
-    ["a taken name", undefined, ["server__connect"], ["server__read", "server__connect-2"]],
-  ])("keeps sign-in for the next turn within %s", async (_case, allow, core, expected) => {
+    ["an unrestricted turn", undefined, [], undefined, ["server__read", "server__connect"]],
+    ["a turn limited to one tool", ["server__read"], [], undefined, ["server__read"]],
+    [
+      "a taken name",
+      undefined,
+      ["server__connect"],
+      undefined,
+      ["server__read", "server__connect-2"],
+    ],
+    ["a plugin's limit to other tools", undefined, [], ["exec"], []],
+    ["a plugin's limit to sign-in", undefined, [], ["server__connect"], ["server__connect"]],
+  ])("keeps sign-in for the next turn within %s", async (_case, allow, core, hook, expected) => {
     const input = createInput([], core.map(createStubTool));
     if (allow) {
       setAllow(input, allow);
@@ -648,8 +656,15 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       },
       releaseLease: () => {},
     });
-    await prepare(input);
-    expect(input.preparedToolBase.sessionEventToolNamesRef).toEqual(expected);
+    const result = await prepare(input);
+    const names = input.preparedToolBase.sessionEventToolNamesRef;
+    expect(names).toEqual([]);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.filter((tool) => !hook || hook.includes(tool.name)),
+      hook,
+    );
+    expect(names).toEqual(expected);
   });
 
   it("refreshes retained tools and capability captures from each schema projection", async () => {
