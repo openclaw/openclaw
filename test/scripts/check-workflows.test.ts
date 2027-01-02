@@ -160,11 +160,24 @@ describe("check-workflows", () => {
   );
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
-    { store: "installed-secondary", expected: ["probe", "offline"], status: 7 },
+    { store: "installed-secondary", expected: ["probe", "checkout", "offline"], status: 7 },
+    {
+      store: "installed-secondary-misplaced",
+      expected: ["probe", "checkout", "offline"],
+      status: 7,
+    },
     { store: "installed-secondary-stale", expected: ["probe", "offline"], status: 7 },
-    { store: "installed-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
+    {
+      store: "installed-no-links",
+      expected: ["probe", "no-link", "checkout", "offline"],
+      status: 7,
+    },
     { store: "npm-no-links", expected: ["no-link", "probe", "checkout", "offline"], status: 7 },
-    { store: "installed-same-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
+    {
+      store: "installed-same-no-links",
+      expected: ["probe", "no-link", "checkout", "offline"],
+      status: 7,
+    },
     {
       store: "npm-same-no-links",
       expected: ["no-link", "probe", "checkout", "offline"],
@@ -204,7 +217,7 @@ describe("check-workflows", () => {
         const checkout = path.join(
           home,
           "repos",
-          store === "misplaced" ? "moved" : "990497df645efd94",
+          store.endsWith("misplaced") ? "moved" : "990497df645efd94",
         );
         mkdirSync(checkout, { recursive: true });
         if (store !== "missing-checkout-marker") {
@@ -239,8 +252,8 @@ describe("check-workflows", () => {
         "  exit 0",
         "fi",
         'if [ "$4" = validate-config ]; then',
-        '  test "$PREK_HOME" = "$EXPECTED_STORE" && test "$PREK_QUIET" = 0 && test "$#" = 5 && test -f "$5" || exit 25',
-        '  echo "$5" > validated',
+        '  test "$PREK_HOME" = "$PROBED_STORE" && test "$PREK_QUIET" = 0 && test "$#" = 5 && test -f "$5" || exit 25',
+        '  if [ "$PREK_HOME" = "$EXPECTED_STORE" ]; then echo "$5" > validated; fi',
         "  echo checkout >> calls",
         '  test -f "$PREK_HOME/repos/990497df645efd94/.prek-repo.json" || echo "warning: Skipped hooks from 1 uncached repository" >&2',
         store === "unverified" ? "  exit 0" : "  echo 'success: All configs are valid' >&2",
@@ -323,7 +336,8 @@ describe("check-workflows", () => {
         env: {
           PATH: bin,
           HOME: base,
-          EXPECTED_STORE: store === "installed-secondary-stale" ? configured : home,
+          PROBED_STORE: home,
+          EXPECTED_STORE: secondary && store !== "installed-secondary" ? configured : home,
           PREK_HOME: configured,
           PREK_QUIET: "1",
           SKIP: "zizmor",
@@ -3290,7 +3304,8 @@ describe("check-workflows", () => {
       expect(probe()).toBe("3.14");
       expect(probe("0.01")).toBeUndefined();
       expect(probe("10")).toBe("3.14");
-      for (const invalid of ["no", "0", "-1", "0.0001", "2147483.648"]) {
+      expect(probe("0.5000")).toBe("3.14");
+      for (const invalid of ["no", "0", "-1", "0.0001", "0.50001", "2147483.648"]) {
         expect(() => probe(invalid)).toThrow("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS");
       }
     },
@@ -3414,6 +3429,11 @@ describe("check-workflows", () => {
           }
           expect(probe).not.toHaveBeenCalled();
           git(["tag", "-d", abbreviated]);
+          git(["-c", "tag.gpgSign=false", "tag", abbreviated]);
+          update.prepare("UPDATE repos SET ref = ?").run(abbreviated);
+          expect(resolveCachedHook({ ...hook, revision: abbreviated }, () => true)).toEqual(
+            expected,
+          );
           update.prepare("UPDATE repos SET ref = ?").run(revision);
           writeFileSync(state, '{"additional_dependencies":["other"]}');
         }

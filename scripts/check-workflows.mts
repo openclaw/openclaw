@@ -34,8 +34,7 @@ import {
   matchesVersion,
   pinnedActionlintBuild,
   acquireNpmPrek,
-  cachedPrekAvailable,
-  npmPrek,
+  prekSpawnSpec,
   PREK_VERSION,
   stageZizmor,
   withConfiguredHook,
@@ -796,11 +795,10 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   }
   const local = installedPrek(env);
   const packaged = !local && hasPrekPackage();
-  const warm = packaged ? cachedPrekConfig(configText, plan.cache) : undefined;
-  const offline = Boolean(warm && cachedPrekAvailable(env, warm));
+  const warm = packaged ? cachedPrekConfig(configText, plan.cache, env) : undefined;
   const scan = (runner: typeof local) => {
     const config =
-      (runner ? cachedPrekConfig(configText, plan.cache) : warm) ??
+      (runner ? cachedPrekConfig(configText, plan.cache, env, runner) : warm) ??
       preparePrekConfig(configText, plan.cache);
     if (!config) {
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
@@ -809,7 +807,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     const { home, file } = config;
     const args = ["run", "--config", file, tool, "--files0-from", "-"];
     const hookEnv = { ...env, PREK_HOME: home };
-    if (!runner && !offline && !acquireNpmPrek(hookEnv)) {
+    if (!runner && !warm && !acquireNpmPrek(hookEnv)) {
       console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
       return runHookRunner(plan, selected, env, undefined);
     }
@@ -818,7 +816,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   if (!local && !packaged) {
     return runStockBuild(plan, selected, (command) => scan({ command, args: [] }), env);
   }
-  if (!local && !offline && runInstalledHook(plan, selected, env)) {
+  if (!local && !warm && runInstalledHook(plan, selected, env)) {
     return;
   }
   scan(local);
@@ -831,9 +829,7 @@ function runPrek(
   selected: string[],
   tool: HookCache["tool"],
 ) {
-  const spec = local
-    ? { command: local.command, args: [...local.args, ...args], options: { env } }
-    : npmPrek(env, args, true);
+  const spec = prekSpawnSpec(env, args, local);
   return withPrekUmask(process.platform, () => {
     const listing = args[0] === "list";
     const result = spawnSync(spec.command, spec.args, {

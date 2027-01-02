@@ -492,12 +492,16 @@ export function installedPrek(env: NodeJS.ProcessEnv, platform = process.platfor
   return undefined;
 }
 
-export function npmPrek(
+export function prekSpawnSpec(
   env: NodeJS.ProcessEnv,
   args: string[],
-  offline: boolean,
+  local: ReturnType<typeof installedPrek>,
+  offline = true,
   platform = process.platform,
 ) {
+  if (local) {
+    return { command: local.command, args: [...local.args, ...args], options: { env } };
+  }
   return createPnpmRunnerSpawnSpec({
     env,
     platform,
@@ -516,15 +520,16 @@ export function withPrekUmask<T>(platform: NodeJS.Platform, run: () => T): T {
   }
 }
 
-function probeNpmPrek(
+function probePrek(
   env: NodeJS.ProcessEnv,
   args: string[],
+  local: ReturnType<typeof installedPrek>,
   offline: boolean,
   platform: NodeJS.Platform,
 ) {
-  let spec: ReturnType<typeof npmPrek>;
+  let spec: ReturnType<typeof prekSpawnSpec>;
   try {
-    spec = npmPrek({ ...env, PREK_QUIET: "0" }, args, offline, platform);
+    spec = prekSpawnSpec({ ...env, PREK_QUIET: "0" }, args, local, offline, platform);
   } catch {
     return undefined;
   }
@@ -542,7 +547,7 @@ function isPinnedPrek(output: string) {
 }
 
 export function acquireNpmPrek(env: NodeJS.ProcessEnv) {
-  const version = probeNpmPrek(env, ["--version"], false, process.platform);
+  const version = probePrek(env, ["--version"], undefined, false, process.platform);
   if (version?.signal) {
     throw new Error(`prek acquisition stopped by ${version.signal}`);
   }
@@ -555,16 +560,21 @@ export function acquireNpmPrek(env: NodeJS.ProcessEnv) {
   return true;
 }
 
+type PrekConfig = { home: string; file: string };
+
 export function cachedPrekAvailable(
   env: NodeJS.ProcessEnv,
-  { home, file }: NonNullable<ReturnType<typeof cachedPrekConfig>>,
+  { home, file }: PrekConfig,
   platform = process.platform,
+  local?: ReturnType<typeof installedPrek>,
 ) {
   const probe = (...args: string[]) =>
-    probeNpmPrek({ ...env, PREK_HOME: home }, args, true, platform);
-  const version = probe("--version");
-  if (version?.status !== 0 || !isPinnedPrek(version.stdout)) {
-    return false;
+    probePrek({ ...env, PREK_HOME: home }, args, local, true, platform);
+  if (!local) {
+    const version = probe("--version");
+    if (version?.status !== 0 || !isPinnedPrek(version.stdout)) {
+      return false;
+    }
   }
   const config = probe("validate-config", file);
   if (config?.status !== 0) {
@@ -952,9 +962,9 @@ function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
     return fallbackMs;
   }
   const ms = Math.round(Number(value) * 1000);
-  if (!/^(?:\d+|\d*\.\d{1,3})$/u.test(value) || !(ms >= 1 && ms <= 2_147_483_647)) {
+  if (!/^(?:\d+|\d*\.\d{1,3}0*)$/u.test(value) || !(ms >= 1 && ms <= 2_147_483_647)) {
     throw new Error(
-      "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS must be 0.001 to 2147483.647 seconds with at most three decimal places",
+      "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS must be 0.001 to 2147483.647 seconds at millisecond precision",
     );
   }
   return ms;
@@ -1695,35 +1705,51 @@ function* prekHomes() {
   }
 }
 
-function selectPrekConfig(contents: string, hook: GoHook, cachedOnly: boolean) {
+function selectPrekConfig(
+  contents: string,
+  hook: GoHook,
+  accept?: (config: PrekConfig) => boolean,
+) {
   const bytes = Buffer.from(contents);
   let verificationFailed = false;
   let warmHome: string | undefined;
   for (const dir of prekHomes()) {
-    const store = tryToolInstall(() => protectedPrekHome(dir, hook, cachedOnly && !warmHome));
-    const file = store && tryToolInstall(() => writeHookConfig(store.home, bytes));
-    if (store && file) {
-      return { home: warmHome ?? store.home, file };
+    const store = tryToolInstall(() => protectedPrekHome(dir, hook, Boolean(accept && !warmHome)));
+    if (!store) {
+      verificationFailed ||= store === undefined;
+      continue;
     }
-    if (store?.warm && !warmHome && file === null) {
+    let file = tryToolInstall(() => writeHookConfig(store.home, bytes));
+    if (store.warm && !warmHome && file === null) {
       warmHome = store.home;
-      const separate = tryToolInstall(() => writeHookConfig(privateHookHome(), bytes));
-      if (separate) {
-        return { home: warmHome, file: separate };
+      file = tryToolInstall(() => writeHookConfig(privateHookHome(), bytes));
+    }
+    if (file) {
+      const config = { home: warmHome ?? store.home, file };
+      if (!accept || accept(config)) {
+        return config;
       }
+      warmHome = undefined;
     }
     verificationFailed ||= file === undefined;
   }
   return verificationFailed ? undefined : null;
 }
 
-export function cachedPrekConfig(contents: string, hook: GoHook) {
-  return selectPrekConfig(contents, hook, true);
+export function cachedPrekConfig(
+  contents: string,
+  hook: GoHook,
+  env: NodeJS.ProcessEnv,
+  local?: ReturnType<typeof installedPrek>,
+) {
+  return selectPrekConfig(contents, hook, (config) =>
+    cachedPrekAvailable(env, config, process.platform, local),
+  );
 }
 
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */
 export function preparePrekConfig(contents: string, hook: GoHook) {
-  const config = selectPrekConfig(contents, hook, false);
+  const config = selectPrekConfig(contents, hook);
   if (config !== undefined) {
     return config;
   }
@@ -1888,7 +1914,9 @@ function matchesHookRevision(checkout: string, revision: string) {
     head.startsWith(revision.toLowerCase())
   ) {
     const matches = hookGit(checkout, ["rev-parse", "--disambiguate=" + revision]);
-    return matches.status === 0 && matches.stdout.trim() === head && commit(revision) === head;
+    if (matches.status === 0 && matches.stdout.trim() === head && commit(revision) === head) {
+      return true;
+    }
   }
   const ref = "refs/tags/" + revision;
   if (
