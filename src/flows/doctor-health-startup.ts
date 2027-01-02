@@ -151,9 +151,19 @@ export async function prepareDoctorHealthFlow(
         await import("../commands/doctor-tailscale.js");
       return inspectDoctorTailscalePrerequisite(config);
     });
-    if (prerequisite) {
+    const schedulerDisabled =
+      options.json !== true && config.gateway?.mode !== "remote" && config.cron?.enabled === false;
+    if (prerequisite || schedulerDisabled) {
       const { note } = await import("../../packages/terminal-core/src/note.js");
-      note(prerequisite, "Gateway startup prerequisite");
+      if (prerequisite) {
+        note(prerequisite, "Gateway startup prerequisite");
+      }
+      if (schedulerDisabled) {
+        note(
+          "Scheduled automations are disabled in this Gateway's config (cron.enabled: false).",
+          "Automation scheduler",
+        );
+      }
     }
   }
   return { effectiveRuntime, repairRuntime, stateDirExistedAtStart, root };
