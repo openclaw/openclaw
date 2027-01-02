@@ -1,6 +1,7 @@
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
@@ -389,17 +390,19 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         if (pending) {
           await (drained ??= createDeferredCore()).promise;
         }
-        await pool.closeResources(String(captureId));
-        await releaseRoot();
+        const errors: unknown[] = [];
+        await pool.closeResources(String(captureId)).catch((error: unknown) => errors.push(error));
+        await releaseRoot().catch((error: unknown) => errors.push(error));
         shared.clients.delete(captureId);
         if (!shared.clients.size) {
           if (owner.pool === shared) {
             owner.pool = undefined;
           }
-          await pool.close();
+          await pool.close().catch((error: unknown) => errors.push(error));
         }
-        owner.clients.delete(close);
+        throwCollectedErrors(errors, "Plugin preparation cleanup failed");
       } finally {
+        owner.clients.delete(close);
         port1.close();
       }
     })());

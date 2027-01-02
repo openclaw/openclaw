@@ -566,6 +566,7 @@ function disposeAdmissionState(state: AdmissionState): Promise<void> {
       await state.inspectionNativeEsm?.dispose?.();
     } finally {
       await settlePluginNativeAdmissionPublications(state);
+      await Promise.all(state.retiring);
       for (const release of state.pins.values()) {
         release();
       }
@@ -621,7 +622,7 @@ function retireInvalidatedScopesIfIdle(state: AdmissionState): Promise<void> | u
     scopes.clear();
     return undefined;
   }
-  const retirement = trackBackgroundPromise(state, disposeAdmissionState(state));
+  const retirement = disposeAdmissionState(state).catch(warnNativeCaptureCleanup);
   for (const scope of scopes) {
     trackScopeRetirement(scope, retirement);
   }
@@ -650,14 +651,20 @@ export function retainNativePath(state: AdmissionState, filename: string): void 
 }
 
 export async function settlePluginNativeAdmissions(cache = getPluginCache()): Promise<void> {
-  for (const state of cache.sourceAdmissions?.views.values() ?? []) {
-    await settlePluginNativeAdmissionState(state);
+  const scope = cache.sourceAdmissions;
+  if (!scope) {
+    return;
   }
-  const retiring = cache.sourceAdmissions?.retiring;
-  if (retiring) {
-    while (retiring.size > 0) {
-      await Promise.all(retiring);
+  for (const state of scope.held) {
+    if (state.invalidatedScopes.has(scope)) {
+      await Promise.all(state.pending);
+      await Promise.all(state.retiring);
+    } else {
+      await settlePluginNativeAdmissionState(state);
     }
+  }
+  while (scope.retiring.size > 0) {
+    await Promise.all(scope.retiring);
   }
 }
 
@@ -674,6 +681,7 @@ export async function settlePluginNativeAdmissionPublications(
 export async function settlePluginNativeAdmissionState(state: AdmissionState): Promise<void> {
   await settlePluginNativeAdmissionPublications(state);
   await Promise.all(state.retiring);
+  await state.disposal;
 }
 
 export function queuePluginNativeAdmissionPublication(
@@ -703,7 +711,7 @@ export function queuePluginNativeAdmissionPublication(
         process.emitWarning(`Plugin source receipt was not recorded: ${String(error)}`);
       } finally {
         state.inFlightPublications.delete(data.receipt);
-        await disposeNativeRootsAsync([
+        retireNativeRootsInBackground(state, [
           ...pruneObsoleteAdmissionState(state, collectReceiptCandidates([data.receipt]), true),
           ...evictIdleUnindexedReceipts(state),
         ]);
