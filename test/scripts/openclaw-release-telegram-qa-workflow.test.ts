@@ -429,8 +429,6 @@ describe("release Telegram QA workflow", () => {
     expect(run.match(/^\s+run_candidate_telegram_qa \\$/gmu)).toHaveLength(2);
     const root = tempDirs.make("openclaw-telegram-candidate-");
     mkdirSync(join(root, "dist"));
-    // v2026.12.27 checks the trusted skill for all three files before taking a lease.
-    // Keep the fixture free of any skill so falling back to the candidate cannot pass.
     writeFileSync(
       join(root, "dist", "index.js"),
       `
