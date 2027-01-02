@@ -29,7 +29,7 @@ describe("registerLogsCli forced-color diagnostics", () => {
     buildGatewayConnectionDetails.mockReturnValue({ url, urlSource: "cli", message: "" });
     callGatewayFromCli
       .mockRejectedValueOnce(new Error("gateway closed (1006): connection lost"))
-      .mockResolvedValueOnce({ lines: [] })
+      .mockResolvedValueOnce({ file: "/tmp/openclaw.log", cursor: 0, size: 0, lines: [] })
       .mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:1"));
 
     await runLogsCli([

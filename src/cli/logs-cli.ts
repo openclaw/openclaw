@@ -9,19 +9,19 @@ import {
   resolveIntegerOption,
   resolvePositiveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
-import {
-  hasNonEmptyString,
-  normalizeLowercaseStringOrEmpty,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { Value } from "typebox/value";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
-import type { LogsTailResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import {
+  LogsTailResultSchema,
+  type LogsTailResult,
+} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
@@ -108,66 +108,6 @@ const LOGS_MAX_BYTES = 1_000_000;
 const INVALID_LOGS_TAIL_REPLY =
   "Gateway logs.tail reply did not include a valid log page. Try again, or contact the Gateway administrator if the problem persists.";
 
-function isOptionalNonNegativeInteger(value: unknown): boolean {
-  return (
-    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
-  );
-}
-
-function isOptionalCursor(value: unknown): boolean {
-  return isOptionalNonNegativeInteger(value) || value === undefined || typeof value === "string";
-}
-
-function isOptionalBoolean(value: unknown): boolean {
-  return value === undefined || typeof value === "boolean";
-}
-
-function isOptionalString(value: unknown): boolean {
-  return value === undefined || typeof value === "string";
-}
-
-function isLogsTailPayload(reply: unknown): reply is LogsTailPayload {
-  if (!isRecord(reply) || !isStringArray(reply.lines)) {
-    return false;
-  }
-  if (reply.file !== undefined && !hasNonEmptyString(reply.file)) {
-    return false;
-  }
-  if (
-    !isOptionalCursor(reply.cursor) ||
-    !isOptionalNonNegativeInteger(reply.size) ||
-    !isOptionalNonNegativeInteger(reply.skippedBytes) ||
-    !isOptionalBoolean(reply.truncated) ||
-    !isOptionalBoolean(reply.reset) ||
-    !isOptionalBoolean(reply.localFallback) ||
-    !isOptionalString(reply.source)
-  ) {
-    return false;
-  }
-  if (
-    reply.sourceKind !== undefined &&
-    reply.sourceKind !== "file" &&
-    reply.sourceKind !== "journal"
-  ) {
-    return false;
-  }
-  if (reply.service !== undefined) {
-    if (!isRecord(reply.service)) {
-      return false;
-    }
-    if (
-      reply.service.pid !== undefined &&
-      (typeof reply.service.pid !== "number" || !Number.isFinite(reply.service.pid))
-    ) {
-      return false;
-    }
-    if (!isOptionalString(reply.service.unit)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
   gatewayCursor: number | undefined,
@@ -191,7 +131,7 @@ async function fetchGatewayLogs(
     params.follow,
   );
   params.signal?.throwIfAborted();
-  if (!isLogsTailPayload(payload)) {
+  if (!Value.Check(LogsTailResultSchema, payload)) {
     throwExpectedCliError(INVALID_LOGS_TAIL_REPLY);
   }
   return payload;

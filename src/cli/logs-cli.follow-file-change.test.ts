@@ -48,6 +48,7 @@ describe("logs cli follow across Gateway log-file changes", () => {
       readLogs.mockResolvedValueOnce({
         file: "/tmp/old.log",
         cursor: 10,
+        size: 0,
         lines: ["old file line"],
       });
       if (bridge) {
@@ -72,6 +73,7 @@ describe("logs cli follow across Gateway log-file changes", () => {
         return {
           file: "/tmp/new.log",
           cursor: cursor === 40 ? 50 : 40,
+          size: 0,
           lines:
             cursor === 40
               ? ["appended line"]
