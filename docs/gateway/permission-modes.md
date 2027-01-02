@@ -49,7 +49,7 @@ With **Agent default** selected, the picker shows the matching mode when there i
 
 ## Change permissions during a task
 
-Choose a mode from the chat composer's **Permissions** menu.
+Choose a mode from the chat composer's **Permissions** menu. If you change permissions during a Codex or CLI turn, a brief notice confirms when the new permissions will apply.
 
 | Runtime                | When the change applies                                            |
 | ---------------------- | ------------------------------------------------------------------ |

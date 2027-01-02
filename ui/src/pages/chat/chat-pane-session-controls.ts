@@ -244,6 +244,10 @@ export function renderChatPaneComposerControls(params: {
         session: selectedChatSessionRow(state),
       },
     ).allowed;
+  const appliesNextTurn =
+    selectedSession?.hasActiveRun === true &&
+    selectedSession.agentRuntime !== undefined &&
+    selectedSession.agentRuntime.id !== "openclaw";
   const pendingChange = selection.pending;
   const currentChange =
     pendingChange?.expectedSessionId === expectedSessionId &&
@@ -480,10 +484,7 @@ export function renderChatPaneComposerControls(params: {
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
-      appliesNextTurn:
-        selectedSession?.hasActiveRun === true &&
-        selectedSession.agentRuntime !== undefined &&
-        selectedSession.agentRuntime.id !== "openclaw",
+      appliesNextTurn,
       onSelect: async (permissionMode) => {
         const activeChange = selection.pending;
         if (
@@ -522,6 +523,25 @@ export function renderChatPaneComposerControls(params: {
               t("chat.permissionControls.refreshFailed"),
               patched.listRefreshError,
             );
+          } else if (
+            appliesNextTurn &&
+            ownsOutcome() &&
+            patched.permissionModeAppliedToRun === false
+          ) {
+            const current = selectedChatSessionRow(state);
+            const runId = selectedSession.activeRunIds?.[0];
+            if (
+              current?.hasActiveRun &&
+              (runId
+                ? current.activeRunIds?.includes(runId)
+                : current.startedAt === selectedSession.startedAt)
+            ) {
+              showToast({
+                severity: "info",
+                dedupeKey: "chat-permission-next-turn",
+                message: t("chat.permissionControls.savedForNextTurn"),
+              });
+            }
           }
         } catch (error) {
           if (!ownsRoute() || !ownsOutcome()) {

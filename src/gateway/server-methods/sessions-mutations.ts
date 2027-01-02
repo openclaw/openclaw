@@ -332,6 +332,9 @@ function createSessionPatchHandler(
         true,
         {
           ...result,
+          ...(outcome.applied && prepared.fullPatch.permissionMode !== undefined
+            ? { permissionModeAppliedToRun: Boolean(prepared.permissionChange) }
+            : {}),
           ...(outcome.archiveUndoToken ? { archiveUndoToken: outcome.archiveUndoToken } : {}),
           ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
         },

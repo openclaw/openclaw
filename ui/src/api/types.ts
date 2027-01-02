@@ -172,7 +172,7 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   elevatedLevel?: string;
 }> &
   Pick<GatewayWireSessionsPatchResult, "resolved"> &
-  Pick<ProtocolSessionsPatchResult, "automationPause">;
+  Pick<ProtocolSessionsPatchResult, "automationPause" | "permissionModeAppliedToRun">;
 
 export type { SessionsUsageResult } from "../pages/usage/data-types.ts";
 

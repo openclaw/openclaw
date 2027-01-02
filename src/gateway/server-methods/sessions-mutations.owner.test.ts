@@ -359,7 +359,10 @@ describe("sessions.patch", () => {
             key: sessionKey,
             permissionMode: "read-only",
           });
-          expectSuccess(respond, expect.any(Object));
+          expectSuccess(
+            respond,
+            expect.objectContaining({ permissionModeAppliedToRun: selectedActive }),
+          );
           expect(readEntry(state.env, sessionKey)?.permissionMode).toBe("read-only");
           expect(readEntry(state.env, sessionKey)?.fullAccessConsentSessionId).toBeUndefined();
           expect(handles[0]!.applyPermissionMode).toHaveBeenCalledTimes(selectedActive ? 1 : 0);
