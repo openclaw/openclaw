@@ -32,6 +32,7 @@ const asks = [
   "QUEUED_ASK",
   "JOINED_ASK",
   "RESTARTED_ASK",
+  "RESTARTED_SKILL",
   "MEMBER_ASK",
   "MEMBER_EDIT",
   "DEMOTED_EDIT",
@@ -92,14 +93,24 @@ it(
         .slice(markerAt + 1)
         .filter(({ type }) => type === "function_call_output");
       const edits = marker?.endsWith("_EDIT") === true;
+      const skill = marker === "RESTARTED_SKILL";
       if (marker) {
         reachedModel.add(marker);
       }
       if (marker?.startsWith("HOLD_")) {
         holding.add(marker);
-        await (marker === "HOLD_RESTARTED_ASK" ? restarted : release).promise;
-      } else if (marker && outputs.length === (edits ? 1 : 2)) {
+        await (marker.startsWith("HOLD_RESTARTED") ? restarted : release).promise;
+      } else if (marker && outputs.length === (edits || skill ? 1 : 2)) {
         results.set(marker, JSON.stringify(outputs));
+      } else if (skill) {
+        writeToolCall(response, "skill_library", {
+          action: "create",
+          target: "personal",
+          name: "weekly-report",
+          proposal_content:
+            "---\nname: weekly-report\ndescription: Write the weekly report\n---\n\nWrite it.\n",
+        });
+        return;
       } else if (marker && !edits && outputs.length === 0) {
         writeToolCall(response, "automations", { action: "plan", names: [marker] });
         return;
@@ -156,7 +167,11 @@ it(
       agents: { defaults: { ...defaults, utilityModel: "" } },
       models,
       plugins: { enabled: false, slots: { memory: "none" } },
-      tools: { allow: ["automations"], codeMode: { enabled: false }, toolSearch: false },
+      tools: {
+        allow: ["automations", "skill_library"],
+        codeMode: { enabled: false },
+        toolSearch: false,
+      },
       gateway: {
         auth,
         trustedProxies: ["127.0.0.1", "::1"],
@@ -262,6 +277,7 @@ it(
     await send(first.admin, "QUEUED_ASK", "QUEUED_ASK");
     await send(first.admin, "JOINED_ASK", "JOINED_ASK", "steer");
     await send(first.admin, "RESTARTED_ASK", "RESTARTED_ASK");
+    await send(member, "RESTARTED_SKILL", "RESTARTED_SKILL");
     await send(member, "MEMBER_ASK", "MEMBER_ASK");
     await send(member, "MEMBER_EDIT", "MEMBER_EDIT");
     await send(demoted, "DEMOTED_EDIT", "DEMOTED_EDIT");
@@ -270,7 +286,9 @@ it(
     setUserProfileRole(profiles.demoted, "member");
     setUserProfileRole(profiles.ended, "reader");
     release.resolve();
-    const beforeRestart = waiting.filter((ask) => !["RESTARTED_ASK", "ENDED_ASK"].includes(ask));
+    const beforeRestart = waiting.filter(
+      (ask) => !["RESTARTED_ASK", "RESTARTED_SKILL", "ENDED_ASK"].includes(ask),
+    );
     await expect
       .poll(() => beforeRestart.filter((ask) => !results.has(ask)), { timeout: 60_000 })
       .toEqual([]);
@@ -283,6 +301,16 @@ it(
     restarted.resolve();
     const second = await start();
     await expect.poll(() => results.has("RESTARTED_ASK"), { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => results.get("RESTARTED_SKILL"), { timeout: 60_000 }).toBeDefined();
+    const author = await second.connect("member", memberScopes);
+    const library = await author.request<{ entries: { slug: string; ownerProfileId: string }[] }>(
+      "skills.library.list",
+      {},
+    );
+    expect(library.entries, results.get("RESTARTED_SKILL")).toEqual([
+      expect.objectContaining({ slug: "weekly-report", ownerProfileId: profiles.member }),
+    ]);
+    await disconnectGatewayClient(author);
 
     const saved = await jobs(second.admin);
     const owners = Object.fromEntries(saved.map((job) => [job.name, job.ownerProfileId]));
