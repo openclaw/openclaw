@@ -20,7 +20,7 @@ function unknownStatus(container: SandboxContainerInfo) {
   if (container.unknownReason === "docker-identity") {
     return "unknown (Docker container identity unverified)";
   }
-  if (container.inspectionFailure) {
+  if (container.unknownReason === "docker-inspection") {
     return "unknown (Docker inspection failed)";
   }
   if (container.backendId === "ssh" || container.backendId === "openshell") {

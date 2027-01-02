@@ -73,7 +73,7 @@ it.skipIf(process.platform === "win32")(
       await import("../workspace-filesystem.worker.js");
     const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
     const { root, sandbox: dir } = await workspaceFixture();
-    await fs.chmod(root, 0o775);
+    await fs.chmod(root, process.platform === "linux" ? 0o2775 : 0o775);
     const canonical = await fs.realpath(root);
     const parent = await fs.stat(canonical);
     let restore: string | undefined;
@@ -103,7 +103,8 @@ it.skipIf(process.platform === "win32")(
     expect((await prepare()).type).toBe("workspace");
     const child = await stat(dir);
     expect(child.gid).toBe(parent.gid);
-    expect(child.mode & 0o072).toBe(0o070);
+    expect(child.mode & 0o2072).toBe(process.platform === "linux" ? 0o2070 : 0o070);
+    await fs.chmod(root, 0o775);
     await fs.rmdir(dir);
     expect((await prepare("worker")).type).toBe("workspace");
     expect((await stat(dir)).mode).toBe((await stat(path.join(root, "seed"))).mode);

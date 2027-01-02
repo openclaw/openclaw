@@ -61,6 +61,16 @@ export type SandboxRegistryWrite =
 type SandboxRegistryRow = Selectable<DB["sandbox_registry_entries"]>;
 type SandboxRegistryDatabase = Pick<DB, "sandbox_registry_entries">;
 
+function registryKinds(kind: string) {
+  return [kind, `retained-${kind}`];
+}
+
+function logicalRegistryRow(row: SandboxRegistryRow): SandboxRegistryRow {
+  return row.registry_kind.startsWith("retained-")
+    ? { ...row, registry_kind: row.registry_kind.slice("retained-".length) }
+    : row;
+}
+
 function rowToUpdate(row: SandboxRegistryInsert): Updateable<DB["sandbox_registry_entries"]> {
   const { registry_kind: _registryKind, container_name: _containerName, ...update } = row;
   return update;
@@ -174,7 +184,7 @@ function insertSandboxRegistryRowInDatabase(
       )
       .returningAll(),
   );
-  sandboxRegistryPublication.stage(db, rows);
+  sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow));
 }
 
 function assertSandboxRegistryReservationCurrent(
@@ -249,16 +259,17 @@ function removeRegistryRowInDatabase(
   db: EngineConnection,
   kind: "container" | "browser",
   containerName: string,
+  includeRetained = false,
 ): void {
   const { rows } = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<SandboxRegistryDatabase>(db)
       .deleteFrom("sandbox_registry_entries")
-      .where("registry_kind", "=", kind)
+      .where("registry_kind", "in", includeRetained ? registryKinds(kind) : [kind])
       .where("container_name", "=", containerName)
       .returningAll(),
   );
-  sandboxRegistryPublication.stage(db, rows, true);
+  sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow), true);
 }
 
 export function writeSandboxRegistryInDatabase(
@@ -284,24 +295,33 @@ export function writeSandboxRegistryInDatabase(
       ) {
         throw new Error("Shared runtime identity changed.");
       }
-      insertSandboxRegistryRowInDatabase(
-        db,
+      const bound =
         "cdpPort" in current
           ? browserEntryToRow({ ...current, ...write.binding })
-          : containerEntryToRow({ ...current, ...write.binding }),
+          : containerEntryToRow({ ...current, ...write.binding });
+      const { rows } = executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<SandboxRegistryDatabase>(db)
+          .updateTable("sandbox_registry_entries")
+          .set(bound)
+          .where("registry_kind", "in", registryKinds(kind))
+          .where("container_name", "=", entry.containerName)
+          .returningAll(),
       );
+      sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow));
       return;
     }
-    removeRegistryRowInDatabase(db, kind, entry.containerName);
+    removeRegistryRowInDatabase(db, kind, entry.containerName, current.retainedParent);
     return;
   }
   if (write.operation === "updateBrowser") {
     const { entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, "browser", entry.containerName);
-    insertSandboxRegistryRowInDatabase(
-      db,
-      browserEntryToRow(entry, row ? rowToBrowserEntry(row) : null),
-    );
+    const existing = row ? rowToBrowserEntry(row) : null;
+    if (existing?.retainedParent) {
+      throw new Error("The original shared browser is retained for recovery.");
+    }
+    insertSandboxRegistryRowInDatabase(db, browserEntryToRow(entry, existing));
     return;
   }
   if (write.operation === "removeBrowser") {
@@ -323,6 +343,9 @@ export function writeSandboxRegistryInDatabase(
   const row = readSandboxRegistryRowInDatabase(db, "container", entry.containerName);
   const existing = row ? rowToContainerEntry(row) : null;
   if (write.operation === "update") {
+    if (existing?.retainedParent) {
+      throw new Error("The original shared sandbox is retained for recovery.");
+    }
     if (entry.runtimeState === "pending" && existing?.runtimeState !== undefined) {
       assertSandboxRegistryReservationCurrent(existing, entry);
     }
@@ -408,7 +431,7 @@ function registryEntryToRow({
   | { kind: "container"; next: SandboxRegistryEntry }
   | { kind: "browser"; next: SandboxBrowserRegistryEntry }) {
   return {
-    registry_kind: kind,
+    registry_kind: next.retainedParent ? `retained-${kind}` : kind,
     container_name: next.containerName,
     session_key: next.sessionKey,
     backend_id: kind === "container" ? (next.backendId ?? null) : null,
@@ -429,6 +452,9 @@ export function insertSandboxRegistryRowIfMissingInDatabase(
   db: EngineConnection,
   row: SandboxRegistryInsert,
 ): void {
+  if (readSandboxRegistryRowInDatabase(db, row.registry_kind, row.container_name)) {
+    return;
+  }
   const { rows } = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<SandboxRegistryDatabase>(db)
@@ -527,7 +553,7 @@ function readRegistryRows(
   let query = getNodeSqliteKysely<SandboxRegistryDatabase>(db)
     .selectFrom("sandbox_registry_entries")
     .selectAll()
-    .where("registry_kind", "in", kinds);
+    .where("registry_kind", "in", kinds.flatMap(registryKinds));
   if (filter?.backendId !== undefined) {
     query = query
       .where("session_key", "=", filter.scopeKey)
@@ -544,7 +570,7 @@ function readRegistryRows(
           .orderBy("last_used_at_ms", (order) => order.desc().nullsLast())
           .orderBy("container_name", "asc")
       : query.orderBy("container_name", "asc"),
-  ).rows;
+  ).rows.map(logicalRegistryRow);
 }
 
 export function readSandboxRegistryEntryInDatabase(
@@ -557,20 +583,21 @@ export function readSandboxRegistryEntryInDatabase(
 
 function readSandboxRegistryRowInDatabase(
   db: EngineConnection,
-  kind: "container" | "browser",
+  kind: string,
   containerName: string,
 ): SandboxRegistryRow | null {
-  return (
-    executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<SandboxRegistryDatabase>(db)
-        .selectFrom("sandbox_registry_entries")
-        .selectAll()
-        .where("registry_kind", "=", kind)
-        .where("container_name", "=", containerName)
-        .limit(1),
-    ).rows[0] ?? null
+  const { rows } = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<SandboxRegistryDatabase>(db)
+      .selectFrom("sandbox_registry_entries")
+      .selectAll()
+      .where("registry_kind", "in", registryKinds(kind))
+      .where("container_name", "=", containerName),
   );
+  if (rows.length > 1) {
+    throw new Error("Conflicting sandbox registrations. Preserve both before recovery.");
+  }
+  return rows[0] ? logicalRegistryRow(rows[0]) : null;
 }
 
 export const sandboxRegistryReadOperations = {

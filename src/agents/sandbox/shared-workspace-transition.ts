@@ -11,6 +11,7 @@ import {
   translateSandboxMountSources,
 } from "./docker-mount-source.js";
 import { sandboxInspectionSignal, verifyDockerDaemon } from "./docker-persistent-target.js";
+import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import { hasSandboxPersistentExecCustody } from "./persistent-exec.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
@@ -62,7 +63,14 @@ export async function inspectSharedParent(
         shadowedTargets: [],
       })[0]?.hostPath
     : dir;
-  if (!source || !state.mounts.some((mount) => mount.type === "bind" && mount.source === source)) {
+  if (
+    !source ||
+    !state.mounts.some(
+      (mount) =>
+        mount.type === "bind" &&
+        getSandboxHostPathPolicyKey(mount.source) === getSandboxHostPathPolicyKey(source),
+    )
+  ) {
     throw new Error("The shared runtime no longer mounts the recorded workspace root.");
   }
   await verify();

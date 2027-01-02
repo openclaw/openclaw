@@ -149,7 +149,7 @@ it.each(["container", "browser"] as const)(
         using engine = vi
           .spyOn(commands, "execContainer")
           .mockImplementation(async (_engine, args, options) => {
-            if (args[0] === "rm" && args.at(-1) === "neighbor") {
+            if (args[0] === "rm" && args.at(-1) === "sibling") {
               return { code: 0, stdout: "", stderr: "" };
             }
             if (failInspection && args[0] === "inspect" && args.at(-1) === entry.containerName) {
@@ -166,7 +166,7 @@ it.each(["container", "browser"] as const)(
             if (args[0] !== "info" && args[0] !== "inspect") {
               throw new Error("Unexpected Docker mutation");
             }
-            if (args.at(-1) === "neighbor") {
+            if (args.at(-1) === "sibling") {
               const neighborState = {
                 Id: "c".repeat(64),
                 State: live.State,
@@ -271,28 +271,44 @@ it.each(["container", "browser"] as const)(
           daemonId = failure === "daemon" ? "replacement" : "original";
           engine.mockClear();
           const runtime = createThrowingTestRuntime();
-          const neighbor = { ...entry, containerName: "neighbor", sessionKey: "agent:main:main" };
+          const neighbor = { ...entry, containerName: "sibling", sessionKey: "agent:main:main" };
           if (browser) {
             await updateBrowserRegistry({ ...neighbor, cdpPort: 9998 });
           } else {
             await updateRegistry(neighbor);
           }
-          if (failure === "inspect" || failure === "timeout") {
+          const inspection = failure === "inspect" || failure === "timeout";
+          if (inspection) {
             const cancel = new DOMException("canceled", "AbortError");
+            engine.mockRejectedValueOnce(cancel);
+            await expect(sandboxListCommand({ browser, json: false }, runtime)).rejects.toBe(
+              cancel,
+            );
             engine.mockRejectedValueOnce(cancel);
             await expect(
               sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
             ).rejects.toBe(cancel);
             failInspection = failure;
+          }
+          if (failure === "inspect") {
+            await expect(sandboxListCommand({ browser, json: false }, runtime)).rejects.toThrow(
+              message,
+            );
           } else {
             await sandboxListCommand({ browser, json: false }, runtime);
             expect(runtime.log).toHaveBeenCalledWith(
-              expect.stringMatching(/unknown.*Docker.*identity/i),
+              expect.stringMatching(
+                failure === "timeout"
+                  ? /unknown.*Docker inspection failed/i
+                  : /unknown.*Docker.*identity/i,
+              ),
             );
             expect(runtime.log).toHaveBeenCalledWith(
               expect.stringContaining("1 running, 1 unknown"),
             );
           }
+          expect(await stored()).toEqual(bound);
+          failInspection = inspection ? failure : undefined;
           await expect(
             sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
           ).rejects.toThrow("exit");
@@ -300,7 +316,7 @@ it.each(["container", "browser"] as const)(
           expect(runtime.error).toHaveBeenCalledWith(expect.stringMatching(message));
           expect(
             engine.mock.calls.filter(([, args]) => args[0] === "rm").map(([, args]) => args.at(-1)),
-          ).toEqual(["neighbor"]);
+          ).toEqual(["sibling"]);
           expect(await stored()).toEqual(bound);
         }
       },

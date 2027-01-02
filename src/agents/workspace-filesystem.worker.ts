@@ -124,7 +124,13 @@ async function createSharedWorkspace(
       await folder.chown(uid, parent.gid);
     }
     assertStage();
-    await folder.chmod(0o700 | access);
+    const inherited = child.mode & 0o2000;
+    await folder.chmod(0o700 | access | inherited);
+    if (inherited && !((await folder.stat()).mode & inherited)) {
+      throw new Error(
+        "Cannot preserve group inheritance. Have the owner prepare the shared sandbox folder.",
+      );
+    }
     await root.move(path.basename(stage), path.basename(dir), {
       assertBeforeMutation: assertStage,
     });

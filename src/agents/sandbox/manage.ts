@@ -12,7 +12,11 @@ import {
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { inspectSharedDockerRuntime } from "./container-inspect.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
-import { dockerSandboxBackendManager, prepareSharedDockerRemoval } from "./docker-backend.js";
+import {
+  dockerSandboxBackendManager,
+  prepareSharedDockerRemoval,
+  SharedDockerInspectionTimeoutError,
+} from "./docker-backend.js";
 import {
   SharedDockerIdentityError,
   sandboxInspectionSignal,
@@ -40,7 +44,7 @@ import { resolveSandboxAgentId } from "./shared.js";
 type ListedRuntime<T> = T & {
   running: boolean | null;
   imageMatch: boolean | null;
-  unknownReason?: "docker-identity";
+  unknownReason?: "docker-identity" | "docker-inspection";
   inspectionFailure?: { error: unknown };
 };
 export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
@@ -95,12 +99,17 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
       }
       const sharedDocker =
         entry.sessionKey === "shared" && (entry.backendId ?? "docker") === "docker";
-      if (error instanceof SharedDockerIdentityError || (requireLiveStatus && sharedDocker)) {
+      if (
+        error instanceof SharedDockerIdentityError ||
+        error instanceof SharedDockerInspectionTimeoutError ||
+        (requireLiveStatus && sharedDocker)
+      ) {
         results.push({
           ...entry,
           running: null,
           imageMatch: null,
-          unknownReason: error instanceof SharedDockerIdentityError ? "docker-identity" : undefined,
+          unknownReason:
+            error instanceof SharedDockerIdentityError ? "docker-identity" : "docker-inspection",
           ...(requireLiveStatus ? { inspectionFailure: { error } } : {}),
         });
         continue;

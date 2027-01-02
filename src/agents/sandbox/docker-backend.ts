@@ -565,6 +565,8 @@ export async function createPodmanSandboxBackend(
   );
 }
 
+export class SharedDockerInspectionTimeoutError extends Error {}
+
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
 ): SandboxBackendManager & {
@@ -586,7 +588,9 @@ function createContainerSandboxBackendManager(
       });
     } catch (error) {
       if (!signal && inspection.aborted && isAbortError(error)) {
-        throw new Error("Shared Docker inspection timed out", { cause: error });
+        throw new SharedDockerInspectionTimeoutError("Shared Docker inspection timed out", {
+          cause: error,
+        });
       }
       throw error;
     }

@@ -65,7 +65,9 @@ the new folder after the check succeeds. Opening Files alone won't stop a contai
 Leave the old container stopped. Restarting it can give it access to private folders.
 Recover container-only files with `docker cp` or `podman cp` from the stopped container.
 Automatic cleanup skips retained containers. [Recreating them](/cli/sandbox#openclaw-sandbox-recreate)
-can delete those files, including when you select `--all`.
+can delete those files, including when you select `--all`. If you roll back to an older
+version, `openclaw sandbox list` may omit retained containers. Use `docker ps -a` or
+`podman ps -a` to find them without starting them.
 
 If OpenClaw can't verify the original, restore the original connection and check for active
 commands, a paused container, automatic removal or an automatic restart policy. If the

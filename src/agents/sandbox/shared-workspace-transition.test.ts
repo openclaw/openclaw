@@ -1,8 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import type { DB } from "../../state/openclaw-state-db.generated.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import * as commands from "./container-engine.js";
 import * as sources from "./docker-mount-source.js";
@@ -176,6 +180,53 @@ it.each([
     expect(effects).toHaveLength(1);
   },
 );
+
+it.each(["docker", "browser"] as const)(
+  "keeps the original %s out of older cleanup even if stop is interrupted",
+  async (kind) => {
+    const fixture = await original(kind);
+    const prior = expectDefined((await readSharedSandboxMounts())[0], "original registration");
+    const { db } = openOpenClawStateDatabase();
+    const cleanupTargets = () =>
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<DB>(db)
+          .selectFrom("sandbox_registry_entries")
+          .select("container_name")
+          .where("registry_kind", "in", ["container", "browser"]),
+      ).rows;
+    expect(cleanupTargets()).toEqual([{ container_name: "original-shared" }]);
+    fixture.afterStop.mockImplementationOnce(() => {
+      throw new Error("stop interrupted");
+    });
+    await expect(fixture.prepare()).rejects.toThrow(/original-shared/);
+    expect(cleanupTargets()).toEqual([]);
+    await expect(
+      prior.kind === "browser" ? updateBrowserRegistry(prior.entry) : updateRegistry(prior.entry),
+    ).rejects.toThrow(/retained for recovery/);
+    expect((await fixture.prepare()).workspaceDir).toBe(fixture.team);
+    expect((await readSharedSandboxMounts())[0]?.entry).toMatchObject({
+      instanceId: fixture.id,
+      retainedParent: true,
+      lastUsedAtMs: 1,
+    });
+    expect(cleanupTargets()).toEqual([]);
+  },
+);
+
+it.each([
+  ["C:/Users/Example/project", "C:/users/example/project", true],
+  ["C:/Users/Example/project", "C:/Users/Example/other", false],
+  ["/Users/Example/project", "/users/example/project", false],
+] as const)("checks translated legacy source %s against %s", async (source, inspected, matches) => {
+  const fixture = await original("docker");
+  vi.mocked(sources.resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source, destination: path.dirname(fixture.team), writable: true },
+  ]);
+  expectDefined(fixture.live.Mounts[0], "original bind").Source = inspected;
+  expect((await fixture.prepare()).workspaceDir).toBe(fixture.team);
+  expect(fixture.effects).toEqual(matches ? [["stop", fixture.id]] : []);
+});
 
 it("retains a shared parent recorded through an alias", async () => {
   const fixture = await original("docker", "alias");

@@ -7,7 +7,11 @@ import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
-import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
+import {
+  getSandboxHostPathPolicyKey,
+  isSandboxHostPathAbsolute,
+  normalizeSandboxHostPath,
+} from "./host-paths.js";
 import { isSandboxRuntimeWorkspaceSlug } from "./shared.js";
 import {
   normalizeMountContainerPath,
@@ -294,18 +298,23 @@ async function sourceCoversRoot(
   }
   const host =
     mount?.type === "bind"
-      ? path.posix.join(mount.source, path.posix.relative(mount.destination, resolved))
+      ? getSandboxHostPathPolicyKey(
+          path.posix.join(mount.source, path.posix.relative(mount.destination, resolved)),
+        )
       : undefined;
-  return sources.some(
-    (source) =>
-      (host !== undefined && overlaps(host, source)) ||
-      children.some(
-        (child) =>
-          child.type === "bind" &&
-          privateSubtree(resolved, child.destination) &&
-          (isPathInside(child.source, source) || isPathInside(source, child.source)),
-      ),
-  );
+  return sources.some((source) => {
+    const key = getSandboxHostPathPolicyKey(source);
+    return (
+      (host !== undefined && overlaps(host, key)) ||
+      children.some((child) => {
+        if (child.type !== "bind" || !privateSubtree(resolved, child.destination)) {
+          return false;
+        }
+        const childKey = getSandboxHostPathPolicyKey(child.source);
+        return isPathInside(childKey, key) || isPathInside(key, childKey);
+      })
+    );
+  });
 }
 
 export function translateSandboxMountSources(params: {
