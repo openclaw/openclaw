@@ -866,7 +866,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   it("saves a goal without replaying a shared conversation label", async () => {
     const a = chat({ fresh: true }),
       b = chat({ fresh: true });
-    const channel = "reef",
+    const provider = "reef",
       accountId = "default",
       to = randomUUID();
     for (const { scope } of [a, b]) {
@@ -877,9 +877,9 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           chatType: "direct",
           delivery: {
             kind: "external",
-            route: { channel, accountId, target: { to } },
-            context: { channel, accountId, to },
-            origin: { provider: channel, accountId, to },
+            route: { channel: provider, accountId, target: { to } },
+            context: { channel: provider, accountId, to },
+            origin: { provider, accountId, to },
           },
         }),
       );
