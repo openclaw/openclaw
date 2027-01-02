@@ -251,6 +251,8 @@ export function createUiBrowserVitestConfig(
         "markdown-it",
         "markdown-it-cjk-friendly",
         "markdown-it-emoji/lib/data/full.mjs",
+        "parse5",
+        "qrcode",
         "remend",
         "string-width",
         "typebox",
