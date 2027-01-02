@@ -7,6 +7,7 @@ import {
   setRuntimeAuthProfileStoreSnapshot,
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import { getRuntimeConfigSnapshotRefreshHandler } from "../config/runtime-snapshot.js";
+import { SecretsRuntimeRefreshConflictError } from "./runtime-refresh-error.js";
 import {
   activateSecretsRuntimeSnapshot,
   getActiveSecretsRuntimeSnapshot,
@@ -256,7 +257,7 @@ describe("secrets runtime snapshot request secret refs", () => {
         expect(calls, result instanceof Error ? result.message : "refresh succeeded").toHaveLength(
           3,
         );
-        expect(result).toBeInstanceOf(Error);
+        expect(result).toBeInstanceOf(SecretsRuntimeRefreshConflictError);
         expect(result).toHaveProperty(
           "message",
           expect.stringContaining("Secrets runtime refresh"),

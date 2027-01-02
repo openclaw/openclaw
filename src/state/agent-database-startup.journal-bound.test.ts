@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { SqliteWorkerError, wrapSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
+import { SecretsRuntimeRefreshConflictError } from "../secrets/runtime-refresh-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectCollected } from "../test-utils/retention.js";
 import {
@@ -286,6 +287,8 @@ it.each([
     1,
   ],
   ["publishAgent", new ChangedAdmission(), 4, 4],
+  ["publishAgent", new SecretsRuntimeRefreshConflictError(), 4, 4],
+  ["publishAgent", new Error(new SecretsRuntimeRefreshConflictError().message), 1, 1],
   ["publishAgent", new InvalidAdmission(), 1, 1],
 ] as const)("refuses %s for %s after %i attempts", async (operation, error, attempts, reads) => {
   const run = vi.fn().mockRejectedValue(error);
@@ -307,6 +310,7 @@ it.each([
   ["migrateAgent", overload()],
   ["migrateAgent", new SqliteWorkerError("capacity reached", "overloaded")],
   ["publishAgent", overload()],
+  ["publishAgent", new SecretsRuntimeRefreshConflictError()],
 ] as const)("recovers a transient failure in %s: %s", async (operation, error) => {
   const run = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined);
   const opened = vi.fn().mockResolvedValue(undefined);
@@ -368,13 +372,16 @@ it("keeps real database corruption terminal during migration", async () => {
   expectAdmission([], ["agent-0"], 1);
 });
 
-it("does not republish after the agent is deleted during an admission retry", async () => {
-  readJournal.mockResolvedValueOnce("absent").mockResolvedValue("pending");
-  const publish = vi.fn().mockRejectedValue(new ChangedAdmission());
-  await prepareAgents(1, { publishAgent: publish });
-  expect(publish).toHaveBeenCalledOnce();
-  expect(admissionState).toEqual({ prepared: [], failed: ["agent-0"] });
-});
+it.each([new ChangedAdmission(), new SecretsRuntimeRefreshConflictError()])(
+  "does not republish after the agent is deleted during an admission retry: %s",
+  async (error) => {
+    readJournal.mockResolvedValueOnce("absent").mockResolvedValue("pending");
+    const publish = vi.fn().mockRejectedValue(error);
+    await prepareAgents(1, { publishAgent: publish });
+    expect(publish).toHaveBeenCalledOnce();
+    expect(admissionState).toEqual({ prepared: [], failed: ["agent-0"] });
+  },
+);
 
 it.each([
   ["pending", 1],

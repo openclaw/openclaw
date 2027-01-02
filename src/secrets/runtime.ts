@@ -42,6 +42,7 @@ import {
   mergeSecretsRuntimeEnv,
   resolveRefreshAgentDirs,
 } from "./runtime-fast-path.js";
+import { SecretsRuntimeRefreshConflictError } from "./runtime-refresh-error.js";
 import { hasPluginConfigValues } from "./runtime-secret-scan.js";
 import type { SecretResolverWarning } from "./runtime-shared.js";
 import {
@@ -516,9 +517,7 @@ export async function refreshActiveSecretsRuntimeSnapshotForConfig(
     }
     candidate = null;
   }
-  throw new Error(
-    "Secrets runtime refresh could not settle after concurrent changes. Retry the operation.",
-  );
+  throw new SecretsRuntimeRefreshConflictError();
 }
 
 type ResolvedSecretRefPatch = { changed: boolean; value: unknown };
@@ -692,9 +691,7 @@ export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolea
       return true;
     }
   }
-  throw new Error(
-    "Secrets runtime refresh could not settle after concurrent changes. Retry the operation.",
-  );
+  throw new SecretsRuntimeRefreshConflictError();
 }
 
 registerRuntimeAuthProfileExternalRefresh(async (paths) => {

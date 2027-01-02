@@ -6,9 +6,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { saveAuthProfileStore } from "../agents/auth-profiles.js";
+import {
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  saveAuthProfileStore,
+} from "../agents/auth-profiles.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
+  noteRuntimeAuthProfileStorePersistedMutation,
   updateRuntimeAuthProfileStoreSnapshot,
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
@@ -41,10 +45,14 @@ import * as workerCpu from "../infra/worker-cpu.js";
 import * as logging from "../logging/subsystem.js";
 import { runExec } from "../process/exec.js";
 import * as spawnBroker from "../process/spawn-broker/context.js";
+import { SecretsRuntimeRefreshConflictError } from "../secrets/runtime-refresh-error.js";
 import {
   activateSecretsRuntimeSnapshotWithSource,
   getActiveSecretsRuntimeSnapshot,
+  getActiveSecretsRuntimeSnapshotRevision,
+  prepareSecretsRuntimeSnapshot,
 } from "../secrets/runtime.js";
+import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -52,7 +60,10 @@ import {
   listAgentDatabaseAdmissionRefusals,
   readAgentDatabaseAdmissionRefusal,
 } from "../state/agent-database-admission.js";
-import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import {
+  getAgentDatabaseStartupAdmission,
+  withAgentDatabaseStartupAdmission,
+} from "../state/agent-database-startup.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -623,6 +634,176 @@ it.for([
     }
   },
 );
+
+it("recovers deferred Gateway startup after an exhausted secrets refresh", async ({ signal }) => {
+  await withSecureTestNodeCommand(async (command) => {
+    testState.agentsConfig = { ownership: "explicit", entries: { main: {}, worker: {} } };
+    testState.agentConfig = { systemAgent: { agentId: "main" } };
+    const env = { ...process.env };
+    const cfg = loadGatewayTestConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const root = resolveStateDir(env);
+    const healthyPath = openOpenClawAgentDatabase({ agentId: "worker", env }).path;
+    const agentPath = openOpenClawAgentDatabase({ agentId: "main", env }).path;
+    await closeDatabases();
+    for (const pathname of [healthyPath, agentPath]) {
+      retireSqliteDatabaseAdmissionForPath(pathname);
+    }
+    revokeSqliteDatabaseAdmissionsForPath(agentPath);
+    {
+      using database = new DatabaseSync(agentPath);
+      database.exec("PRAGMA journal_mode=DELETE");
+    }
+    const pause = pauseIntegrityInspection({ root, pathname: agentPath });
+    Object.assign(env, pause.env);
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+    const port = claim.port;
+    const inspectionEntered = createDeferredCore();
+    const inspectionWatch = fs.watch(root, (_event, filename) => {
+      if (filename === path.basename(pause.enteredPath)) {
+        inspectionEntered.resolve();
+      }
+    });
+    const exhausted = createDeferredCore();
+    const resume = createDeferredCore();
+    let server: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
+    try {
+      let admissionOwner: ReturnType<typeof getAgentDatabaseStartupAdmission>;
+      server = await withAgentDatabaseStartupAdmission(async (admission) => {
+        admissionOwner = admission;
+        await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
+        return startTestGatewayServer(claim, { bind: "loopback", auth: { mode: "none" } });
+      });
+      await server.startupSettled;
+      await admissionOwner!.waitForAgentPreparation("worker", { env, signal });
+      const prepared = admissionOwner!.waitForAgentPreparation("main", { env, signal });
+      await withinTest(inspectionEntered.promise, signal);
+      expect((await probeGateway(port, "/healthz")).status).toBe(200);
+      expect((await probeGateway(port, "/readyz")).status).toBe(503);
+      const callsPath = path.join(root, "secret-provider-calls.log");
+      const scriptPath = path.join(root, "synthetic-secret-provider.mjs");
+      const valuePath = path.join(root, "synthetic-secret-value");
+      fs.writeFileSync(valuePath, "synthetic-initial");
+      fs.writeFileSync(
+        scriptPath,
+        [
+          'import fs from "node:fs";',
+          `fs.appendFileSync(${JSON.stringify(callsPath)}, "call\\n");`,
+          'let input = "";',
+          'process.stdin.on("data", chunk => input += chunk);',
+          'process.stdin.on("end", () => {',
+          `  const value = fs.readFileSync(${JSON.stringify(valuePath)}, "utf8");`,
+          "  const values = Object.fromEntries(JSON.parse(input).ids.map(id => [id, value]));",
+          "  process.stdout.write(JSON.stringify({ protocolVersion: 1, values }));",
+          "});",
+        ].join("\n"),
+      );
+      const source = structuredClone(getActiveSecretsRuntimeSnapshot()!.sourceConfig);
+      source.secrets = {
+        providers: { fixture: { source: "exec", command, args: [scriptPath], jsonOnly: true } },
+      };
+      source.models = {
+        providers: {
+          openai: {
+            baseUrl: "https://provider.example.test/v1",
+            apiKey: { source: "exec", provider: "fixture", id: "synthetic-key" },
+            models: [],
+          },
+        },
+      };
+      let conflictsRemaining = 0;
+      const snapshot = await prepareSecretsRuntimeSnapshot({
+        config: source,
+        env,
+        agentDirs: [path.dirname(healthyPath)],
+        loadAuthStore: async (agentDir) => {
+          const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+          if (agentDir === path.dirname(agentPath) && conflictsRemaining > 0) {
+            conflictsRemaining--;
+            noteRuntimeAuthProfileStorePersistedMutation(undefined, {
+              credentialsChanged: true,
+              stateChanged: false,
+              profileIds: [],
+            });
+          }
+          return store;
+        },
+      });
+      activateSecretsRuntimeSnapshotWithSource(snapshot, source);
+      const revision = getActiveSecretsRuntimeSnapshotRevision();
+      const publication = getActiveSecretsRuntimeSnapshot()!;
+      expect(publication.config.models?.providers?.openai?.apiKey).toBe("synthetic-initial");
+      fs.writeFileSync(valuePath, "synthetic-recovered");
+      fs.writeFileSync(callsPath, "");
+      const calls = () => fs.readFileSync(callsPath, "utf8").split("\n").filter(Boolean).length;
+      const runtime = await import("../secrets/runtime.js");
+      const refresh = runtime.refreshActiveSecretsRuntimeSnapshotForConfig;
+      vi.spyOn(runtime, "refreshActiveSecretsRuntimeSnapshotForConfig").mockImplementation(
+        async (params) => {
+          try {
+            return await refresh(params);
+          } catch (error) {
+            if (error instanceof SecretsRuntimeRefreshConflictError) {
+              exhausted.resolve();
+              await withinTest(resume.promise, signal);
+            }
+            throw error;
+          }
+        },
+      );
+      conflictsRemaining = 3;
+      fs.writeFileSync(pause.releasePath, "resume");
+      await withinTest(exhausted.promise, signal);
+      const rejectedProviderCalls = calls();
+      const activeSnapshotRetained = getActiveSecretsRuntimeSnapshotRevision() === revision;
+      expect(rejectedProviderCalls).toBe(3);
+      expect(activeSnapshotRetained).toBe(true);
+      const retained = getActiveSecretsRuntimeSnapshot()!;
+      expect(retained.config).toEqual(publication.config);
+      expect(retained.sourceConfig).toEqual(publication.sourceConfig);
+      expect(retained.secretOwners).toEqual(publication.secretOwners);
+      expect(retained.config.models?.providers?.openai?.apiKey).toBe("synthetic-initial");
+      expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
+        code: "agent-database-inspection-pending",
+      });
+      expect((await probeGateway(port, "/healthz")).status).toBe(200);
+      const readyBefore = (await probeGateway(port, "/readyz")).status;
+      expect(readyBefore).toBe(503);
+      resume.resolve();
+      await prepared;
+      expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
+      expectPreparedModel("main");
+      expect(getActiveSecretsRuntimeSnapshotRevision()).toBe(revision + 1);
+      const credentialUpdated =
+        getActiveSecretsRuntimeSnapshot()?.config.models?.providers?.openai?.apiKey ===
+        "synthetic-recovered";
+      expect(credentialUpdated).toBe(true);
+      expect(calls()).toBe(4);
+      const readyAfter = (await probeGateway(port, "/readyz")).status;
+      expect(readyAfter).toBe(200);
+      console.info("Gateway secrets recovery proof", {
+        rejectedProviderCalls,
+        activeSnapshotRetained,
+        credentialUpdated,
+        recoveredProviderCalls: calls() - rejectedProviderCalls,
+        totalProviderCalls: calls(),
+        readyBefore,
+        readyAfter,
+        gatewayRestarted: false,
+        databaseRepairUsed: false,
+      });
+    } finally {
+      inspectionWatch.close();
+      resume.resolve();
+      fs.writeFileSync(pause.releasePath, "resume");
+      try {
+        await server?.close();
+      } finally {
+        await claim.release();
+      }
+    }
+  });
+});
 
 it("admits an unsealed fleet including reserved system agents while skipping an unowned leftover", async ({
   signal,
