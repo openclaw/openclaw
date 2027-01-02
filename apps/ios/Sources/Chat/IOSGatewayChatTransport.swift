@@ -91,7 +91,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         guard let route = await self.currentSessionMutationRoute() else {
             throw OpenClawChatTransportSendError.notDispatched
         }
-        return try await self.requestSessionMutation(mutation.request, ifCurrentRoute: route)
+        return try await self.gateway.request(
+            mutation.request,
+            ifCurrentRoute: route,
+            distinguishPreDispatchRouteChange: true,
+            reportSocketLoss: true)
     }
 
     var chatGatewayAgentID: String? {

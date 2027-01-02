@@ -650,8 +650,8 @@ public final class OpenClawChatViewModel {
     var lastIssuedHistoryRequestID: UInt64 = 0
     var latestAppliedHistoryRequestID: UInt64 = 0
     var historyMutationGeneration: UInt64 = 0
-    private var nextSessionsFetchRequestID: UInt64 = 0
-    private var latestAppliedSessionsFetchRequestID: UInt64 = 0
+    private(set) var nextSessionsFetchRequestID: UInt64 = 0
+    private(set) var latestAppliedSessionsFetchRequestID: UInt64 = 0
     /// Outbox replay waits for a sessions list from the current connection generation.
     var sessionMetadataGeneration: UInt64 = 0
     var readySessionMetadataGeneration: UInt64?
