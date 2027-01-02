@@ -34,60 +34,6 @@ const SEARXNG_BASE_URL_ENV_VAR = "SEARXNG_BASE_URL";
 const SEARXNG_BASE_URL_PATH = "plugins.entries.searxng.config.webSearch.baseUrl";
 const DEFAULT_TIMEOUT_SECONDS = 20;
 const MAX_RESPONSE_BYTES = 1_000_000;
-const SEARXNG_TIMEOUT_LABELS = new Set([
-  "aikakatkaistu",
-  "amuigh",
-  "avbrott",
-  "čas vypršel",
-  "časový limit",
-  "délai dépassé",
-  "eltempiĝo",
-  "expirado",
-  "expirat",
-  "hết thời gian",
-  "időtúllépés",
-  "itxarote-denbora",
-  "kōniec czasu",
-  "laikas baigėsi",
-  "masa tamat",
-  "noildze",
-  "odmor",
-  "panandaliang pagtigil",
-  "päring aegus",
-  "pauza",
-  "przekroczenie czasu",
-  "tempo esgotado",
-  "tempo máximo",
-  "tempo scaduto",
-  "terfyn amser",
-  "tidsavbrudd",
-  "timeout",
-  "tydsverloop",
-  "udløbstid",
-  "verlopen",
-  "waktu habis",
-  "zaman aşımı",
-  "Zeitüberschreitung",
-  "Λήξη χρόνου",
-  "вакыт бетте",
-  "изчакване",
-  "истекло время ожидания",
-  "тайм-аут",
-  "тајмаут",
-  "פקיעת זמן",
-  "انتهت المهلة",
-  "مهلت پاسخ‌دهی به پایان رسید",
-  "সময় শেষ",
-  "நேரம் முடிந்தது",
-  "సమయం ముగిసినది",
-  "වෙලාව අවසන්",
-  "หมดเวลา",
-  "대기 시간",
-  "タイムアウト",
-  "超时",
-  "逾時",
-]);
-
 function readUnresponsiveEngines(parsed: unknown) {
   const raw = asOptionalObjectRecord(parsed)?.unresponsive_engines;
   const engines: string[] = [];
@@ -98,9 +44,7 @@ function readUnresponsiveEngines(parsed: unknown) {
       continue;
     }
     timedOut ||= typeof reason === "string" && SEARXNG_TIMEOUT_LABELS.has(reason);
-    engines.push(
-      typeof reason === "string" && reason.length > 0 ? `${engine} (${reason})` : engine,
-    );
+    engines.push(typeof reason === "string" && reason !== "" ? `${engine} (${reason})` : engine);
   }
   return { engines, timedOut };
 }
@@ -324,7 +268,10 @@ export async function runSearxngSearch(params: {
       if (normalized.length > 0 && !normalized.includes("general")) {
         const fallback = await fetchSearxngResults("general");
         signal?.throwIfAborted();
-        if (fallback.results.length > 0) {
+        if (
+          fallback.results.length > 0 ||
+          (fallback.unresponsiveEngines.engines.length === 0 && !page.unresponsiveEngines.timedOut)
+        ) {
           page = fallback;
         } else {
           const { engines, timedOut } = fallback.unresponsiveEngines;
@@ -361,3 +308,57 @@ export async function runSearxngSearch(params: {
     cleanup();
   }
 }
+
+const SEARXNG_TIMEOUT_LABELS = new Set([
+  "aikakatkaistu",
+  "amuigh",
+  "avbrott",
+  "čas vypršel",
+  "časový limit",
+  "délai dépassé",
+  "eltempiĝo",
+  "expirado",
+  "expirat",
+  "hết thời gian",
+  "időtúllépés",
+  "itxarote-denbora",
+  "kōniec czasu",
+  "laikas baigėsi",
+  "masa tamat",
+  "noildze",
+  "odmor",
+  "panandaliang pagtigil",
+  "päring aegus",
+  "pauza",
+  "przekroczenie czasu",
+  "tempo esgotado",
+  "tempo máximo",
+  "tempo scaduto",
+  "terfyn amser",
+  "tidsavbrudd",
+  "timeout",
+  "tydsverloop",
+  "udløbstid",
+  "verlopen",
+  "waktu habis",
+  "zaman aşımı",
+  "Zeitüberschreitung",
+  "Λήξη χρόνου",
+  "вакыт бетте",
+  "изчакване",
+  "истекло время ожидания",
+  "тайм-аут",
+  "тајмаут",
+  "פקיעת זמן",
+  "انتهت المهلة",
+  "مهلت پاسخ‌دهی به پایان رسید",
+  "সময় শেষ",
+  "நேரம் முடிந்தது",
+  "సమయం ముగిసినది",
+  "වෙලාව අවසන්",
+  "หมดเวลา",
+  "대기 시간",
+  "タイムアウト",
+  "超时",
+  "逾時",
+]);

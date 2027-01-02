@@ -146,6 +146,17 @@ it.each([
   expectRequests(fetch, `${requestUrl}&categories=news`, `${requestUrl}&categories=general`);
 });
 
+it("caches an empty general fallback after a non-timeout category error", async () => {
+  const fetch = mockFetch(
+    Response.json({ results: [], unresponsive_engines: [["news-engine", "access denied"]] }),
+    [],
+  );
+  const params = { config: searchConfig(baseUrl), query: "empty fallback", categories: "news" };
+  await expect(runSearxngSearch(params)).resolves.toMatchObject({ count: 0, results: [] });
+  await expect(runSearxngSearch(params)).resolves.toMatchObject({ cached: true, results: [] });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 it("reports both failed engines when general is blocked after a category timeout", async () => {
   mockFetch(
     Response.json({ results: [], unresponsive_engines: [["news-engine", "timeout"]] }),
