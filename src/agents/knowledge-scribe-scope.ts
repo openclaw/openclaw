@@ -15,18 +15,24 @@ export class ConversationScribeScopeError extends Error {
 }
 
 export function readConversationScribeScope(prompt: string) {
+  const text = prompt.replace(/^[ \t]+(?=`{3,}|~{3,})/gm, "");
   const parts: string[] = [];
   let offset = 0;
-  for (const fence of parseFenceSpans(prompt)) {
-    parts.push(prompt.slice(offset, fence.start));
+  for (const fence of parseFenceSpans(text)) {
+    parts.push(text.slice(offset, fence.start));
     offset = fence.end;
   }
-  parts.push(prompt.slice(offset));
+  parts.push(text.slice(offset));
   const lines = parts.join("\n").split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === "Settings:");
   const end = lines.findIndex((line, i) => i > start && line.trim() === "Steps:");
   const section = lines.slice(start + 1, end < 0 ? undefined : end);
-  const scopes = section.filter((line) => line.trimStart().startsWith("- Conversations:"));
+  function entries(prefix: string) {
+    const matches = (line: string) => line.trimStart().startsWith(prefix);
+    const local = section.filter(matches);
+    return local.length ? local : lines.filter(matches);
+  }
+  const scopes = entries("- Conversations:");
   const settings =
     /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
       scopes.length === 1 ? scopes[0] : "",
@@ -34,8 +40,9 @@ export function readConversationScribeScope(prompt: string) {
   if (!settings) {
     throw new ConversationScribeScopeError();
   }
+  const limits = entries("- Each run:");
   const batch = /^[ \t]*- Each run: learn up to (\d+) pending conversations\.[ \t]*$/m.exec(
-    section.join("\n"),
+    limits.length === 1 ? limits[0] : "",
   );
   return {
     activeOnly: settings[1] === "active only",
