@@ -286,14 +286,6 @@ function computeStaggeredCronPreviousRunAtOrBeforeMs(job: CronJob, nowMs: number
   return previous;
 }
 
-function isStaggeredCronRunAtMs(job: CronJob, runAtMs: number): boolean {
-  if (job.schedule.kind !== "cron" || !isFiniteTimestamp(runAtMs)) {
-    return false;
-  }
-  const previous = computeStaggeredCronPreviousRunAtOrBeforeMs(job, runAtMs);
-  return previous === runAtMs;
-}
-
 function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   const nextRun = job.state.nextRunAtMs;
   if (
@@ -326,13 +318,13 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   if (!isFiniteTimestamp(naturalNext) || nextRun === naturalNext) {
     return false;
   }
-  let isScheduledSlot;
+  let previousSlot;
   try {
-    isScheduledSlot = isStaggeredCronRunAtMs(job, nextRun);
+    previousSlot = computeStaggeredCronPreviousRunAtOrBeforeMs(job, nextRun);
   } catch {
     return false;
   }
-  if (isScheduledSlot) {
+  if (previousSlot === nextRun) {
     return false;
   }
   if (
@@ -344,10 +336,11 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
     if (lastEnd === undefined) {
       return true;
     }
+    const impliedEnd = nextRun - MIN_REFIRE_GAP_MS;
     if (
       job.state.lastDurationMs === 0 &&
-      job.updatedAtMs < lastEnd &&
-      nextRun === job.updatedAtMs + MIN_REFIRE_GAP_MS
+      impliedEnd < lastEnd &&
+      (impliedEnd === job.updatedAtMs || (previousSlot !== undefined && previousSlot > impliedEnd))
     ) {
       return false;
     }

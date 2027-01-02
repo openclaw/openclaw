@@ -864,12 +864,13 @@ it.each([false, true])("recovers stale cron slots unless skipMissedJobs=%s", (sk
 });
 
 it.each([
-  { when: "during", start: now + 100, end: now + 50 },
-  { when: "after", start: now, end: now + 100 },
+  { when: "during", start: now + 100, end: now + 50, edited: false },
+  { when: "after", start: now, end: now + 100, edited: false },
+  { when: "during", start: now + 100, end: now + 50, edited: true },
 ])(
-  "keeps the local cron refire gap on clock rollback $when a run",
-  async ({ when, start, end }) => {
-    const id = `local-refire-${when}`;
+  "keeps the local cron refire gap on clock rollback $when a run (edited: $edited)",
+  async ({ when, start, end, edited }) => {
+    const id = `local-refire-${when}-${edited}`;
     const scheduler = singleJobScheduler(id, now, {
       schedule: { kind: "cron", expr: "* * * * * *" },
       payload: { kind: "agentTurn", message: "Report" },
@@ -883,9 +884,20 @@ it.each([
     const deadline = end + 2_000;
     expect(scheduler.job(id).state.nextRunAtMs).toBe(deadline);
 
-    const restart = now + 50;
+    if (edited) {
+      const patch = { description: "Updated report" };
+      withinWorker(() =>
+        mutateCronJobsInWorker(database, {
+          storeKey: scheduler.storeKey,
+          jobMutation: { kind: "update", id, patch, options: { captured: false } },
+          snapshot: { nowMs: now + 300 },
+        }),
+      );
+      expect(scheduler.job(id)).toMatchObject({ ...patch, updatedAtMs: now + 300 });
+    }
+    const restart = now + (edited ? 400 : 50);
     expect((await scheduler.restart(restart, options)).launches).toEqual([]);
-    expect(jobIds(scheduler.tick(now + 1_000, 950).launches)).toEqual([]);
+    expect(jobIds(scheduler.tick(now + 1_000, now + 1_000 - restart).launches)).toEqual([]);
     expect(scheduler.tick(deadline - 1, deadline - restart - 1).launches).toEqual([]);
     expect(jobIds(scheduler.tick(deadline, deadline - restart).launches)).toEqual([id]);
   },
