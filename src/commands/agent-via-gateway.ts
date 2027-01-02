@@ -835,15 +835,16 @@ async function agentViaGatewayCommandWithTransientRetries(
       const unavailableRetry =
         resendWaitMs > 0 ||
         (attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !runContext.requestSent);
-      const failure = isTransientGatewayAgentConnectClose(err)
-        ? "Gateway agent connection closed during handshake"
-        : unavailableRetry && isRefusedGatewayAgentConnect(err)
-          ? "Gateway refused the connection"
-          : restarted || (unavailableRetry && isRestartingGatewayAgentUpgrade(err))
-            ? "Gateway is restarting"
-            : resendWaitMs > 0 && connectionLost
-              ? "Lost the connection to the Gateway"
-              : undefined;
+      const failure =
+        !runContext.resendUntil && isTransientGatewayAgentConnectClose(err)
+          ? "Gateway agent connection closed during handshake"
+          : unavailableRetry && isRefusedGatewayAgentConnect(err)
+            ? "Gateway refused the connection"
+            : restarted || (unavailableRetry && isRestartingGatewayAgentUpgrade(err))
+              ? "Gateway is restarting"
+              : resendWaitMs > 0 && connectionLost
+                ? "Lost the connection to the Gateway"
+                : undefined;
       const retriesLeft = runContext.resendUntil
         ? resendWaitMs > 0
         : attempt < GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;

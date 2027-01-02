@@ -938,6 +938,7 @@ it.each([1000, 1005, 1006, 1012])(
     expect(calls[8].requiredCapabilities).toEqual([GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY]);
     expect(new Set(calls.map(({ params }) => params.idempotencyKey)).size).toBe(1);
     expect(runtime.log).toHaveBeenCalledWith("saved reply");
+    expect(mockMessages(runtime.error)[0]).toContain("Lost the connection to the Gateway");
   },
 );
 
