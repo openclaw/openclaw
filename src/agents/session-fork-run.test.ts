@@ -7,6 +7,7 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import * as cliBackends from "../plugins/cli-backends.runtime.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -119,17 +120,17 @@ it("refuses a model only a plugin agent runtime serves, and keeps provider model
       workspaceDir: state.workspaceDir,
     });
 
-  await expect(fork({ provider: "acp-antigravity", model: "gemini-4-neon" })).rejects.toThrow(
-    "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime",
-  );
-  await expect(
-    fork(
-      { provider: "acp-antigravity", model: "gemini-4-neon" },
-      {
-        models: { providers: { "acp-antigravity": { baseUrl: "http://127.0.0.1:1", models: [] } } },
-      },
-    ),
-  ).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
+  const chat = { provider: "acp-antigravity", model: "gemini-4-neon" };
+  const runtimeOnly = "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime";
+  await expect(fork(chat)).rejects.toThrow(runtimeOnly);
+  const configured = (baseUrl: string) => ({
+    models: { providers: { [chat.provider]: { baseUrl, models: [] } } },
+  });
+  await expect(fork(chat, configured(""))).rejects.toThrow(runtimeOnly);
+  await expect(fork(chat, configured("http://127.0.0.1:1"))).resolves.toEqual({
+    workspaceDir: state.workspaceDir,
+    tools,
+  });
   await expect(fork(model)).resolves.toEqual({ workspaceDir: state.workspaceDir, tools });
 });
 
@@ -382,18 +383,33 @@ it("forks a chat whose model runs only in a plugin agent runtime on the agent's 
         onSettled: (outcome) => outcome,
       });
 
-    const forked = await fork("fallback-fork-run", withDefault("openai/gpt-test"));
-    expect(spy.mock.calls[0]?.[0]).toMatchObject({ provider: "openai", model: "gpt-test" });
-    expect(spy.mock.calls[0]?.[0].sessionForkRequest?.modelRef).toBeUndefined();
-    expect(forked).toMatchObject({
-      status: "settled",
-      value: {
-        ok: true,
-        text: "answer",
-        model: { provider: "openai", model: "gpt-test" },
-        fallback: "runtime-only-chat-model",
-      },
-    });
+    const limited = {
+      baseUrl: "",
+      models: [buildCatalogModel("gemini-4-neon", { contextTokens: 64_000 })],
+    };
+    for (const [runId, cfg] of [
+      ["fallback-fork-run", withDefault("openai/gpt-test")],
+      [
+        "limited-fork-run",
+        {
+          ...withDefault("openai/gpt-test"),
+          models: { providers: { "acp-antigravity": limited } },
+        },
+      ],
+    ] as const) {
+      const forked = await fork(runId, cfg);
+      expect(spy.mock.lastCall?.[0]).toMatchObject({ provider: "openai", model: "gpt-test" });
+      expect(spy.mock.lastCall?.[0].sessionForkRequest?.modelRef).toBeUndefined();
+      expect(forked).toMatchObject({
+        status: "settled",
+        value: {
+          ok: true,
+          text: "answer",
+          model: { provider: "openai", model: "gpt-test" },
+          fallback: "runtime-only-chat-model",
+        },
+      });
+    }
 
     await expect(
       fork("both-runtime-only-fork-run", withDefault("acp-other/model-x")),
@@ -425,7 +441,7 @@ it("forks a chat whose model runs only in a plugin agent runtime on the agent's 
     await expect(
       fork("no-opt-in-fork-run", withDefault("openai/gpt-test"), undefined, undefined, false),
     ).rejects.toThrow("acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime");
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });
 

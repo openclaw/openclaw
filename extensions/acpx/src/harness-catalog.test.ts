@@ -51,7 +51,7 @@ it("reads each model's advertised thinking levels for any ACP agent", async () =
     { agentCommand: ["opencode", "acp"], cwd: "/workspace", signal: new AbortController().signal },
     createPluginRuntimeMock().agent.normalizeThinkingLevel,
   );
-  expect(entries.map(({ id, reasoning, compat }) => ({ id, reasoning, compat }))).toEqual([
+  expect(entries?.map(({ id, reasoning, compat }) => ({ id, reasoning, compat }))).toEqual([
     { id: "big", reasoning: false, compat: undefined },
     {
       id: "haiku",

@@ -512,12 +512,14 @@ export { sendReceipt };`,
   );
 
   it.each([
-    [undefined, "ready"],
-    ["Authentication required: fixture sign-in", "auth-rejected"],
-    ["Generic fixture server error", "unavailable"],
+    { status: "ready", models: { availableModelIds: [], availableModels: [] } },
+    { status: "unavailable", models: { currentModelId: "current", availableModelIds: [] } },
+    { status: "unavailable", models: undefined },
+    { status: "auth-rejected", message: "Authentication required: fixture sign-in" },
+    { status: "unavailable", message: "Generic fixture server error" },
   ])(
-    "applies env policy and reports native discovery %s without forwarding error data",
-    async (message, status) => {
+    "applies env policy and reports $status for native discovery %# without forwarding error data",
+    async ({ message, status, models }) => {
       nativePrograms.add("copilot");
       const error = message
         ? Object.assign(new Error(message), {
@@ -535,7 +537,7 @@ export { sendReceipt };`,
               }
               return {};
             },
-            getStatus: async () => ({}),
+            getStatus: async () => ({ models }),
             shutdown: async () => {},
           }) as never,
       );
@@ -547,7 +549,11 @@ export { sendReceipt };`,
       await expect(getHarness("copilot").loadModelCatalog(catalogInput())).resolves.toEqual({
         entries: [],
         outcomes: [
-          { provider: "acp-copilot", status, ...(message ? { rejectionScope: "catalog" } : {}) },
+          {
+            provider: "acp-copilot",
+            status,
+            ...(status === "ready" ? {} : { rejectionScope: "catalog" }),
+          },
         ],
       });
       expect(createAcpRuntime).toHaveBeenCalledWith(expect.objectContaining(pluginConfig));

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { isAgentHarnessProvider } from "../agents/model-selection-cli.js";
 import {
   prepareModelRuntimeSnapshot,
   PreparedModelRuntimeOwnerNotPublishedError,
@@ -9,6 +10,7 @@ import {
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { requireKnownModelProvider } from "../commands/models/shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   clearPluginLoaderCache,
@@ -37,6 +39,7 @@ function writeProvider(
     aliases?: Record<string, string>;
     runtimeAliases?: Record<string, string>;
     checkCandidate?: boolean;
+    liveCatalog?: boolean;
   } = {},
 ) {
   const plugin = writePlugin({
@@ -55,6 +58,16 @@ module.exports = {
     api.registerProvider({
       id, label: id, auth: [],
       ...(runtimeAliases ? { normalizeModelId({ modelId }) { return runtimeAliases[modelId]; } } : {}),
+      catalog: ${options.liveCatalog === true} ? {
+        order: "simple",
+        async run() {
+          fs.writeFileSync(${JSON.stringify(state.path(`${id}.discovered`))}, "loaded");
+          return { provider: {
+            baseUrl: "https://provider.invalid/v1", api: "openai-completions",
+            models: [{ id: "proxy-model", name: "Proxy model", input: ["text"], contextWindow: 64000, maxTokens: 4096 }],
+          } };
+        },
+      } : undefined,
       normalizeResolvedModel({ model }) {
         fs.writeFileSync(${JSON.stringify(state.path(`${id}.resolved`))}, JSON.stringify({
           provider: model.provider, id: model.id, contextWindow: model.contextWindow,
@@ -80,7 +93,10 @@ module.exports = {
     id,
     configSchema: { type: "object", additionalProperties: false, properties: {} },
     providers: [id],
-    modelCatalog: { providers: { [id]: { models: [{ id: "catalog-model" }] } } },
+    modelCatalog: {
+      providers: { [id]: { models: [{ id: "catalog-model" }] } },
+      ...(options.liveCatalog ? { discovery: { [id]: "runtime" } } : {}),
+    },
     ...(options.aliases
       ? { modelIdNormalization: { providers: { [id]: { aliases: options.aliases } } } }
       : {}),
@@ -108,6 +124,7 @@ async function withProviderFixtures(
     aliases?: Record<string, string>;
     runtimeAliases?: Record<string, string>;
     provider?: string;
+    liveCatalog?: boolean;
   } = {},
 ) {
   await withOpenClawTestState(
@@ -143,7 +160,12 @@ async function withProviderFixtures(
                   : {}),
               }
             : { "exact-supported": 32000 };
-        return writeProvider(state, id, modelContexts, id === normalizationProvider ? options : {});
+        return writeProvider(
+          state,
+          id,
+          modelContexts,
+          id === normalizationProvider ? options : { liveCatalog: options.liveCatalog },
+        );
       });
       const config: OpenClawConfig = {
         agents: {
@@ -183,6 +205,23 @@ describe("config model validation with provider runtime", () => {
   });
 
   afterAll(cleanupPluginLoaderFixturesForTest);
+
+  it("accepts a live-only model on a cold profile without discovering unrelated providers", async () => {
+    await withProviderFixtures(
+      async ({ config, state }) => {
+        config.agents!.defaults!.model = { primary: "pin-alpha/proxy-model" };
+        const result = await checkTouchedTextModelRefs({
+          config,
+          touchedPaths: [["agents", "defaults", "model", "primary"]],
+        });
+        expect(result).toEqual({ refsChecked: 1, refsTotal: 1, errors: [] });
+        expect(providerIds.filter((id) => fs.existsSync(state.path(`${id}.discovered`)))).toEqual([
+          "pin-alpha",
+        ]);
+      },
+      { liveCatalog: true },
+    );
+  });
 
   it("materializes a cold fallback alias exactly once", async () => {
     await withProviderFixtures(
@@ -335,24 +374,54 @@ describe("config model validation with provider runtime", () => {
   });
 
   it.each([
-    ["on", true],
-    ["off by default", false],
-  ] as const)(
-    "leaves a harness-owned model id to its harness plugin only when it is on (%s), and refuses provider typos",
-    async (_state, enabled) => {
+    { stateName: "ready", enabled: true, supported: true, status: "ready" },
+    { stateName: "offline", enabled: true, supported: true, status: "unavailable" },
+    { stateName: "sign-in required", enabled: true, supported: true, status: "auth-rejected" },
+    { stateName: "off by default", enabled: false, supported: false, status: "ready" },
+    { stateName: "app disabled", enabled: true, supported: false, status: "ready" },
+  ])(
+    "validates a harness-owned model against its runtime ($stateName)",
+    async ({ enabled, supported, status }) => {
       await withProviderFixtures(async ({ config, state, imported }) => {
         const bundled = state.path("bundled");
+        const unrelatedCatalog = state.path("other-catalog.loaded");
+        const modelIds = status === "ready" ? ["listed-model", "sibling"] : [];
         const harness = writePlugin({
           id: "harness-fixture",
           dir: path.join(bundled, "harness-fixture"),
           filename: "index.cjs",
           body: `require("node:fs").writeFileSync(${JSON.stringify(state.path("acp-fixture.imported"))}, "loaded");
-module.exports = { id: "harness-fixture", register() {} };`,
+module.exports = { id: "harness-fixture", register(api) {
+  api.registerAgentHarness({
+    id: "acp-other",
+    label: "Other",
+    authBootstrap: "harness",
+    autoSelection: { providerIds: ["acp-other"] },
+    supports: ({ provider }) => ({ supported: provider === "acp-other" }),
+    loadModelCatalog: async () => {
+      require("node:fs").writeFileSync(${JSON.stringify(unrelatedCatalog)}, "loaded");
+      return [];
+    },
+    runAttempt: async () => ({ ok: false, error: "unused" }),
+  });
+  api.registerAgentHarness({
+    id: "acp-fixture",
+    label: "Fixture",
+    authBootstrap: "harness",
+    autoSelection: { providerIds: ["acp-fixture"] },
+    supports: () => (${JSON.stringify(supported ? { supported: true } : { supported: false, reason: "app disabled" })}),
+    loadModelCatalog: async () => ({
+      entries: ${JSON.stringify(modelIds)}.map(id => ({ id, name: id, provider: "acp-fixture", nativeRuntime: "acp-fixture" })),
+      outcomes: [{ provider: "acp-fixture", status: ${JSON.stringify(status)} }],
+    }),
+    runAttempt: async () => ({ ok: false, error: "unused" }),
+  });
+} };`,
         });
         writeFixtureJsonSync(path.join(harness.dir, "openclaw.plugin.json"), {
           id: "harness-fixture",
           configSchema: { type: "object", additionalProperties: false, properties: {} },
-          activation: { onAgentHarnesses: ["acp-fixture"] },
+          activation: { onAgentHarnesses: ["acp-fixture", "acp-other"] },
         });
         config.plugins!.allow = [];
         if (enabled) {
@@ -371,16 +440,41 @@ module.exports = { id: "harness-fixture", register() {} };`,
           { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
           async () => {
             clearPluginMetadataLifecycleCaches();
-            expect((await check("acp-fixture/any-model")).errors).toHaveLength(enabled ? 0 : 1);
+            expect((await check("acp-fixture/sibling")).errors).toHaveLength(supported ? 0 : 1);
+            expect(fs.existsSync(unrelatedCatalog)).toBe(false);
             const models = () =>
-              requireKnownModelProvider(config, { provider: "acp-fixture", model: "any-model" });
+              requireKnownModelProvider(config, { provider: "acp-fixture", model: "sibling" });
             if (enabled) {
               expect(models().status).toBe("uncatalogued-provider");
             } else {
               expect(models).toThrow('Unknown model provider "acp-fixture"');
+              expect(imported("acp-fixture")).toBe(false);
             }
-            expect(imported("acp-fixture")).toBe(false);
             expect((await check("pin-alpha/typo-model")).errors).toHaveLength(1);
+            const entries = [buildCatalogModel("listed-model", { contextTokens: 64_000 })];
+            config.models = { providers: { "acp-fixture": { baseUrl: "", models: entries } } };
+            expect((await check("acp-fixture/sibling")).errors).toHaveLength(supported ? 0 : 1);
+            expect((await check("acp-fixture/siblin")).errors).toHaveLength(
+              status === "ready" ? 1 : 0,
+            );
+            expect((await check("acp-fixture/listed-model")).errors).toHaveLength(
+              supported ? 0 : 1,
+            );
+            if (supported) {
+              for (const ref of ["acp-fixture/sibling", "acp-fixture/listed-model"]) {
+                config.agents!.defaults!.models = { [ref]: { agentRuntime: { id: "openclaw" } } };
+                expect((await check(ref)).errors).toEqual([
+                  expect.stringContaining(`Unknown model: ${ref}`),
+                ]);
+              }
+            }
+            config.models = {
+              providers: {
+                "acp-fixture": { baseUrl: "https://provider.invalid", models: entries },
+              },
+            };
+            expect(isAgentHarnessProvider("acp-fixture", config)).toBe(false);
+            expect((await check("acp-fixture/listed-model")).errors).toEqual([]);
           },
         );
       });
@@ -419,6 +513,34 @@ module.exports = { id: "harness-fixture", register() {} };`,
     },
     { modelId: "native-only", runtime: "pin-native", declinesRoute: false, errors: [] },
     {
+      modelId: "exact-supported",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "Error",
+      errors: [],
+    },
+    {
+      modelId: "host-typo",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "Error",
+      errors: ["Unknown model: pin-alpha/host-typo"],
+    },
+    {
+      modelId: "exact-supported",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "AbortError",
+      errors: ["Unable to validate model reference: catalog interrupted"],
+    },
+    {
+      modelId: "exact-supported",
+      runtime: "pin-native",
+      declinesRoute: false,
+      catalogError: "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED",
+      errors: ["Unable to validate model reference: catalog interrupted"],
+    },
+    {
       modelId: "native-only",
       runtime: "pin-native",
       declinesRoute: true,
@@ -437,8 +559,8 @@ module.exports = { id: "harness-fixture", register() {} };`,
       errors: ["Unknown model: pin-alpha/native-only"],
     },
   ])(
-    "validates $modelId on $runtime (declines route: $declinesRoute)",
-    async ({ modelId, runtime, declinesRoute, errors }) => {
+    "validates $modelId on $runtime (declines route: $declinesRoute, catalog error: $catalogError)",
+    async ({ modelId, runtime, declinesRoute, catalogError, errors }) => {
       await withProviderFixtures(async ({ config, state }) => {
         const id = "pin-native";
         const plugin = writePlugin({
@@ -457,10 +579,14 @@ module.exports = { id: "harness-fixture", register() {} };`,
           : { supported: true },
       )}),
       runAttempt: async () => ({ ok: false, error: "unused" }),
-      loadModelCatalog: async () => [
-        { id:"native-media",name:"Native audio",provider:"pin-alpha",nativeRuntime:${JSON.stringify(id)},inference:{chat:false} },
-        { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
-      ],
+      loadModelCatalog: async () => {
+        const failure = ${JSON.stringify(catalogError)};
+        if (failure) throw Object.assign(new Error("catalog interrupted"), { name: failure, code: failure });
+        return [
+          { id:"native-media",name:"Native audio",provider:"pin-alpha",nativeRuntime:${JSON.stringify(id)},inference:{chat:false} },
+          { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
+        ];
+      },
     });
   },
 };`,
@@ -486,7 +612,8 @@ module.exports = { id: "harness-fixture", register() {} };`,
         });
 
         expect(result).toEqual({
-          refsChecked: modelId === "native-media" ? 0 : 1,
+          refsChecked:
+            modelId === "native-media" || (catalogError && catalogError !== "Error") ? 0 : 1,
           refsTotal: 1,
           errors: errors.map((error) => expect.stringContaining(error)),
         });

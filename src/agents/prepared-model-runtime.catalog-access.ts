@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import { isAbortError } from "../infra/abort-signal.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
@@ -55,6 +56,9 @@ import {
 import * as retry from "./prepared-model-runtime.discovery-retry.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
+  isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import {
@@ -486,9 +490,20 @@ export function createPersistentModelCatalogAccess(
         },
       });
       assertObservationCurrent();
+      const blockingFailure =
+        !completed &&
+        failures.find(
+          ({ error, providers }) =>
+            !selection?.allowDiscoveryFailure ||
+            !providers ||
+            isAbortError(error) ||
+            error instanceof PreparedModelRuntimeOwnerNotPublishedError ||
+            isPreparedModelRuntimePluginLifecycleFailure(error) ||
+            isPreparedModelRuntimePublicationSupersededError(error),
+        );
       if (!params.isCurrent()) {
-        if (!completed && failures.length) {
-          throw failures[0]!.error;
+        if (blockingFailure) {
+          throw blockingFailure.error;
         }
         const catalog = projectInventory(
           {
@@ -561,9 +576,9 @@ export function createPersistentModelCatalogAccess(
         completed && !failures.length && !selection && !providerIds ? inventoryKey : undefined,
       );
       notifyPreparedModelCatalogPublication(change);
-      if (!completed && failures.length && (selection || refresh)) {
+      if (blockingFailure && (selection || refresh)) {
         failedProviders = failures.flatMap((failure) => failure.providers ?? []);
-        throw failures[0]!.error;
+        throw blockingFailure.error;
       }
       return published.catalog ?? staticCatalog;
     })

@@ -31,6 +31,7 @@ import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roste
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { loadPinnedRuntimeConfigAsync } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasConfiguredModelProvider } from "../plugins/provider-config-owner.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -355,10 +356,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     if (!resolvedRef) {
       return `Unknown model: ${ref.value}`;
     }
-    if (
-      modelSelection.isCliProvider(resolvedRef.provider, config) ||
-      modelSelection.isAgentHarnessProvider(resolvedRef.provider, config)
-    ) {
+    if (modelSelection.isCliProvider(resolvedRef.provider, config)) {
       return undefined;
     }
     const targetAgentId =
@@ -375,6 +373,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     ] = await (modelModules ??= loadModelModules());
     await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
+    let harnessProvider: string | undefined;
     await using lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
       {
         agentId: targetAgentId,
@@ -384,13 +383,21 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         loadRuntimePlugins: true,
       },
       {
+        catalogMode: "static",
         deriveRuntimePluginSelections: ({ config: admittedConfig, metadataSnapshot }) => {
           resolvedRef = resolveCanonicalModelRef(admittedConfig, ref, metadataSnapshot);
           if (!resolvedRef) {
             return [];
           }
           const { provider, model } = resolvedRef;
-          return [{ provider, modelId: model, agentId: targetAgentId }];
+          harnessProvider = modelSelection.isAgentHarnessProvider(
+            provider,
+            admittedConfig,
+            metadataSnapshot,
+          )
+            ? provider
+            : undefined;
+          return [{ provider, modelId: model, agentId: targetAgentId, runtime: harnessProvider }];
         },
       },
     );
@@ -412,9 +419,21 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
           }),
         )
       : undefined;
+    const { modelCatalog, loadNativeModelCatalog } = lease.snapshot;
+    const catalog =
+      runtimeId && runtimeId !== "openclaw" && loadNativeModelCatalog
+        ? await lease.run(() =>
+            loadNativeModelCatalog({
+              provider,
+              modelId: model,
+              runtime: runtimeId,
+              allowDiscoveryFailure: true,
+            }),
+          )
+        : modelCatalog;
     if (
       nativeModel.resolveNativeOwnedRuntimeModel({
-        catalog: lease.snapshot.modelCatalog,
+        catalog,
         provider,
         modelId: model,
         runtimeId,
@@ -422,7 +441,37 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
     ) {
       return undefined;
     }
-    const stores = lease.snapshot.createStores();
+    if (harnessProvider && runtimeId === harnessProvider) {
+      const hasNativeListing =
+        catalog.nativeProviderOutcomes?.[runtimeId]?.some(
+          (entry) => entry.provider === provider && entry.status === "ready",
+        ) ||
+        catalog.routeVariants.some(
+          (entry) => entry.provider === provider && entry.nativeRuntime === runtimeId,
+        );
+      if (!hasNativeListing) {
+        return undefined;
+      }
+    }
+    const hasLiveCatalog =
+      registry?.providers.some(
+        (entry) => entry.provider.id === provider && entry.provider.catalog,
+      ) ||
+      lease.pluginGeneration.pluginMetadataSnapshot.plugins.some((plugin) => {
+        const mode = plugin.modelCatalog?.discovery?.[provider];
+        return mode === "runtime" || mode === "refreshable";
+      });
+    if (hasLiveCatalog) {
+      await lease.run(() =>
+        lease.snapshot.loadFullModelCatalog?.({
+          providerIds: [provider],
+          includeNative: false,
+          refresh: true,
+          wait: true,
+        }),
+      );
+    }
+    const stores = lease.snapshot.createStores(lease.snapshot.readPublishedModels?.());
     const resolution = await lease.run(() =>
       modelRuntime.resolveModelAsync(provider, model, agentDir, config, {
         ...stores,
@@ -434,7 +483,8 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         workspaceDir,
       }),
     );
-    return resolution.model
+    return resolution.model &&
+      (resolution.model.baseUrl?.trim() || !hasConfiguredModelProvider({ config, provider }))
       ? undefined
       : (resolution.error ?? `Unknown model: ${provider}/${model}`);
   };

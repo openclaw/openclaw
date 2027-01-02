@@ -43,6 +43,7 @@ export type PreparedModelCatalogRefreshOptions = {
 };
 
 export type PreparedNativeModelSelection = {
+  allowDiscoveryFailure?: boolean;
   provider: string;
   modelId: string;
   runtime: string;

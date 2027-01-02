@@ -4,10 +4,10 @@ import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveConfiguredProviderCatalogBaseUrl } from "../plugins/provider-config-owner.js";
 import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime-state.js";
 import { normalizeProviderId } from "./model-ref-shared.js";
-import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 
 export type CliProviderClassifier = (provider: string) => boolean;
 
@@ -78,7 +78,7 @@ export function isAgentHarnessProvider(
   metadataSnapshot?: PluginMetadataSnapshot,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (findNormalizedProviderValue(cfg?.models?.providers, provider)) {
+  if (resolveConfiguredProviderCatalogBaseUrl(cfg, provider)) {
     return false;
   }
   const snapshot = resolveSetupCliBackendSnapshot(cfg, metadataSnapshot);
