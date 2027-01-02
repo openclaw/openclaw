@@ -1,4 +1,3 @@
-/** Binding reads with lazy mutation, lease, and auth machinery. */
 import {
   createCodexManagedThreadStore,
   type CodexManagedThreadStore,
@@ -12,6 +11,7 @@ import {
   readCurrentCodexAppServerBinding,
   prepareCurrentCodexAppServerBindingRead,
   prepareCodexNativeSubagentBindingGuard,
+  prepareCodexBindingGuard,
   readCurrentCodexAppServerBindingAsync,
   readCurrentCodexAppServerBindings,
   readCurrentCodexNativeSubagentSubmissions,
@@ -21,7 +21,6 @@ import type { CodexAppServerBindingStore, CodexBindingStateStore } from "./sessi
 export { CODEX_APP_SERVER_BINDING_MAX_ENTRIES, CODEX_APP_SERVER_BINDING_NAMESPACE };
 export type { StoredCodexAppServerBinding } from "./session-binding.js";
 
-/** Keeps lifecycle/auth loading behind mutations while sharing the canonical read codec. */
 export function createLazyCodexAppServerBindingStore(
   state: CodexBindingStateStore,
   managedThreadState?: Parameters<typeof createCodexManagedThreadStore>[0],
@@ -41,9 +40,11 @@ export function createLazyCodexAppServerBindingStore(
     prepareRead: (identity) => prepareCurrentCodexAppServerBindingRead(state, identity),
     prepareNativeSubagentGuard: (identity, owner) =>
       prepareCodexNativeSubagentBindingGuard(state, identity, owner),
+    prepareGuard: (identity, assertBinding) =>
+      prepareCodexBindingGuard(state, identity, assertBinding),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state.asyncReads, identity, owner),
+    readNativeSubagentAssignments: (...args) =>
+      readCurrentNativePendingAssignments(state.asyncReads, ...args),
     readNativeSubagentSubmissions: (identity, owner) =>
       readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
     hasOtherThreadOwner: async (threadId, currentIdentity) =>

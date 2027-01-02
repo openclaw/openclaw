@@ -1,4 +1,3 @@
-/** Channel presence and gateway startup plugin id helpers. */
 export {
   hasConfiguredChannelsForReadOnlyScopeAsync,
   hasExplicitChannelConfig,
@@ -15,7 +14,6 @@ export {
 
 export {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
-  collectRegisteredEmbeddingProviderIds,
   collectUnregisteredConfiguredMemoryEmbeddingProviders,
   resolveChannelPluginIds,
   createGatewayStartupMetadataPluginIdScope,

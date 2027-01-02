@@ -1,5 +1,5 @@
 import "./subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { installSpawnAuthorityFixture } from "./subagent-spawn.authority.test-support.js";
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
@@ -77,7 +77,6 @@ it("preserves a nonowner CLI requester's credit through mediated spawn", async (
       { agentId: "main", sessionKey: fixture.parentSessionKey },
       { inheritedGitContributorProfileIds: ["unrelated-a", "unrelated-b"] },
     );
-    // Only model dispatch is external: grant projection, tool construction, and child writes are real.
     const inspectChild = inspectChildCredit(["verified-cli-requester"], true);
     const context = buildCliMcpGrantContext({
       run: {
@@ -254,8 +253,6 @@ it.each(["native", "acp", "missing requester", "visible"] as const)(
     }
     useInProcessSpawns();
     const rotateRequester = vi.fn(() => {
-      // Rotate after requester capture and before child creation; completion
-      // must retain that captured window even when later launch steps await.
       replaceSessionEntrySync(
         { sessionKey: requesterKey, agentId: "main" },
         { ...replacement, updatedAt: Date.now() },
@@ -332,7 +329,6 @@ it.each(["native", "acp", "missing requester", "visible"] as const)(
 it("inherits accepted human credit when participant persistence is still queued", async () => {
   const agentId = "main";
   const sessionKey = fixture.parentSessionKey;
-  // Dispatch sees initial child credit, before acceptance records its agent participant.
   const inspectChild = inspectChildCredit(["human-requester"]);
   const storePath = resolveOpenClawAgentSqlitePath({ agentId });
   const scope = { agentId, sessionKey, storePath };
@@ -351,7 +347,6 @@ it("inherits accepted human credit when participant persistence is still queued"
         onError: (error) => errors.push(error),
       }),
     );
-    // The real recorder defers its write to the next microtask. Keep that original order.
     await Promise.resolve();
     expect(loadSessionEntryReadOnly(scope)?.participants ?? []).toEqual([]);
     const creation = spawnSubagentDirect(

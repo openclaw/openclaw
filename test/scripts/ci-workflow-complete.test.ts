@@ -168,11 +168,29 @@ describe("complete CI failure reporting", () => {
         dist_build_cache: { outputs: {} },
       },
     };
-    expectAdmission(check.if, admitted, [
-      {
-        ...admitted,
-        steps: { ...admitted.steps, dist_build: { outputs: {}, outcome: "failure" } },
+    const withInlineReadiness = (context: WorkflowContext) => ({
+      ...context,
+      steps: {
+        ...context.steps,
+        built_verification_ready: {
+          outputs: {},
+          outcome: evaluateWorkflowExpression(
+            ciStep("build-artifacts", "Select in-job built artifact checks").if,
+            context,
+          )
+            ? ("success" as const)
+            : ("skipped" as const),
+        },
       },
+    });
+    expectAdmission(check.if, withInlineReadiness(admitted), [
+      withInlineReadiness({
+        ...admitted,
+        steps: {
+          ...admitted.steps,
+          dist_build: { outputs: {}, outcome: "failure" },
+        },
+      }),
     ]);
   });
 
@@ -222,7 +240,12 @@ describe("complete CI failure reporting", () => {
 });
 
 function runChecks(job: string, name: string, env: Record<string, string> = {}) {
-  const script = ciStep(job, name).run!.replaceAll(
+  const command = ciStep(job, name).run!;
+  const source =
+    command === "bash .ci-harness/scripts/ci-check-shard.sh"
+      ? readFileSync(new URL("../../scripts/ci-check-shard.sh", import.meta.url), "utf8")
+      : command;
+  const script = source.replaceAll(
     "source .ci-harness/scripts/ci-collect-checks.sh",
     `source '${path.resolve("scripts/ci-collect-checks.sh")}'`,
   );
@@ -233,7 +256,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
       `${String.raw`
     pnpm() {
       printf 'CHECK %s\n' "$*"
-      if [ "$1" = "$FAIL_COMMAND" ]; then return 1; fi
+      if [ "$1" = "$FAIL_COMMAND" ]; then return "$FAIL_STATUS"; fi
       return 0
     }
     env() {
@@ -266,11 +289,13 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         ...process.env,
         FROZEN_TARGET: "false",
         HISTORICAL_TARGET: "false",
+        GITHUB_EVENT_NAME: "",
         NARROW_CHECK_PATHS_JSON: "",
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
         CI_TYPE_GRAPHS_JSON: "",
-        FAIL_COMMAND: "check:max-lines-ratchet",
+        FAIL_COMMAND: "check:env-var-count",
+        FAIL_STATUS: "1",
         FAIL_SCRIPT: "",
         HAS_BASELINE_RATCHETS: "false",
         ...env,
@@ -280,6 +305,25 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
 }
 
 describe("CI check failure collection", () => {
+  it.each([
+    ["check-shard", "Run check shard"],
+    ["check-additional-shard", "Run independent checks"],
+  ])("blocks PR legacy-store writes through the %s guards row", (job, step) => {
+    const env = {
+      TASK: "guards",
+      CHECKOUT_BASE_SHA: "base",
+      FAIL_COMMAND: "check:database-first-legacy-stores",
+    };
+    const pr = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "pull_request" });
+    expect(pr.stdout).toContain("CHECK check:database-first-legacy-stores --base base");
+    expect(pr.stdout).toContain("CHECK lint:auth:pairing-account-scope");
+    expect(pr.status, pr.stderr).toBe(1);
+
+    const schedule = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "schedule" });
+    expect(schedule.status, schedule.stderr).toBe(0);
+    expect(schedule.stdout).not.toContain("CHECK check:database-first-legacy-stores");
+  });
+
   it.each([
     ["native-i18n", "Check native app generated locale parity", "node_setup"],
     ["control-ui-i18n", "Check Control UI locale parity", "node_setup"],
@@ -356,9 +400,99 @@ describe("CI check failure collection", () => {
       RATCHET_PR_HEAD_SHA: "",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("CHECK check:max-lines-ratchet --base base");
+    expect(result.stdout).toContain("CHECK check:env-var-count --base base");
+    expect(result.stdout).toContain("CHECK check:lint-disables");
     expect(result.stdout).toContain("CHECK plugins:inventory:check");
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(9);
+  });
+  it.each([
+    ["security-fast", "Check main push model profile debt", "push-base"],
+    ["checks-baseline-ratchets", "Check model profile debt", "prepared-base"],
+  ])("forwards the exact base and fails on profile debt in %s", (job, step, base) => {
+    const script = "scripts/check-model-profiles-lint.mts";
+    const result = runChecks(job, step, {
+      BASE_SHA: "push-base",
+      RATCHET_BASE_REF: "prepared-base",
+      FAIL_SCRIPT: script,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout.trim()).toBe(`CHECK node ${script} --base ${base} --no-merge-base`);
+  });
+  it("collects profile failures after failed baseline checks only with a prepared base", () => {
+    const job = "checks-baseline-ratchets";
+    const step = "Run baseline ratchets";
+    const output = path.join(temporary.make("ratchet-outputs-"), "output");
+    const result = runChecks(job, step, {
+      GITHUB_OUTPUT: output,
+      RATCHET_BASE_REF: "base",
+      RATCHET_PR_HEAD_SHA: "",
+      FAIL_COMMAND: "check:lint-disables",
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain("lint-disables failed");
+    expect(readFileSync(output, "utf8").trim()).toBe("prepared=true");
+    expect(ciStep(job, step).id).toBe("ratchets");
+    const condition = ciStep(job, "Check model profile debt").if;
+    const admitted = {
+      ...failedContext,
+      preflightOutputs: { run_node: "true" },
+      steps: { ratchets: { outputs: { prepared: "true" }, outcome: "failure" as const } },
+    };
+    expectAdmission(condition, admitted, [
+      { ...admitted, steps: { ratchets: { outputs: {}, outcome: "failure" } } },
+      { ...admitted, preflightOutputs: { run_node: "false" } },
+      { ...admitted, eventName: "workflow_dispatch" },
+    ]);
+    expectAdmission(condition, {
+      ...admitted,
+      eventName: "workflow_dispatch",
+      fileHashes: { "scripts/check-model-profiles-lint.mts": "present" },
+    });
+  });
+  it("delegates hosted inventory only to an eligible baseline job", () => {
+    const flag = ciWorkflow.jobs["check-shard"].env?.PROFILE_RATCHET_JOB;
+    const hourly = {
+      eventName: "schedule" as const,
+      matrix: { task: "lint" },
+      preflightOutputs: { run_baseline_ratchets: "true" },
+    };
+    expect(evaluateWorkflowExpression(flag, hourly)).toBe(true);
+    expect(evaluateWorkflowExpression(flag, { ...hourly, matrix: { task: "guards" } })).toBe(false);
+    expect(
+      evaluateWorkflowExpression(flag, {
+        ...hourly,
+        preflightOutputs: { run_baseline_ratchets: "false" },
+      }),
+    ).toBe(false);
+    expect(
+      evaluateWorkflowExpression(flag, {
+        eventName: "pull_request",
+        matrix: { task: "lint" },
+        preflightOutputs: { run_baseline_ratchets: "true", run_node: "false" },
+      }),
+    ).toBe(false);
+  });
+  it("publishes base readiness before a sibling timeout aborts collection", () => {
+    const output = path.join(temporary.make("ratchet-timeout-"), "output");
+    const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
+      GITHUB_OUTPUT: output,
+      RATCHET_BASE_REF: "base",
+      RATCHET_PR_HEAD_SHA: "",
+      HAS_BASELINE_RATCHETS: "true",
+      FAIL_COMMAND: "check:baseline-ratchets",
+      FAIL_STATUS: "124",
+    });
+    expect(result.status, result.stderr).toBe(124);
+    expect(readFileSync(output, "utf8").trim()).toBe("prepared=true");
+  });
+  it("uses the preflight ratchet ref when no release-gate override is set", () => {
+    const result = runChecks("checks-baseline-ratchets", "Check model profile debt", {
+      RATCHET_BASE_REF: "",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      "CHECK node scripts/check-model-profiles-lint.mts --base refs/remotes/origin/ci-ratchet-base --no-merge-base",
+    );
   });
   it("preserves the combined baseline runner's failure", () => {
     const result = runChecks("checks-baseline-ratchets", "Run baseline ratchets", {
@@ -388,8 +522,17 @@ describe("CI check failure collection", () => {
       BASE_SHA: "base",
     });
     expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout.match(/^CHECK /gm)).toHaveLength(8);
-    expect(result.stdout).toContain("scripts/check-protocol-since.mts");
+    expect(result.stdout.match(/^CHECK .*$/gm)).toEqual([
+      "CHECK check:lint-disables",
+      "CHECK check:env-var-count --base base",
+      "CHECK check:assertion-safety --base base",
+      "CHECK check:source-comments --base base",
+      "CHECK check:database-worker-ratchet --base base",
+      "CHECK check:database-dialect-ratchet --base base",
+      "CHECK check:test-timeout-race-ratchet --base base",
+      "CHECK check:test-mock-exports --base base",
+      "CHECK node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    ]);
   });
   it("runs both main-push regressions under both runtimes after a test failure", () => {
     const result = runChecks(
@@ -402,10 +545,14 @@ describe("CI check failure collection", () => {
     expect(result.status, result.stderr).toBe(1);
     for (const runtime of ["node", "bun"]) {
       expect(result.stdout.split(`ENV OPENCLAW_VITEST_RUNTIME=${runtime}\n`)).toHaveLength(3);
+      expect(result.stdout).toContain(
+        `::group::${runtime}-shutdown\nENV OPENCLAW_VITEST_RUNTIME=${runtime}\nENV OPENCLAW_VITEST_WORKER_CACHE=1\n`,
+      );
       for (const label of ["shutdown", "lint-suppressions"]) {
         expect(result.stdout).toContain(`::group::${runtime}-${label}`);
       }
     }
+    expect(result.stdout.match(/^ENV OPENCLAW_VITEST_WORKER_CACHE=1$/gm)).toHaveLength(2);
     expect(result.stdout.match(/^CHECK /gm)).toHaveLength(4);
     for (const file of [
       "src/cli/gateway-cli/run-loop.direct-stop-active-work.process.test.ts",
@@ -499,6 +646,52 @@ ${ciStep("macos-swift-packages", "Clean OpenClawKit build scratch").run}
         },
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    { mode: "parallel", cpus: "4", width: "4" },
+    { mode: "parallel", cpus: "24", width: "12" },
+    { mode: "serial", cpus: "invalid", width: undefined },
+  ])("bounds OpenClawKit test concurrency for %j", ({ mode, cpus, width }) => {
+    const root = fixture();
+    const result = run(
+      root,
+      `
+sysctl() { printf '%s\\n' '${cpus}'; }
+swift() { printf '%s\\n' "$@" > "$TRACE"; }
+export -f swift
+${ciStep("macos-swift-packages", "OpenClawKit tests").run}
+`,
+      { OPENCLAWKIT_SCRATCH: root, OPENCLAWKIT_TEST_EXECUTION: mode },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const args = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
+    expect(args).not.toContain("--parallel");
+    expect(args).not.toContain("--filter");
+    if (width === undefined) {
+      expect(args).toContain("--no-parallel");
+      expect(args).not.toContain("--experimental-maximum-parallelization-width");
+    } else {
+      expect(args).not.toContain("--no-parallel");
+      expect(args[args.indexOf("--experimental-maximum-parallelization-width") + 1]).toBe(width);
+    }
+  });
+
+  it("rejects an invalid OpenClawKit CPU count before starting Swift", () => {
+    const root = fixture();
+    const result = run(
+      root,
+      `
+sysctl() { printf '0\\n'; }
+swift() { printf 'unexpected Swift invocation\\n' > "$TRACE"; }
+export -f swift
+${ciStep("macos-swift-packages", "OpenClawKit tests").run}
+`,
+      { OPENCLAWKIT_SCRATCH: root, OPENCLAWKIT_TEST_EXECUTION: "parallel" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Invalid macOS logical CPU count");
+    expect(existsSync(path.join(root, "trace"))).toBe(false);
   });
 
   it.each([0, 7])("retains complete OpenClawKit output and exit code %i", (exitCode) => {
@@ -621,7 +814,6 @@ ${check.run}
       "1234",
       ...(row.extended ? ["--extended"] : []),
     ]);
-    expect(args.includes("--foundation-admission-only")).toBe(false);
     expect(existsSync(proof)).toBe(true);
     const upload = ciStep("macos-swift-packages", "Upload MLX TTS resolution");
     expect(
@@ -720,7 +912,6 @@ ${check.run}
       },
       steps,
     };
-    // A failed prerequisite skips the app build, but must still admit both checks.
     const build = row.build ?? "skipped";
     if (row.producer) {
       expect(evaluateWorkflowExpression(ciStep("ios-build", "Build iOS app").if, context)).toBe(
@@ -740,7 +931,7 @@ ${check.run}
     const result = run(
       root,
       `xcodebuild() { printf '%s\\n' "$*" >> "$TRACE"; return 7; }
-python3() { printf '%s\\n' "$*" >> "$TRACE"; }
+node() { printf '%s\\n' "$*" >> "$TRACE"; }
 ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
       { IOS_CI_PHASE: "tests", IOS_MAIN_TIER: "false", IOS_SIMULATOR_ID: "fixture-simulator" },
     );
@@ -748,7 +939,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     const commands = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
     expect(commands).toHaveLength(2);
     expect(commands[0]).toContain("OpenClawLifecycleTests.xcresult");
-    expect(commands[1]).toBe("scripts/ios-access-restart-proof.py fixture-simulator");
+    expect(commands[1]).toBe(".ci-harness/scripts/ios-access-restart-proof.mjs fixture-simulator");
   });
 
   it.each([
@@ -810,8 +1001,10 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["ios-build", "Configure iOS build and report simulator selection", "node-env", "tests"],
     ["ios-build", "Prepare iOS simulator", "ios-configure", "tests"],
     ["ios-build", "Build iOS app", "ios-swift-tools", "tests"],
-    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-app-build", "tests"],
-    ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-app-build", "tests"],
+    ["ios-build", "Boot iOS simulator", "ios-app-build", "tests"],
+    ["ios-build", "Boot iOS simulator", "ios-simulator", "tests"],
+    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-simulator-boot", "smoke"],
+    ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-simulator-boot", "tests"],
   ])("%s / %s ignores unrelated failure but requires %s", (job, name, producer, phase) => {
     const setup = Object.fromEntries(
       [
@@ -827,6 +1020,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
         "ios-simulator",
         "watch-rust-toolchain",
         "ios-app-build",
+        "ios-simulator-boot",
       ].map((id) => [id, { outputs: {}, outcome: "success" as const }]),
     );
     const nativeContext = {
@@ -840,6 +1034,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
       preflightOutputs: {
         run_openclawkit_tests: "true",
         run_mlx_native_proof: phase === "mlx-settings" ? "true" : "false",
+        run_ios_voice_cleanup_tests: "true",
         validation_tier: "full",
       },
       steps: { ...setup, "macos-node-tooling": { outputs: {}, outcome: "skipped" as const } },
@@ -888,19 +1083,13 @@ describe("built artifact proof upload", () => {
 });
 
 describe("workflow fixture reads", () => {
-  it("keeps nested fixture mutations local to each read", () => {
+  it("isolates nested mutations and observes changed source on reread", () => {
     const file = path.join(temporary.make("openclaw-workflow-read-"), "action.yml");
     writeFileSync(file, "runs:\n  steps:\n    - run: original\n");
     const fixture = readWorkflow(file);
     fixture.runs.steps[0].run = "mutated";
     fixture.runs.steps.push({ run: "extra" });
     expect(readWorkflow(file)).toEqual({ runs: { steps: [{ run: "original" }] } });
-  });
-
-  it("observes changed source at a previously read path", () => {
-    const file = path.join(temporary.make("openclaw-workflow-read-"), "action.yml");
-    writeFileSync(file, "name: before\n");
-    expect(readWorkflow(file)).toEqual({ name: "before" });
     writeFileSync(file, "name: after\n");
     expect(readWorkflow(file)).toEqual({ name: "after" });
   });
@@ -1130,7 +1319,11 @@ describe("PR failure reporting", () => {
       const hosted = workflow.jobs["check-test-types-hosted-core-shard"].steps.find(
         (step: WorkflowStep) => step.name === "Run hosted core test-types stripe",
       );
-      const root = checkFixture("ci-type-groups-", ["ci-static-step.sh", "ci-collect-checks.sh"]);
+      const root = checkFixture("ci-type-groups-", [
+        "ci-static-step.sh",
+        "ci-collect-checks.sh",
+        "ci-check-shard.sh",
+      ]);
       const calls = path.join(root, "calls");
       mkdirSync(path.join(root, "scripts"));
       writeFileSync(path.join(root, "scripts/run-oxlint-shards.mts"), "// --extension-stripe\n");
@@ -1293,7 +1486,7 @@ describe("PR failure reporting", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "publishes the classification table and machine-readable failures without Node or a checkout",
+    "publishes the classification table and machine-readable failures without Node, Python or a checkout",
     () => {
       const gate = readCiWorkflow().jobs["ci-gate"];
       const step = gate.steps.find(
@@ -1309,7 +1502,7 @@ describe("PR failure reporting", () => {
         gate.steps.some((entry: WorkflowStep) => entry.uses?.startsWith("actions/checkout@")),
       ).toBe(false);
       const summary =
-        '| Job | Class |\n| --- | --- |\n| checks-node-example | pre-existing |\nUnicode: 🦞, quotes: "ok", backslash: \\n\n';
+        '| Job | Class |\n| --- | --- |\n| checks-node-example | pre-existing |\nUnicode: 🦞, quotes: "ok", backslash: \\n, NUL: \0\n\n';
       const failures = [
         {
           job: "checks-node-example",
@@ -1331,23 +1524,31 @@ describe("PR failure reporting", () => {
           failureReportOutputs: outputs,
         }),
       ).toBe(true);
-      const result = spawnSync(
-        "/bin/bash",
-        ["-c", `node() { return 99; }; export -f node\n${step.run}`],
-        {
+      const unavailable =
+        "node() { return 99; }; python() { return 99; }; python3() { return 99; }; export -f node python python3";
+      const runReport = (summaryJson: string) =>
+        spawnSync("/bin/bash", ["-eo", "pipefail", "-c", `${unavailable}\n${step.run}`], {
           encoding: "utf8",
           env: {
             ...process.env,
+            RUNNER_TEMP: path.dirname(summaryPath),
             GITHUB_STEP_SUMMARY: summaryPath,
-            SUMMARY_JSON: outputs.summary_json,
+            SUMMARY_JSON: summaryJson,
             FAILURES_JSON: outputs.failures_json,
           },
-        },
-      );
+        });
+      const result = runReport(outputs.summary_json);
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(summaryPath, "utf8")).toBe(summary);
-      expect(result.stdout).toContain(summary);
-      expect(result.stdout).toContain(outputs.failures_json);
+      expect(result.stdout).toBe(
+        `${summary}\nFailure classification JSON: ${outputs.failures_json}\n`,
+      );
+      for (const invalidSummary of ["incomplete", "null", "{}"]) {
+        const rejected = runReport(invalidSummary);
+        expect(rejected.status).not.toBe(0);
+        expect(rejected.stdout).toBe("");
+        expect(readFileSync(summaryPath, "utf8")).toBe(summary);
+      }
     },
   );
 });

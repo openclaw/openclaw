@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
-// End-to-end mapping of admitted OpenClaw ID tunnel devices onto Gateway auth
-// (OCF-225), against a token-mode Gateway. Relayed requests are marked the way
-// the private ingress listener marks them; a test-only header selects the peer.
 import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import {
@@ -14,7 +12,12 @@ import {
   publicKeyRawBase64UrlFromPem,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
-import { revokeDeviceToken } from "../infra/device-pairing-tokens.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import {
+  revokeDeviceToken,
+  rotateDeviceToken,
+  verifyDeviceToken,
+} from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -22,7 +25,6 @@ import {
   removePairedDevice,
   requestDevicePairing,
 } from "../infra/device-pairing.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { CONTROL_UI_OWNER_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import {
   ensureCanonicalUserProfileForOpenClawIdIdentity,
@@ -46,7 +48,13 @@ import {
 } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
-import { BROWSER_ORIGIN, CONTROL_UI_CLIENT, openWs } from "./server.auth.test-helpers.js";
+import {
+  BROWSER_ORIGIN,
+  CONTROL_UI_CLIENT,
+  openWs,
+  waitForWsClose,
+} from "./server.auth.test-helpers.js";
+import * as deviceTokenPreparation from "./server/ws-connection/connect-device-tokens.js";
 import {
   connectReq,
   createGatewaySuiteHarness,
@@ -57,7 +65,6 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 
-// Records SSH verification probes instead of running them; a tunnel address names no host.
 const sshProbe = vi.hoisted(() => vi.fn(async () => ({ status: "timeout" as const })));
 vi.mock("./node-pairing-ssh-verify.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./node-pairing-ssh-verify.runtime.js")>()),
@@ -96,8 +103,6 @@ const PRINCIPALS: Record<string, OpenClawIdTunnelPrincipal> = {
 let started: Awaited<ReturnType<typeof createGatewaySuiteHarness>> | undefined;
 let failNextBindingWrite = false;
 
-// Stands in for the ingress listener: marks the request relayed from the peer
-// named by the test header before the Gateway's listener sees it.
 function markTunnelRequests(this: http.Server, event: string | symbol, ...args: unknown[]) {
   if (event === "upgrade" || event === "request") {
     const req = args[0] as IncomingMessage;
@@ -133,7 +138,6 @@ beforeAll(async () => {
       (principal) => principal.kind === "member" && principal.accountId === id,
     ),
   );
-  // The service publishes its binding writer before the tunnel admits a device.
   const bindings = new Map<string, string>();
   setDeviceTokenBindingOwner({
     lookup: (deviceId, role) => bindings.get(`${deviceId}:${role}`),
@@ -164,7 +168,6 @@ afterAll(async () => {
 
 beforeEach(async () => {
   failNextBindingWrite = false;
-  // The simulated admission owner grants the same canonical assignments as real invitation approval.
   for (const principal of Object.values(PRINCIPALS)) {
     if (principal.kind === "member") {
       const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({
@@ -226,6 +229,54 @@ function grantedScopes(res: Awaited<ReturnType<typeof connectReq>>): string[] {
 }
 
 describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
+  test("retires only the legacy token socket when a member cutover becomes tokenless", async () => {
+    const identityPath = makeIdentityPath(`openclaw-tokenless-cutover-${randomUUID()}.sqlite`);
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const shared = await connectTunnel(undefined, {
+      token: TOKEN,
+      identityPath,
+      scopes: ["operator.read"],
+    });
+    const token = helloAuth(shared.res)?.deviceToken;
+    expect(shared.res.ok).toBe(true);
+    if (!token) {
+      throw new Error("expected legacy device credential");
+    }
+    const old = await connectTunnel(undefined, {
+      deviceToken: token,
+      identityPath,
+      scopes: ["operator.read"],
+    });
+    expect(old.res.ok).toBe(true);
+    expect((await rpcReq(old.ws, "status")).ok).toBe(true);
+    const member = await connectTunnel(OPERATOR_KEY, { identityPath, scopes: ["operator.read"] });
+    try {
+      expect(member.res.ok).toBe(true);
+      expect(helloAuth(member.res)?.deviceToken).toBeUndefined();
+      expect(
+        (await getPairedDevice(identity.deviceId))?.tokens?.operator?.revokedAtMs,
+      ).toBeDefined();
+      const fresh = await connectTunnel(undefined, {
+        deviceToken: token,
+        identityPath,
+        scopes: ["operator.read"],
+      });
+      expect(fresh.res.ok).toBe(false);
+      fresh.ws.close();
+      const closed = await waitForWsClose(old.ws, 1_000);
+      if (!closed) {
+        expect.soft((await rpcReq(old.ws, "status")).ok).toBe(false);
+      }
+      expect.soft(closed).toBe(true);
+      expect((await rpcReq(member.ws, "status")).ok).toBe(true);
+      expect((await rpcReq(shared.ws, "status")).ok).toBe(true);
+    } finally {
+      old.ws.close();
+      shared.ws.close();
+      member.ws.close();
+    }
+  });
+
   test("an owner device connects without the token and keeps owner/admin scopes", async () => {
     const { ws, res } = await connectTunnel(OWNER_KEY);
     try {
@@ -250,7 +301,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
       const { ws, res } = await connectTunnel(OWNER_KEY);
       try {
         expect(res.ok).toBe(true);
-        // Owner authority comes from the certificate: no role ceiling either way.
         expect(grantedScopes(res)).toContain("operator.admin");
         expect(helloAuth(res)?.roleAllowsAdmin).toBe(true);
         expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
@@ -305,36 +355,106 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
   });
 
   test("a profile downgrade during preparation applies the current role ceiling", async () => {
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const ensure = profileWrites.ensureCanonicalUserProfileForOpenClawIdIdentity;
     const spy = vi
       .spyOn(profileWrites, "ensureCanonicalUserProfileForOpenClawIdIdentity")
       .mockImplementationOnce(async (...args) => {
         const profile = await ensure(...args);
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return profile;
       });
     const original = expectDefined(PRINCIPALS[OPERATOR_KEY], "operator principal");
     const pending = connectTunnel(OPERATOR_KEY);
     try {
-      await entered.promise;
+      await gate.entered;
       const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({
         accountId: "acct_op",
       });
       await profileWrites.setCanonicalUserProfileRole(profile.id, "viewer", {
         onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
       });
-      release.resolve();
+      gate.release();
       const connected = await pending;
       connected.ws.close();
       expect(connected.res.ok).toBe(true);
       expect(grantedScopes(connected.res)).toEqual(["operator.sessions.read"]);
     } finally {
-      release.resolve();
+      gate.release();
       PRINCIPALS[OPERATOR_KEY] = original;
       spy.mockRestore();
+    }
+  });
+
+  test("a tokenless member connect preserves a successor credential", async () => {
+    const identityPath = makeIdentityPath(`tokenless-successor-${randomUUID()}.sqlite`);
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const deviceId = identity.deviceId;
+    const scopes = ["operator.sessions.read"];
+    const request = await requestDevicePairing({
+      deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "operator",
+      scopes,
+      clientId: CONTROL_UI_CLIENT.id,
+      clientMode: CONTROL_UI_CLIENT.mode,
+      platform: CONTROL_UI_CLIENT.platform,
+    });
+    await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
+    const original = expectDefined(
+      (await getPairedDevice(deviceId))?.tokens?.operator,
+      "original operator token",
+    );
+    const gate = createEnteredGate();
+    const createPreparation = deviceTokenPreparation.createGatewayConnectDeviceTokenPreparation;
+    using preparation = vi.spyOn(
+      deviceTokenPreparation,
+      "createGatewayConnectDeviceTokenPreparation",
+    );
+    preparation.mockImplementation((...args) => {
+      const prepare = createPreparation(...args);
+      if (args[1].device?.id !== deviceId) {
+        return prepare;
+      }
+      return async (...params) => {
+        await gate.hold();
+        return prepare(...params);
+      };
+    });
+    const pending = connectTunnel(VIEWER_KEY, { identityPath, scopes });
+    let connected: Awaited<typeof pending> | undefined;
+    try {
+      await gate.entered;
+      const rotated = await rotateDeviceToken({ deviceId, role: "operator" });
+      expect(rotated.ok).toBe(true);
+      if (!rotated.ok) {
+        throw new Error("Expected the successor credential to be issued");
+      }
+      gate.release();
+      connected = await pending;
+      expect(connected.res.ok, JSON.stringify(connected.res.error)).toBe(true);
+      expect(helloAuth(connected.res)?.deviceToken).toBeUndefined();
+      expect(rotated.entry.token).not.toBe(original.token);
+      expect(
+        await verifyDeviceToken({
+          deviceId,
+          role: "operator",
+          scopes,
+          token: deviceAuthTokenForWire(original),
+        }),
+      ).toMatchObject({ ok: false });
+      expect(
+        await verifyDeviceToken({
+          deviceId,
+          role: "operator",
+          scopes,
+          token: deviceAuthTokenForWire(rotated.entry),
+        }),
+      ).toMatchObject({ ok: true });
+    } finally {
+      gate.release();
+      connected ??= await pending;
+      connected.ws.close();
     }
   });
 
@@ -474,14 +594,11 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     },
   );
 
-  // fsn1 2026-11-19: a browser kept asking for the scopes it saved as a viewer, so a
-  // promotion never reached it. Its saved token and scopes are what the Control UI sends.
   test.each([
     { from: "viewer", to: "operator", revoked: true },
     { from: "viewer", to: "operator", revoked: false },
     { from: "operator", to: "viewer", revoked: true },
     { from: "operator", to: "viewer", revoked: false },
-    // An earlier build stored a grant the new role does not contain.
     { from: "viewer", to: "operator", revoked: false, extra: ["operator.pairing"] },
     { from: "viewer", to: "operator", revoked: true, extra: ["operator.pairing"] },
   ] as const)(
@@ -491,7 +608,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         accountId: "acct_view",
       });
       await profileWrites.setCanonicalUserProfileRole(profile.id, from);
-      // The grant an earlier build approved: the scopes of the earlier role, plus any extra.
       const identityPath = makeIdentityPath(`openclaw-tunnel-role-${randomUUID()}.sqlite`);
       const identity = loadOrCreateDeviceIdentity({ path: identityPath });
       const deviceId = identity.deviceId;
@@ -506,7 +622,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         platform: CONTROL_UI_CLIENT.platform,
       });
       await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
-      // Another device's pairing is untouched by the member's grant update.
       const other = await requestDevicePairing({
         deviceId: "other-device",
         publicKey: "other-key",
@@ -535,7 +650,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         expect(grantedScopes(again.res)).toEqual(PRESETS[to].scopes.toSorted());
       }
       expect((await listDevicePairing()).pending).toEqual([]);
-      // The stored grant is exactly the new role: never operator.admin, and narrowed on demotion.
       const stored = await getPairedDevice(deviceId);
       const roleGrant = to === "viewer" ? ["operator.sessions.read"] : PRESETS.operator.scopes;
       expect(stored?.approvedScopes?.toSorted()).toEqual(roleGrant.toSorted());
@@ -544,7 +658,7 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     },
   );
 
-  test("a viewer reads conversations but cannot read logs or the user directory or send", async () => {
+  test("a viewer reads conversations but cannot read logs, list users, or send uninvited", async () => {
     const { ws, res } = await connectTunnel(VIEWER_KEY);
     try {
       expect(res.ok).toBe(true);
@@ -561,7 +675,7 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         idempotencyKey: randomUUID(),
       });
       expect(send.ok).toBe(false);
-      expect(send.error?.message).toMatch(/missing scope: operator.write/);
+      expect(send.error?.message).toBe('Session "main" was not found.');
     } finally {
       ws.close();
     }
@@ -590,7 +704,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     }
   });
 
-  // OCF-495: remote sign-out revokes the browser's tokens but keeps its device approved.
   async function pairThenSignOut(peerKey: string, scopes = CONTROL_UI_SCOPES) {
     const identityPath = makeIdentityPath(`openclaw-tunnel-signout-${randomUUID()}.sqlite`);
     const first = await connectTunnel(peerKey, { identityPath, scopes });
@@ -709,7 +822,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     }
   });
 
-  // Josh (2026-11-08): OpenClaw ID browsers are managed on the Access page, not as devices.
   test("an OpenClaw ID browser is listed as managed by Access and refuses device removal", async () => {
     const gateway = {
       auth: { mode: "token" as const, token: TOKEN },
@@ -746,20 +858,15 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         );
       }
       expect((await getPairedDevice(deviceId))?.tokens?.operator?.revokedAtMs).toBeUndefined();
-      // Sign-out revokes the token and keeps its binding: still an OpenClaw ID browser.
       await revokeDeviceToken({ deviceId, role: "operator" });
       const signedOut = await rpcReq(admin.ws, "device.pair.remove", { deviceId });
       expect(signedOut.error?.message).toMatch(/^This browser connects through OpenClaw ID/);
-      // Any other device keeps main's behavior.
       const otherId = list.payload!.paired.find(
         (d) => !d.managedBy && before.has(d.deviceId),
       )!.deviceId;
       expect((await rpcReq(admin.ws, "device.pair.remove", { deviceId: otherId })).ok).toBe(true);
-      // With OpenClaw ID off there is no Access page, so the browser is an ordinary device again.
       await writeConfigFile({ gateway: { ...gateway, openclawId: { enabled: false } } });
       expect((await rpcReq(admin.ws, "device.pair.remove", { deviceId })).ok).toBe(true);
-      // The deleted pairing's binding goes with it: the same identity, paired again on
-      // ordinary ingress, starts as an ordinary device.
       const reused = await connectTunnel(undefined, {
         token: TOKEN,
         identityPath: browserIdentity,
@@ -779,7 +886,6 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     }
   });
 
-  // The synthetic tunnel address is in fd00::/8 and in SSH verification's private default scope.
   test.each([
     { path: "trusted CIDR", pairing: { autoApproveCidrs: ["fd00::/8"], sshVerify: false } },
     { path: "SSH verification", pairing: {} },

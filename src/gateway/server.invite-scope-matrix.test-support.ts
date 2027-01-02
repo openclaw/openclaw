@@ -57,7 +57,7 @@ export async function withMatrixGateway(
       ios?: boolean,
     ) => Promise<{ client: MatrixClient; deviceId: string }>;
     profiles: Map<string, string>;
-    state: Awaited<ReturnType<typeof createOpenClawTestState>>;
+    port: number;
   }) => Promise<void>,
 ) {
   await using cleanup = new AsyncDisposableStack();
@@ -173,7 +173,7 @@ export async function withMatrixGateway(
     cleanup.defer(() => client.stopAndWait());
     return { client, deviceId: identity.deviceId };
   };
-  await run({ admin: gateway.client, connect, profiles, state });
+  await run({ admin: gateway.client, connect, profiles, port: gateway.port });
 }
 
 export async function requestMatrixApproval(

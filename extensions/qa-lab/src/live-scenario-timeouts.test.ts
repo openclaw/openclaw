@@ -1,4 +1,5 @@
 import { Script } from "node:vm";
+import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import { describe, expect, it } from "vitest";
 import { nestedToolHistoryFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
@@ -23,6 +24,18 @@ type CompletionSuccessfulToolEvent = {
   timestamp: number;
   toolCallId: string;
 };
+
+function spawnResult(timestamp = completionAttemptStartedAt + 1) {
+  return { name: "sessions_spawn", timestamp, toolCallId: completionSpawnToolCallId };
+}
+
+function yieldResult(timestamp = completionChildEndedAt - 1) {
+  return { name: "sessions_yield", timestamp, toolCallId: completionYieldToolCallId };
+}
+
+function execResult(timestamp = completionChildEndedAt + 1) {
+  return { name: "exec", timestamp, toolCallId: completionExecToolCallId };
+}
 
 type CompletionRunFixture = Omit<QaNativeSubagentRun, "childSessionKey"> & {
   childSessionKey?: string;
@@ -57,10 +70,18 @@ const deliveredCompletionRun = {
   requesterSessionKey: completionParentSessionKey,
 } satisfies QaNativeSubagentRun;
 
+function childWithExecution(overrides: Partial<QaNativeSubagentRun["execution"]>) {
+  return {
+    ...deliveredCompletionRun,
+    execution: { ...deliveredCompletionRun.execution, ...overrides },
+  };
+}
+
 function runCompletionPolicyFlow(
   params: {
     childFinalText?: string;
     delayedParentReplyHistoryReads?: number;
+    spawnDirectory?: "matched" | "unmatched";
     parentExecCompletedAt?: number;
     parentExecCommand?: string;
     parentExecMode?: "direct" | "code-mode";
@@ -94,23 +115,41 @@ function runCompletionPolicyFlow(
     sessions_yield: 1,
     exec: 1,
   };
-  const successfulParentToolCalls = params.successfulParentToolCalls ?? parentToolCalls;
+  const spawnTool = { id: "openclaw:core:sessions_spawn", name: "sessions_spawn" };
+  const directoryCalls = params.spawnDirectory
+    ? [
+        {
+          toolName: "tool_describe",
+          toolCallId: "describe",
+          input: { input: { id: " sessions_spawn " } },
+          result: {
+            details: { persistedDetailsTruncated: true, name: spawnTool.name },
+            content: [{ type: "text", text: JSON.stringify(spawnTool) }],
+          },
+          successful: true,
+        },
+        {
+          toolName: "dispatch_action",
+          toolCallId: "dispatch",
+          input: { id: " openclaw:core:sessions_spawn " },
+          result: { details: { tool: spawnTool } },
+          successful: true,
+        },
+      ]
+    : [];
+  const successfulParentToolCalls = params.successfulParentToolCalls ?? {
+    ...parentToolCalls,
+    ...Object.fromEntries(directoryCalls.map((call) => [call.toolName, 1])),
+  };
   const successfulParentToolEvents = params.successfulParentToolEvents ?? [
-    {
-      name: "sessions_spawn",
-      timestamp: params.parentSpawnCompletedAt ?? completionAttemptStartedAt + 1,
-      toolCallId: completionSpawnToolCallId,
-    },
-    {
-      name: "sessions_yield",
-      timestamp: params.parentYieldCompletedAt ?? completionChildEndedAt - 1,
-      toolCallId: completionYieldToolCallId,
-    },
-    {
-      name: "exec",
-      timestamp: params.parentExecCompletedAt ?? completionChildEndedAt + 1,
-      toolCallId: completionExecToolCallId,
-    },
+    ...directoryCalls.map((call) => ({
+      name: call.toolName,
+      toolCallId: call.toolCallId,
+      timestamp: completionAttemptStartedAt,
+    })),
+    spawnResult(params.parentSpawnCompletedAt),
+    yieldResult(params.parentYieldCompletedAt),
+    execResult(params.parentExecCompletedAt),
   ];
   const successfulChildReads = params.successfulChildReads ?? 4;
   const parentReply =
@@ -275,11 +314,16 @@ function runCompletionPolicyFlow(
           workspaceWrites.push({ content, filePath });
         },
       },
-      readGatewayLogs: () =>
-        `${state
-          .getSnapshot()
-          .messages.map((message) => message.text)
-          .join("\n")}\n${completionProofMarker}`,
+      readGatewayLogs: () => "",
+      extractQaToolPayload,
+      readSessionToolActivity: async () => [
+        ...directoryCalls,
+        {
+          toolName: "sessions_spawn",
+          parentToolCallId: params.spawnDirectory === "matched" ? "dispatch" : "other",
+          successful: true,
+        },
+      ],
       readSessionTranscriptSummary: async (
         _env: unknown,
         sessionKey: string,
@@ -459,30 +503,15 @@ describe("live subagent scenario timeouts", () => {
     },
     {
       reason: "unfinished child run",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, status: "running" },
-        },
-      ],
+      runs: [childWithExecution({ status: "running" })],
     },
     {
       reason: "failed child run",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, outcome: { status: "error" } },
-        },
-      ],
+      runs: [childWithExecution({ outcome: { status: "error" } })],
     },
     {
       reason: "missing child outcome",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, outcome: undefined },
-        },
-      ],
+      runs: [childWithExecution({ outcome: undefined })],
     },
     {
       reason: "undelivered child completion",
@@ -494,12 +523,7 @@ describe("live subagent scenario timeouts", () => {
     },
     {
       reason: "missing child completion timestamp",
-      runs: [
-        {
-          ...deliveredCompletionRun,
-          execution: { ...deliveredCompletionRun.execution, endedAt: undefined },
-        },
-      ],
+      runs: [childWithExecution({ endedAt: undefined })],
     },
   ])("rejects a $reason despite matching Gateway completion text", async ({ runs }) => {
     await expect(runCompletionPolicyFlow({ runs }).result).rejects.toThrow(
@@ -654,18 +678,7 @@ describe("live subagent scenario timeouts", () => {
   it("rejects a missing authenticated successful yield timestamp", async () => {
     await expect(
       runCompletionPolicyFlow({
-        successfulParentToolEvents: [
-          {
-            name: "sessions_spawn",
-            timestamp: completionAttemptStartedAt + 1,
-            toolCallId: completionSpawnToolCallId,
-          },
-          {
-            name: "exec",
-            timestamp: completionChildEndedAt + 1,
-            toolCallId: completionExecToolCallId,
-          },
-        ],
+        successfulParentToolEvents: [spawnResult(), execResult()],
       }).result,
     ).rejects.toThrow("parent successful tool timeline was incomplete");
   });
@@ -679,23 +692,7 @@ describe("live subagent scenario timeouts", () => {
   it("rejects successful parent results persisted outside spawn-yield-exec order", async () => {
     await expect(
       runCompletionPolicyFlow({
-        successfulParentToolEvents: [
-          {
-            name: "sessions_spawn",
-            timestamp: completionAttemptStartedAt + 1,
-            toolCallId: completionSpawnToolCallId,
-          },
-          {
-            name: "exec",
-            timestamp: completionChildEndedAt + 1,
-            toolCallId: completionExecToolCallId,
-          },
-          {
-            name: "sessions_yield",
-            timestamp: completionChildEndedAt - 1,
-            toolCallId: completionYieldToolCallId,
-          },
-        ],
+        successfulParentToolEvents: [spawnResult(), execResult(), yieldResult()],
       }).result,
     ).rejects.toThrow("parent successful tool timeline was incomplete");
   });
@@ -827,6 +824,15 @@ describe("live subagent scenario timeouts", () => {
       });
     },
   );
+
+  it("credits a deferred spawn only when its receipt belongs to the dispatcher", async () => {
+    await expect(
+      runCompletionPolicyFlow({ spawnDirectory: "matched" }).result,
+    ).resolves.toMatchObject({ status: "pass" });
+    await expect(runCompletionPolicyFlow({ spawnDirectory: "unmatched" }).result).rejects.toThrow(
+      "parent used an unexpected successful tool",
+    );
+  });
 
   it("waits until the exact final requester reply is visible after the exec result", async () => {
     const { gatewayCalls, result } = runCompletionPolicyFlow({ delayedParentReplyHistoryReads: 2 });

@@ -68,8 +68,6 @@ export function migrateVoiceCallLegacyConfigInput(params: {
       const providers = asOptionalRecord(normalizedStreaming.providers);
       const existing = asOptionalRecord(providers?.openai);
       const target = `${configPathPrefix}.streaming.providers.openai.${canonicalKey}`;
-      // Transitional configs can retain stale credentials and tuning. Canonical
-      // fields are authoritative, including SecretRefs, empty strings, and zero.
       if (existing?.[canonicalKey] !== undefined) {
         changes.push(`Removed ${source} (kept ${target}).`);
         continue;

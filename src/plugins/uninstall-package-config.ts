@@ -41,13 +41,8 @@ function createEmptyConfigUninstallActions(): PluginConfigUninstallActions {
   };
 }
 
-/**
- * Recorded install, load, and root paths compare in the containment owner's spelling, so a
- * missing install under an aliased state dir still matches its canonical root.
- */
 export { canonicalizeContainmentRootSync as resolveComparableUninstallPath };
 
-/** Check whether a managed uninstall target stays inside its owning root. */
 export function isUninstallPathInsideOrEqual(parent: string, child: string): boolean {
   return isPathInside(
     canonicalizeContainmentRootSync(parent),
@@ -55,7 +50,6 @@ export function isUninstallPathInsideOrEqual(parent: string, child: string): boo
   );
 }
 
-/** Resolve channel config keys owned by a plugin during uninstall. */
 export function resolveUninstallChannelConfigKeys(
   pluginId: string,
   opts?: { channelIds?: string[] },

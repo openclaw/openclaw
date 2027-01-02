@@ -10,6 +10,7 @@ import { rewriteUpdateFlagArgv } from "./argv.js";
 import { resolveGatewayCommandPath } from "./gateway-run-argv.js";
 import {
   isGatewayRunFastPathArgv,
+  resolveBareRootLaunchPolicy,
   resolveMissingPluginCommandMessage,
   shouldUseRootHelpFastPath,
 } from "./run-main-policy.js";
@@ -18,7 +19,6 @@ import { runCli } from "./run-main.js";
 const cliArgs = (...args: string[]) => ["node", "openclaw", ...args];
 vi.mock("node:process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:process")>()),
-  // Stock Bun cannot clear its nonconfigurable native exitCode accessor after help sets zero.
   default: Object.create(globalThis.process, {
     exitCode: { value: undefined, writable: true, enumerable: true, configurable: true },
   }),
@@ -40,13 +40,10 @@ vi.mock("../infra/sqlite-runtime-initialize.js", async (importOriginal) => ({
   initializeSqliteRuntime: sqliteAdmission.initialize,
 }));
 vi.mock("./gateway-cli/run.js", () => ({ runGatewayCommand }));
-// Keep the real supervisor admission path; replace only the native child process.
 vi.mock("../process/supervisor/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof ProcessSupervisorModule>()),
   getProcessSupervisor: () => ({ spawn: supervisorSpawn }),
 }));
-// Keep Commander parsing independent of native startup; run-main.exit and
-// command-execution-startup tests own bootstrap and admission behavior.
 vi.mock("./gateway-cli/pre-bootstrap.js", () => ({
   selectGatewayRunEnvironment: sqliteAdmission.selectGatewayEnvironment,
   prepareGatewayRunBootstrap: async () => false,
@@ -210,6 +207,19 @@ describe("root startup policy", () => {
     expect(shouldUseRootHelpFastPath(cliArgs("--help", "status"))).toBe(false);
     expect(shouldUseRootHelpFastPath(cliArgs("help", "gateway"))).toBe(false);
   });
+});
+
+it.each([undefined, "work", "dev", "default"])("scopes recovery to profile %s", (profile) => {
+  vi.stubEnv("OPENCLAW_PROFILE", profile);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  const cli = profile ? `openclaw --profile ${profile}` : "openclaw";
+  const onboarding = (classic: boolean) =>
+    resolveBareRootLaunchPolicy({ kind: "onboarding", classic }).ttyMessage;
+  const resolveCommandAliasOwner = () => ({ name: "workboard", pluginId: "workboard" });
+  const plugin = resolveMissingPluginCommandMessage("workboard", {}, { resolveCommandAliasOwner });
+  expect.soft(onboarding(false)).toContain(`${cli} onboard --non-interactive --accept-risk ...`);
+  expect.soft(onboarding(true)).toContain(`${cli} doctor --fix`);
+  expect.soft(plugin).toContain(`${cli} plugins enable workboard`);
 });
 
 describe("plugin command policy", () => {

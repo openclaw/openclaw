@@ -10,6 +10,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -23,8 +24,6 @@ const suite = createControlUiE2eSuite({
   name: "Advanced Config form with a real built Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    // CI's prebuilt setup binds stamps to clean source and verifies the asset generation.
-    // Explicit entrypoint prevents a missing build from falling back to source preparation.
     for (const file of [
       "dist/index.js",
       "dist/.buildstamp",
@@ -110,7 +109,9 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        const observedFrames = new ControlUiWebSocketFrames();
         socket.onMessage((message) => {
+          observedFrames.sent(message);
           const frame = record(JSON.parse(message.toString()));
           if (frame.type === "req") {
             if (
@@ -139,7 +140,12 @@ suite.define(() => {
           server.send(message);
         });
         server.onMessage((message) => {
-          const frame = record(JSON.parse(message.toString()));
+          const observed = observedFrames.received(message);
+          if (!observed?.complete) {
+            socket.send(message);
+            return;
+          }
+          const frame = record(JSON.parse(observed.text));
           if (
             frame.type === "res" &&
             typeof frame.id === "string" &&
@@ -158,15 +164,21 @@ suite.define(() => {
         await page.locator(".settings-disclosure > summary").click();
         await page.getByRole("button", { name: "Edit: proof", exact: true }).click();
         const lifetime = page.getByLabel("Max lifetime", { exact: true });
+        const input = await lifetime.elementHandle();
         await lifetime.fill("9h");
         await waitForSettledFormControls(page, [{ locator: lifetime, value: "9h" }]);
-        const input = await lifetime.elementHandle();
+        expect(await lifetime.evaluate((element, original) => element === original, input)).toBe(
+          true,
+        );
         await expect.poll(() => catalogReplies.length).toBeGreaterThan(0);
         const save = page.getByRole("button", { name: "Save", exact: true });
         await save.click();
         await expect.poll(() => Boolean(release)).toBe(true);
         expect(patches).toBe(1);
         expect(await lifetime.isDisabled()).toBe(true);
+        expect(await lifetime.evaluate((element, original) => element === original, input)).toBe(
+          true,
+        );
         releaseCatalog();
         await page
           .locator(".settings-row")
@@ -192,7 +204,6 @@ suite.define(() => {
         expect(await lifetime.evaluate((element, original) => element === original, input)).toBe(
           true,
         );
-        // Reload through the existing config owner after the real server rejects its old hash.
         await evaluateControlUiContext(page, (app) => app.runtimeConfig.refresh());
         await expect.poll(() => save.isEnabled()).toBe(true);
         await save.click();
@@ -263,7 +274,9 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        const observedFrames = new ControlUiWebSocketFrames();
         socket.onMessage((message) => {
+          observedFrames.sent(message);
           const frame = record(JSON.parse(message.toString()));
           if (
             frame.type === "req" &&
@@ -290,7 +303,12 @@ suite.define(() => {
           server.send(message);
         });
         server.onMessage((message) => {
-          const frame = record(JSON.parse(message.toString()));
+          const observed = observedFrames.received(message);
+          if (!observed?.complete) {
+            socket.send(message);
+            return;
+          }
+          const frame = record(JSON.parse(observed.text));
           const method = typeof frame.id === "string" ? requests.get(frame.id) : undefined;
           if (frame.type === "res" && method) {
             requests.delete(String(frame.id));
@@ -300,7 +318,6 @@ suite.define(() => {
             if (method === "config.schema" && frame.ok) {
               schemaReceived = true;
             }
-            // Delay only an actual server reply: no Gateway response is manufactured.
             if (method === "config.set" && hold === "ack") {
               hold = undefined;
               release = () => socket.send(message);
@@ -341,7 +358,6 @@ suite.define(() => {
         expect(await level.isEnabled()).toBe(true);
         await level.selectOption({ label: "Error" });
         releaseHeldFrame();
-        // Normal autosaves are silent; observe the existing owner's receipt, read-only.
         await expect
           .poll(() =>
             evaluateControlUiContext(page, (app) => ({
@@ -361,7 +377,6 @@ suite.define(() => {
         hold = "write";
         await level.selectOption({ label: "Debug" });
         await expect.poll(() => Boolean(release)).toBe(true);
-        // The fixture starts with error. This must be a real revision-changing writer.
         expect(await cliJson(["config", "get", "logging.consoleLevel", "--json"])).toBe("error");
         const external = await owner.cli(["config", "set", "logging.consoleLevel", "warn"]);
         expect(external.code, external.stderr).toBe(0);
@@ -381,4 +396,110 @@ suite.define(() => {
       }
     });
   });
+
+  it.each([
+    { lost: "request", label: "Debug", level: "debug" },
+    { lost: "answer", label: "Warn", level: "warn" },
+    { lost: "answer", label: "Error", level: "error", next: { label: "Trace", level: "trace" } },
+  ])(
+    "saves $label once when the connection drops with the $lost",
+    async ({ lost, next, ...to }) => {
+      const owner = instance;
+      if (!owner) {
+        throw new Error("Config Gateway fixture was not started");
+      }
+      const handoff = await owner.cli(["dashboard", "--json"]);
+      const browserUrl = String(record(JSON.parse(handoff.stdout)).browserUrl);
+      const url = new URL("settings/advanced?section=logging", browserUrl);
+      url.hash = new URL(browserUrl).hash;
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const saves: unknown[] = [];
+        let connections = 0;
+        let connectionsAtDrop: number | undefined;
+        const edited = Promise.withResolvers<void>();
+        await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
+          connections++;
+          const server = socket.connectToServer();
+          const frames = new ControlUiWebSocketFrames();
+          let saveId: unknown;
+          const drop = async () => {
+            connectionsAtDrop = connections;
+            const loss = { code: 3999, reason: "fixture link loss" };
+            await server.close(loss);
+            await socket.close(loss);
+          };
+          socket.onMessage((message) => {
+            frames.sent(message);
+            const frame = record(JSON.parse(message.toString()));
+            if (frame.type === "req" && frame.method === "config.set") {
+              saves.push(record(frame.params).baseHash);
+              if (connectionsAtDrop === undefined) {
+                saveId = frame.id;
+                if (lost === "request") {
+                  void drop();
+                  return;
+                }
+              }
+            }
+            server.send(message);
+          });
+          server.onMessage((message) => {
+            const observed = frames.received(message);
+            if (saveId !== undefined && observed?.responseId === saveId) {
+              if (connectionsAtDrop === undefined) {
+                void edited.promise.then(drop);
+              }
+              return;
+            }
+            socket.send(message);
+          });
+        });
+        expect((await page.goto(url.href))?.status()).toBe(200);
+        await waitForControlUiGatewayReady(page);
+        const level = page.getByRole("combobox", { name: "Log level", exact: true });
+        await level.selectOption({ label: to.label });
+        if (next) {
+          await expect.poll(() => saves.length, { timeout: 30_000 }).toBe(1);
+          await level.selectOption({ label: next.label });
+        }
+        edited.resolve();
+        await expect.poll(() => connectionsAtDrop, { timeout: 30_000 }).toBeDefined();
+        await expect
+          .poll(() => connections, { timeout: 60_000 })
+          .toBeGreaterThan(connectionsAtDrop!);
+        await waitForControlUiGatewayReady(page);
+        await expect.poll(() => level.isEnabled(), { timeout: 30_000 }).toBe(true);
+        try {
+          await expect
+            .poll(
+              () =>
+                evaluateControlUiContext(page, (app) => ({
+                  dirty: app.runtimeConfig.state.configFormDirty,
+                  conflict: app.runtimeConfig.state.configAutoSaveStatus === "conflict",
+                  error: app.runtimeConfig.state.lastError,
+                })),
+              { timeout: 20_000 },
+            )
+            .toEqual({ dirty: Boolean(next), conflict: false, error: null });
+        } finally {
+          await page.screenshot({
+            path: path.join(suite.artifactDir, `setting-${lost}${next ? "-edited" : ""}.png`),
+            animations: "disabled",
+          });
+        }
+        const readLevel = async () =>
+          JSON.parse((await owner.cli(["config", "get", "logging.level", "--json"])).stdout);
+        expect(await readLevel()).toBe(to.level);
+        if (next) {
+          await page.getByRole("button", { name: "Save", exact: true }).click();
+          await expect.poll(readLevel, { timeout: 30_000, interval: 1_000 }).toBe(next.level);
+          expect(saves).toHaveLength(2);
+          return;
+        }
+        expect(await level.locator("option:checked").textContent()).toBe(to.label);
+        expect(saves).toHaveLength(lost === "request" ? 2 : 1);
+        expect(new Set(saves).size).toBe(1);
+      });
+    },
+  );
 });

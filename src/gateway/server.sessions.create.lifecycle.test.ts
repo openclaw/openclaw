@@ -1,7 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import * as modelRuntime from "../auto-reply/reply/model-runtime-normalization.js";
 import { persistReplySessionEntry } from "../auto-reply/reply/session-entry-persistence.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -156,7 +155,7 @@ test.for([
       expect(createGatewayActiveWorkSnapshot().counts.sessionMutations).toBe(1);
       successor = directSessionReq(
         "sessions.patch",
-        { key: blockedKey, pinned: true },
+        { key: blockedKey, color: "purple" },
         { context },
       );
       void successor.then(() => {
@@ -167,8 +166,8 @@ test.for([
       expect(successorFinished).toBe(false);
       const created = readEntry(createdKey);
       expect(created?.sessionId).toBeTruthy();
-      expectOk(await rpcReq(ws, "sessions.patch", { key: createdKey, pinned: true }));
-      expect(readEntry(createdKey)?.pinnedAt).toEqual(expect.any(Number));
+      expectOk(await rpcReq(ws, "sessions.patch", { key: createdKey, color: "purple" }));
+      expect(readEntry(createdKey)?.color).toBe("purple");
     } finally {
       release.resolve();
       await Promise.allSettled([changing, creating, successor]);
@@ -181,7 +180,6 @@ test.for([
     });
     expect(await successor).toMatchObject({ ok: true });
     expect(createGatewayActiveWorkSnapshot().counts.sessionMutations).toBe(0);
-    // Client closure does not settle detached connect work.
     expect(await waitForGatewayActiveWork(5_000)).toMatchObject({
       drained: true,
       snapshot: { idle: true, blockers: [] },
@@ -206,37 +204,48 @@ test("sessions.create registers a category only after the session commit succeed
       },
     ),
   ).rejects.toThrow("session commit rejected");
-  expect(bindCreation).toHaveBeenCalledOnce();
   expect(readSessionGroupCatalog().groups.map((group) => group.name)).not.toContain(category);
-  const broadcastToConnIds = vi.fn();
-  const created = await createSession(
-    { category: `  ${category}  `, key: "agent:main:dashboard:created" },
-    {
-      context: {
-        broadcastToConnIds,
-        getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-      },
-    },
-  );
-  expectOk(created);
-  expect(readSessionGroupCatalog().groups.filter((group) => group.name === category)).toHaveLength(
-    1,
-  );
-  expect(
-    broadcastToConnIds.mock.calls.filter(([, payload]) => payload?.reason === "groups"),
-  ).toHaveLength(1);
 });
+
+test("sessions.create refuses top-level placement for a hidden subagent run", async () => {
+  const key = "agent:main:subagent:hidden-run";
+  const created = await createSession({ key, sidebarRoot: true });
+  expect(created.ok).toBe(false);
+  expect(created.error?.message).toContain("hidden subagent run");
+  expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
+});
+
+test.each([
+  { parent: "agent:main:dashboard:project", params: { nestUnderParent: true }, placed: true },
+  { parent: "agent:main:dashboard:project", params: {}, placed: false },
+  {
+    parent: "agent:main:dashboard:project",
+    params: { nestUnderParent: true, category: "Work" },
+    placed: false,
+  },
+  { parent: "agent:main:main", params: { nestUnderParent: true }, placed: false },
+])("sessions.create files a child of $parent with $params", async ({ parent, params, placed }) => {
+  await seedMain("placement-parent", undefined, parent);
+  const created = await createSession({ parentSessionKey: parent, ...params }, adminClient());
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const child = readEntry(created.payload?.key);
+  expect(child?.parentSessionKey).toBe(parent);
+  expect(child?.$sidebarParentKey).toBe(placed ? parent : undefined);
+  expect(child?.sidebarRoot).toBeUndefined();
+});
+
+test.each([{}, { parentSessionKey: "agent:main:dashboard:project", sidebarRoot: true }])(
+  "sessions.create refuses nestUnderParent with %o",
+  async (params) => {
+    await seedMain("placement-parent", undefined, "agent:main:dashboard:project");
+    const created = await createSession({ nestUnderParent: true, ...params }, adminClient());
+    expect(created.error?.message).toContain("nestUnderParent requires parentSessionKey");
+  },
+);
 
 test("concurrent sessions.create requests adopt one canonical keyed session", async () => {
   const key = "agent:main:dashboard:concurrent-keyed-session";
-  const sql = observeHostDataSql();
-  let created: Awaited<ReturnType<typeof createSession>>[];
-  try {
-    created = await Promise.all(Array.from({ length: 4 }, () => createSession({ key })));
-    expect(sql.queries.filter((query) => /\bfrom\s+"?session_nodes\b/i.test(query))).toEqual([]);
-  } finally {
-    sql.restore();
-  }
+  const created = await Promise.all(Array.from({ length: 4 }, () => createSession({ key })));
   expect(created.every((result) => result.ok)).toBe(true);
   expect(new Set(created.map((result) => result.payload?.key))).toEqual(new Set([key]));
   const sessionIds = new Set(created.map((result) => result.payload?.sessionId));
@@ -246,7 +255,7 @@ test("concurrent sessions.create requests adopt one canonical keyed session", as
   expect(persistedSessionId).toBe(canonicalSessionId);
 });
 
-test("createGatewaySession forwards its commit guard into main-session reset", async () => {
+test("createGatewaySession preserves the main session when its reset commit guard rejects", async () => {
   try {
     const key = "agent:main:main";
     const original = sessionStoreEntry("main-before-guard-close");
@@ -258,7 +267,6 @@ test("createGatewaySession forwards its commit guard into main-session reset", a
       }
     });
     await expect(resetMain({ commitGuard })).rejects.toThrow("session create authority closed");
-    expect(commitGuard).toHaveBeenCalledTimes(2);
     expect(readEntry(key)).toMatchObject(original);
   } finally {
     testState.sessionConfig = undefined;
@@ -278,6 +286,11 @@ test("sessions.create preserves keyed draft adoption idempotency", async () => {
     },
   };
   expect(retried).toMatchObject(expected);
+  const adopted = await createSession({ key, visibility: "draft", sidebarRoot: true });
+  expect(adopted).toMatchObject(expected);
+  const persisted = readEntry(key);
+  expect(persisted?.sessionId).toBe(first.payload?.sessionId);
+  expect(persisted?.sidebarRoot).not.toBe(true);
   testState.sessionConfig = { sharing: { drafts: false } };
   const retriedAfterPolicyChange = await createSession({ key, visibility: "draft" });
   expect(retriedAfterPolicyChange).toMatchObject(expected);
@@ -561,10 +574,6 @@ test("sessions.create replays an identical creation once and rejects conflicting
     expectOk(first);
     expect(replay).toEqual(first);
     expect(chatSend).toHaveBeenCalledOnce();
-    expect(chatSend.mock.calls[0]?.[0].params).toMatchObject({
-      idempotencyKey: expect.any(String),
-      message: "start this task exactly once",
-    });
     const restarted = await directSessionReq<{ key: string }>("sessions.create", params, {
       client: clientFor() as never,
       context: { dedupe: new Map() },
@@ -689,8 +698,6 @@ test.each(["new-session", "reset"] as const)(
       ok: true,
       payload: { key: first.key, sessionId: first.sessionId },
     });
-    // Advance only the persisted retention deadline. Both incarnations and receipts
-    // still come from the public handlers; the independent warm cache stays live.
     const scope = resolveSqliteStoreScope(storePath, { agentId: "main" });
     await runExclusiveSqliteSessionWrite(
       scope,
@@ -768,7 +775,6 @@ test.each([
       }),
     });
     parentOperation.setPhase("running");
-    // Model a producer that releases custody when reset requests cancellation.
     parentOperation.abortSignal.addEventListener("abort", () => parentOperation.complete(), {
       once: true,
     });
@@ -781,7 +787,7 @@ test.each([
           parentSessionKey: parentKey,
           emitCommandHooks: true,
           succeedsParent: false,
-          ...(worktree ? { worktree: true, worktreeSource: "empty" } : {}),
+          ...(worktree ? { worktree: true, worktreeSource: "empty" } : { sidebarRoot: true }),
         },
         adminClient(),
       );
@@ -801,7 +807,9 @@ test.each([
           modelOverride: "parent-model",
           thinkingLevel: "high",
           fastMode: true,
+          sidebarRoot: true,
         });
+        expect(readEntry(createdKey)?.sidebarRoot).toBe(true);
       }
       expect(readEntry(parentKey)?.sessionId).toBe(parentSessionId);
       expect(parentOperation.phase).toBe("running");

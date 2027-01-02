@@ -1,4 +1,3 @@
-// Loads, updates, restores, and initializes exec approval policy state.
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -19,6 +18,7 @@ import {
   executeExistingOpenClawStateRead,
   getActiveOpenClawStateDatabaseReadSnapshot,
   isArtifactPreservingStateRead,
+  withExistingOpenClawStateDatabaseCurrentReadOnly,
   withExistingOpenClawStateDatabaseReadOnly,
 } from "../state/openclaw-state-db-readonly.js";
 import {
@@ -29,7 +29,10 @@ import {
   resolveDatabasePath,
   resolveOpenClawStateDirForDatabasePath,
 } from "../state/openclaw-state-db.paths.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import type { ExecAuthorizationWorkerOperations } from "./exec-approvals-authorization.worker-contract.js";
@@ -97,7 +100,6 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
   }
 });
 
-/** Preparation reuses policy facts until a publication or database lifecycle event drops them. */
 async function readPreparedExecApprovals(
   context: OpenClawStateWorkerContext,
 ): Promise<ExecApprovalsSnapshot> {
@@ -154,7 +156,6 @@ export function readExecApprovalsSnapshot(): ExecApprovalsSnapshot {
     if (error instanceof ExecApprovalsMigrationRequiredError) {
       throw error;
     }
-    // A caller-selected state owner must fail closed instead of reading another database.
     throw new ExecApprovalsStoreUnavailableError(error);
   }
 }
@@ -179,12 +180,27 @@ export function loadExecApprovals(): ExecApprovalsFile {
     if (!(error instanceof ExecApprovalsStoreUnavailableError)) {
       throw error;
     }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return createFailClosedExecApprovalsFallback();
+    return failClosedExecApprovals(error);
   }
 }
 
-/** Loads exec approvals without creating or migrating shared state. */
+function failClosedExecApprovals(error: unknown): ExecApprovalsFile {
+  if (error instanceof ExecApprovalsMigrationRequiredError) {
+    throw error;
+  }
+  warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
+  return createFailClosedExecApprovalsFallback();
+}
+
+export async function loadCurrentExecApprovalsPolicy(): Promise<ExecApprovalsFile> {
+  try {
+    const { file } = await readPreparedExecApprovals(captureOpenClawStateReadWorkerContext());
+    return file.socket ? stripExecApprovalsSocketCredentials(file) : file;
+  } catch (error) {
+    return failClosedExecApprovals(error);
+  }
+}
+
 export function loadExecApprovalsReadOnly(): ExecApprovalsFile {
   try {
     const displayPath = resolveExecApprovalsDisplayPath();
@@ -194,15 +210,10 @@ export function loadExecApprovalsReadOnly(): ExecApprovalsFile {
       ) ?? snapshotFromExecApprovalsRow({ path: displayPath })
     ).file;
   } catch (error) {
-    if (error instanceof ExecApprovalsMigrationRequiredError) {
-      throw error;
-    }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return createFailClosedExecApprovalsFallback();
+    return failClosedExecApprovals(error);
   }
 }
 
-/** Prepare node-local launch policy before invoking a synchronous plugin callback. */
 export async function prepareExecApprovalsCurrentRead(
   context: OpenClawStateWorkerContext,
 ): Promise<() => ExecApprovalsFile> {
@@ -210,14 +221,12 @@ export async function prepareExecApprovalsCurrentRead(
   return () => file;
 }
 
-/** Capture the policy owner before yielding; reads never initialize or migrate state. */
 export async function loadExecApprovalsReadOnlyAsync(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
 ): Promise<ExecApprovalsFile> {
   return (await readExecApprovalsPolicyReadOnlyAsync(options)).file;
 }
 
-/** The revision includes the physical policy owner; unavailable reads cannot seed caches. */
 export async function readExecApprovalsPolicyReadOnlyAsync(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
 ): Promise<{ file: ExecApprovalsFile; revision?: string }> {
@@ -238,15 +247,17 @@ export async function readExecApprovalsPolicyReadOnlyAsync(
         : await readPreparedExecApprovals(captureOpenClawStateWorkerContext(owner));
     return { file: snapshot.file, revision: JSON.stringify([stateDbPath, snapshot.hash]) };
   } catch (error) {
-    if (error instanceof ExecApprovalsMigrationRequiredError) {
-      throw error;
-    }
-    warnFailClosed("exec approvals SQLite state is unavailable; denying host execution", error);
-    return { file: createFailClosedExecApprovalsFallback() };
+    return { file: failClosedExecApprovals(error) };
   }
 }
 
-/** Doctor retains its synchronous native migration transaction. Runtime edits use the writer. */
+export function readExecApprovalsForMaintenance(): ExecApprovalsFile | undefined {
+  return withExistingOpenClawStateDatabaseCurrentReadOnly(
+    ({ db }) => snapshotFromExecApprovalsDatabase(db).file,
+    { allowNativeRead: true },
+  );
+}
+
 export function updateExecApprovalsForMaintenance(
   update: (file: ExecApprovalsFile) => ExecApprovalsFile | null,
 ): ExecApprovalsSnapshot {
@@ -291,7 +302,6 @@ async function mutateExecPolicy<Key extends keyof PolicyMutationOperations>(
   assertPreparationCurrent = assertCurrent,
 ): Promise<PolicyMutationOperations[Key]["output"]> {
   const captured = structuredClone(command);
-  // A later authorization cannot join a batch from before this policy mutation.
   pendingAuthorizationBatches.length = 0;
   let publicationSettled: Promise<void> | undefined;
   try {
@@ -334,7 +344,6 @@ async function mutateExecPolicy<Key extends keyof PolicyMutationOperations>(
           if (receipt !== undefined && !isDeepStrictEqual(receipt, staged)) {
             throw new Error("Exec policy receipt changed its prepared publication");
           }
-          // Unknown native work keeps new uses fenced until physical source retirement.
           if (settlement.kind !== "unknown" || receipt !== undefined) {
             release?.();
           }
@@ -377,26 +386,21 @@ export async function updateExecApprovals(
   }
 }
 
-type CommittedExecAuthorization = {
-  file: ExecApprovalsFile;
-  readCurrent: () => ExecApprovalsFile;
-};
 type PendingAuthorization = {
   input: ExecAuthorizationCommitInput;
   context: OpenClawStateWorkerContext;
   signal: AbortSignal | undefined;
-  resolve: (result: CommittedExecAuthorization) => void;
+  resolve: (assertLaunchLive: () => void) => void;
   reject: (error: unknown) => void;
   assertCurrent?: () => void;
 };
 const pendingAuthorizationBatches: [PendingAuthorization, ...PendingAuthorization[]][] = [];
 
-/** Coalesce this turn's authorizations; the shared-state actor owns ordered settlement. */
 export function commitExecAuthorizations(
   input: ExecAuthorizationCommitInput,
   assertCurrent?: () => void,
   context = captureOpenClawStateWorkerContext(),
-): Promise<CommittedExecAuthorization> {
+): Promise<() => void> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   return maintenance
     ? maintenance.run(() => enqueueExecAuthorization(input, assertCurrent, context))
@@ -407,8 +411,8 @@ function enqueueExecAuthorization(
   input: ExecAuthorizationCommitInput,
   assertCurrent?: () => void,
   context = captureOpenClawStateWorkerContext(),
-): Promise<CommittedExecAuthorization> {
-  const completion = createDeferredCore<CommittedExecAuthorization>();
+): Promise<() => void> {
+  const completion = createDeferredCore<() => void>();
   const request: PendingAuthorization = {
     input: structuredClone(input),
     context,
@@ -420,7 +424,6 @@ function enqueueExecAuthorization(
   let batch = pendingAuthorizationBatches.at(-1);
   if (batch) {
     const owner = batch[0].context;
-    // Independent request lifetimes cannot share an all-or-nothing transaction.
     if (
       batch[0].assertCurrent !== assertCurrent ||
       batch[0].signal !== request.signal ||
@@ -464,13 +467,9 @@ function enqueueExecAuthorization(
               item.reject(new Error(result?.message ?? "Missing exec authorization result"));
           }
           return () =>
-            item.resolve({
-              file: result.file,
-              readCurrent: () => {
-                item.signal?.throwIfAborted();
-                item.assertCurrent?.();
-                return result.file;
-              },
+            item.resolve(() => {
+              item.signal?.throwIfAborted();
+              item.assertCurrent?.();
             });
         });
       },
@@ -501,7 +500,6 @@ function enqueueExecAuthorization(
   return completion.promise;
 }
 
-/** Remove only the captured deletion operation's policies; restore them after a definite failure. */
 export async function withAgentExecApprovalsRemoved<T>(
   agentId: string,
   commit: () => Promise<T>,
@@ -579,7 +577,6 @@ export async function withAgentExecApprovalsRemoved<T>(
     } catch (error) {
       uncertain = hasSqliteWorkerOutcomeUnknown(error);
       if (committed || uncertain) {
-        // Without a settled reply the removed aliases cannot safely be restored or forgotten.
         throw new AgentDeletionAuthorityRollbackError(
           [error],
           `Exec approvals retirement outcome is uncertain for agent ${key}.`,

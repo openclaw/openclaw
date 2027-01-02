@@ -22,7 +22,6 @@ import { buildChutesProvider, buildStaticChutesProvider } from "./provider-catal
 const PROVIDER_ID = "chutes";
 
 async function runChutesOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
-  const isRemote = ctx.isRemote;
   const redirectUri =
     process.env.CHUTES_OAUTH_REDIRECT_URI?.trim() || "http://127.0.0.1:1456/oauth-callback";
   const scopes = process.env.CHUTES_OAUTH_SCOPES?.trim() || "openid profile chutes:invoke";
@@ -40,7 +39,7 @@ async function runChutesOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthRes
   const progress = ctx.prompter.progress("Starting Chutes OAuth…");
   try {
     const { onAuth, onPrompt } = ctx.oauth.createVpsAwareHandlers({
-      isRemote,
+      isRemote: ctx.isRemote,
       prompter: ctx.prompter,
       runtime: ctx.runtime,
       spin: progress,
@@ -55,14 +54,14 @@ async function runChutesOAuth(ctx: ProviderAuthContext): Promise<ProviderAuthRes
         redirectUri,
         scopes: scopes.split(/\s+/).filter(Boolean),
       },
-      manual: isRemote,
       onAuth,
       onPrompt,
       onProgress: (message, reason) => progress.update(message, reason),
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
 
-    progress.stop("Chutes OAuth complete");
+    progress.stop();
+    ctx.runtime.log("Chutes OAuth complete");
 
     return buildOauthProviderAuthResult({
       providerId: PROVIDER_ID,
@@ -102,6 +101,22 @@ export default definePluginEntry({
           label: "Chutes OAuth",
           hint: "Browser sign-in",
           kind: "oauth",
+          matchesSharedAccount: (credential, existing) => {
+            return (
+              credential.type === "oauth" &&
+              existing.type === "oauth" &&
+              credential.provider === PROVIDER_ID &&
+              existing.provider === PROVIDER_ID &&
+              credential.issuer === undefined &&
+              existing.issuer === undefined &&
+              Boolean(
+                credential.accountId?.trim() &&
+                credential.accountId === existing.accountId &&
+                credential.clientId?.trim() &&
+                credential.clientId === existing.clientId,
+              )
+            );
+          },
           wizard: {
             choiceId: "chutes",
             choiceLabel: "Chutes (OAuth)",

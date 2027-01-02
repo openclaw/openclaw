@@ -129,7 +129,6 @@ function runRuntimeScript(
   );
 }
 
-// Self-contained so native exit probes use the same stream/read barrier fixture.
 function pendingResponse(chunks: Buffer[]) {
   const pending = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<void>();
@@ -516,7 +515,6 @@ it.each(["host-only", "legacy-first", "async-first"])(
       );
       request.fill(0);
       meta.detail.phase = "mutated";
-      // Taking the caller reader immediately would break any clone delayed until after admission.
       caller = stream.response.body!.getReader();
       for (const chunk of chunks) {
         expect(await caller.read()).toEqual({ done: false, value: chunk });
@@ -551,7 +549,6 @@ it.each(["host-only", "legacy-first", "async-first"])(
         expect(reopenedStore.isClosed).toBe(true);
       }
 
-      // Finalization must settle with the source and caller tee branch still open.
       stream.controller.enqueue(Buffer.from("-later"));
       stream.controller.close();
       expect(await caller.read()).toEqual({ done: false, value: Buffer.from("-later") });

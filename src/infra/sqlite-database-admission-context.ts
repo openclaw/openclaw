@@ -1,4 +1,3 @@
-// Admission transport and task scope do not need native connection validation or publication logging.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { getEnvironmentData, threadId } from "node:worker_threads";
@@ -38,7 +37,6 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteDatabaseAdmissio
 
 export { state as sqliteDatabaseAdmissionState };
 
-/** Observe only already-admitted connections; diagnostics never discover or admit a database. */
 export function sqliteTransactionWriterSlot(database: DatabaseSync) {
   return state.connections.get(database)?.writerDiagnostic;
 }
@@ -48,7 +46,6 @@ export function recordSqliteTransactionWriter(
   operation: string,
   startedAt: number,
 ): void {
-  // Native BEGIN already serializes writers. The sequence only detects a torn diagnostic read.
   Atomics.add(slot, 0, 1);
   slot[2] = startedAt >>> 0;
   slot[3] = Math.floor(startedAt / 0x1_0000_0000);
@@ -89,14 +86,17 @@ export function captureSqliteDatabaseAdmissions(
   return state.registry.capture(cursor, scope);
 }
 
-export function installSqliteDatabaseAdmissions(admissions: SqliteDatabaseAdmissions): void {
-  state.registry.install(admissions);
+export function installSqliteDatabaseAdmissions(
+  admissions: SqliteDatabaseAdmissions,
+  source?: "parent",
+): void {
+  state.registry.install(admissions, source);
 }
 
 export function exchangeSqliteDatabaseAdmission(
   target: string | Admission,
   create?: boolean,
-  onlyChanged = false,
+  mode?: "changed" | "references",
   observedLocation?: SqliteDatabaseAdmissionLocation,
 ): void {
   const current = state.exchange.getStore();
@@ -106,18 +106,18 @@ export function exchangeSqliteDatabaseAdmission(
   state.exchanging = true;
   try {
     const scope = typeof target === "string" ? { location: target } : { admissions: [target] };
-    const admissions = state.registry.captureExchange(scope, target);
-    if (onlyChanged && admissions.length === 0) {
+    const admissions = state.registry.captureExchange(scope, target, mode === "references");
+    if (mode === "changed" && admissions.length === 0) {
       return;
     }
     installSqliteDatabaseAdmissions(
       current(
         admissions,
-        // Publications already name their generation; only opens request pathname discovery.
         typeof target === "string" ? target : undefined,
         create,
         observedLocation,
       ),
+      "parent",
     );
   } catch (error) {
     state.registry.resetExchangeCursor();
@@ -134,14 +134,11 @@ export function withSqliteDatabaseAdmissionExchange<T>(
   return state.exchange.run(exchangeOwner, operation);
 }
 
-/** Unsupported worker hosts retain native validation instead of waiting for unpublished facts. */
 export function canShareSqliteDatabaseAdmissions(): boolean {
   return threadId === 0 || state.exchange.getStore() !== undefined;
 }
 
 const inherited = readSqliteDatabaseAdmissions(getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY));
 if (inherited) {
-  installSqliteDatabaseAdmissions(inherited);
-  // The parent already owns the snapshot inherited by this Worker.
-  state.registry.captureExchange();
+  installSqliteDatabaseAdmissions(inherited, "parent");
 }

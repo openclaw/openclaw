@@ -1,0 +1,23 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xai-realtime-transcription
+extends: openclaw/base
+appliesTo:
+  providers: [xai]
+  runtimes: [embedded]
+  tasks: [transcription]
+  classes: ["openclaw:xai-realtime-transcription"]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: streaming
+        inputAudio:
+          encoding: g711_ulaw
+          sampleRateHz: 8000
+          channels: 1
+        segmentation:
+          mode: endpointing
+          endpointingMs: 800

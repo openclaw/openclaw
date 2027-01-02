@@ -18,7 +18,6 @@ import {
   runWithSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 
-/** Reprepare only an explicitly refused version, never an uncertain accepted write. */
 export async function runSessionActorCommand<Value>(
   actor: SessionActor,
   authority: SessionActorAuthority,
@@ -33,8 +32,6 @@ export async function runSessionActorCommand<Value>(
     const outcome = await command(actor.snapshot(authority));
     return outcome.kind === "stale-version" ? command(outcome.postimage) : outcome;
   };
-  // Keep the read/command/rebase on one FIFO turn; a queued writer must not
-  // invalidate the refused postimage before its single retry can enter.
   return await (actor.target.database.kind === "file"
     ? runOpenClawAgentPathWriteAdmission(
         actor.target.database.nativeLocation,
@@ -43,11 +40,12 @@ export async function runSessionActorCommand<Value>(
         undefined,
         undefined,
         "session-actor.command",
+        undefined,
+        { chatKeys: [actor.target.sessionKey] },
       )
     : run());
 }
 
-/** Retain the captured physical writer, never reselect a target after an accepted command. */
 export async function withSessionActor<T>(
   input: SessionEntryReadScope,
   lifetime: SessionActorLifetime,

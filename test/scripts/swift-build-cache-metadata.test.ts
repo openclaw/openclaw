@@ -2,13 +2,15 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const script = path.resolve("scripts/swift-build-cache-metadata.py");
-const originalTime = 1_700_000_000_123_456_789n;
-const checkoutTime = originalTime + 10_000_000_123n;
+const script = path.resolve("scripts/swift-build-cache-metadata.mjs");
+const originalTime = 1_700_000_000_125_000_000n;
+const checkoutTime = originalTime + 10_500_000_000n;
 const sourcePath = "apps/macos/Sources/Feature.swift";
 const metadataPath = "apps/macos/.build/ci-input-metadata.json";
 const sourceDigest = createHash("sha256").update("source\n").digest("hex");
@@ -31,22 +33,10 @@ function expectTimes(time: bigint, ...files: string[]) {
   }
 }
 
-function python(args: string[], cwd?: string) {
-  const result = spawnSync("python3", ["-I", "-S", ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout: 10_000,
-  });
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  return result.stdout;
-}
 function setTime(time: bigint, ...files: string[]) {
-  python([
-    "-c",
-    "import os,sys\nfor file in sys.argv[2:]: os.utime(file, ns=(int(sys.argv[1]),)*2)",
-    String(time),
-    ...files,
-  ]);
+  for (const file of files) {
+    fs.utimesSync(file, Number(time) / 1e9, Number(time) / 1e9);
+  }
 }
 
 function fixture(profile: "macos" | "ios" = "macos") {
@@ -58,12 +48,22 @@ function fixture(profile: "macos" | "ios" = "macos") {
   const source = input(`apps/${profile}/Sources/Feature.swift`);
   fs.chmodSync(source, 0o644);
   setTime(originalTime, source);
-  const run = (mode: "record" | "restore") =>
-    python([script, mode, ...(profile === "ios" ? [profile] : [])], root);
+  const run = (mode: "record" | "restore", env = process.env) => {
+    const result = spawnSync(resolveTestNodeExecPath(), [script, mode, profile], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    return result.stdout;
+  };
   return { root, at, input, source, metadata, run };
 }
 
-describe.skipIf(process.platform === "win32")("Swift build-cache input metadata", () => {
+describe.skipIf(process.platform === "win32")("native Swift build-cache input metadata", () => {
+  beforeEach((context) => requireSwiftCacheToolchain(context, resolveTestNodeExecPath()));
+
   it("reuses unchanged iOS and shared inputs while invalidating changed source and generated version settings", () => {
     const { input, run } = fixture("ios");
     const unchanged = [
@@ -86,20 +86,22 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
 
   it("restores original nanoseconds only for byte-identical current inputs", () => {
     const { at, input, source, run } = fixture();
-    const sharedFixture =
-      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift";
+    const sharedFixtures = [
+      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift",
+      "apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift",
+    ];
     const unchanged = [
       sourcePath,
-      sharedFixture,
+      ...sharedFixtures,
       "apps/macos/.build/checkouts/dependency/Sources/Library.swift",
     ];
     setTime(originalTime, ...unchanged.slice(1).map((relative) => input(relative)));
-    const sharedFixtureLink = at("apps/macos/Tests/OpenClawIPCTests/GatewayTLSStoreFixture.swift");
-    fs.mkdirSync(path.dirname(sharedFixtureLink), { recursive: true });
-    fs.symlinkSync(
-      path.relative(path.dirname(sharedFixtureLink), at(sharedFixture)),
-      sharedFixtureLink,
-    );
+    const sharedFixtureLinks = sharedFixtures.map((sharedFixture) => {
+      const link = at(`apps/macos/Tests/OpenClawIPCTests/${path.basename(sharedFixture)}`);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(path.relative(path.dirname(link), at(sharedFixture)), link);
+      return link;
+    });
     const changed = input("apps/macos/Sources/Changed.swift", "before\n");
     const modeChanged = input("apps/macos/Sources/ModeChanged.swift");
     fs.chmodSync(modeChanged, 0o644);
@@ -110,7 +112,6 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
       const file = at(relative);
       const mode = fs.statSync(file).mode & 0o7777;
       fs.writeFileSync(`${file}.replacement`, fs.readFileSync(file), { mode });
-      // File creation applies umask even when mode is explicit.
       fs.chmodSync(`${file}.replacement`, mode);
       fs.renameSync(`${file}.replacement`, file);
     }
@@ -121,13 +122,28 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     const added = input("apps/macos/Sources/Added.swift");
     setTime(checkoutTime, ...unchanged.map(at), changed, modeChanged, added);
 
-    expect(run("restore")).toContain("3 verified input timestamps");
+    expect(run("restore")).toContain("4 verified input timestamps");
     expectTimes(originalTime, ...unchanged.map(at));
-    expect(fs.lstatSync(sharedFixtureLink).isSymbolicLink()).toBe(true);
-    expectTimes(originalTime, sharedFixtureLink);
+    for (const link of sharedFixtureLinks) {
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expectTimes(originalTime, link);
+    }
     expectTimes(checkoutTime, changed, modeChanged, added);
     expect(fs.readFileSync(changed, "utf8")).toBe("after!\n");
     expect(() => fs.statSync(removed)).toThrow();
+  });
+
+  it("round-trips a v1 integer timestamp that cannot pass through a JavaScript number", () => {
+    const { source, metadata, run } = fixture();
+    const ns = 1_700_000_000_123_456_789n;
+    fs.writeFileSync(
+      metadata,
+      `{"version":1,"files":{"${sourcePath}":{"sha256":"${sourceDigest}","mode":420,"mtime_ns":${ns}}}}`,
+    );
+    expect(run("restore")).toContain("1 verified input timestamps");
+    expectTimes(ns, source);
+    expect(run("record")).toContain("1 verified input timestamps");
+    expect(fs.readFileSync(metadata, "utf8")).toContain(`"mtime_ns":${ns}`);
   });
 
   it.each([
@@ -185,12 +201,16 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     run("restore");
     expectTimes(checkoutTime, external);
   });
-
-  it("lets absent metadata or a reset build directory invalidate normally", () => {
-    const { source, metadata, run } = fixture();
-    run("restore");
-    fs.rmSync(path.dirname(metadata), { recursive: true });
-    run("restore");
-    expectTimes(originalTime, source);
-  });
 });
+
+it.skipIf(process.platform === "win32")(
+  "lets absent metadata or a reset build directory invalidate without a compiler",
+  () => {
+    const { root, source, metadata, run } = fixture();
+    const compilerFree = { ...process.env, PATH: root };
+    expect(run("restore", compilerFree)).toContain("no valid input metadata");
+    fs.rmSync(path.dirname(metadata), { recursive: true });
+    expect(run("restore", compilerFree)).toContain("no build-cache metadata");
+    expectTimes(originalTime, source);
+  },
+);

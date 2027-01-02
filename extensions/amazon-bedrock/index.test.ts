@@ -1,3 +1,4 @@
+import { ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -5,18 +6,22 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BedrockOptions } from "./bedrock-options.js";
 import {
   bedrockModel,
   checkpoint,
+  mockStream,
   runtimeUser,
+  userContext,
   wireText,
   wireUser,
 } from "./bedrock.test-support.js";
 import amazonBedrockPlugin from "./index.js";
 
 type InferenceProfileResult =
-  | { models: Array<{ modelArn: string }> }
-  | { stall: (signal: AbortSignal) => void };
+  | { models: Array<{ modelArn?: string }> }
+  | { stall: (signal: AbortSignal) => void }
+  | { error: Error };
 const inferenceProfileGetResults: InferenceProfileResult[] = [];
 const bedrockClientConfigs: Array<Record<string, unknown>> = [];
 const destroyBedrockClient = vi.fn();
@@ -53,6 +58,9 @@ const sendBedrockCommand = vi.fn(
       return { inferenceProfileSummaries: [] };
     }
     const next = inferenceProfileGetResults.shift();
+    if (next && "error" in next) {
+      throw next.error;
+    }
     if (next && "stall" in next) {
       const signal = options?.abortSignal;
       if (!signal) {
@@ -160,7 +168,10 @@ async function callStream(
     thinkingLevel,
     streamFn: (_model: unknown, _context: unknown, opts: Record<string, unknown>) => opts,
   } as never);
-  const result = wrapped?.(streamModel, context, options) as unknown as Record<string, unknown>;
+  const result = (await wrapped?.(streamModel, context, options)) as unknown as Record<
+    string,
+    unknown
+  >;
   if (payload && typeof result?.onPayload === "function") {
     await (result.onPayload as (p: Record<string, unknown>, model: unknown) => Promise<unknown>)(
       payload,
@@ -264,6 +275,21 @@ describe("amazon-bedrock provider plugin", () => {
     expect(restricted?.thinkingLevelMap).toEqual({ xhigh: null, max: null });
   });
 
+  it("advertises native GPT efforts without overriding an explicit restriction", async () => {
+    const provider = await registerSingleProviderPlugin(amazonBedrockPlugin);
+    const modelId = "us.openai.gpt-6.2-sol";
+    const normalize = (model: Model) =>
+      provider.normalizeResolvedModel?.({ provider: "amazon-bedrock", modelId, model } as never);
+    expect(normalize(bedrockModel({ id: modelId }))?.thinkingLevelMap).toEqual({
+      xhigh: "xhigh",
+      max: "max",
+    });
+    expect(
+      normalize(bedrockModel({ id: modelId, thinkingLevelMap: { max: null } }))?.thinkingLevelMap,
+    ).toEqual({ xhigh: "xhigh", max: null });
+    expect(normalize(bedrockModel({ id: modelId, reasoning: false }))).toBeUndefined();
+  });
+
   it("keeps unsupported provider routes disabled with the runtime cache override", async () => {
     await withEnvAsync({ AWS_BEDROCK_FORCE_CACHE: "1" }, async () => {
       expect(await callStream({})).toMatchObject({ cacheRetention: "none" });
@@ -284,6 +310,22 @@ describe("amazon-bedrock provider plugin", () => {
     expect(result).not.toHaveProperty("temperature");
     expect(result).not.toHaveProperty("cacheRetention", "none");
   });
+
+  it.each(["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-6"])(
+    "omits temperature for %s, which the shared Claude contract runs on default sampling",
+    async (canonicalModelId) => {
+      const modelId = "production-claude";
+      const result = await callStream({
+        modelId,
+        model: descriptor(modelId, {
+          api: "bedrock-converse-stream",
+          params: { canonicalModelId },
+        }),
+        options: { temperature: 0.2, maxTokens: 10 },
+      });
+      expect(result).not.toHaveProperty("temperature");
+    },
+  );
 
   it("uses plugin discovery region when provider URLs do not encode one", async () => {
     const result = await callStream({
@@ -472,6 +514,30 @@ describe("amazon-bedrock provider plugin", () => {
     expect(payload.messages[2]?.content.at(-1)).toEqual(checkpoint);
   });
 
+  it("resolves retention per request for an opaque profile with distinct long-cache targets", async () => {
+    const modelId = profileArn("cache-ttl-shared");
+    inferenceProfileGetResults.push(
+      profileTargets("anthropic.claude-fable-5", "anthropic.claude-opus-4-8"),
+    );
+    const longPoint = { cachePoint: { type: "default", ttl: "1h" } };
+    await withEnvAsync({ OPENCLAW_CACHE_RETENTION: "long" }, async () => {
+      for (const [options, points] of [
+        [{}, [longPoint]],
+        [{ cacheRetention: "short" }, [checkpoint]],
+        [{ cacheRetention: "none" }, []],
+      ] as const) {
+        const payload = await patchProfile(cachePayload(), {
+          modelId,
+          model: descriptor(modelId, { api: "bedrock-converse-stream" }),
+          options,
+        });
+        expect(payload.system).toEqual([wireText("You are helpful."), ...points]);
+        expect(payload.messages).toEqual([wireUser(wireText("Hello"), ...points)]);
+      }
+    });
+    expect(sendBedrockCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the shortest supported cache TTL for mixed opaque targets", async () => {
     inferenceProfileGetResults.push(
       profileTargets("anthropic.claude-sonnet-4-6", "anthropic.claude-3-7-sonnet-20250219-v1:0"),
@@ -501,6 +567,161 @@ describe("amazon-bedrock provider plugin", () => {
     );
     expect(payload.inferenceConfig).toEqual({ maxTokens: 10 });
     expectClientRegion("us-west-2");
+  });
+
+  describe("application profile sampling", () => {
+    const nova = "amazon.nova-pro-v1:0";
+    const claude = "anthropic.claude-sonnet-4-6";
+    const grok = "xai.grok-4.6";
+
+    async function captureProfile(
+      model: Model<"bedrock-converse-stream">,
+      options: BedrockOptions,
+    ) {
+      const provider = await registerWithConfig();
+      const streamContext = { provider: "amazon-bedrock", modelId: model.id, model };
+      const wrapped = provider.wrapStreamFn?.({
+        ...streamContext,
+        streamFn: provider.createStreamFn?.(streamContext) ?? undefined,
+      });
+      if (!wrapped) {
+        throw new Error("expected a wrapped Bedrock profile stream");
+      }
+      const send = mockStream();
+      try {
+        const stream = await wrapped(model, userContext(), { temperature: 0.3, ...options });
+        await stream.result();
+        const command = send.mock.calls[0]?.[0];
+        if (!(command instanceof ConverseStreamCommand)) {
+          throw new Error("expected ConverseStreamCommand");
+        }
+        return command.input;
+      } finally {
+        send.mockRestore();
+      }
+    }
+
+    it.each(["Nova deployment", "Nova replacement for Claude"])(
+      "adds topP before the caller hook for %s",
+      async (name) => {
+        inferenceProfileGetResults.push(profileTargets(nova));
+        const model = bedrockModel({ id: profileArn(name.replaceAll(" ", "-")), name });
+        const onPayload = vi.fn((payload: unknown) => {
+          expect(payload).toHaveProperty("inferenceConfig.topP", 0.4);
+        });
+        const input = await captureProfile(model, { topP: 0.4, onPayload });
+        expect(onPayload).toHaveBeenCalledOnce();
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3, topP: 0.4 });
+        expect(sendBedrockCommand).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      ["claude", profileTargets(claude)],
+      ["gpt-5-6", profileTargets("openai.gpt-5.6-sol")],
+      ["grok", profileTargets(grok)],
+      ["mixed", profileTargets(nova, claude)],
+      ["no-targets", profileTargets()],
+      ["missing-arn", { models: [{}] }],
+      ["lookup-failure", { error: new Error("profile lookup failed") }],
+    ] satisfies [string, InferenceProfileResult][])(
+      "omits topP and keeps temperature for %s",
+      async (name, targets) => {
+        inferenceProfileGetResults.push(targets);
+        const input = await captureProfile(bedrockModel({ id: profileArn(name) }), { topP: 0.4 });
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+        expect(sendBedrockCommand).toHaveBeenCalled();
+      },
+    );
+
+    it("omits an out-of-range topP after resolving a Nova profile", async () => {
+      inferenceProfileGetResults.push(profileTargets(nova));
+      const input = await captureProfile(bedrockModel({ id: profileArn("nova-range") }), {
+        topP: 1.2,
+      });
+      expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+      expect(sendBedrockCommand).toHaveBeenCalledOnce();
+    });
+
+    it("omits topP on the path that skips profile identity resolution", async () => {
+      const input = await captureProfile(
+        bedrockModel({
+          id: profileArn("canonical-profile"),
+          params: { canonicalModelId: "claude-sonnet-4-6" },
+        }),
+        { topP: 0.4 },
+      );
+      expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+      expect(sendBedrockCommand).not.toHaveBeenCalled();
+    });
+
+    it("keeps the Grok profile payload unchanged when prompt caching is forced", async () => {
+      await withEnvAsync({ AWS_BEDROCK_FORCE_CACHE: "1" }, async () => {
+        inferenceProfileGetResults.push(profileTargets(grok));
+        const model = bedrockModel({ id: profileArn("grok-forced-cache") });
+        const expected = await captureProfile(model, {});
+        const input = await captureProfile(model, { topP: 0.4 });
+        expect(input).toEqual(expected);
+        expect(input.inferenceConfig).toEqual({ temperature: 0.3 });
+      });
+    });
+  });
+
+  it("stamps an opaque profile's backing Claude model instead of reading its name", async () => {
+    inferenceProfileGetResults.push(profileTargets("anthropic.claude-opus-5-5-v1:0"));
+    const provider = await registerWithConfig();
+    const modelId = profileArn("named-opus-5");
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model: descriptor(modelId, { name: "Claude Opus 5 prod" }),
+      streamFn: (model: Model) => {
+        streamed = model;
+        return {} as never;
+      },
+    } as never)?.(descriptor(modelId, { name: "Claude Opus 5 prod" }), {} as Context, {});
+    expect(streamed?.params).toEqual({ canonicalModelId: "claude-opus-5-5-v1:0" });
+    expect(
+      provider.resolveThinkingProfile?.({ modelId, params: streamed?.params } as never),
+    ).toEqual(
+      provider.resolveThinkingProfile?.({ modelId: "anthropic.claude-opus-5-5-v1:0" } as never),
+    );
+  });
+
+  it("falls back to the profile name when the backing model lookup is denied", async () => {
+    inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });
+    const provider = await registerWithConfig();
+    const modelId = profileArn("denied-fable");
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model: descriptor(modelId, { name: "US Claude Fable 5.1" }),
+      streamFn: (model: Model) => {
+        streamed = model;
+        return {} as never;
+      },
+    } as never)?.(descriptor(modelId, { name: "US Claude Fable 5.1" }), {} as Context, {});
+    expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
+  });
+
+  it("keeps an unparsed profile name out of the fallback identity", async () => {
+    inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });
+    const provider = await registerWithConfig();
+    const modelId = profileArn("denied-production");
+    const model = descriptor(modelId, { name: "Claude Production Opus 4.8" });
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model,
+      streamFn: (next: Model) => {
+        streamed = next;
+        return {} as never;
+      },
+    } as never)?.(model, {} as Context, {});
+    expect(streamed?.params).toBeUndefined();
   });
 
   it("keeps opaque profile caching disabled when a target is not Claude", async () => {

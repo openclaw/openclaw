@@ -1,3 +1,5 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 
 export type CronCreatorAuthorityGrant = Readonly<{
@@ -5,17 +7,16 @@ export type CronCreatorAuthorityGrant = Readonly<{
   token: string;
 }>;
 
-/** Private native sender fact shared by creator grants and the stored job envelope. */
 export type CronAuthenticatedChannelRequester = {
   version: 1;
   channel: string;
   accountId: string;
   senderId: string;
+  chatType?: "direct";
 };
 
-/** Admission fact, checked once at run start; an authorized yield can transfer it. */
 export type CronManagementEntitlement = Readonly<{
-  source: "control-ui-admin" | "native-app-admin" | "channel-owner";
+  source: "operator" | "channel-owner";
 }>;
 
 export type CronCreatorAuthorityRunScope = {
@@ -24,20 +25,20 @@ export type CronCreatorAuthorityRunScope = {
   readonly signal: AbortSignal;
   readonly grantTokens: Set<string>;
   readonly managementEntitlement?: CronManagementEntitlement;
-  /** Separately admitted channel-owner identity, not implied by automation management rights. */
-  readonly requesterOwner?: Readonly<{
-    senderId?: string;
-    channel?: string;
-    accountId?: string;
-  }>;
-  /** Fresh admission only; never transferred with a management continuation. */
+  readonly personalProfileId?: string;
+  readonly personalScopes?: readonly string[];
+  readonly personalEditsOnly?: true;
   readonly callerScopedCreation?: true;
-  /** @deprecated Read managementEntitlement. Harness source compatibility lasts through 2026-10-12. */
-  readonly controlUiAdmin?: true;
   readonly isCurrent?: () => boolean;
+  readmit?: CronAuthorityReadmission;
   active: boolean;
   abort: () => void;
 };
 
-/** Opaque in-process capability minted only by an admitted exact run. */
+export type CronAuthorityReadmission = (
+  runId: string,
+  authority: AdmittedRunOperatorAuthority | undefined,
+  session: SessionEntry | undefined,
+) => CronCreatorAuthorityRunScope | undefined;
+
 export type CronCreatorAuthorityCapability = CronCreatorAuthorityRunScope;

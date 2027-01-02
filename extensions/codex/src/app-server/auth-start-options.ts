@@ -18,7 +18,6 @@ export function resolveCodexAppServerHomeDir(agentDir: string | undefined): stri
   return path.join(path.resolve(agentDir), CODEX_APP_SERVER_HOME_DIRNAME);
 }
 
-/** Resolves the native user Codex home used by Desktop and the CLI. */
 export function resolveCodexAppServerUserHomeDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir: () => string = readHomeDir,
@@ -27,7 +26,6 @@ export function resolveCodexAppServerUserHomeDir(
   return path.resolve(configured ?? path.join(homedir(), ".codex"));
 }
 
-/** Resolves the local CODEX_HOME used when starting one app-server connection. */
 export function resolveCodexAppServerLocalHomeDir(
   startOptions: CodexAppServerStartOptions,
   agentDir: string | undefined,
@@ -45,10 +43,6 @@ export function resolveCodexAppServerLocalHomeDir(
     : resolveCodexAppServerHomeDir(agentDir);
 }
 
-/**
- * Rollout paths name files on this host only when a local transport runs Codex
- * against the home OpenClaw selected; remote or redirected homes stay unreadable.
- */
 export async function resolveCodexAppServerVerifiedLocalHomeDir(
   appServer: Pick<CodexAppServerRuntimeOptions, "start" | "remoteWorkspaceRoot">,
   agentDir: string | undefined,
@@ -67,7 +61,6 @@ export async function resolveCodexAppServerVerifiedLocalHomeDir(
     return home;
   }
   try {
-    // Codex reports a canonical home even when its launch environment names a symlink.
     const canonicalHome = await realpath(home);
     return canonicalHome === reportedHome ? canonicalHome : undefined;
   } catch {
@@ -75,7 +68,6 @@ export async function resolveCodexAppServerVerifiedLocalHomeDir(
   }
 }
 
-/** Forces OpenClaw-owned Codex auth to remain process-local. */
 export function withEphemeralCodexAuthStore(params: {
   startOptions: CodexAppServerStartOptions;
   preparedAuth?: unknown;
@@ -97,7 +89,6 @@ export function usesManagedCodexThreadUnloading(start: CodexAppServerStartOption
   );
 }
 
-// OpenClaw retains warm/child subscriptions; native post-release caching is redundant.
 export function withManagedCodexThreadUnloading(
   startOptions: CodexAppServerStartOptions,
 ): CodexAppServerStartOptions {

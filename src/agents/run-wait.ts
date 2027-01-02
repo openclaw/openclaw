@@ -14,6 +14,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
+import { readMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { callGateway } from "../gateway/call.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasRetryableConnectionErrorCode } from "../infra/retryable-network-errors.js";
@@ -67,7 +68,6 @@ const RECOVERABLE_AGENT_WAIT_ERROR_PATTERNS: readonly RegExp[] = [
 
 function normalizeAgentWaitError(cause: unknown): AgentWaitResult {
   const error = formatErrorMessage(cause);
-  // A rejected observation during drain carries no terminal fact about the run.
   const unavailable =
     isGatewayRestartDraining() ||
     (cause instanceof GatewayProtocolRequestError &&
@@ -87,6 +87,9 @@ function normalizeAgentWaitError(cause: unknown): AgentWaitResult {
     status: timedOut ? "timeout" : "error",
     error,
     ...(retryable ? { retryableTransportError: true as const } : {}),
+    ...(readMissingScopeErrorDetails(isRecord(cause) ? cause.details : undefined)
+      ? { missingScope: true as const }
+      : {}),
   };
 }
 
@@ -94,8 +97,6 @@ function normalizePendingRunIds(runIds: Iterable<string>): Set<string> {
   return new Set(normalizeStringEntries([...runIds]));
 }
 
-// chat.history projects forwarded inputs (sessions_send messages, cron run prompts) as
-// assistant rows; they keep their input provenance and are not replies.
 function isAssistantReplyTranscriptArtifact(message: unknown): boolean {
   return (
     isTranscriptOnlyOpenClawAssistantMessage(message) ||
@@ -115,7 +116,6 @@ function readOpenClawMessageMeta(message: unknown): Record<string, unknown> | un
 export async function readLatestAssistantReply(params: {
   sessionKey: string;
   agentId?: string;
-  /** Only rows written by this run qualify. */
   runId?: string;
   limit?: number;
   callGateway?: GatewayCaller;
@@ -143,7 +143,6 @@ export async function readLatestAssistantReply(params: {
     if (meta?.truncated !== true) {
       return text;
     }
-    // chat.history caps long rows for display; the marker text is not the reply.
     if (typeof meta.id !== "string" || !meta.id) {
       return undefined;
     }
@@ -212,7 +211,6 @@ export async function waitForAgentRun(params: {
   }
 }
 
-/** Retry-grace and observation timeouts do not settle the accepted run. */
 export function isTerminalAgentWaitTimeout(wait: AgentWaitResult): boolean {
   return (
     wait.status === "timeout" &&
@@ -223,7 +221,6 @@ export function isTerminalAgentWaitTimeout(wait: AgentWaitResult): boolean {
   );
 }
 
-/** Read the completed run's reply without inferring delivery from display history. */
 export async function waitForAgentRunReply(params: {
   runId: string;
   timeoutMs: number;
@@ -251,8 +248,6 @@ export async function waitForAgentRunReply(params: {
     ) {
       break;
     }
-    // Queued and retry-grace snapshots can return immediately. Retain the
-    // accepted run's observation without spinning or extending its execution.
     await delay(AGENT_RUN_WAIT_RETRY_DELAY_MS, undefined, { signal, ref: false });
   }
   return wait.status === "ok" && wait.terminalReply?.disposition === "visible"
@@ -260,7 +255,6 @@ export async function waitForAgentRunReply(params: {
     : wait;
 }
 
-/** Wait until the current and newly spawned pending run IDs are drained or timed out. */
 export async function waitForAgentRunsToDrain(params: {
   getPendingRunIds: () => Promise<Iterable<string>>;
   initialPendingRunIds?: Iterable<string>;
@@ -272,7 +266,6 @@ export async function waitForAgentRunsToDrain(params: {
   const deadlineAtMs = performance.now() + Math.max(0, deadlineWallAtMs - Date.now());
   const callGateway = params.callGateway ?? bindAgentToolGatewayRequest({ hostedOnly: true });
 
-  // Runs may finish and spawn more runs, so refresh until no pending IDs remain.
   let pendingRunIds = normalizePendingRunIds(
     params.initialPendingRunIds ?? (await params.getPendingRunIds()),
   );
@@ -297,8 +290,6 @@ export async function waitForAgentRunsToDrain(params: {
       pendingRunIds.size === previousRunIds.size &&
       [...pendingRunIds].every((runId) => previousRunIds.has(runId))
     ) {
-      // Queued or cached waits can resolve immediately. Let completion callbacks
-      // run instead of repeatedly scanning an unchanged registry in microtasks.
       await sleep(retryDelayMs);
       pendingRunIds = normalizePendingRunIds(await params.getPendingRunIds());
     }

@@ -1,43 +1,44 @@
 import { createDeferred } from "@solidjs/signals";
-import { createMemo, Errored, For, isPending, Loading, Match, Show, Switch } from "solid-js";
-import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
-import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
-import { IconButton } from "../../components/solid/icon-button.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
-import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { LearnMoreLink, SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
-import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
-import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
-import "../../styles/model-setup.css";
-import { t } from "../../lib/reactive/i18n.ts";
-import type { JSX } from "../../types/solid-elements.js";
 import {
-  renderMutationMessage,
-  ModelProviderConnectAction,
-} from "../model-providers/view-status.tsx";
+  createMemo,
+  Errored,
+  For,
+  isPending,
+  Loading,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
+import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import {
+  SettingsRow,
+  SettingsSection,
+  SettingsSectionHeader,
+} from "../../components/solid/settings-ui.tsx";
+import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
+import { t } from "../../lib/reactive/i18n.ts";
+import "../../styles/model-setup.css";
+import type { JSX } from "../../types/solid-elements.js";
 import { CandidateRows } from "./candidate-models.tsx";
 import {
-  renderActivationFeedback,
-  ConfiguredModel,
+  ActivationNotices,
   ConfiguredUtilityModel,
+  ManualModelProvider,
 } from "./configured-model.tsx";
-import { renderModelSetupLoading } from "./loading-view.tsx";
+import { ModelDialog } from "./model-dialog.tsx";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
+import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
-import { NativeModelSetupView } from "./native-model-setup.tsx";
 import { listModelSetupPrepareOptions, type ModelSetupPrepareOption } from "./prepare-options.ts";
-import { manualProviderName, ManualProviderPicker } from "./provider-picker.tsx";
 import { ModelSetupSuccessDialog } from "./success-dialog.tsx";
 import type { ModelSetupViewProps } from "./view-types.ts";
 import { ModelSetupWizard } from "./wizard-view-solid.tsx";
 
-registerRouteSubtitlesEnglish();
-
 registerModelSetupEnglish();
-
-const MODEL_SETUP_DOCS_URL = "https://docs.openclaw.ai/concepts/model-providers";
 
 type AuthOption = NonNullable<SystemAgentSetupDetectResult["authOptions"]>[number];
 
@@ -46,7 +47,6 @@ function EmptyState(props: ModelSetupViewProps & { result: SystemAgentSetupDetec
   const visible = () => {
     props.revision?.();
     return (
-      !props.nativeModels?.count &&
       props.result.candidates.length === 0 &&
       (props.result.authOptions?.length ?? 0) === 0 &&
       installs().length > 0
@@ -87,15 +87,12 @@ function SetupActionRow(props: {
   const groupLabel = () => ("kind" in props.option ? props.option.groupLabel : undefined);
   const useChoiceLabel = () => {
     const option = props.option;
-    // Native overrides leave the existing web auth treatment intact.
     return (
       "kind" in option &&
       (option.kind === "oauth" || option.kind === "device-code") &&
       option.actionLabel === undefined
     );
   };
-  // Sign-in methods come from manifests; local setup waits for discovery,
-  // which may find the model it would prepare.
   const disabled = () =>
     props.view.actionsDisabled || (!("kind" in props.option) && props.view.detecting);
   const actionLabel = () => {
@@ -161,7 +158,8 @@ function SetupActionRow(props: {
 function SignIn(props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult }) {
   const options = createMemo(() =>
     (props.result.authOptions ?? [])
-      .filter((option) => !props.embedded || !props.credentialChoices?.includes(option.id))
+      // The Models page offers the free start itself, after explaining its limits.
+      .filter((option) => !option.free && !props.credentialChoices?.includes(option.id))
       .toSorted((a, b) => a.label.localeCompare(b.label)),
   );
   const featured = createMemo(() =>
@@ -208,96 +206,14 @@ function Prepare(props: ModelSetupViewProps & { result: SystemAgentSetupDetectRe
       <section class="settings-section">
         <SettingsSectionHeader
           title={t("modelSetup.prepare.title")}
-          description={t("modelSetup.prepare.intro")}
+          description={t(
+            props.embedded ? "modelSetup.prepare.addWithoutSwitching" : "modelSetup.prepare.intro",
+          )}
         />
         <div class="model-setup__rows">
           <For each={options()} keyed={(option) => option.id}>
             {(option) => <SetupActionRow view={props} option={option()} />}
           </For>
-        </div>
-      </section>
-    </Show>
-  );
-}
-
-function Manual(props: ModelSetupViewProps & { detected: SystemAgentSetupDetectResult }) {
-  let input: HTMLInputElement | undefined;
-  const manualProviders = createMemo(() =>
-    props.embedded
-      ? props.detected.manualProviders.filter(
-          (provider) => !props.credentialChoices?.includes(provider.id),
-        )
-      : props.detected.manualProviders,
-  );
-  const provider = createMemo(() =>
-    manualProviders().find((entry) => entry.id === props.manualProviderId),
-  );
-  const targetId = () => `manual:${props.manualProviderId}`;
-  const manualId = () => (props.embedded ? "model-discovery-manual" : "model-setup-manual");
-  const testing = () =>
-    props.activation.phase === "testing" && props.activation.targetId === targetId();
-  return (
-    <Show when={manualProviders().length > 0 || !props.embedded}>
-      <section class="settings-section">
-        <SettingsSectionHeader title={t("modelSetup.manual.title")} />
-        <div class="model-setup__manual">
-          <div class="field">
-            <span>{t("modelSetup.manual.provider")}</span>
-            <ManualProviderPicker
-              {...props}
-              result={{ manualProviders: manualProviders() }}
-              provider={provider()}
-              nextTabTarget={() => input}
-            />
-          </div>
-          <label class="field">
-            <span>
-              {provider()
-                ? t("modelSetup.manual.accessValueFor", {
-                    provider: manualProviderName(provider()!),
-                  })
-                : t("modelSetup.manual.accessValue")}
-            </span>
-            <input
-              class="input"
-              ref={(element) => {
-                input = element;
-                props.onManualInput?.(element);
-              }}
-              type="password"
-              autocomplete="off"
-              required
-              aria-invalid={props.manualError ? "true" : undefined}
-              aria-describedby={`${manualId()}-help${props.manualError ? ` ${manualId()}-error` : ""}`}
-              value={props.manualApiKey}
-              disabled={props.actionsDisabled}
-              placeholder={t("modelSetup.manual.accessValuePlaceholder")}
-              onInput={(event) => props.onManualApiKeyChange(event.currentTarget.value)}
-            />
-          </label>
-          <div id={`${manualId()}-help`} class="model-setup__manual-help">
-            <Icon name="shieldCheck" />
-            <span>{t("modelSetup.manual.verifyHint")}</span>
-          </div>
-          {props.manualError ? (
-            <InlineAlert tone="danger" id={`${manualId()}-error`} role="alert">
-              {props.manualError}
-            </InlineAlert>
-          ) : undefined}
-          <button
-            type="button"
-            class="btn primary"
-            disabled={props.actionsDisabled || !props.manualProviderId}
-            onClick={() => props.onManualConnect()}
-          >
-            {t(
-              testing()
-                ? "modelSetup.candidates.testingButton"
-                : props.embedded
-                  ? "modelSetup.discovery.connectForAgent"
-                  : "modelSetup.manual.connectAndVerify",
-            )}
-          </button>
         </div>
       </section>
     </Show>
@@ -313,40 +229,41 @@ function renderSetupAccessWarning(canAdmin: boolean) {
 }
 
 function Ready(props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult }) {
-  const verify = () =>
-    props.verify.phase === "ok" && props.verify.modelTarget === "utility"
-      ? { phase: "idle" as const }
-      : props.verify;
   return (
     <>
-      <Show when={!props.embedded && props.result.configuredModel}>
-        <ConfiguredModel {...props} verify={verify()} />
-      </Show>
       <ConfiguredUtilityModel {...props} />
       <Show
         when={props.canAdmin && !props.gatewayTooOld}
         fallback={renderSetupAccessWarning(props.canAdmin)}
       >
         <EmptyState {...props} />
-        <Show when={props.nativeModels}>{(owner) => <NativeModelSetupView owner={owner()} />}</Show>
         <CandidateRows {...props} />
         <Prepare {...props} />
         <SignIn {...props} />
-        <Manual {...props} detected={props.result} />
+        <ManualModelProvider {...props} detected={props.result} />
       </Show>
     </>
   );
 }
 
+function SetupLoading() {
+  return (
+    <div class="model-setup__loading" role="status">
+      {t("modelSetup.loading")}
+    </div>
+  );
+}
+
 function ModelSetupBody(props: ModelSetupViewProps & { detection: () => null }) {
   const ready = () => (props.page.phase === "ready" ? props.page.result : undefined);
+  const readyEntry = createMemo(ready, { equals: (a, b) => Boolean(a) === Boolean(b) });
   return (
     <Switch>
-      <Match when={ready()}>
-        {(result) => (
+      <Match when={readyEntry()} keyed>
+        {(initialResult) => (
           <Ready
             {...props}
-            result={result()}
+            result={ready() ?? initialResult}
             actionsDisabled={props.actionsDisabled || props.activationUnresolved === true}
           />
         )}
@@ -355,7 +272,7 @@ function ModelSetupBody(props: ModelSetupViewProps & { detection: () => null }) 
         {renderSetupAccessWarning(props.canAdmin)}
       </Match>
       <Match when={props.page.phase !== "ready"}>
-        <Show keyed when={props.detectionIdentity()} fallback={<SetupLoading {...props} />}>
+        <Show keyed when={props.detectionIdentity()} fallback={<SetupLoading />}>
           <Errored
             fallback={(error) => (
               <>
@@ -373,10 +290,10 @@ function ModelSetupBody(props: ModelSetupViewProps & { detection: () => null }) 
               </>
             )}
           >
-            <Loading on={props.detectionIdentity()} fallback={<SetupLoading {...props} />}>
-              <Show when={!isPending(props.detection)} fallback={<SetupLoading {...props} />}>
+            <Loading on={props.detectionIdentity()} fallback={<SetupLoading />}>
+              <Show when={!isPending(props.detection)} fallback={<SetupLoading />}>
                 {props.detection()}
-                <SetupLoading {...props} />
+                <SetupLoading />
               </Show>
             </Loading>
           </Errored>
@@ -386,24 +303,9 @@ function ModelSetupBody(props: ModelSetupViewProps & { detection: () => null }) 
   );
 }
 
-function SetupLoading(props: ModelSetupViewProps) {
-  return (
-    <>
-      {props.embedded ? (
-        <div class="model-setup__loading" role="status">
-          {t("modelSetup.loading")}
-        </div>
-      ) : (
-        renderModelSetupLoading(props.modelConfigured === true)
-      )}
-    </>
-  );
-}
-
 function DetectionProgress(props: { page: ModelSetupViewProps["page"] }) {
-  // Without detected rows, the candidate slot shows discovery progress instead.
   return (
-    <Show when={props.page.phase === "ready" && props.page.result.candidates.length > 0}>
+    <Show when={props.page.phase === "ready"}>
       <div class="muted" role="status">
         {t("modelSetup.loading")}
       </div>
@@ -411,16 +313,136 @@ function DetectionProgress(props: { page: ModelSetupViewProps["page"] }) {
   );
 }
 
+export function FirstRunProviderSetup(
+  props: Omit<ModelSetupPageProps, "routeData" | "onSetup"> & {
+    onReady: (page: { setup: () => ModelSetupViewProps; dialogs: () => JSX.Element }) => () => void;
+  },
+) {
+  let host!: HTMLElement;
+  const owner = createModelSetup(
+    {
+      routeData: { firstRun: true },
+      get host() {
+        return host;
+      },
+      get discoveryOpen() {
+        return props.discoveryOpen;
+      },
+      get agentLabel() {
+        return props.agentLabel;
+      },
+      get credentialChoices() {
+        return props.credentialChoices;
+      },
+      get resultsBelow() {
+        return props.resultsBelow;
+      },
+      onFirstRunState: (state) => props.onFirstRunState?.(state),
+      onClose: () => props.onClose?.(),
+    },
+    useApplication(),
+  );
+  const setup = createMemo(owner.view);
+  onSettled(() =>
+    props.onReady({
+      setup,
+      dialogs: () => (
+        <ModelSetupView
+          {...setup()}
+          discoveryOpen={false}
+          showSummary={false}
+          wizardBusy={owner.wizardSaving()}
+          revision={owner.revision}
+        />
+      ),
+    }),
+  );
+  return (
+    <openclaw-model-setup-page
+      ref={(element) => {
+        host = element;
+      }}
+    >
+      <FirstRunSummary {...setup()} />
+    </openclaw-model-setup-page>
+  );
+}
+
+function FirstRunSummary(props: ModelSetupViewProps) {
+  const result = () => (props.page.phase === "ready" ? props.page.result : undefined);
+  const candidatesEntry = createMemo(
+    () => (props.canAdmin && !props.gatewayTooOld ? result() : undefined),
+    { equals: (a, b) => Boolean(a) === Boolean(b) },
+  );
+  const configuredModel = () =>
+    props.activation.phase !== "success" && result()?.configuredModel
+      ? props.verify.phase === "ok"
+        ? props.verify.modelRef
+        : result()?.configuredModel
+      : undefined;
+  return (
+    <>
+      {}
+      <Show when={!props.discoveryOpen}>
+        <ActivationNotices {...props} />
+      </Show>
+      {}
+      <div class={["model-setup__results", { "model-setup__results--below": props.resultsBelow }]}>
+        <Show when={configuredModel()}>
+          {(model) => (
+            <SettingsSection title={t("modelSetup.success.configuredModel")}>
+              <SettingsRow
+                title={model()}
+                control={
+                  result()?.setupComplete ? (
+                    <button
+                      type="button"
+                      class="btn btn--sm primary"
+                      onClick={() => props.onOpenChat()}
+                    >
+                      {t("modelSetup.success.continueSetup")}
+                    </button>
+                  ) : props.canVerify ? (
+                    <button
+                      type="button"
+                      class="btn btn--sm"
+                      disabled={props.actionsDisabled || props.detecting === true}
+                      onClick={() => props.onVerify()}
+                    >
+                      {t(
+                        props.verify.phase === "failed"
+                          ? "modelSetup.verify.retry"
+                          : "modelSetup.verify.button",
+                      )}
+                    </button>
+                  ) : undefined
+                }
+              />
+            </SettingsSection>
+          )}
+        </Show>
+        <Show when={candidatesEntry()} keyed>
+          {(initialResult) => (
+            <CandidateRows
+              {...props}
+              result={result() ?? initialResult}
+              actionsDisabled={props.actionsDisabled || props.activationUnresolved === true}
+            />
+          )}
+        </Show>
+      </div>
+    </>
+  );
+}
+
 export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
   const checkAgainVisible = () =>
     props.page.phase === "ready" &&
-    (props.embedded || !props.page.result.configuredModel) &&
     props.activation.phase !== "success" &&
     props.canAdmin &&
     !props.gatewayTooOld;
   const checkAgainLabel = () =>
     t(props.detecting ? "modelSetup.verify.checkingButton" : "modelSetup.checkAgain");
-  // Retain accepted forms without holding synchronous owner and busy publications.
   const detection: () => null = createDeferred(
     () =>
       props.detectionIdentity()?.completion.then((outcome) => {
@@ -430,28 +452,12 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
         return null;
       }) ?? null,
   );
-  const content = (
+  const Content = () => (
     <div
       class="model-setup"
       aria-busy={props.detecting || props.page.phase === "loading" ? "true" : "false"}
     >
       <div class="model-setup__intro">
-        <div>
-          {/* An embedded view gets its title and description from the dialog. */}
-          <Show when={!props.embedded}>
-            <h1>{t("modelSetup.heading")}</h1>
-            <p>{t("modelSetup.intro")}</p>
-          </Show>
-        </div>
-        <Show when={Boolean(props.connection)}>
-          <ModelProviderConnectAction
-            onConnect={() => {
-              void props.connection?.onConnect();
-            }}
-            connectDisabled={props.connection?.connectDisabled ?? true}
-            primary
-          />
-        </Show>
         <button
           type="button"
           class="btn"
@@ -465,7 +471,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
           disabled={!checkAgainVisible() || props.actionsDisabled || props.detecting}
           onClick={() => props.onDetect()}
         >
-          {/* Both translations reserve the action's footprint without entering its name. */}
+          {}
           <span aria-hidden="true" style={{ "grid-area": "label", visibility: "hidden" }}>
             {t("modelSetup.checkAgain")}
           </span>
@@ -475,41 +481,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
           <span style={{ "grid-area": "label" }}>{checkAgainLabel()}</span>
         </button>
       </div>
-      {props.canAdmin && !props.gatewayTooOld
-        ? renderActivationFeedback(props.activation, props.onFeedback)
-        : undefined}
-      {props.refreshWarning ? (
-        <InlineAlert tone="warning" role="alert">
-          {props.refreshWarning}
-        </InlineAlert>
-      ) : undefined}
-      <Show
-        when={Boolean(
-          props.activationUnresolved &&
-          !props.actionsDisabled &&
-          props.activation.phase !== "success",
-        )}
-      >
-        <div class="model-setup__recovery">
-          <p>{t("modelSetup.recovery.unknown")}</p>
-          <Show
-            when={
-              props.page.phase === "ready" &&
-              Boolean(props.page.result.configuredModel || props.page.result.setupModel) &&
-              props.canVerify &&
-              props.onUseCurrentModel !== undefined
-            }
-          >
-            <button type="button" class="btn primary" onClick={() => props.onUseCurrentModel?.()}>
-              {t("modelSetup.recovery.useCurrent")}
-            </button>
-          </Show>
-          <button type="button" class="btn" onClick={() => props.onDetect()}>
-            {t("modelSetup.checkAgain")}
-          </button>
-        </div>
-      </Show>
-      {renderMutationMessage(props.connection?.loginMessage)}
+      <ActivationNotices {...props} />
       <Show when={props.page.phase === "ready"}>
         <Show keyed when={props.detectionIdentity()}>
           <Errored
@@ -533,10 +505,43 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
       <ModelSetupBody {...props} detection={detection} />
     </div>
   );
-  const dialogs = (
+  const wizardOpen = () => props.wizard.phase !== "idle" || props.activation.phase === "success";
+  return (
     <>
-      {props.login}
-      <div onModal-cancel={(event: Event) => event.preventDefault()}>
+      <Show when={props.firstRun && props.showSummary !== false}>
+        <FirstRunSummary {...props} />
+      </Show>
+      <Show when={props.discoveryOpen && !wizardOpen()}>
+        <ModelDialog
+          onDialogRef={(element) => props.onWizardDialog?.(element)}
+          label={t("modelSetup.discovery.title")}
+          onCancel={() => props.onClose?.()}
+          onAfterShow={(event: Event) =>
+            event.target === event.currentTarget ? props.onDiscoveryShown?.() : undefined
+          }
+        >
+          <div class="oc-dialog model-setup-wizard model-setup-discovery">
+            <div class="oc-dialog__header">
+              <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
+              <IconButton
+                size={28}
+                class="oc-dialog__close"
+                icon="x"
+                label={t("common.close")}
+                tooltip={false}
+                onClick={() => props.onClose?.()}
+              />
+              <div class="oc-dialog__description">
+                <p>{t("modelSetup.discovery.description", { agent: props.agentLabel ?? "" })}</p>
+              </div>
+            </div>
+            <div class="oc-dialog__body model-setup-wizard__body">
+              <Content />
+            </div>
+          </div>
+        </ModelDialog>
+      </Show>
+      <div class="model-setup__dialogs" onModal-cancel={(event: Event) => event.preventDefault()}>
         <ModelSetupWizard
           onDialogRef={props.onWizardDialog}
           mode={props.wizardMode}
@@ -548,80 +553,13 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
           onValueChange={props.onWizardValueChange}
           onAnswer={props.onWizardAnswer}
           onCancel={props.onWizardCancel}
+          onBack={props.onWizardBack}
           onClose={props.onWizardClose}
         />
       </div>
       <Show when={props.activation.phase === "success" ? props.activation : undefined} keyed>
         {(activation) => <ModelSetupSuccessDialog {...props} activation={activation} />}
       </Show>
-    </>
-  );
-
-  return (
-    <>
-      {props.embedded ? (
-        <EmbeddedModelSetup view={props} content={content} dialogs={dialogs} />
-      ) : (
-        <>
-          <ShellLayoutBoundary traits={{ toolbarHeader: true }}>
-            <section class="content-header">
-              <div>
-                <div class="page-title">{titleForRoute("model-setup")}</div>
-                <div class="page-subtitle">
-                  {subtitleForRoute("model-setup")} <LearnMoreLink url={MODEL_SETUP_DOCS_URL} />
-                </div>
-              </div>
-            </section>
-          </ShellLayoutBoundary>
-          <SettingsWorkspace>{content}</SettingsWorkspace> {dialogs}
-        </>
-      )}
-    </>
-  );
-}
-
-function EmbeddedModelSetup(props: {
-  view: ModelSetupViewProps;
-  content: JSX.Element;
-  dialogs: JSX.Element;
-}) {
-  const wizardOpen = () =>
-    props.view.wizard.phase !== "idle" || props.view.activation.phase === "success";
-  const discovery = (
-    <>
-      {" "}
-      <openclaw-modal-dialog
-        ref={(element) => props.view.onWizardDialog?.(element)}
-        label={t("modelSetup.discovery.title")}
-        onModal-cancel={() => props.view.onClose?.()}
-        onOverlay-after-show={(event: Event) =>
-          event.target === event.currentTarget ? props.view.onDiscoveryShown?.() : undefined
-        }
-      >
-        <div class="oc-dialog model-setup-wizard model-setup-discovery">
-          <div class="oc-dialog__header">
-            <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
-            <IconButton
-              size={28}
-              class="oc-dialog__close"
-              icon="x"
-              label={t("common.close")}
-              tooltip={false}
-              onClick={() => props.view.onClose?.()}
-            />
-            <div class="oc-dialog__description">
-              <p>{t("modelSetup.discovery.description", { agent: props.view.agentLabel ?? "" })}</p>
-            </div>
-          </div>
-          <div class="oc-dialog__body model-setup-wizard__body">{props.content}</div>
-        </div>
-      </openclaw-modal-dialog>{" "}
-    </>
-  );
-  return (
-    <>
-      {wizardOpen() ? undefined : discovery}
-      {props.dialogs}
     </>
   );
 }

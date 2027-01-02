@@ -8,7 +8,6 @@ export type LocalTurnPlacementClaim = {
   runId: string;
 };
 
-/** Shared admission operation; request contracts must not import the agent runtime. */
 export type RequiredSessionPlacementAdmission = <T>(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
   task: (assertPlacementCurrent: SessionSourceAssertion) => Promise<T>,

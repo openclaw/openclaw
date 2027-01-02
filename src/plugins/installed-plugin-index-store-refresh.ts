@@ -1,4 +1,3 @@
-/** Builds refresh projections; the installed-index writer owns publication and receipts. */
 import { existsSync } from "node:fs";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
@@ -62,7 +61,6 @@ function hasCompletePolicyRefreshProjection(
       return true;
     }
     const installedPath = record.installPath?.trim() || record.sourcePath?.trim();
-    // Missing package bytes are orphaned owner records, not rediscoverable plugins.
     return !installedPath || !existsSync(resolveUserPath(installedPath, env));
   });
 }
@@ -105,8 +103,6 @@ function refreshPersistedPolicyState(
   persisted: InstalledPluginIndex,
   params: RefreshInstalledPluginIndexParams,
 ): InstalledPluginIndex {
-  // Keep the existing ambient discovery-read behavior. Forwarding
-  // artifactPreservingReadOnly here would change this refresh's memo/snapshot scope.
   const plugins = projectInstalledPluginIndexPolicy({
     plugins: persisted.plugins,
     config: params.config,

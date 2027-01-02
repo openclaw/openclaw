@@ -1,5 +1,3 @@
-// Time-driven owner allowlist upkeep: the configured inactivity windows, and the
-// side effects of dropping unused keys and of owner certificates that expired.
 import type {
   AuthorityEvent,
   InactivityWindows,
@@ -11,7 +9,6 @@ import { createOwnerExpiryTimer } from "./owner-expiry.js";
 
 const DAY_SECONDS = 86400;
 
-/** The configured inactivity windows in seconds; unset ones keep the protocol defaults. */
 function inactivityWindows(
   config: GatewayOpenClawIdConfig | undefined,
 ): Partial<InactivityWindows> {
@@ -23,11 +20,6 @@ function inactivityWindows(
   };
 }
 
-/**
- * Drops keys unused past the inactivity windows and finds owner devices whose
- * certificates expired, including their bound nodes. Returns the events that cut
- * them off and retire their node pairings, or undefined when nothing changed.
- */
 export async function ownerLifecycleEvents(
   owner: OpenClawIdAuthority,
   config: GatewayOpenClawIdConfig | undefined,
@@ -53,7 +45,6 @@ export async function ownerLifecycleEvents(
   ];
 }
 
-/** Arms the existing local expiry timer only while its observed authority still owns the service. */
 export async function armLocalExpiry(
   owner: OpenClawIdAuthority,
   readObserver: () => object | undefined,
@@ -62,13 +53,11 @@ export async function armLocalExpiry(
 ): Promise<void> {
   const observing = readObserver();
   const deadline = await owner.nextOwnerExpiry(inactivityWindows(getConfig()));
-  // A disabled or replaced local owner cannot publish a delayed timer arm.
   if (observing && observing === readObserver() && isOpenClawIdEnabled(getConfig())) {
     timer.arm(deadline);
   }
 }
 
-/** Re-arms the single People deadline from the committed record after each expiry. */
 export function createPeopleExpiry(params: {
   next: () => number | undefined;
   enabled: () => boolean;

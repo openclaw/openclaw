@@ -26,7 +26,6 @@ export type GatewaySessionStoreLookup = {
   canonicalValidationError?: Error;
 };
 
-/** Ordinary Gateway lookups exclude rows reserved for suppressed run effects. */
 export function omitInternalSessionEffectsEntries(
   store: Record<string, SessionEntry>,
   storeKeys: readonly string[],
@@ -80,7 +79,6 @@ export function findCanonicalStoreMatch<Entry extends SessionEntry>(
   return selected;
 }
 
-/** Selects canonical rows in read order; callers own acquisition or admitted reads. */
 export function resolveGatewaySessionStoreReadResults<
   Read extends {
     storePath: string;
@@ -147,7 +145,6 @@ export function resolveGatewaySessionStoreReadResults<
   };
 }
 
-/** Retain scanned stages without planning a replacement before legacy selection finishes. */
 export async function prepareGatewaySessionStoreReadPlan(params: {
   legacy: GatewaySessionStorePlan<GatewaySessionStoreTargetWithStore | null> | null;
   prepareCurrent: () => GatewaySessionStorePlan<GatewaySessionStoreTargetWithStore>;

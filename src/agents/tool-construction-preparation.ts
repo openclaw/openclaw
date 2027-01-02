@@ -41,14 +41,12 @@ export type PreparedToolConstruction = Omit<
   reader?: SessionEntryCohortReader;
 };
 
-/** Retain construction inputs across reads; they never grant execution authority. */
 function captureToolConstructionScope(
   config: OpenClawConfig | undefined,
   options: ToolConstructionPreparationOptions,
 ): CapturedToolConstruction {
   const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
   const cwd = path.resolve(options.cwd ?? process.cwd());
-  // Anchor routing inputs before canonical home/state resolution can observe a later cwd.
   for (const key of ["HOME", "USERPROFILE", "PREFIX"] as const) {
     const value = normalizeHomeDirValue(env[key]);
     if (value) {
@@ -150,7 +148,6 @@ export async function withPreparedToolConstruction<T>(
   assertCurrent();
   const provenanceFacts = captureTemplateInstallSchemaVersionFacts({ path: statePath, env });
   return await withTemplateInstallSchemaVersionFacts(provenanceFacts, async () => {
-    // The existing handoff also covers a preparer registered by this late import.
     const { prepareCapturedTemplateToolPolicyConsent } =
       await import("../templates/tool-policy-runtime.js");
     assertCurrent();

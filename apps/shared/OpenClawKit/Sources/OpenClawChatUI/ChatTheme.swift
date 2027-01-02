@@ -1,4 +1,6 @@
+import OpenClawKit
 import SwiftUI
+import Synchronization
 
 extension EnvironmentValues {
     @Entry public var openClawChatDesktopLayout = false
@@ -57,12 +59,24 @@ public enum OpenClawChatTheme {
     /// The user bubble: a muted accent tint over the canvas, like the web `--chat-participant-surface`
     /// (ui/src/lib/chat/participant-colors.ts:97-100). Bound the accent contribution so even its
     /// lightest/darkest extremes retain reading contrast for label-coloured text.
-    static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?) -> Color {
-        self.desktopCanvas(in: colorScheme)
+    static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?, author: ChatPeerAuthor? = nil) -> Color {
+        switch author {
+        case let .person(_, hue): return OpenClawChatParticipantColors.bubble(hue: hue, scheme: colorScheme)
+        case .agent, .awaitingViewer, .unattributed: return self.assistantBubble
+        case nil: break
+        }
+        #if os(iOS)
+        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+        return Color(uiColor: OpenClawIOSBrand.canvas.resolvedColor(with: traits))
+            .mix(with: accent ?? Color(uiColor: OpenClawIOSBrand.accent), by: 0.15, in: .device)
+        #else
+        return self.desktopCanvas(in: colorScheme)
             .mix(with: accent ?? self.desktopAccent(in: colorScheme), by: 0.15, in: .device)
+        #endif
     }
 
     #if !os(macOS)
+    #if !os(iOS)
     private enum IOSPalette {
         static let lightCanvasTop = UIColor(red: 246 / 255.0, green: 247 / 255.0, blue: 249 / 255.0, alpha: 1)
         static let lightCanvasMiddle = UIColor(red: 250 / 255.0, green: 251 / 255.0, blue: 252 / 255.0, alpha: 1)
@@ -76,14 +90,26 @@ public enum OpenClawChatTheme {
         static let darkComposer = UIColor(red: 24 / 255.0, green: 25 / 255.0, blue: 28 / 255.0, alpha: 1)
         static let darkAccent = UIColor(red: 198 / 255.0, green: 49 / 255.0, blue: 42 / 255.0, alpha: 1)
     }
+    #endif
 
     private static func adaptiveColor(
         light: UIColor,
         dark: UIColor) -> Color
     {
         Color(uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark ? dark : light
+            (traits.userInterfaceStyle == .dark ? dark : light).resolvedColor(with: traits)
         })
+    }
+    #endif
+
+    #if os(iOS)
+    /// Cards and assistant bubbles: the muted surface in light mode and the raised surface in dark mode.
+    private static var cardSurface: Color {
+        self.adaptiveColor(light: OpenClawIOSBrand.mutedSurface, dark: OpenClawIOSBrand.raisedSurface)
+    }
+
+    private static func traits(_ scheme: ColorScheme) -> UITraitCollection {
+        UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
     }
     #endif
 
@@ -108,6 +134,8 @@ public enum OpenClawChatTheme {
         // (or the anchored panel's effect view) supplies the vibrancy.
         Rectangle()
             .fill(.ultraThinMaterial)
+        #elseif os(iOS)
+        Color(uiColor: OpenClawIOSBrand.canvas)
         #else
         ZStack {
             LinearGradient(
@@ -131,16 +159,26 @@ public enum OpenClawChatTheme {
     static var subtleCard: AnyShapeStyle {
         #if os(macOS)
         AnyShapeStyle(.ultraThinMaterial)
+        #elseif os(iOS)
+        AnyShapeStyle(self.cardSurface)
         #else
         AnyShapeStyle(self.adaptiveColor(light: .tertiarySystemBackground, dark: IOSPalette.darkPanelRaised))
         #endif
     }
+
+    #if os(iOS)
+    static var contentBlock: Color {
+        Color(uiColor: OpenClawIOSBrand.mutedSurface)
+    }
+    #endif
 
     static var userBubble: Color {
         #if os(macOS)
         // Follow the user's system accent; hosts can still override per-view
         // with `userAccent` (e.g. the seam color in the desktop app).
         Color(nsColor: .controlAccentColor)
+        #elseif os(iOS)
+        Color(uiColor: OpenClawIOSBrand.accent)
         #else
         self.adaptiveColor(
             light: IOSPalette.lightAccent,
@@ -152,6 +190,46 @@ public enum OpenClawChatTheme {
         self.userBubble
     }
 
+    #if os(iOS)
+    /// Filled primary buttons use ink, not the accent; Talk and Send keep the accent.
+    static var prominentFill: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentFill)
+    }
+
+    static var prominentForeground: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentForeground)
+    }
+
+    #endif
+
+    /// The Talk and Send disc: the person's accent on iOS, or the theme's.
+    static var composerAction: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawIOSBrand.accentFill)
+        #else
+        self.accent
+        #endif
+    }
+
+    /// Icons on `composerAction`: light or dark, whichever reads on that accent.
+    static var composerActionInk: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawIOSBrand.accentFillGlyph)
+        #else
+        .white
+        #endif
+    }
+
+    /// Unread marks use the accent on iOS, where the app's default tint is neutral ink; elsewhere they
+    /// follow the tint.
+    static var unreadMark: AnyShapeStyle {
+        #if os(iOS)
+        AnyShapeStyle(self.accent)
+        #else
+        AnyShapeStyle(.tint)
+        #endif
+    }
+
     static var danger: Color {
         #if os(macOS)
         Color(nsColor: .systemRed)
@@ -161,8 +239,84 @@ public enum OpenClawChatTheme {
     }
 
     static var muted: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawIOSBrand.secondaryText)
+        #else
         .secondary
+        #endif
     }
+
+    #if os(iOS)
+    struct MessageLinks {
+        private var known: [ColorScheme: (accent: Color?, palette: OpenClawThemePalette, link: Color)] = [:]
+
+        mutating func link(
+            in scheme: ColorScheme,
+            accent: Color?,
+            palette: OpenClawThemePalette,
+            search: () -> Color) -> Color
+        {
+            if let known = self.known[scheme], known.accent == accent, known.palette == palette { return known.link }
+            let link = search()
+            self.known[scheme] = (accent, palette, link)
+            return link
+        }
+    }
+
+    private static let messageLinks = Mutex(MessageLinks())
+
+    static func messageLink(in scheme: ColorScheme, accent: Color?) -> Color {
+        let palette = OpenClawAppearanceStore.shared.appearance.palette
+        return self.messageLinks.withLock {
+            $0.link(in: scheme, accent: accent, palette: palette) {
+                self.readableMessageLink(in: scheme, accent: accent, palette: palette)
+            }
+        }
+    }
+
+    private static func readableMessageLink(
+        in scheme: ColorScheme,
+        accent: Color?,
+        palette: OpenClawThemePalette) -> Color
+    {
+        let traits = self.traits(scheme)
+        let ink = Color(uiColor: OpenClawIOSBrand.text.resolvedColor(with: traits))
+        let isBrand = palette == .native && accent.map { UIColor($0) == OpenClawIOSBrand.accent } ?? true
+        let base = isBrand && scheme == .dark ? self.desktopAccent(in: scheme) : accent ?? self.accent
+        let surfaces = [
+            self.userBubbleSurface(in: scheme, accent: accent),
+            self.resourceSurface(in: scheme, accent: accent),
+            Color(uiColor: (scheme == .dark ? OpenClawIOSBrand.raisedSurface : OpenClawIOSBrand.mutedSurface)
+                .resolvedColor(with: traits)),
+            OpenClawChatParticipantColors.lowestContrastBubble(scheme: scheme),
+        ]
+        var link = base
+        for share in stride(from: 0.2, through: 0.95, by: 0.05) {
+            link = base.mix(with: ink, by: share, in: .device)
+            if surfaces.allSatisfy({ self.contrast(link, $0) >= 4.5 }) { break }
+        }
+        return link
+    }
+
+    static func resourceSurface(in scheme: ColorScheme, accent: Color?) -> Color {
+        let surface = OpenClawIOSBrand.mutedSurface.resolvedColor(with: self.traits(scheme))
+        return (scheme == .dark ? Color(uiColor: surface) : .white)
+            .mix(with: accent ?? self.accent, by: scheme == .dark ? 0.08 : 0.1, in: .device)
+    }
+
+    private static func contrast(_ first: Color, _ second: Color) -> Double {
+        let luminances = [self.relativeLuminance(of: first), self.relativeLuminance(of: second)].sorted()
+        return (luminances[1] + 0.05) / (luminances[0] + 0.05)
+    }
+
+    static var placeholder: Color {
+        Color(uiColor: OpenClawIOSBrand.tertiaryText)
+    }
+
+    static var switchOn: Color {
+        Color(uiColor: OpenClawIOSBrand.switchOn)
+    }
+    #endif
 
     static var warning: Color {
         #if os(macOS)
@@ -183,6 +337,8 @@ public enum OpenClawChatTheme {
     static var assistantBubble: Color {
         #if os(macOS)
         Color(nsColor: self.assistantBubbleDynamicNSColor)
+        #elseif os(iOS)
+        self.cardSurface
         #else
         // Neutral raised surface for diagrams, notices and swarm rows on the white chat canvas.
         self.adaptiveColor(light: .systemGray5, dark: IOSPalette.darkPanelRaised)
@@ -223,14 +379,25 @@ public enum OpenClawChatTheme {
     static var assistantText: Color {
         #if os(macOS)
         Color(nsColor: .labelColor)
+        #elseif os(iOS)
+        Color(uiColor: OpenClawIOSBrand.text)
         #else
         Color(uiColor: .label)
         #endif
     }
 
+    #if os(iOS)
+    /// The chat canvas for UIKit surfaces that sit on it (the image viewer).
+    static var canvasUIColor: UIColor {
+        OpenClawIOSBrand.canvas
+    }
+    #endif
+
     static var composerBackground: AnyShapeStyle {
         #if os(macOS)
         AnyShapeStyle(.ultraThinMaterial)
+        #elseif os(iOS)
+        AnyShapeStyle(Color(uiColor: OpenClawIOSBrand.canvas))
         #else
         AnyShapeStyle(self.adaptiveColor(light: .secondarySystemGroupedBackground, dark: IOSPalette.darkPanel))
         #endif
@@ -239,6 +406,8 @@ public enum OpenClawChatTheme {
     static var composerField: AnyShapeStyle {
         #if os(macOS)
         AnyShapeStyle(.thinMaterial)
+        #elseif os(iOS)
+        AnyShapeStyle(Color(uiColor: OpenClawIOSBrand.raisedSurface))
         #else
         AnyShapeStyle(self.adaptiveColor(light: .secondarySystemBackground, dark: IOSPalette.darkComposer))
         #endif
@@ -247,13 +416,19 @@ public enum OpenClawChatTheme {
     static var composerBorder: Color {
         #if os(macOS)
         Color(nsColor: .separatorColor).opacity(0.6)
+        #elseif os(iOS)
+        Color(uiColor: OpenClawIOSBrand.border)
         #else
         self.adaptiveColor(light: .separator, dark: UIColor.white.withAlphaComponent(0.14))
         #endif
     }
 
     static var divider: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawIOSBrand.border)
+        #else
         Color.secondary.opacity(0.2)
+        #endif
     }
 }
 

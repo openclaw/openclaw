@@ -3,6 +3,7 @@
   "categories": [
     "media"
   ],
+  "homepage": "https://kie.ai/",
   "activation": {
     "onStartup": false
   },
@@ -48,6 +49,9 @@
   "providers": [
     "kie"
   ],
+  "providerNames": {
+    "kie": "Kie AI"
+  },
   "videoGenerationProviderMetadata": {
     "kie": {
       "authSignals": [

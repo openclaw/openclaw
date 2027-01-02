@@ -328,7 +328,6 @@ describe("mailbox reader callbacks", () => {
       message,
       { submit, redeem: vi.fn(), redeemNode: vi.fn() },
       async () => {
-        // Remote access is turned off while the first statement's effects settle.
         stop.abort();
       },
       stop.signal,

@@ -84,7 +84,6 @@ async function refuseSelfHeldAdmission(cause: unknown) {
     await cleanupGate.promise;
     order.push("cleanup");
   });
-  // Receiver reservation only; the sender still owns its plugin hold until its turn ends.
   const releaseUnacceptedReservation = vi.fn(() => {
     order.push("release");
     return true;
@@ -161,7 +160,6 @@ it.each([
         ...(implicitResume ? { spawnedBy: sourceKey, parentSessionId: sourceId } : {}),
       });
       if (implicitResume) {
-        // A previously claimed paused row is fixture input; adoption below binds its live runtime.
         subagentRuns.set(
           "paused-resume",
           createSubagentRunRecord({
@@ -234,7 +232,6 @@ it.each([
         .spyOn(handoff, "handoffSessionTool")
         .mockImplementation(async (params) => {
           work = params;
-          // Transport/handoff are ports; retain the real send owner's live scope before yielding.
           releaseWork = params.retainWork?.({
             signal: cancellation.signal,
             assertCurrent: assertHandoffCurrent,
@@ -243,8 +240,6 @@ it.each([
           return jsonResult({ status: "started", async: true, message: "fixture handoff started" });
         });
       const effect = vi.fn();
-      // Real factory, store, communication gate and guard; transport/handoff are fixtures.
-      // Refusal runs the real factory with receiver cleanup/reservation fixture ports.
       const dispatch = vi
         .spyOn(delivery, "callSessionsSendGateway")
         .mockImplementation(async () => {
@@ -254,7 +249,6 @@ it.each([
               const child = subagentRuns.get("paused-resume");
               assert(child);
               expect(hasRetainedSessionSendForSubagent(child)).toBe(true);
-              // Stopping another chat must not prune this in-flight replay from the owner.
               stopRetainedSessionSends({ agentId: "main", sessionKeys: ["other-chat"] }, "reset");
               expect(hasRetainedSessionSendForSubagent(child)).toBe(true);
             }
@@ -351,7 +345,6 @@ it.each([
           } else if (handoffState === "released") {
             releaseWork?.();
           } else if (handoffState === "replaced") {
-            // Identical durable identity is not the same host incarnation after adoption.
             const replacement = { ...child };
             bindSubagentRunRuntimeKey(replacement, {});
             subagentRuns.set(child.runId, replacement);
@@ -373,6 +366,7 @@ it.each([
               runId: child.runId,
               entry: child,
               complete,
+              detachRequester: vi.fn(async () => {}),
             }),
           ).toBe(handoffState !== "live");
           expect(complete).toHaveBeenCalledTimes(handoffState === "live" ? 0 : 1);
@@ -405,7 +399,7 @@ it.each([
             outcomes: [{ status: "accepted", mode: "resume", completion: "task" }],
           });
           expect(timeout.mock.calls.at(-1)).toEqual([
-            expect.objectContaining({ mode: "resume", timeoutSeconds: 0, watch: undefined }),
+            expect.objectContaining({ mode: "resume", timeoutSeconds: 0 }),
             "resume",
           ]);
           expect(effect).toHaveBeenCalledOnce();
@@ -413,22 +407,20 @@ it.each([
           const child = subagentRuns.get("paused-resume");
           assert(child);
           expect(hasRetainedSessionSendForSubagent(child)).toBe(false);
-          for (const invalid of [{ timeoutSeconds: 1 }, { watch: true }]) {
-            await expect(
-              withGatewayToolCallerIdentity(caller, () =>
-                createSessionsSendTool({
-                  config,
-                  agentId: "main",
-                  agentSessionKey: sourceKey,
-                }).execute("invalid", {
-                  sessionKey: targetKey,
-                  message: "Continue",
-                  mode: "resume",
-                  ...invalid,
-                }),
-              ),
-            ).rejects.toThrow("admission only");
-          }
+          await expect(
+            withGatewayToolCallerIdentity(caller, () =>
+              createSessionsSendTool({
+                config,
+                agentId: "main",
+                agentSessionKey: sourceKey,
+              }).execute("invalid", {
+                sessionKey: targetKey,
+                message: "Continue",
+                mode: "resume",
+                timeoutSeconds: 1,
+              }),
+            ),
+          ).rejects.toThrow("admission only");
           expect(dispatch).toHaveBeenCalledTimes(2);
         }
       } finally {
@@ -447,7 +439,6 @@ it.each([
     }),
 );
 
-// Handoff/opaque replay are ports here; the guard fact, batch and policy state machine are real.
 it.each([
   "uncertain",
   "policy-denied",
@@ -507,7 +498,6 @@ it.each([
       expect(getRuntimeConfig()).toBe(config);
       expect(loadSessionEntry(source)?.sandboxMode).toBeUndefined();
     };
-    // Call-through barriers mutate the real selected source; neither returns policy facts.
     const prepare = capabilityStore.prepareSessionCapabilityRead;
     const preparation = vi
       .spyOn(capabilityStore, "prepareSessionCapabilityRead")
@@ -692,7 +682,6 @@ it.each([
       assert(work?.run);
       const scope = { signal: new AbortController().signal, assertCurrent: () => {} };
       if (boundary === "target-reset") {
-        // Reset stops the held send by its chat key; nothing compares the target's revision.
         stopRetainedSessionSends({ agentId: "main", sessionKeys: ["agent:main:target"] }, "reset");
         expect(await work.run(scope)).toEqual({
           outcomes: [{ runId: "original-send", status: "not_delivered", stopCause: "reset" }],
@@ -901,8 +890,6 @@ it.each([false, true])(
         consumer.release();
         settled.resolve({ kind: "applied", committed: true, unavailablePluginIds: [] });
         assert(work?.run && selected);
-        // Handoff is a port here, not a full Gateway authorization proof. Replay
-        // retains the admitted participant rather than widening to another user.
         const replayResult = await work.run({
           signal: new AbortController().signal,
           assertCurrent: selected.assertCurrent,

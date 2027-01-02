@@ -1,6 +1,10 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { Duplex } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runGatewayCloseSteps } from "../gateway/server-shutdown.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -12,6 +16,7 @@ import {
 } from "./owned-stdio.js";
 import * as relaySpawn from "./spawn-broker/relay-integration.js";
 import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { runWithProcessCleanupBudget } from "./supervisor/cleanup-budget.js";
 import { readLines } from "./supervisor/service-child-group-anchor.preparation.test-support.js";
 
 const nodeScript = (source: string) => [process.execPath, "-e", source];
@@ -39,6 +44,30 @@ async function spawnScript(source: string, options: Omit<OwnedStdioProcessOption
   return observe(await createOwnedStdioProcess({ argv: nodeScript(source), ...options }));
 }
 
+function captureCleanupTrace() {
+  const dirs = createTempDirTracker();
+  const directory = dirs.make("openclaw-cleanup-trace-");
+  const previous = process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR;
+  process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR = directory;
+  onTestFinished(() => {
+    if (previous === undefined) {
+      delete process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR;
+    } else {
+      process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR = previous;
+    }
+    dirs.cleanup();
+  });
+  return () =>
+    readdirSync(directory)
+      .filter((name) => name.startsWith("service-child-") && name.endsWith(".jsonl"))
+      .flatMap((name) =>
+        readFileSync(path.join(directory, name), "utf8")
+          .trim()
+          .split("\n")
+          .map((line): unknown => JSON.parse(line)),
+      );
+}
+
 it.skipIf(windows)(
   "closes Gateway metadata after an exited service loses its stdin-end write",
   async () => {
@@ -61,8 +90,6 @@ it.skipIf(windows)(
         }
         return write(chunk, encoding, callback);
       });
-      // Observe the real root's exit before the host publishes it to consumers.
-      // Only write delivery is faulted; receipt, lineage and OS exit remain native.
       readLines(control, (line) => {
         const message: unknown = JSON.parse(line);
         if (isRecord(message) && message.type === "root-result") {
@@ -104,7 +131,49 @@ it.skipIf(windows)(
   },
 );
 
+it.runIf(process.platform === "linux")(
+  "kills a stopped native anchor before the shutdown deadline",
+  async () => {
+    const readTrace = captureCleanupTrace();
+    const { child, output, line } = await spawnScript(
+      "setInterval(() => {}, 1_000); console.log(process.ppid, process.pid);",
+    );
+    await line;
+    const [anchor, command] = output.stdout.trim().split(" ").map(Number) as [number, number];
+    expect(existsSync(`/proc/${anchor}/cmdline`)).toBe(true);
+    try {
+      process.kill(anchor, "SIGSTOP");
+      const cleanup = runWithProcessCleanupBudget(
+        { deadline: performance.now() + 4_000, warn() {} },
+        () => closeOwnedStdioProcess(child, { force: true }),
+      );
+      await expect(cleanup).rejects.toThrow("did not answer forced cancellation");
+      await expect.poll(() => existsSync(`/proc/${anchor}`)).toBe(false);
+      await expect.poll(() => existsSync(`/proc/${command}`)).toBe(false);
+      expect(readTrace()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            phase: "retirement-deadline",
+            anchorPid: anchor,
+            commandPid: command,
+            state: "active",
+            lineageClosed: false,
+          }),
+        ]),
+      );
+    } finally {
+      if (existsSync(`/proc/${anchor}`)) {
+        process.kill(anchor, "SIGCONT");
+      }
+      if (existsSync(`/proc/${command}`)) {
+        process.kill(command, "SIGKILL");
+      }
+    }
+  },
+);
+
 it("drains protocol output and shutdown diagnostics before confirming real stdio cleanup", async () => {
+  const readTrace = process.platform === "linux" ? captureCleanupTrace() : undefined;
   const diagnostic = "shutdown: 🌊\n".repeat(8192);
   const { child, output } = await spawnScript(
     `process.stdin.resume();
@@ -119,6 +188,18 @@ process.stdin.on("end", () => {
   await closeOwnedStdioProcess(child);
   await expect(result).resolves.toEqual({ code: 0, signal: null });
   expect(output).toEqual({ stdout: "done\n", stderr: diagnostic });
+  if (readTrace) {
+    const trace = readTrace();
+    expect(trace).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ phase: "root-exit", rootExited: true }),
+        expect.objectContaining({ phase: "root-result-output-settled" }),
+        expect.objectContaining({ phase: "lineage-settled", lineageClosed: true }),
+        expect.objectContaining({ phase: "closing-written", descendantsReaped: true }),
+      ]),
+    );
+    expect(JSON.stringify(trace)).not.toContain("shutdown: 🌊");
+  }
 });
 
 it.runIf(windows)("certifies inherited stdio after parent exit", async () => {

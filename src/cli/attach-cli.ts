@@ -37,13 +37,30 @@ export function writeClaudeMcpConfig(mcpConfig: AttachGrant["mcpConfig"]) {
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+function nonBlank(name: string) {
+  return (value: string) => {
+    if (!value.trim()) {
+      throwExpectedCliError(`${name} must not be blank`);
+    }
+    return value;
+  };
+}
+
 export async function registerAttachCli(program: Command) {
   program
     .command("attach")
     .description("Attach Claude Code to a gateway session with scoped MCP tools")
-    .argument("[target]", "Control UI URL, host/agent/ref, short ref, or agent:... key")
-    .option("--session <key>", "Gateway session key to bind (default: main session)")
-    .option("--url <url>", "Gateway WebSocket URL")
+    .argument(
+      "[target]",
+      "Control UI URL, host/agent/ref, short ref, or agent:... key",
+      nonBlank("target"),
+    )
+    .option(
+      "--session <key>",
+      "Gateway session key to bind (default: main session)",
+      nonBlank("--session"),
+    )
+    .option("--url <url>", "Gateway WebSocket URL", nonBlank("--url"))
     .option("--token <token>", "Gateway token (if required)")
     .option("--password <password>", "Gateway password (if required)")
     .option("--tls-fingerprint <sha256>", "Expected Gateway TLS certificate fingerprint")
@@ -51,7 +68,7 @@ export async function registerAttachCli(program: Command) {
       "--ttl <ms>",
       "Grant TTL in positive base-10 integer milliseconds (default: gateway policy)",
     )
-    .option("--bin <path>", "Claude Code binary to spawn", "claude")
+    .option("--bin <path>", "Claude Code binary to spawn", nonBlank("--bin"), "claude")
     .option(
       "--print-config",
       "Mint the grant + write the .mcp.json, print how to launch it, and exit without spawning",
@@ -136,28 +153,20 @@ export async function registerAttachCli(program: Command) {
             defaultRuntime.exit(1);
             return;
           }
-          // A grant response can arrive after CLI cancellation. Its custody is
-          // already ours, so unwind through revocation before creating anything.
           signal?.throwIfAborted();
           const config = writeClaudeMcpConfig(grant.mcpConfig);
           cleanupConfig = config.cleanup;
           const claudeArgs = ["--strict-mcp-config", "--mcp-config", config.path];
 
           if (opts.printConfig) {
-            defaultRuntime.log(
-              JSON.stringify(
-                {
-                  sessionKey: grant.sessionKey,
-                  expiresAt,
-                  env: grant.env,
-                  configPath: config.path,
-                  launch: [opts.bin, ...claudeArgs],
-                },
-                null,
-                2,
-              ),
-            );
-            defaultRuntime.log(
+            defaultRuntime.writeJson({
+              sessionKey: grant.sessionKey,
+              expiresAt,
+              env: grant.env,
+              configPath: config.path,
+              launch: [opts.bin, ...claudeArgs],
+            });
+            defaultRuntime.writeStdout(
               `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.`,
             );
             keepGrant = true;
@@ -177,8 +186,6 @@ export async function registerAttachCli(program: Command) {
           const onError = (error: Error) => {
             childError ??= error;
           };
-          // The child shares the foreground terminal group and receives Ctrl+C
-          // itself. Keep the parent alive to revoke its grant, without sending twice.
           const onSigint = () => {};
           const onSigterm = () => {
             if (!childClosed) {
@@ -193,7 +200,6 @@ export async function registerAttachCli(program: Command) {
             process.off("SIGINT", onSigint);
             process.off("SIGTERM", onSigterm);
           };
-          // Node emits close after exit or spawn error and after owned stdio closes.
           const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
             (resolve) => {
               child.once("close", (code, exitSignal) => {

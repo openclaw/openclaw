@@ -43,8 +43,10 @@ async function fixture() {
   return { tempRoot, evidenceDir, launcherPath, create, prepare };
 }
 
-const writeJson = (file: string, value: unknown, mode?: number) =>
-  fs.writeFile(file, `${JSON.stringify(value)}\n`, { mode });
+const writeJson = async (file: string, value: unknown, mode = 0o600) => {
+  await fs.writeFile(file, `${JSON.stringify(value)}\n`, { mode });
+  await fs.chmod(file, mode);
+};
 const boundaryEnv = (evidenceDir: string) => ({
   OPENCLAW_QA_TELEGRAM_SUT_PROCESS_BOUNDARY_DIR: evidenceDir,
 });
@@ -54,7 +56,6 @@ describe("gateway process boundary", () => {
     "validates handoff, sandbox, and runtime proof through controller acceptance",
     async () => {
       const { tempRoot, launcherPath, create, prepare } = await fixture();
-      // Keep the executable immutable so concurrent forks cannot inherit its writer.
       await fs.writeFile(`${launcherPath}.sh`, '#!/bin/sh\ncat "$3.runtime"\n');
       await fs.symlink(
         new URL("../test-fixtures/mantis-command.sh", import.meta.url),
@@ -117,8 +118,6 @@ describe("gateway process boundary", () => {
         launches: [{ generation: prepared.generation }],
       });
 
-      // Whitespace leaves JSON valid, but oversized verification output must not
-      // authenticate a truncated proof as a complete response.
       await fs.appendFile(
         `${prepared.identityFilePath}.runtime`,
         " ".repeat(QA_CHILD_STDOUT_MAX_BYTES),

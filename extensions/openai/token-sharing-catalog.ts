@@ -16,7 +16,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { TOKEN_SHARING_AUTH_FLOW, TOKEN_SHARING_RESOURCE } from "./token-sharing.js";
 
-/** SIWC model discovery uses the already-prepared inference profile, never Codex auth. */
 export async function buildTokenSharingCatalog(params: {
   auth: ReturnType<ProviderCatalogContext["resolveProviderAuth"]>;
   models: readonly ModelDefinitionConfig[];
@@ -48,8 +47,6 @@ export async function buildTokenSharingCatalog(params: {
           return bodyModels;
         },
       });
-      // A successful account list owns visibility, display names and order.
-      // Bundled metadata can enrich a choice, but cannot invent account access.
       const metadata = new Map(models.map((model) => [model.id, model]));
       models = rows.flatMap((row): ModelDefinitionConfig[] => {
         const record = asOptionalRecord(row);
@@ -80,10 +77,8 @@ export async function buildTokenSharingCatalog(params: {
       ) {
         models = [];
         status = "auth-rejected";
-        // A catalog 403 does not establish that the inference credential is invalid.
         rejectionScope = error.status === 403 ? "catalog" : undefined;
       }
-      // Temporary discovery failures retain static hints, explicitly unavailable.
     }
   }
   return {

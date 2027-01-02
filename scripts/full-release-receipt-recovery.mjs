@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// A new P-owned aggregate over original receipts, never a replacement historical plan.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -39,6 +38,7 @@ import {
   readReleaseValidationWaiversAsync,
   releaseChildAdvisories,
   isWaived,
+  validateAuthoredReleaseWaivers,
 } from "./lib/release-validation-waivers.mjs";
 import {
   PREPARED_NPM_MANIFEST,
@@ -149,18 +149,43 @@ export function validateReceiptRecoveryRequest(request) {
   return request;
 }
 
-export async function verifyWaiverPolicyCommit(client, originalSha, policySha) {
+export async function verifyWaiverPolicyCommit(
+  client,
+  original,
+  policySha,
+  { preparing = false } = {},
+) {
   const commit = await client.getCommit(policySha);
   requireValue(
     commit?.sha === policySha &&
       commit.parents?.length === 1 &&
-      commit.parents[0]?.sha === originalSha &&
+      commit.parents[0]?.sha === original.request.qualificationSha &&
       commit.commit?.verification?.verified === true &&
       commit.files?.length === 1 &&
       commit.files[0]?.status === "modified" &&
       commit.files[0]?.filename === RELEASE_VALIDATION_WAIVERS_PATH,
     "policy Q must be a verified signed direct child of original Q modifying only the waiver ledger",
   );
+  const read = (policySourceSha) =>
+    readReleaseValidationWaiversAsync((path) => client.getWorkflowSource(policySourceSha, path));
+  const oldLedger = await read(original.request.qualificationSha);
+  const waiverPolicy = await read(policySha);
+  const additions = waiverPolicy.slice(oldLedger.length);
+  same(waiverPolicy.slice(0, oldLedger.length), oldLedger, "waiver policy changed existing grants");
+  requireValue(
+    additions.length > 0 &&
+      additions.every(
+        (grant) =>
+          (grant.targetSha === undefined || grant.targetSha === original.request.candidateSha) &&
+          grant.targetVersion === original.baselinePolicy.candidateVersion &&
+          original.coverage.children.some(({ key }) => key === grant.childRole),
+      ),
+    "waiver policy must append grants scoped to original C, version and child role",
+  );
+  if (preparing) {
+    validateAuthoredReleaseWaivers(oldLedger, waiverPolicy);
+  }
+  return waiverPolicy;
 }
 
 export function receiptRecoveryPolicyRequest(original, policySha, requestId) {
@@ -191,8 +216,8 @@ export async function verifyReceiptRecoveryPolicy(request, original, client) {
   if (!policy) {
     return undefined;
   }
-  const { candidateSha, qualificationSha, repository } = original.request;
-  await verifyWaiverPolicyCommit(client, qualificationSha, policy.sha);
+  const { candidateSha, repository } = original.request;
+  const waiverPolicy = await verifyWaiverPolicyCommit(client, original, policy.sha);
   const workflowRef = receiptRecoveryPolicyRequest(
     original,
     policy.sha,
@@ -217,22 +242,6 @@ export async function verifyReceiptRecoveryPolicy(request, original, client) {
   for (const key of ["coverage", "baselinePolicy", "workflowSourceDigest", "policySourceDigest"]) {
     same(admission[key], original[key], "waiver policy admission changed original " + key);
   }
-  const read = (policySourceSha) =>
-    readReleaseValidationWaiversAsync((path) => client.getWorkflowSource(policySourceSha, path));
-  const oldLedger = await read(qualificationSha);
-  const waiverPolicy = await read(policy.sha);
-  const additions = waiverPolicy.slice(oldLedger.length);
-  same(waiverPolicy.slice(0, oldLedger.length), oldLedger, "waiver policy changed existing grants");
-  requireValue(
-    additions.length > 0 &&
-      additions.every(
-        (grant) =>
-          grant.targetSha === candidateSha &&
-          grant.targetVersion === original.baselinePolicy.candidateVersion &&
-          original.coverage.children.some(({ key }) => key === grant.childRole),
-      ),
-    "waiver policy must append grants scoped to original C, version and child role",
-  );
   await revalidateReceiptRecoveryPolicy(request, admission, client);
   return { admission, waiverPolicy };
 }
@@ -270,8 +279,6 @@ export function receiptRecoverySourceRequest(admission, producer) {
     GITHUB_RUN_ID: producer.runId,
     GITHUB_RUN_ATTEMPT: String(producer.runAttempt),
   });
-  // The new source admission owns current registry observations. Original
-  // qualification admission remains separate, immutable evidence below.
   delete request.qualificationAdmission;
   delete request.qualificationInputs;
   request.tooling = { ref: producer.fullRef, sha: producer.sha };
@@ -311,8 +318,6 @@ async function readPayload(repository, artifact, workflowSha, deps, mode, provid
   return mode === "digest" ? downloaded.digest : downloaded.archiveBytes;
 }
 
-// authenticatedPayloads is accepted only after the recovery reader authenticates
-// the original successful seal. Admission omits it and verifies every payload byte.
 export async function verifyOriginalReceiptQualification(requestValue, dependencies = {}) {
   const request = validateReceiptRecoveryRequest(requestValue);
   const client = dependencies.client ?? createReleaseEvidenceClient(request.repository);
@@ -422,8 +427,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     admission.coverage.requiredParentJobs,
     "Original qualification parent",
   );
-  // Missing-plan recovery remains supported. If a plan exists, it is
-  // evidence, not an optional hint: use the original admission's sealing owner.
   const artifacts = await client.getRunArtifacts(request.originalParent.runId);
   if (
     artifacts.some(
@@ -504,7 +507,13 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     }
     const spec = releaseChildSpec(role);
     const source = client.getWorkflowSource(qualificationSha, ".github/workflows/" + spec.workflow);
-    const inputs = qualificationChildDispatchInputs(role, admission, binding, source);
+    const inputs = qualificationChildDispatchInputs(
+      role,
+      admission,
+      binding,
+      source,
+      role === "normalCi" ? client.getWorkflowSource(qualificationSha) : undefined,
+    );
     const verified = await client.validateChildReuse(
       selection,
       {
@@ -516,7 +525,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
         policyTargetVersion: binding.package.version,
         requiredJobs: coverage.requiredJobs,
       },
-      // Recovery must enumerate every historical attempt, including long rerun chains.
       { deadlineMs: Date.now() + 10 * 60_000, waiverPolicy },
     );
     const child = {
@@ -544,8 +552,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
       waiverPolicy,
       requiredJobs: coverage.requiredJobs,
     });
-    // Reuse the admitted workload inventory and authenticated composite; recovery
-    // does not reconstruct a second matrix policy from historical source files.
     validateQualificationJobs(
       verified.compositeJobs,
       coverage.requiredJobs,
@@ -608,8 +614,8 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     {
       verifyPayloads: true,
       ...(authenticatedPayloads ? { authenticatedPayloads } : {}),
-      // Large Docker bodies may need the full transfer budget; metadata stays capped at 60s.
-      dockerArchiveTimeoutMs: 4 * 60_000,
+      recoverDockerFromUploadProof: true,
+      dockerArchiveTimeoutMs: 10 * 60_000,
       expectedPackage: {
         fileName: binding.package.fileName,
         sha256: binding.package.packageSha256,
@@ -640,8 +646,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
         publisherPolicySha256: sha(client.getWorkflowSource(qualificationSha, plugin.workflowPath)),
       },
     );
-    // One fresh bounded inventory replaces an N-request metadata fanout; it is
-    // local to this authentication and never persisted in immutable replay.
     const pluginArtifacts = authenticatedPayloads
       ? new Map((await client.getRunArtifacts(plugin.runId)).map((entry) => [entry.id, entry]))
       : undefined;
@@ -686,8 +690,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
       sha256: digest.slice("sha256:".length),
     });
   }
-  // The authenticated recovery seal attests the package equality check below.
-  // Consumers still bind its current artifact; the selected npm consumer checks bytes at use.
   if (authenticatedPayloads) {
     await readPayload(
       request.repository,
@@ -697,8 +699,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
       "metadata",
     );
   } else {
-    // The independently produced candidate package must contain the same tgz as
-    // the original qualified npm bundle, not merely an identically named package.
     const packageBytes = await readPayload(
       request.repository,
       binding.package.artifact,
@@ -948,9 +948,6 @@ export async function authenticateReceiptRecovery({
     admission.binding.artifact,
     "fresh observation artifact identity differs",
   );
-  // Only this authenticated, ordered successful seal may supply prior content
-  // verification. Reconstruct the inventory from original descriptors and live
-  // metadata; neither the seal nor its hashes replace current authority checks.
   const verified = await verifyOriginalReceiptQualification(request, {
     client,
     authenticatedPayloads: manifest.retainedPublicationPayloads,
@@ -987,8 +984,6 @@ export async function authenticateReceiptRecovery({
     }
     requireValue(expectedRunAttempts.size === 0, "unexpected run-attempt constraints");
   }
-  // The original qualification owner just refreshed its runs and admission.
-  // Only synchronous binding checks intervene; recovery authority is separate.
   revalidateRecoveryAuthority();
   const current = {
     artifact: {
@@ -1072,6 +1067,11 @@ async function main() {
       }),
     );
     const source = receiptRecoverySourceRequest(verified.admission, producer);
+    execFileSync(
+      "git",
+      ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", source.candidateSha],
+      { cwd: env.GITHUB_WORKSPACE, stdio: "inherit", timeout: 180_000 },
+    );
     writeFileSync(join(directory, "source-request.json"), JSON.stringify(source));
     const result = execFileSync(
       process.execPath,

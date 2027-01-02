@@ -1,4 +1,3 @@
-// Controlled transport diagnostics; real Gateway20/C64 remain the acceptance flows.
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
@@ -37,10 +36,8 @@ if (!isMainThread) {
                 ? "SELECT repeat('x', 8192) FROM generate_series(1, 1024)"
                 : "SELECT 1";
           const result = await client.query(sql);
-          // Include normal row cloning; a count-only reply would hide transport cost.
           port.postMessage({ id, result: result.rows });
         } catch {
-          // No connection string, server detail, or row value leaves this diagnostic.
           port.postMessage({ id, failed: true });
         }
       });
@@ -193,14 +190,12 @@ if (!isMainThread) {
       });
       services.push(worker);
     }
-    // This is a diagnostic deadline, not a replacement for production request deadlines.
     const watchdog = setTimeout(fail, 120_000);
     watchdog.unref();
     await Promise.all(ready);
     const readyMs = performance.now() - started;
     await Promise.all(endpoints.map((endpoint) => endpoint.request("one")));
     await delay(idleMs);
-    // The controller samples RSS externally at this boundary, without a preload.
     process.stdout.write(JSON.stringify({ phase: "idle", pid: process.pid }) + "\n");
     const rss = [];
     for (let sample = 0; sample < 5; sample++) {
@@ -208,7 +203,6 @@ if (!isMainThread) {
       await delay(200);
     }
     if (values["external-rss"]) {
-      // Hold workers until the external sampler finishes its idle observations.
       await once(process.stdin, "data", { signal: AbortSignal.timeout(120_000) });
       process.stdin.pause();
     }

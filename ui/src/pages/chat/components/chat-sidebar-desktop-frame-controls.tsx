@@ -49,7 +49,6 @@ export function DesktopFrameControls(
         (mainSlot === "desktop" && side.slot === "conversation")
       )
     ) {
-      // Dashboard owns its floating action; this menu swaps only Chat and Desktop.
       return undefined;
     }
     const main = props.panelDefinitions.find((definition) => definition.slot === mainSlot);
@@ -61,7 +60,6 @@ export function DesktopFrameControls(
         }
       : undefined;
   });
-  // Replacing content siblings reparents the retained position group and drops its focus.
   const positionEntries: MenuEntry[] = [
     {
       kind: "content",
@@ -162,7 +160,6 @@ export function DesktopFrameControls(
           }
           const position = positions.find((entry) => entry.dock === item.id);
           if (position) {
-            // Return focus through the native menu before its frame moves.
             event.preventDefault();
             menu?.close();
             props.callbacks?.setDock(position.dock);

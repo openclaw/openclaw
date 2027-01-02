@@ -4,11 +4,6 @@ import {
   extractToolCallsFromAssistant,
   extractToolResultId,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-/**
- * Tool call id normalization and extraction helpers.
- *
- * Keeps provider-specific id formats replay-safe while preserving allowed native ids.
- */
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import {
   agentMessageToolReplayAdapter,
@@ -27,13 +22,8 @@ const NATIVE_KIMI_TOOL_CALL_ID_RE = /^functions\.[A-Za-z0-9_-]+:\d+$/;
 const OPENAI_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]+$/;
 
 const STRICT9_LEN = 9;
+const STRICT_MAX_LEN = 40;
 
-/**
- * Sanitize a tool call ID to be compatible with various providers.
- *
- * - "strict" mode: only [a-zA-Z0-9]
- * - "strict9" mode: only [a-zA-Z0-9], length 9 (Mistral tool call requirement)
- */
 function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string {
   if (!id) {
     return mode === "strict9" ? "defaultid" : "defaulttoolid";
@@ -51,7 +41,6 @@ function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string
     return id;
   }
 
-  // Some providers require strictly alphanumeric tool call IDs.
   const alphanumericOnly = id.replace(/[^a-zA-Z0-9]/g, "");
   return alphanumericOnly.length > 0 ? alphanumericOnly : "sanitizedtoolid";
 }
@@ -119,6 +108,10 @@ function collectReplaySafeThinkingToolIds<Message, Block>(
   return { reservedIds: reserved, preservedIndexes };
 }
 
+export function replayToolCallIdBase(id: string, mode: ToolCallIdMode): string {
+  return sanitizeToolCallId(id, mode).slice(0, STRICT_MAX_LEN);
+}
+
 function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCallIdMode }): string {
   if (params.mode === "strict9") {
     const candidate = sanitizeToolCallId(params.id, params.mode);
@@ -136,33 +129,30 @@ function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCal
     return sha256HexPrefixCore(`${params.id}:${Date.now()}`, STRICT9_LEN);
   }
 
-  const MAX_LEN = 40;
-
-  const base = sanitizeToolCallId(params.id, params.mode).slice(0, MAX_LEN);
+  const base = replayToolCallIdBase(params.id, params.mode);
   if (!params.used.has(base)) {
     return base;
   }
 
   const hash = sha256HexPrefixCore(params.id, 8);
-  const candidate = `${base.slice(0, MAX_LEN - hash.length)}${hash}`;
+  const candidate = `${base.slice(0, STRICT_MAX_LEN - hash.length)}${hash}`;
   if (!params.used.has(candidate)) {
     return candidate;
   }
 
   for (let i = 2; i < 1000; i += 1) {
     const suffix = `x${i}`;
-    const next = `${candidate.slice(0, MAX_LEN - suffix.length)}${suffix}`;
+    const next = `${candidate.slice(0, STRICT_MAX_LEN - suffix.length)}${suffix}`;
     if (!params.used.has(next)) {
       return next;
     }
   }
 
   const ts = `t${Date.now()}`;
-  return `${candidate.slice(0, MAX_LEN - ts.length)}${ts}`;
+  return `${candidate.slice(0, STRICT_MAX_LEN - ts.length)}${ts}`;
 }
 
-/** Keeps every persisted tool-result ID alias aligned with its canonical call. */
-export function rewriteToolResultIdsWithAdapter<Message, Block>(params: {
+function rewriteToolResultIdsWithAdapter<Message, Block>(params: {
   message: Message;
   adapter: ToolReplayAdapter<Message, Block>;
   resolveId: (id: string) => string;
@@ -211,23 +201,12 @@ export type ToolCallIdRepairOptions = {
   allowedToolNames?: Iterable<string>;
 };
 
-/**
- * Sanitize tool call IDs for provider compatibility.
- *
- * @param messages - The messages to sanitize
- * @param mode - "strict" (alphanumeric only) or "strict9" (alphanumeric length 9)
- * @param options.duplicateToolCallIdStyle - Optional provider-safe style for repeated IDs
- */
-export function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>(
+function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,
   mode: ToolCallIdMode = "strict",
   options?: ToolCallIdRepairOptions,
 ): Message[] {
-  // Sanitization can introduce collisions, and some providers also reject raw
-  // duplicate tool-call IDs. Track assistant occurrences in-order so repeated
-  // raw IDs receive distinct rewritten IDs, while matching tool results consume
-  // the same rewritten IDs in encounter order.
   const allowedToolNames = normalizeAllowedToolNames(options?.allowedToolNames);
   const preserveReplaySafeThinkingToolCallIds =
     options?.preserveReplaySafeThinkingToolCallIds === true;
@@ -341,7 +320,7 @@ export function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>
         return adapter.withBlock(block, { id: nextId });
       });
       if (assistantChanged) {
-        next = adapter.withContent(message, nextContent, "ids");
+        next = adapter.withContent(message, nextContent);
       }
     } else if (role === "toolResult") {
       next = rewriteToolResultIdsWithAdapter({

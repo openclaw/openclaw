@@ -35,7 +35,6 @@ suite.define(() => {
             environments: [
               ...availableDevices("available-device", "Additional computer", 12, true),
               device("paired-device", "Paired device", "available", false),
-              // Keep the phone inventory overflowing independently of composer placement.
               ...availableDevices("additional-device", "Additional device", width === 390 ? 12 : 0),
             ],
           },
@@ -55,7 +54,6 @@ suite.define(() => {
           if (width === 390) {
             await tapRow(row);
           } else {
-            // An unscoped Tab can leave the popover and dismiss it before row.focus().
             await row.focus();
             expect(await row.evaluate((element) => document.activeElement === element)).toBe(true);
             await row.press("Enter");
@@ -95,9 +93,8 @@ suite.define(() => {
         const palette = page.locator("openclaw-command-palette");
         await palette.locator(".cmd-palette__input").waitFor({ state: "visible" });
         await palette.locator(".cmd-palette__input").press("Tab");
-        await palette.locator(".palette-session-settings__trigger").click();
-        const settings = palette.locator(".oc-popover.palette-session-settings");
-        await settings.locator(".palette-session-settings__workspace").click();
+        await palette.locator(".palette-session-settings__workspace").click();
+        const settings = palette.locator(".palette-session-project");
         await settings
           .locator('[data-machine="local"][data-project="docs"]')
           .waitFor({ state: "visible" });

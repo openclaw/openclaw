@@ -1,13 +1,30 @@
-/** Compare registry-issued category priorities, then downloads and canonical identity. */
+import { PLUGIN_CATEGORY_SLUGS } from "./categories.js";
+
+type CatalogEntry = {
+  id: string;
+  catalog: {
+    packageName?: string;
+    official?: boolean;
+    downloads?: number;
+    categoryRanks?: Record<string, number>;
+  };
+};
+
+export function usesPluginCatalogOrder(
+  intent: string | undefined,
+  category?: string | null,
+): boolean {
+  return (
+    intent === "all" ||
+    (intent === "official" &&
+      category !== "other" &&
+      PLUGIN_CATEGORY_SLUGS.some((slug) => slug === category))
+  );
+}
+
 export function comparePluginCatalogEntries(
-  left: {
-    id: string;
-    catalog: { packageName?: string; downloads?: number; categoryRanks?: Record<string, number> };
-  },
-  right: {
-    id: string;
-    catalog: { packageName?: string; downloads?: number; categoryRanks?: Record<string, number> };
-  },
+  left: CatalogEntry,
+  right: CatalogEntry,
   category?: string | null,
 ): number {
   if (category) {
@@ -15,6 +32,9 @@ export function comparePluginCatalogEntries(
     const rightRank = right.catalog.categoryRanks?.[category] ?? Number.MAX_SAFE_INTEGER;
     if (leftRank !== rightRank) {
       return leftRank - rightRank;
+    }
+    if (Boolean(left.catalog.official) !== Boolean(right.catalog.official)) {
+      return left.catalog.official ? -1 : 1;
     }
   }
   const downloads = (right.catalog.downloads ?? 0) - (left.catalog.downloads ?? 0);

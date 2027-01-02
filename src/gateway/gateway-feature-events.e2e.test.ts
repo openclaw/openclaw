@@ -1,4 +1,3 @@
-/** Public feature contracts reach authenticated clients through the normal plugin loader. */
 import { expect, it } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";

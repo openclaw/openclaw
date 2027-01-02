@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: amazon-bedrock-claude-cache
+extends: openclaw/base
+appliesTo:
+  providers: [amazon-bedrock]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:amazon-bedrock-claude-cache"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          cache:
+            retention: short

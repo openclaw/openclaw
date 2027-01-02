@@ -76,6 +76,9 @@ describe("ollama lazy imports", () => {
       throw new Error("Expected the registered node inference tool");
     }
 
+    const adapter = memory.mock.calls[0]?.[0];
+    expect(adapter?.resolveIndexModel?.("box/box/embed", "box")).toBe("box/embed");
+    expect(adapter?.resolveIndexModel?.("ollama/org/embed", "box")).toBe("org/embed");
     expect(imports).toEqual({ memory: 0, node: 0, setup: 0, stream: 0, web: 0, wsl: 0 });
     expect(media.mock.calls[0]?.[0]).toMatchObject({ id: "ollama", capabilities: ["image"] });
 

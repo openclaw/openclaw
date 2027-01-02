@@ -29,39 +29,49 @@ Use `himalaya` for IMAP/SMTP email from shell.
 ## References
 
 - `references/configuration.md`: account config, auth, backend setup.
-- `references/message-composition.md`: MML compose syntax.
+- `references/message-composition.md`: message format, MML syntax, compose commands.
 
 ## Setup
 
 ```bash
 himalaya --version
-himalaya account configure
+himalaya account check
 ```
 
-Config path: `~/.config/himalaya/config.toml`.
+Config path: `~/.config/himalaya/config.toml`. Write it by hand from `references/configuration.md` (current Himalaya has no setup wizard), then run `himalaya account check`.
 
 Prefer password managers/keyrings for credentials; do not paste secrets into chat/logs.
 
 ## Read/search
 
 ```bash
-himalaya folder list
+himalaya mailbox list
 himalaya envelope list
 himalaya message read <id>
-himalaya envelope list from alice@example.com subject invoice
+```
+
+If `himalaya --version` reports 2.x:
+
+```bash
+himalaya envelope search from alice@example.com and subject invoice
+```
+
+For 3.x:
+
+```bash
+himalaya envelope search from:alice@example.com subject:invoice
 ```
 
 ## Write
 
 ```bash
-himalaya message write
-himalaya template write
-himalaya template send < /tmp/message.txt
-himalaya message reply <id>
-himalaya message forward <id>
+himalaya message compose --to bob@example.com --subject "Hello" --body "Hi Bob"
+himalaya message send < /tmp/message.txt
+himalaya message reply <id> --body "Thanks"
+himalaya message forward <id> --to carol@example.com
 ```
 
-Use MML for attachments and rich messages; read `references/message-composition.md` first.
+`compose`, `reply` and `forward` print the message; add `--send` to send it. Use `--attach <path>` for attachments; read `references/message-composition.md` for raw messages.
 
 ## Organize
 

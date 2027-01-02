@@ -1,6 +1,6 @@
 # Per-method RPC hostage census
 
-Serve a production Control UI bundle against the shared mock Gateway, discover
+Serve a production Control UI bundle through the engine benchmark’s Gateway HTTP handler with the shared mock RPC transport, discover
 which methods each flow calls, and delay one wire method at a time. This command
 never builds the host UI or connects to a live Gateway. Use the repository Node
 runtime and `NODE_DISABLE_COMPILE_CACHE=1` on the SSD.
@@ -59,10 +59,10 @@ Recovery is observed for up to two seconds after navigating away and back.
 Every sample records the requested route, path and query separately from the
 baseline-resolved destination, including legitimate redirects. Recovery always
 re-enters the requested destination and verifies the baseline destination;
-the previous page cannot satisfy it. Devices and Systems additionally require
+the previous page cannot satisfy it. Access requires its seeded member and Portals requires the selected read-only preview. Devices and Systems additionally require
 visible inventory before data recovery succeeds.
 This is a bounded observation, not proof that a longer product timeout cannot
-recover. Methods not reached remain absent. Use fresh output directories for
+recover. `methodObserved: false` means the selected request was not observed in the measured window. Do not count that as a successful delay test. Use fresh output directories for
 different bundles.
 
 Readiness timestamps use the document clock sampled on animation frames, not
@@ -75,7 +75,7 @@ is attempted after 300 ms on composer flows; navigation is tested before held
 responses are released. `navigationWorks` records the programmatic API result;
 `nativeNavigationWorks` first restores and verifies the baseline-resolved
 destination, then clicks the visible Settings “Back to app”
-control when present, then the visible New conversation link, and checks the
+control when present, opens Sessions if necessary, then clicks the visible New conversation link and checks the
 committed destination. A target that cannot commit, or a missing or blocked control, records a false result and
 `nativeNavigationError`. Both probes run outside readiness timing and before
 forever-held responses are released. Screenshots contain synthetic fixtures only.

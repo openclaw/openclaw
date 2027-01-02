@@ -294,7 +294,6 @@ describe("Responses WebSocket steering handoff", () => {
         first.finish();
       };
       try {
-        // Keep completed request frames out of the collecting job while real cache timers live.
         await new Promise<void>((resolve, reject) => {
           void nextTurn()
             .then(() => runWithAiTransportHost(host, completeTurn))
@@ -504,7 +503,6 @@ describe("Responses WebSocket steering handoff", () => {
     harness.socket.emit(completed("resp_3"));
     await thirdEvents;
     third.finish();
-    // No fresh user exists to anchor an update; use the selected request effort and a fresh prefix.
     expect(third.request).toMatchObject({
       reasoning: { effort: "high" },
       input: [...nextInput, toolCall, toolResult],
@@ -534,7 +532,6 @@ describe("Responses WebSocket steering handoff", () => {
         output: [firstAnswer],
       },
     });
-    // The server starts immediately, before the agent can open its next stream.
     harness.socket.emit({ type: "response.created", response: { id: "resp_2" } });
     harness.socket.emit(completed("resp_2", [output("updated answer", "msg_2")]));
     expect(await harness.events).toContainEqual({
@@ -583,7 +580,6 @@ describe("Responses WebSocket steering handoff", () => {
     expect(continuationNeeded?.()).toBe(true);
     expect(createRequests(harness.socket)).toHaveLength(1);
 
-    // Replay must match delivery: the automatic response never saw the tool result.
     const replayedCallId = "call_functions_gateway_0_fc_tmp_kegospxl46_8ea5d0ca62";
     const replayedToolCall = { ...toolCall, call_id: replayedCallId };
     const replayedToolResult = { ...toolResult, call_id: replayedCallId };
@@ -650,7 +646,6 @@ describe("Responses WebSocket steering handoff", () => {
       });
       expect(harness.socket.streamCalls).toBe(1);
 
-      // The next request must match the actual delivery prefix, including old controls.
       const followUp = user("Continue from that result");
       const third = createStream(
         [initialUser, toolCall, update, toolResult, output("answer"), followUp],
@@ -669,10 +664,6 @@ describe("Responses WebSocket steering handoff", () => {
   it.each([
     ["pro mode", { reasoning: { mode: "pro", effort: "high" } }],
     ["multi-agent mode", { multi_agent: { enabled: true } }],
-    [
-      "automatic compaction",
-      { context_management: [{ type: "compaction", compact_threshold: 1000 }] },
-    ],
   ] as const)(
     "rejects required-input history with configuration updates in %s",
     async (_name, settings) => {

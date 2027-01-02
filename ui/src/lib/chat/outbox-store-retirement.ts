@@ -1,5 +1,6 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import type { SessionState } from "../sessions/session-capability.ts";
+import { retireMirroredSession } from "./outbox-mirror.ts";
 import {
   nextDraftRevision,
   readDraftRevisionState,
@@ -58,9 +59,9 @@ export function retireStoredComposerDrafts(
       if (!target.key.trim()) {
         return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: true };
       }
-      // Deletion targets are captured identities, not new admissions under current defaults.
       const scope = { sessionKey: target.key, agentId: target.agentId };
       const storeSessionKey = storedChatOutboxScopeKey(scope);
+      retireMirroredSession(storageTarget, storeSessionKey, target.retireBeforeRevision);
       const session = store.sessions[storeSessionKey];
       const storedRevision = session?.draftRevision ?? 0;
       const currentRevision = readDraftRevisionState(

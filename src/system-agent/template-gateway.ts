@@ -6,8 +6,8 @@ import type {
 import { AsyncContext } from "../shared/async-context.js";
 import type { GatewayTemplateAddApplyResult } from "../templates/gateway-add-result.js";
 
-/** Host-only capability; never serialized into model arguments or an MCP server. */
 export type SystemAgentTemplateGateway = {
+  sessionFullAccessConsent?: true;
   review: (params: TemplatesAddPlanParams) => Promise<TemplateLifecyclePlanResult>;
   install: (
     params: TemplatesAddApplyParams,

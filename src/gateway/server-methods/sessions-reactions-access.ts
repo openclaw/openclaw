@@ -3,10 +3,16 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  collectErrorGraphCandidates,
+  formatErrorMessage,
+  readErrorCauses,
+} from "../../infra/errors.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
+import { resolveSessionHistoryUnavailableMessage } from "../session-history-error.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { resolveSessionVisibility, type SessionSharingTarget } from "../session-sharing-policy.js";
+import type { SessionSharingTarget } from "../session-sharing-policy.js";
 import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import { isSameSessionSharingTarget } from "../session-sharing-target-read.js";
 import { prepareSessionSharingAccess } from "./sessions-sharing-authority.js";
@@ -17,7 +23,6 @@ function deny(error: ErrorShape): never {
   throw new SessionMutationAuthorizationChangedError(error);
 }
 
-/** Retain the selected facts owner through reads, commit grants, and mirror settlement. */
 export async function withSessionReactionAccess(
   params: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond"> & {
     sessionKey: string;
@@ -28,7 +33,7 @@ export async function withSessionReactionAccess(
 ): Promise<void> {
   const { client, respond } = params;
   try {
-    using access = await prepareSessionSharingAccess({ ...params, prepareMembership: true }, () =>
+    using access = await prepareSessionSharingAccess(params, () =>
       deny(errorShape(ErrorCodes.FORBIDDEN, "The reaction request ended. Retry the request.")),
     );
     if (!access) {
@@ -73,9 +78,11 @@ export async function withSessionReactionAccess(
             errorShape(ErrorCodes.FORBIDDEN, "your operator role permits viewing sessions only"),
           );
         }
-        const denied = sharing.authorizeTarget(target);
-        if (denied && !(resolveSessionVisibility(target.entry) === "suggest" && cap !== "view")) {
-          deny(denied);
+        if (!sharing.accessForTarget(target).canReact) {
+          deny(
+            sharing.authorizeTarget(target) ??
+              errorShape(ErrorCodes.FORBIDDEN, "Your invitation does not permit reactions."),
+          );
         }
       }
       return target;
@@ -93,7 +100,28 @@ export async function withSessionReactionAccess(
       undefined,
       error instanceof SessionMutationAuthorizationChangedError
         ? error.error
-        : errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)),
+        : reactionError(error, params.write),
     );
   }
+}
+
+function reactionError(error: unknown, write: boolean): ErrorShape {
+  if (!write) {
+    const causes =
+      error instanceof SessionMutationFactsUnavailableError
+        ? collectErrorGraphCandidates(error.cause, readErrorCauses)
+        : [error];
+    const timeout = causes.find(
+      (cause) => cause instanceof WorkerTaskError && cause.code === "timeout",
+    );
+    const message = resolveSessionHistoryUnavailableMessage(timeout);
+    if (message) {
+      return errorShape(ErrorCodes.UNAVAILABLE, message, {
+        details: { method: "session.reactions.list" },
+        retryable: true,
+        retryAfterMs: 250,
+      });
+    }
+  }
+  return errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
 }

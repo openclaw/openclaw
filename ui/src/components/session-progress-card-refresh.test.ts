@@ -53,7 +53,7 @@ describe("progress card refresh control", () => {
       expect(details.open).toBe(!collapsed);
       for (const [state, status, calls] of [
         ["pending", "Refreshing task progress", 1],
-        ["failed", "Couldn’t refresh progress. Try again. Your last update is saved.", 2],
+        ["failed", "OpenClaw couldn’t confirm a progress update.", 2],
         ["timeout", "The agent may still be working", 3],
         ["updated", "Task progress updated", 4],
       ] as const) {
@@ -117,7 +117,6 @@ describe("progress card refresh control", () => {
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     summary.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(false);
-    // Settle native toggle delivery and deferred scroll geometry before counting activity timers.
     vi.advanceTimersToNextFrame();
     flush();
     expect(vi.getTimerCount()).toBe(1);
@@ -129,7 +128,6 @@ describe("progress card refresh control", () => {
     expect(container.querySelector("details")?.open).toBe(true);
     vi.advanceTimersToNextFrame();
     flush();
-    // Details without refresh controls has no timestamp; the board activity timer retires.
     expect(container.querySelector("time")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });

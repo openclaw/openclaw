@@ -25,10 +25,11 @@ import {
   createBrowserNodeSessionTabRoute,
   type BrowserProxyRequest,
 } from "./browser-node-proxy.js";
+import { createBrowserTabObservation } from "./browser-runtime-state.js";
 import { isBrowserLifecycleAction } from "./browser-tool-action-facts.js";
 import { applyBrowserTabToolBinding } from "./browser-tool-binding.js";
 import { createBrowserToolDefinition } from "./browser-tool-description.js";
-import { executeBrowserTabAction } from "./browser-tool-dispatch.js";
+import { executeBrowserTabAction, isTabNotFoundError } from "./browser-tool-dispatch.js";
 import { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 import { userHasControlResult, withOperatorControlNote } from "./browser-tool.operator-control.js";
 import {
@@ -50,7 +51,7 @@ import {
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
-import { withBrowserRequestScope } from "./browser/request-scope.js";
+import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -96,7 +97,6 @@ function withBrowserTabDetails(
   result: AgentToolResult<unknown>,
   identity: BrowserTabIdentity | undefined,
 ): AgentToolResult<unknown> {
-  // UI addressing only; normal tool content and authorization stay unchanged.
   const details = asNullableRecord(result.details);
   if (
     !identity ||
@@ -132,12 +132,6 @@ const unavailableSystemProfiles = (unavailableReason: string) => ({
   unavailableReason,
 });
 
-/**
- * Read importable system profiles from the host control server. Discovery must
- * match where import runs (host-local), so it never uses a node proxy or the
- * sandbox base URL. Other profile sources remain useful when host discovery
- * is unavailable, so failures become an explicit degradation fact.
- */
 async function readHostSystemProfiles(params: {
   allowHostControl?: boolean;
   sandboxBridgeUrl?: string;
@@ -177,6 +171,23 @@ async function readHostSystemProfiles(params: {
   }
 }
 
+// The profile's browser stopped, so its tabs are gone. Other 409s (operator
+// takeover, ambiguous tab) are temporary and keep the selection.
+function isStoppedBrowserError(error: unknown): boolean {
+  const record = asNullableRecord(error);
+  const stopped =
+    (record?.status === 409 || String(error).includes("409:")) &&
+    String(error).includes("is not running");
+  return stopped || (record?.cause !== undefined && isStoppedBrowserError(record.cause));
+}
+
+function hasRequestedTargetId(params: Record<string, unknown>): boolean {
+  const request = asNullableRecord(params.request);
+  return Boolean(
+    normalizeOptionalString(params.targetId) ?? normalizeOptionalString(request?.targetId),
+  );
+}
+
 function readActRequestParam(params: Record<string, unknown>) {
   const requestParam = params.request;
   const nestedRequest =
@@ -195,8 +206,6 @@ function readActRequestParam(params: Record<string, unknown>) {
     if (Object.hasOwn(request, key) || !Object.hasOwn(params, key)) {
       continue;
     }
-    // Only tab scope can cross mismatched kinds; action-specific flattened
-    // fields would corrupt an explicit nested request.
     if (hasMismatchedKind && key !== "targetId") {
       continue;
     }
@@ -230,9 +239,6 @@ export function createBrowserTool(
   return {
     ...metadata,
     execute: async (_toolCallId, args, signal) => {
-      // Host guards resolve their caller from the async context they run in. Shared CDP
-      // connections deliver navigation events in whichever call's context created them, so
-      // every host check for this request runs in the context this call was admitted in.
       const runInInvocation = AsyncLocalStorage.snapshot();
       const bindToInvocation = (assert: (() => void) | undefined) =>
         assert ? () => runInInvocation(assert) : undefined;
@@ -282,7 +288,6 @@ export function createBrowserTool(
         }
         const callDashboard = async (method: "POST" | "DELETE", resume = false) => {
           signal?.throwIfAborted();
-          // UI and model tools must enter the same Gateway-owned materialization lifetime.
           const dashboard = await callGatewayTool<BrowserDashboardResponse>(
             sessionScoped ? "browser.dashboard.request" : "browser.request",
             { timeoutMs: readToolTimeoutMs(params) },
@@ -406,6 +411,15 @@ export function createBrowserTool(
       const profileCapabilities = resolvedProfile
         ? getBrowserProfileCapabilities(resolvedProfile)
         : undefined;
+      if (
+        action === "requestLogin" &&
+        profileCapabilities?.mode !== "local-managed" &&
+        profileCapabilities?.mode !== "remote-cdp"
+      ) {
+        throw new Error(
+          "This browser can’t keep a tab reserved across reconnects. Request sign-in in a regular OpenClaw browser tab.",
+        );
+      }
       let profile = profileCapabilities?.usesChromeMcp ? effectiveProfile : requestedProfile;
       const configuredNode = runtimeConfig.gateway?.nodes?.browser?.node?.trim();
 
@@ -413,9 +427,6 @@ export function createBrowserTool(
         throw new Error('node is only supported with target="node".');
       }
 
-      // System-profile import reads the local macOS Keychain and Chrome profile,
-      // so it can only run on the host. Pin it before target/node resolution so a
-      // sandbox default or auto-selected browser node never receives the request.
       if (action === "importprofile") {
         if (target === "sandbox" || target === "node" || requestedNode) {
           throw new Error(
@@ -424,8 +435,6 @@ export function createBrowserTool(
         }
         target = "host";
       }
-      // existing-session profiles can attach through the selected host or browser node,
-      // but they must never fall back into the sandbox browser.
       const isUserBrowserProfile = profileCapabilities?.usesChromeMcp === true;
       if (isUserBrowserProfile && target === "sandbox") {
         throw new Error(
@@ -448,8 +457,6 @@ export function createBrowserTool(
         );
       } catch (error) {
         signal?.throwIfAborted();
-        // Keep the logged-in user browser usable on the host when auto-discovery
-        // of browser nodes fails transiently. Explicit node requests still fail.
         if (!(isUserBrowserProfile && !target && !requestedNode && !configuredNode)) {
           throw error;
         }
@@ -481,8 +488,6 @@ export function createBrowserTool(
         ? createBrowserNodeProxyRequest({ nodeTarget, allowAutomaticHostFallback, signal })
         : null;
       if (proxyRequest) {
-        // The node resolves omissions against its own config; Gateway defaults
-        // never cross this execution-owner boundary.
         profile = requestedProfile;
       }
       if (
@@ -505,8 +510,6 @@ export function createBrowserTool(
         ) {
           toolTimeoutMs = DEFAULT_EXISTING_SESSION_MANAGE_TIMEOUT_MS;
         } else if (
-          // A node proxy resolves the profile on its execution host, so the Gateway
-          // must budget tab operations for the possible persistent Playwright path.
           PERSISTENT_TAB_ACTIONS.has(action) &&
           (usesPersistentPlaywright || proxyRequest !== null)
         ) {
@@ -542,13 +545,13 @@ export function createBrowserTool(
               } catch (error) {
                 return userHasControlResult(error);
               }
+              if (action === "stop") {
+                sessionTabs.forgetProfile();
+              }
             }
             return jsonResult(await browserStatus(proxyRequest ?? baseUrl, options));
           }
           case "profiles": {
-            // Importable system profiles are host-local (import runs on the host),
-            // so read them from the host regardless of the profiles action target;
-            // never let a node proxy or sandbox describe the wrong Chrome profiles.
             const { profiles: systemProfiles, unavailableReason: systemProfilesUnavailable } =
               await readHostSystemProfiles({
                 allowHostControl: opts?.allowHostControl,
@@ -601,23 +604,49 @@ export function createBrowserTool(
         const { assertBrowserDashboardTargetCurrent } = await import("./browser-dashboard.js");
         await assertBrowserDashboardTargetCurrent(browserDashboard, opts?.agentId, { signal });
       }
-      const dispatchTabAction = () =>
+      // A targetless tab action uses this session's own last tab, not whichever
+      // tab any session on the profile used last. Bound and dashboard runs pin
+      // their tab already; a session with no tab yet keeps the profile default.
+      // Sign-in by URL selects its tab from the URL.
+      const currentTargetId =
+        binding ||
+        dashboardName ||
+        action === "tabs" ||
+        action === "open" ||
+        (action === "requestLogin" &&
+          (normalizeOptionalString(params.targetUrl) ?? normalizeOptionalString(params.url))) ||
+        hasRequestedTargetId(params)
+          ? undefined
+          : sessionTabs.current();
+      const targetlessParams = params;
+      if (currentTargetId) {
+        // Also set the nested act request, whose blank targetId would win.
+        const request = asNullableRecord(params.request);
+        params = {
+          ...params,
+          targetId: currentTargetId,
+          ...(request ? { request: { ...request, targetId: currentTargetId } } : {}),
+        };
+      }
+      const dispatchTabAction = (tabParams: typeof params, implicitTargetId: string | undefined) =>
         executeBrowserTabAction({
           getConfig,
           action,
-          actRequest: action === "act" ? readActRequestParam(params) : undefined,
-          params,
+          actRequest: action === "act" ? readActRequestParam(tabParams) : undefined,
+          params: tabParams,
           baseUrl,
           profile,
           proxyRequest,
           nodeRoute,
           sessionTabs,
+          implicitTargetId,
           capabilities,
           isUserBrowserProfile,
           toolTimeoutMs,
           requestedTimeoutMs,
           signal,
           opts,
+          defaultProfile: resolvedBrowser.defaultProfile,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }
@@ -628,7 +657,6 @@ export function createBrowserTool(
               ? readStringParam(params, "targetId")
               : undefined,
           onTabActivity: (targetId, openedProfile) => {
-            // Record the executed tab before follow-up observation adds page state.
             const route = proxyRequest?.route();
             const onNode = proxyRequest && !proxyRequest.isHostFallbackActive();
             const routeProfile = onNode
@@ -640,8 +668,6 @@ export function createBrowserTool(
             const identityNode =
               onNode && route?.status === "resolved" ? nodeTarget?.nodeId : undefined;
             tabIdentity = undefined;
-            // Bridge/sandbox tabs have no operator browser.request route. Identity must
-            // remain exact: truncation could address another tab, profile, or node.
             if (
               !baseUrl &&
               isBrowserRouteIdentifier(targetId, 128) &&
@@ -663,12 +689,16 @@ export function createBrowserTool(
           },
         });
       const dashboardTarget = browserDashboard;
+      const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
+      const toolTab = createBrowserTabObservation();
       try {
         result = await withBrowserRequestScope(
           {
+            toolTab,
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
+            observed,
             ...(assertInvocationCurrent
               ? {
                   assertInvocationCurrent,
@@ -678,7 +708,6 @@ export function createBrowserTool(
             ...(dashboardTarget
               ? {
                   managedOnly: true as const,
-                  // Awaited on the request's own chain, never from shared listeners.
                   assertCurrent: async (
                     admittedProfile?: Parameters<
                       typeof import("./browser-dashboard.js").assertBrowserDashboardTargetCurrent
@@ -697,20 +726,50 @@ export function createBrowserTool(
                 }
               : {}),
           },
-          dispatchTabAction,
+          async () => {
+            try {
+              return await dispatchTabAction(params, currentTargetId);
+            } catch (error) {
+              if (!currentTargetId) {
+                throw error;
+              }
+              // The browser stopped outside this tool, so the action reached no
+              // tab: forget the tab and take main's targetless path, which
+              // relaunches the browser.
+              if (isStoppedBrowserError(error)) {
+                sessionTabs.forget(currentTargetId);
+                return await dispatchTabAction(targetlessParams, undefined);
+              }
+              // The remembered tab is gone (closed by cleanup or replaced by
+              // Chromium). Never replay on another tab: report the miss and let
+              // the next targetless call use the profile default.
+              if (isTabNotFoundError(error)) {
+                sessionTabs.forget(currentTargetId);
+              }
+              throw error;
+            }
+          },
         );
+        toolTab.signal.throwIfAborted();
       } catch (error) {
+        if (toolTab.signal.aborted) {
+          return jsonResult({
+            status: "login_pending",
+            message: "Wait for sign-in to finish before using this tab.",
+          });
+        }
         return userHasControlResult(error);
+      } finally {
+        toolTab.release();
       }
-      if (!baseUrl && !proxyRequest) {
-        // Host-local routes share operator-control state with the Browser panel.
+      if (action !== "requestLogin" && !baseUrl && !proxyRequest) {
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);
       }
       if (browserDashboard) {
-        // Dashboard presentation owns this tab; ordinary preview metadata would steal its panel.
         return { ...result, details: { ...asNullableRecord(result.details), browserDashboard } };
       }
-      return [
+      const output = [
+        "requestLogin",
         "open",
         "focus",
         "navigate",
@@ -726,6 +785,16 @@ export function createBrowserTool(
       ].includes(action)
         ? withBrowserTabDetails(result, tabIdentity)
         : result;
+      if (
+        (action === "snapshot" || action === "text") &&
+        !baseUrl &&
+        !proxyRequest &&
+        observed.read &&
+        !observed.startedOrOpened
+      ) {
+        completedPageReads.add(output);
+      }
+      return output;
     },
   };
 }

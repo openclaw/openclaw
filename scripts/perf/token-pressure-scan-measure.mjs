@@ -1,22 +1,10 @@
-/**
- * Token-pressure owner benchmark: 360 messages, including 120 JSON tool results.
- * Mutable histories model rebuilt envelopes; frozen histories measure identity reuse. Setup and warmup are outside measurements.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/token-pressure-scan-measure.mjs
- * Modes: --mode timing|allocation|counts; --iterations 2000; --frozen.
- * --scanner /absolute/cjk-chars.ts loads a pinned baseline owner without a checkout.
- * Alternate five base/candidate processes per mode; CPU is unprofiled. Allocation
- * includes objects collected by minor/major GC (16 KiB sampling, not retained heap).
- * --max-bytes-per-turn 100000 asserts the mutable-history allocation regression.
- * Report bytes/turn; bytes/min at --turns-per-minute is a workload projection,
- * not measured Gateway traffic. No provider, Gateway or database is started.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -117,12 +105,7 @@ chars = 0;
 global.gc();
 const inspector = values.mode === "allocation" ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16384);
 }
 const hostLoad = loadavg();
 const memoryBefore = process.memoryUsage();

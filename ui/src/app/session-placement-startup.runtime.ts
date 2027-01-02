@@ -8,7 +8,11 @@ import {
   createGatewayConnectionLifecycle,
   type GatewayConnectionScope,
 } from "../lib/gateway-connection-lifecycle.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
+} from "../lib/sessions/session-key.ts";
+import { isOldSessionPlacementStart } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import {
   clearSessionPlacementRecovery,
   listSessionPlacementRecoveries,
@@ -71,6 +75,7 @@ type PlacementStartupEntry = {
   readonly attachments: ChatAttachment[];
   readonly persistRecovery: boolean;
   readonly createdAt: number;
+  readonly attemptStartedAt: number;
   readonly scope: GatewayConnectionScope;
   readonly retainsConnection: () => boolean;
   readonly abort: AbortController;
@@ -79,6 +84,7 @@ type PlacementStartupEntry = {
 export default function createApplicationPlacementStartupRuntime(
   params: ApplicationPlacementStartupDependencies,
   publish: () => void,
+  leaveForItsChat: (owner: PlacementStartupOwner) => boolean = () => false,
 ): ApplicationPlacementStartupRuntime {
   const entries = new Map<string, PlacementStartupEntry>();
   const connection = createGatewayConnectionLifecycle(params.gateway.snapshot);
@@ -130,6 +136,15 @@ export default function createApplicationPlacementStartupRuntime(
     }
   };
 
+  const showPaused = (entry: PlacementStartupEntry, recovery: SessionPlacementPausedRecovery) => {
+    entry.work = { kind: "paused", recovery };
+    if (entry.persistRecovery && leaveForItsChat(entry.owner)) {
+      retireEntry(entry);
+    } else {
+      publish();
+    }
+  };
+
   const pauseEntry = (
     entry: PlacementStartupEntry,
     recovery: SessionPlacementRecovery,
@@ -140,8 +155,7 @@ export default function createApplicationPlacementStartupRuntime(
       error,
       entry.persistRecovery,
     );
-    entry.work = { kind: "paused", recovery: paused };
-    publish();
+    showPaused(entry, paused);
   };
 
   const run = (
@@ -182,8 +196,7 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "paused") {
-          entry.work = { kind: "paused", recovery: result.recovery };
-          publish();
+          showPaused(entry, result.recovery);
           handleGatewaySnapshot(params.gateway.snapshot);
           return;
         }
@@ -212,7 +225,6 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "started") {
-          // An ACK owns delivery even if a new hello arrives before this continuation.
           const submission = buildInitialChatSubmission(
             entry.owner.sessionKey,
             {
@@ -244,7 +256,7 @@ export default function createApplicationPlacementStartupRuntime(
       });
   };
 
-  const start = (input: PlacementStartupInput) => {
+  const start = (input: PlacementStartupInput, attemptStartedAt = input.createdAt) => {
     if (input.recovery.phase === "creating") {
       return;
     }
@@ -282,12 +294,17 @@ export default function createApplicationPlacementStartupRuntime(
               recovery: input.recovery,
             },
       owner,
-      // Status reads must not rescan payloads or mint new attachment identities.
       attachments:
         input.displayAttachments ?? restoreChatApiAttachments(input.recovery.attachments),
       persistRecovery: input.persistRecovery,
       createdAt:
         existing?.owner.messageId === owner.messageId ? existing.createdAt : input.createdAt,
+      attemptStartedAt:
+        input.mode === "retry"
+          ? Date.now()
+          : existing?.owner.messageId === owner.messageId
+            ? existing.attemptStartedAt
+            : attemptStartedAt,
       scope,
       retainsConnection: capturePlacementStartupConnection(params.gateway, owner),
       abort: new AbortController(),
@@ -304,7 +321,10 @@ export default function createApplicationPlacementStartupRuntime(
     recovery: SessionPlacementRecovery,
     mode: SessionPlacementStartMode,
   ) =>
-    start({ recovery, persistRecovery: entry.persistRecovery, mode, createdAt: entry.createdAt });
+    start(
+      { recovery, persistRecovery: entry.persistRecovery, mode, createdAt: entry.createdAt },
+      entry.attemptStartedAt,
+    );
 
   const handleGatewaySnapshot = (
     snapshot: ApplicationPlacementStartupDependencies["gateway"]["snapshot"],
@@ -321,9 +341,6 @@ export default function createApplicationPlacementStartupRuntime(
     if (!snapshot.client?.recoveryScopeReady || !snapshot.client.recoveryScope) {
       return;
     }
-    // Replace lifecycle bindings only after the same credential scope is validated.
-    // Attempted input reuses its key; the Gateway owns duplicate admission.
-    // Unsent incognito starts still belong to their interrupted dispatch's cleanup.
     for (const entry of entries.values()) {
       if (
         entry.work.kind !== "cancelled" &&
@@ -341,7 +358,18 @@ export default function createApplicationPlacementStartupRuntime(
       params.gateway.connection.gatewayUrl,
       snapshot.client.recoveryScope,
     )) {
-      start({ recovery, persistRecovery: true, mode: "recover", createdAt: Date.now() });
+      const old =
+        (recovery.phase === "dispatching" || recovery.phase === "sending") &&
+        !findEntry(recovery.sessionKey) &&
+        isOldSessionPlacementStart(recovery.savedAt);
+      const paused =
+        old && pauseSessionPlacementRecovery(recovery, t("newSession.placementStartOld"), true);
+      start({
+        recovery: paused ? paused.recovery : recovery,
+        persistRecovery: true,
+        mode: "recover",
+        createdAt: Date.now(),
+      });
     }
   };
 
@@ -354,6 +382,15 @@ export default function createApplicationPlacementStartupRuntime(
         entry.work.kind !== "cancelled" &&
         entry.retainsConnection() &&
         ownsRecovery(entry),
+      );
+    },
+    hasPendingStoredTurn(sessionKey) {
+      return [...entries].some(
+        ([key, entry]) =>
+          areStoredUiSessionKeysEquivalent(key, sessionKey) &&
+          entry.work.kind !== "cancelled" &&
+          entry.retainsConnection() &&
+          ownsRecovery(entry),
       );
     },
     get(sessionKey) {
@@ -396,7 +433,7 @@ export default function createApplicationPlacementStartupRuntime(
         targetKind: entry.work.recovery.target.kind,
         phase,
         ...(startStatus ? { startStatus } : {}),
-        startedAt: entry.createdAt,
+        startedAt: entry.attemptStartedAt,
         initialTurn: buildPlacementStartupInitialTurn({
           recovery: entry.work.recovery,
           attachments: entry.attachments,
@@ -437,7 +474,6 @@ export default function createApplicationPlacementStartupRuntime(
         error,
         entry.persistRecovery,
       );
-      // Replace the owner before Stop leaves the browser; late active dispatch replies lose send authority.
       entry.work = { kind: "paused", recovery };
       retireEntry(entry, false);
       restartEntry(entry, recovery, "recover");
@@ -447,14 +483,12 @@ export default function createApplicationPlacementStartupRuntime(
       if (!entry || entry.work.kind !== "paused" || !isCurrent(entry)) {
         return;
       }
-      const { reason, error: _error, ...submission } = entry.work.recovery;
+      const { reason, error: _error, savedAt: _savedAt, ...submission } = entry.work.recovery;
       const recovery: SessionPlacementPendingRecovery = {
         ...submission,
         phase: "dispatching",
         messageId: reason === "rejected" ? generateUUID() : submission.messageId,
       };
-      // Rotate a known failed attempt atomically with its durable ownership.
-      // Late completion of the old key cannot retire or replace this attempt.
       if (
         entry.persistRecovery &&
         !writeSessionPlacementRecoveryIfAvailable(recovery, submission.messageId)

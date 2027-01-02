@@ -30,7 +30,7 @@ class ChatComposerMicButtonTest {
       }
     }
 
-    composeRule.onNodeWithContentDescription("Dictation", useUnmergedTree = true).assertExists()
+    composeRule.onNodeWithContentDescription("Dictate", useUnmergedTree = true).assertExists()
     state.value = ChatDictationState.Listening
     composeRule.onNodeWithContentDescription("Stop Dictation", useUnmergedTree = true).assertExists()
     composeRule.onNodeWithContentDescription("Stop Dictation").assertHasClickAction()

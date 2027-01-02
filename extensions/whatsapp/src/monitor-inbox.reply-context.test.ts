@@ -1,7 +1,8 @@
-// WhatsApp monitor inbox behavior split by ownership.
 import fsSync from "node:fs";
 import path from "node:path";
+import { resolveToolsBySender } from "openclaw/plugin-sdk/channel-policy";
 import { describe, expect, it, vi } from "vitest";
+import { getIdentityAliasIds, getPrimaryIdentityId, getSenderIdentity } from "./identity.js";
 import {
   imageOps,
   nextMessageId,
@@ -12,6 +13,7 @@ import {
   buildNotifyMessageUpsert,
   getAuthDir,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
@@ -39,7 +41,8 @@ describe("web monitor inbox reply context", () => {
     const onMessage = vi.fn(async () => {});
     const monitor = await startInboxMonitor(onMessage as InboxOnMessage);
     monitor.sock.ev.emit("messages.upsert", upsert);
-    await waitForMessageCalls(onMessage, 1);
+    await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(1);
     return { ...monitor, inbound: inboundMessage(onMessage) };
   }
 
@@ -166,6 +169,118 @@ describe("web monitor inbox reply context", () => {
       expect(inbound.admission?.conversation.kind).toBe("group");
     } else {
       expect(inbound.platform.recipientJid).toBe("+123");
+      expect(inbound.platform.sender?.e164).toBe("+" + phone);
+      expect(getIdentityAliasIds(inbound.platform.sender)).toEqual([remoteJid]);
+    }
+    await listener.close();
+  });
+
+  it.each([
+    {
+      kind: "DM",
+      remoteJid: "999@s.whatsapp.net",
+      key: { remoteJidAlt: "777:3@lid" },
+      primary: "+999",
+    },
+    {
+      kind: "group",
+      remoteJid: "123@g.us",
+      key: { participant: "999@s.whatsapp.net", participantAlt: "777:3@lid" },
+      primary: "+999",
+    },
+    {
+      kind: "LID DM without a phone mapping",
+      remoteJid: "777@lid",
+      key: { remoteJidAlt: "999@s.whatsapp.net" },
+      primary: "+999",
+    },
+    {
+      // Without a phone mapping the LID stays the primary id, as on main.
+      kind: "LID group without a phone mapping",
+      remoteJid: "123@g.us",
+      key: { participant: "777:3@lid", participantAlt: "999@s.whatsapp.net" },
+      primary: "777@lid",
+    },
+  ])(
+    "keeps LID and phone-JID toolsBySender denies for a $kind sender with an alternate address",
+    async (row) => {
+      const onMessage = vi.fn(async () => {});
+      const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+      const upsert = buildNotifyMessageUpsert({
+        id: nextMessageId("lid-alt"),
+        remoteJid: row.remoteJid,
+        text: "ping",
+        timestamp: 1_700_000_000,
+        pushName: "Tester",
+      });
+      Object.assign(upsert.messages[0]!.key, row.key);
+      sock.ev.emit("messages.upsert", upsert);
+      await waitForMessageCalls(onMessage, 1);
+
+      const sender = getSenderIdentity(inboundMessage(onMessage));
+      expect(getPrimaryIdentityId(sender)).toBe(row.primary);
+      for (const key of ["id:777@lid", "id:999@s.whatsapp.net", "id:+999"]) {
+        expect(
+          resolveToolsBySender({
+            toolsBySender: { [key]: { deny: ["exec"] } },
+            messageProvider: "whatsapp",
+            senderId: getPrimaryIdentityId(sender),
+            senderAliases: getIdentityAliasIds(sender),
+          }),
+        ).toEqual({ deny: ["exec"] });
+      }
+      await listener.close();
+    },
+  );
+
+  it("applies the same toolsBySender rule whichever address the provider sends first", () => {
+    const toolsBySender = {
+      "id:999@s.whatsapp.net": { allow: ["exec"] },
+      "id:777@lid": { deny: ["exec"] },
+    };
+    const policies = [
+      { e164: "+999", jid: "999@s.whatsapp.net", alternateJids: ["777@lid"] },
+      { e164: "+999", jid: "777@lid", alternateJids: ["999@s.whatsapp.net"] },
+    ].map((sender) =>
+      resolveToolsBySender({
+        toolsBySender,
+        messageProvider: "whatsapp",
+        senderId: getPrimaryIdentityId(sender),
+        senderAliases: getIdentityAliasIds(sender),
+      }),
+    );
+    expect(policies[1]).toEqual(policies[0]);
+  });
+
+  it("never treats a group's remoteJidAlt as the sender", async () => {
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    const upsert = buildNotifyMessageUpsert({
+      id: nextMessageId("room-alt"),
+      remoteJid: "123@g.us",
+      text: "ping",
+      timestamp: 1_700_000_000,
+      pushName: "Tester",
+    });
+    Object.assign(upsert.messages[0]!.key, {
+      participant: "777@lid",
+      remoteJidAlt: "555@s.whatsapp.net",
+    });
+    sock.ev.emit("messages.upsert", upsert);
+    await waitForMessageCalls(onMessage, 1);
+
+    const sender = getSenderIdentity(inboundMessage(onMessage));
+    expect(getPrimaryIdentityId(sender)).toBe("777@lid");
+    expect(getIdentityAliasIds(sender)).toBeUndefined();
+    for (const key of ["id:+555", "id:555@s.whatsapp.net"]) {
+      expect(
+        resolveToolsBySender({
+          toolsBySender: { [key]: { deny: ["exec"] } },
+          messageProvider: "whatsapp",
+          senderId: getPrimaryIdentityId(sender),
+          senderAliases: getIdentityAliasIds(sender),
+        }),
+      ).toBeUndefined();
     }
     await listener.close();
   });
@@ -187,6 +302,37 @@ describe("web monitor inbox reply context", () => {
       id: "original-message",
       body: "[quoted message unavailable]",
       sender: { displayName: "+111", jid: "111@s.whatsapp.net", e164: "+111" },
+    });
+
+    await listener.close();
+  });
+
+  it("resolves quoted LID sender to phone number using account authDir", async () => {
+    fsSync.writeFileSync(
+      path.join(getAuthDir(), "lid-mapping-888_reverse.json"),
+      JSON.stringify("1888"),
+    );
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    const upsert = quotedMessageUpsert(nextMessageId("quoted-lid"), "reply", {
+      stanzaId: "q-lid",
+      participant: "888@lid",
+      quotedMessage: { conversation: "original lid quote" },
+    });
+
+    sock.ev.emit("messages.upsert", upsert);
+    await waitForMessageCalls(onMessage, 1);
+
+    const inbound = inboundMessage(onMessage);
+    expect(inbound.quote).toMatchObject({
+      id: "q-lid",
+      body: "original lid quote",
+      sender: { displayName: "+1888", e164: "+1888" },
+      context: {
+        id: "q-lid",
+        body: "original lid quote",
+        sender: { lid: "888@lid", e164: "+1888", label: "+1888" },
+      },
     });
 
     await listener.close();

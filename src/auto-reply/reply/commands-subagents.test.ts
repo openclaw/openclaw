@@ -8,6 +8,7 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { buildActiveSubagentRuntimeContext } from "../../agents/subagents/registry/subagent-active-context.js";
 import * as controlScope from "../../agents/subagents/registry/subagent-control-scope.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { captureSubagentListReadContext } from "../../agents/subagents/registry/subagent-list.js";
@@ -28,6 +29,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildSubagentsStatusLine } from "./commands-status-subagents.js";
@@ -165,6 +168,36 @@ describe("subagents status", () => {
 describe("subagents command snapshots", () => {
   beforeEach(async () => {
     await configureMockSubagentRegistryPersistence({ persistRegistryRows: () => {} });
+  });
+
+  it("shows an approval wait in the list only while the approval is pending", async () => {
+    const runId = "list-approval-run";
+    const sessionKey = "agent:main:subagent:list-approval-child";
+    const approvalId = "list-approval-request";
+    const startedAt = Date.now() - 2_000;
+    seedRun({ runId, childSessionKey: sessionKey, createdAt: startedAt, startedAt });
+    registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
+    try {
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "pending" } },
+      });
+      expect(await replyText(runCommand("/subagents list"))).toContain("waiting for approval");
+
+      emitAgentEvent({
+        runId,
+        stream: "execution",
+        data: { approval: { id: approvalId, state: "resolved" } },
+      });
+      expectText(
+        await replyText(runCommand("/subagents list")),
+        ["running"],
+        ["waiting for approval"],
+      );
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 
   it("renders the captured controlled run and descendant facts after a concurrent settlement", async () => {
@@ -314,6 +347,9 @@ describe("subagents global-session inspection", () => {
       const text = await replyText(handleSubagentsCommand(params, true));
 
       expectText(text, ["research worker"], ["ops worker"]);
+      if (command === "/subagents info 1") {
+        expectText(text, ["Recorded status: running", "Activity: current activity unavailable"]);
+      }
       if (command === "/subagents log 1 5") {
         expectText(
           text,
@@ -373,6 +409,48 @@ describe("subagents info", () => {
 
   beforeEach(() => setRuntimeConfigSnapshot(infoConfig));
 
+  it("reports rejected collector results consistently and keeps successful collectors done", async () => {
+    const now = Date.now();
+    for (const [name, status, completionStatus] of [
+      ["rejected", "failed", "failed"],
+      ["successful", "done", "done"],
+      ["follow-up", "done", "failed"],
+    ] as const) {
+      const run = timedRun(`collector-${name}`, `collector ${name}`, now - 2_000, {
+        taskRunId: `collector-${name}`,
+        swarmRunId: name === "follow-up" ? "earlier-collector" : `collector-${name}`,
+        endedAt: now - 1_000,
+        outcome: { status: "ok" },
+        collect: true,
+        expectsCompletionMessage: false,
+        collectorCompletion:
+          completionStatus === "failed"
+            ? {
+                status: completionStatus,
+                schemaError: "result/verdict must be equal to one of the allowed values",
+              }
+            : { status: completionStatus, structured: { verdict: "approved" } },
+      });
+      seedSubagentRunForReadTest(run);
+      const context = buildInfoContext([run], [run.runId]);
+      expect(await replyText(handleSubagentsListAction(context))).toContain(`) ${status}`);
+      const info = await replyText(handleSubagentsInfoAction(context));
+      expectText(info, [`Status: ${status}`, `Outcome: ${status === "failed" ? "error" : "ok"}`]);
+      if (status === "failed") {
+        expect(info).toContain(
+          "Task error: result/verdict must be equal to one of the allowed values",
+        );
+      } else {
+        expect(info).not.toContain("Task error:");
+      }
+      const prompt = await buildActiveSubagentRuntimeContext({
+        cfg: infoConfig,
+        controllerSessionKey: "agent:main:main",
+      });
+      expect(prompt?.lists).toContain(`run=${run.runId}; status=${status};`);
+    }
+  });
+
   it("reads a raw child's session id from its recorded agent", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg = {
@@ -429,6 +507,19 @@ describe("subagents info", () => {
     }
   });
 
+  it("distinguishes a pending approval from the recorded running status", async () => {
+    const run = timedRun("awaiting-approval", "Inspect a waiting worker", Date.now());
+    seedSubagentRunForReadTest(run);
+    const context = buildInfoContext([run], [run.runId]);
+    context.readContext.list.execution = new Map([
+      [run.runId, { state: "waiting", wait: { kind: "approval" } }],
+    ]);
+    expectText(await replyText(handleSubagentsInfoAction(context)), [
+      "Recorded status: running",
+      "Activity: waiting for approval",
+    ]);
+  });
+
   it("returns usage for missing targets", async () => {
     const result = await handleSubagentsInfoAction(buildInfoContext([], []));
     expect(result.shouldContinue).toBe(false);
@@ -451,10 +542,15 @@ describe("subagents info", () => {
     const context = buildInfoContext(runs);
     const listing = await replyText(handleSubagentsListAction(context));
     expectText(listing, ["1. recent worker", " killed"], ["stale worker"]);
-    expectText(await replyText(handleSubagentsInfoAction(context)), [
-      "Run: numbering-recent",
-      "Status: killed",
-    ]);
+    expectText(
+      await replyText(handleSubagentsInfoAction(context)),
+      ["Run: numbering-recent", "Status: killed"],
+      ["Activity:"],
+    );
+    expectText(
+      await replyText(handleSubagentsInfoAction({ ...context, restTokens: ["numbering-stale"] })),
+      ["Run: numbering-stale", "Activity: current activity unavailable"],
+    );
     callGatewayMock.mockResolvedValue({ messages: [] });
     await handleSubagentsLogAction(context);
     expect(callGatewayMock).toHaveBeenLastCalledWith({
@@ -478,6 +574,46 @@ describe("subagents info", () => {
       ["Invalid Date"],
     );
   });
+
+  it.each([
+    ["legacy", "delivered", undefined, "settled", undefined],
+    [
+      "consumed",
+      "delivered",
+      { state: "consumed", runId: "recipient" },
+      "settled",
+      "marked consumed",
+    ],
+    ["pending", "pending", { state: "waiting" }, "pending", "waiting"],
+    ["waiting", "in_progress", { state: "waiting" }, "in_progress", "waiting"],
+    ["discarded wait", "discarded", { state: "waiting" }, "discarded", undefined],
+    [
+      "discarded after consumption",
+      "discarded",
+      { state: "consumed", runId: "recipient" },
+      "discarded",
+      "marked consumed",
+    ],
+  ] as const)(
+    "reports only recorded completion and input state for %s",
+    async (id, status, requesterDelivery, handling, input) => {
+      const now = Date.now();
+      const run = timedRun(id, "inspect result", now - 1000, {
+        endedAt: now,
+        delivery: { status, requesterDelivery },
+      });
+      const text = await inspectRun(run);
+      expect(text).toContain(`Completion handling: ${handling}`);
+      if (input) {
+        expect(text).toContain(`Parent input: ${input}`);
+      } else {
+        expect(text).not.toContain("Parent input:");
+      }
+      expect(text).not.toContain("User-facing reply:");
+      expect(text).not.toContain("saved in the parent transcript");
+      expect(text).not.toContain("Delivery: delivered");
+    },
+  );
 
   it("sanitizes leaked task details in /subagents info", async () => {
     const now = Date.now();

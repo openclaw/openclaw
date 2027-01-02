@@ -36,10 +36,6 @@ function webhookCompletionKey(env: NodeJS.ProcessEnv): string {
 
 type WebhookCompletion = true | Record<string, string[][]>;
 
-/**
- * Doctor records decisions in config; startup records them in machine state, including a
- * channel Doctor left pending. Config decisions win per channel.
- */
 function mergeWebhookCompletion(
   configured: WebhookCompletion | undefined,
   recorded: WebhookCompletion | undefined,
@@ -62,7 +58,6 @@ export async function readWebhookCompletion(
       );
 }
 
-/** No config bytes changed, so this completion does not depend on config rollback. */
 export function prepareUnwrittenWebhookCompletion(
   snapshot: Pick<ConfigFileSnapshot, "sourceConfig">,
   mutation: ChannelDoctorConfigMutation,
@@ -112,7 +107,6 @@ type HistoricalWebhookPinState = {
   existingInstallation?: boolean;
 };
 
-/** One synchronous pass shares its receipt, including its own rehearsal writes. */
 export function createHistoricalWebhookPinMigration(
   env: NodeJS.ProcessEnv = process.env,
   completion?: HistoricalWebhookCompletion,
@@ -132,7 +126,6 @@ function hasHistoricalInstallation(env: NodeJS.ProcessEnv): boolean {
             .selectFrom("gateway_boot_lifecycle")
             .select("boot_id as evidence")
             .unionAll(query.selectFrom("channel_ingress_events").select("event_id as evidence"));
-          // The update ledger exists only after its first write.
           if (tableExists(db, "update_runs")) {
             evidence = evidence.unionAll(
               query.selectFrom("update_runs").select("run_id as evidence"),
@@ -146,9 +139,6 @@ function hasHistoricalInstallation(env: NodeJS.ProcessEnv): boolean {
   if (isStatePostgres()) {
     return read();
   }
-  // Another process may acquire a transient schema lease after startup's async
-  // preparation. Retry only this evidence read, never plugin migration effects.
-  // Explicit offline maintenance still refuses immediately.
   return withStateDatabaseColdAdmission(
     {
       databasePath: resolveOpenClawStateSqlitePath(env),
@@ -158,7 +148,6 @@ function hasHistoricalInstallation(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-/** Pins and completion travel together through Doctor's config backup and publication. */
 function applyHistoricalWebhookPins(
   state: HistoricalWebhookPinState,
   mutation: ChannelDoctorConfigMutation,

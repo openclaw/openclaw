@@ -29,6 +29,7 @@ import {
   revalidateCandidateArtifactAuthority,
 } from "../../scripts/validate-full-release-validation-evidence.mjs";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
+import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 import {
   consumptionOptions,
   recoveryConsumptionFixture,
@@ -38,6 +39,15 @@ import { fixture as admissionFixture } from "./release-qualification-admission.t
 function fixture(independentQ = false) {
   const test = recoveryConsumptionFixture(independentQ);
   return { ...test, old: { ...test.direct, client: test.client } };
+}
+
+function extendedStableFixture() {
+  return candidatePublicationFixture({
+    releaseProfile: "extended-stable",
+    candidateVersion: "2026.8.34",
+    targetContextRef: "extended-stable/2026.8.33",
+    qualificationSha: "b".repeat(40),
+  });
 }
 
 const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -73,6 +83,81 @@ afterEach(() => {
 });
 
 describe("receipt-backed aggregate recovery", () => {
+  it.each([
+    { frozen: "kova", actual: "kova" },
+    { frozen: "kova", actual: "qa-lab" },
+    { frozen: "qa-lab", actual: "qa-lab" },
+    { frozen: "qa-lab", actual: "kova" },
+  ])(
+    "checks a performance receipt with mode=$actual against a frozen $frozen workflow",
+    async ({ frozen, actual }) => {
+      const test = recoveryConsumptionFixture(extendedStableFixture(), {
+        receiptInputs: { productPerformance: { mode: actual } },
+      });
+      expect(test.recovery.children.productPerformance?.inputs.mode).toBe(actual);
+      if (frozen === "kova") {
+        const source = test.client.getWorkflowSource;
+        vi.spyOn(test.client, "getWorkflowSource").mockImplementation((sha, path) => {
+          const workflow = source(sha, path);
+          return path === ".github/workflows/openclaw-performance.yml"
+            ? workflow.replaceAll("qa-lab", "kova")
+            : workflow;
+        });
+      }
+      const operation = verifyOriginalReceiptQualification(test.recovery, { client: test.client });
+      if (actual === frozen) {
+        await expect(operation).resolves.toBeDefined();
+      } else {
+        await expect(operation).rejects.toThrow(
+          "productPerformance reuse: Full release child evidence selection identity or dispatch inputs changed",
+        );
+      }
+    },
+  );
+  it.each([
+    { mode: "Gateway default", expected: "false", actual: "false" },
+    { mode: "Gateway default", expected: "false", actual: "true" },
+    { mode: "legacy explicit", expected: "true", actual: "true" },
+    { mode: "legacy explicit", expected: "true", actual: "false" },
+  ] as const)(
+    "checks a Normal CI receipt with include_android=$actual against the frozen $mode",
+    async ({ mode, expected, actual }) => {
+      const test = recoveryConsumptionFixture(extendedStableFixture(), {
+        receiptInputs: { normalCi: { include_android: actual } },
+      });
+      if (mode === "legacy explicit") {
+        const source = test.client.getWorkflowSource;
+        vi.spyOn(test.client, "getWorkflowSource").mockImplementation((sha, path) => {
+          const workflow = source(sha, path);
+          if (
+            sha !== test.direct.q ||
+            (path && path !== ".github/workflows/full-release-validation.yml")
+          ) {
+            return workflow;
+          }
+          return workflow.replace(
+            'args=(-f target_ref="$TARGET_SHA" -f release_scope="$ci_release_scope" -f dispatch_id="$dispatch_id")',
+            [
+              "include_android=true",
+              'if [[ "$ci_release_scope" == "npm-beta" || "$ci_release_scope" == "npm-stable" ]]; then include_android=false; fi',
+              'args=(-f target_ref="$TARGET_SHA" -f release_scope="$ci_release_scope" -f include_android="$include_android" -f dispatch_id="$dispatch_id")',
+            ].join("\n              "),
+          );
+        });
+      }
+      expect(
+        expectDefined(test.recovery.children.normalCi, "normal CI selection").inputs.release_scope,
+      ).toBe("full");
+      const operation = verifyOriginalReceiptQualification(test.recovery, { client: test.client });
+      if (actual !== expected) {
+        await expect(operation).rejects.toThrow(
+          "Full release child evidence selection identity or dispatch inputs changed",
+        );
+      } else {
+        await expect(operation).resolves.toBeDefined();
+      }
+    },
+  );
   it("recovers raw failed child receipts using the original admitted Q grant", async () => {
     const test = recoveryConsumptionFixture(true, { waivedFailure: true });
     const original = await verifyOriginalReceiptQualification(test.recovery, {
@@ -221,7 +306,6 @@ describe("receipt-backed aggregate recovery", () => {
         expectedRunAttempts: undefined,
       });
     await expect(authenticate()).resolves.toMatchObject({ valid: true, waivers });
-    // Later publication commands restore this carrier record instead of re-running recovery.
     const consumed = await authenticateFullReleaseValidationEvidence(
       { ...consumptionOptions(f.direct), run: f.run, manifest: f.manifest, expectedRunId: "900" },
       client,
@@ -257,8 +341,6 @@ describe("receipt-backed aggregate recovery", () => {
         test.steps[2]!.number = 1;
       }
       if (fault === "changed observations") {
-        // Rebind a real, internally consistent ZIP to different observation content.
-        // The byte comparison, not a transport digest failure, must reject it.
         const changed = makeStoredZip({
           "publication-observations.json": JSON.stringify({
             ...test.observations,
@@ -369,8 +451,6 @@ describe("receipt-backed aggregate recovery", () => {
           ? "original parent differs"
           : "required job did not succeed exactly once",
       );
-      // This is the real admission verifier and immutable archive, not a supplied
-      // successful strict-verifier result. Failure occurs before candidate download.
       expect(old.admission.calls.slice(callsBefore)).toContain(
         `repos/${old.repository}/actions/artifacts/70`,
       );
@@ -410,7 +490,7 @@ describe("receipt-backed aggregate recovery", () => {
       },
     };
     await revalidateReceiptRecoveryRuns(recovery, client);
-    expect(new Set(calls).size).toBe(10);
+    expect(new Set(calls).size).toBe(11);
     const normalCi = recovery.children.normalCi;
     if (!normalCi) {
       throw new Error("fixture is missing the normal CI child");

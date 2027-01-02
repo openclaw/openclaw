@@ -16,7 +16,6 @@ import {
   type VoiceSessionMatch,
 } from "./client-voice-session-store.js";
 
-/** Use the existing agent reader's custody and revocation lifecycle. */
 export async function lookupClientVoiceSessions(
   request: VoiceSessionLookup,
   source?: Pick<OpenClawAgentDatabaseOptions, "env" | "path">,
@@ -35,7 +34,6 @@ export async function lookupClientVoiceSessions(
   });
 }
 
-/** Read the canonical agent-session id without creating state during provider startup. */
 export async function resolveClientVoiceAgentSessionId(params: {
   agentId: string;
   sessionKey: string;
@@ -44,7 +42,6 @@ export async function resolveClientVoiceAgentSessionId(params: {
   return (await readSessionEntryReadOnlyInWorker(params))?.sessionId?.trim() || undefined;
 }
 
-/** Resolve the unique open client-owned call for legacy tool-call clients. */
 export async function resolveOpenClientVoiceSessionId(
   params: { agentId: string; sessionKey: string },
   source?: Pick<OpenClawAgentDatabaseOptions, "env" | "path">,
@@ -53,7 +50,6 @@ export async function resolveOpenClientVoiceSessionId(
   return matches.length === 1 ? matches[0]?.voiceSessionId : undefined;
 }
 
-/** Validate ownership and open state before starting a voice-bound consult. */
 export async function assertClientVoiceSessionOpen(
   params: ClientVoiceRunBinding,
   source?: ClientVoiceSessionSource,

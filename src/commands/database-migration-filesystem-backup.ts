@@ -7,7 +7,6 @@ import {
   runUpdateStateInspectionWorker,
 } from "../infra/update-candidate-state.inspection.js";
 
-/** Leave renewal responsive while the existing child owns blocking backup work. */
 export async function createDatabaseMigrationFilesystemBackup(params: {
   output: string;
   stateDir: string;
@@ -28,8 +27,6 @@ export async function createDatabaseMigrationFilesystemBackup(params: {
     stagingRoot: path.dirname(params.output),
     databases: [],
     signal: params.signal,
-    // Bound the full private-copy/verification lifecycle independently of the
-    // renewable 120s suspension; large filesystem archives can take many minutes.
     timeoutMs: 30 * 60_000,
     ioBudget: "deadline",
   });

@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { note } from "../../../packages/terminal-core/src/note.js";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
+import { resolveConfigPath } from "../../config/paths.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../../infra/gateway-state-owner-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
   adoptProcessPluginCache,
@@ -17,8 +23,14 @@ import {
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { ExitError } from "../../runtime.js";
 import { withExistingOpenClawStateSchema } from "../../state/openclaw-state-db-schema-policy.js";
-import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
+import {
+  captureEnv,
+  deleteTestEnvValue,
+  setTestEnvValue,
+  withEnvAsync,
+} from "../../test-utils/env.js";
 import { formatCliCommand } from "../command-format.js";
+import { applyCliProfileEnv, parseCliProfileArgs } from "../profile.js";
 import { ensureConfigReady, testApi } from "./config-guard.js";
 import { captureStdout, expectNoCalls } from "./program.test-helpers.js";
 
@@ -97,6 +109,11 @@ describe("ensureConfigReady", () => {
 
   function preflightResult(snapshot = makeSnapshot()) {
     return { snapshot, baseConfig: {}, pluginCache: cache, pluginMetadataSnapshot: metadata };
+  }
+
+  function failedRead(cause: Error) {
+    const issue = { path: "", errorCode: "CONFIG_READ_FAILED", message: cause.message, cause };
+    return { ...makeSnapshot(), exists: true, valid: false, issues: [issue] };
   }
 
   function throwOnExit() {
@@ -207,6 +224,164 @@ describe("ensureConfigReady", () => {
     expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
   });
 
+  it("retries service preparation only for its own maintenance holder", async () => {
+    const services = await import("../../daemon/service.js");
+    const service = services.resolveGatewayService();
+    const readRuntime = vi.fn<typeof service.readRuntime>();
+    const resolve = vi
+      .spyOn(services, "resolveGatewayService")
+      .mockReturnValue({ ...service, readRuntime });
+    try {
+      const held = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "offline maintenance",
+        process.pid,
+        true,
+      );
+      const unknown = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "unknown namespace",
+        process.pid,
+      );
+      preflightMock
+        .mockRejectedValueOnce(unknown)
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held);
+      await expect(guard("gateway start")).rejects.toBe(unknown);
+      expect(readRuntime).not.toHaveBeenCalled();
+      resetConfigGuardStateForTests();
+      const unrelatedPid = 999_999_999;
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: unrelatedPid });
+      await expect(guard("gateway start")).rejects.toBe(held);
+      resetConfigGuardStateForTests();
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
+      const owners = await import("../../infra/gateway-state-owner.js");
+      using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+      admission.mockImplementationOnce(() => {
+        throw new StateDatabaseAdmissionPendingError(statePath, "publishing the next owner");
+      });
+      preflightMock.mockImplementationOnce(async () => {
+        expect(admission).toHaveBeenCalledTimes(2);
+        return preflightResult();
+      });
+      await guard("daemon start");
+      expect(preflightMock).toHaveBeenCalledTimes(4);
+      resetConfigGuardStateForTests();
+      const failed = failedRead(held);
+      preflightMock.mockResolvedValueOnce(preflightResult(failed));
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
+      await guard("gateway start");
+      expect(preflightMock).toHaveBeenCalledTimes(6);
+      expectNoCalls(readSnapshotMock, runtime.exit);
+      resetConfigGuardStateForTests();
+      preflightMock
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held)
+        .mockResolvedValueOnce(preflightResult(failed));
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
+      using clock = vi.spyOn(performance, "now");
+      admission.mockImplementationOnce(() => {
+        clock.mockReturnValue(performance.now() + 60_000);
+        throw held;
+      });
+      await guard("gateway install", { serviceRefresh: true });
+      expect(preflightMock).toHaveBeenCalledTimes(10);
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it.each([
+    { servicePid: process.ppid, holderPid: process.pid, local: true, waits: true },
+    { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false },
+    { servicePid: process.pid, holderPid: process.ppid, local: true, waits: false, timeout: true },
+    { servicePid: process.ppid, holderPid: process.pid, local: false, waits: false },
+  ])("checks the local schema holder before retrying a worker read: %o", async (testCase) => {
+    const { servicePid, holderPid, local, waits } = testCase;
+    const services = await import("../../daemon/service.js");
+    const service = services.resolveGatewayService();
+    using resolve = vi.spyOn(services, "resolveGatewayService");
+    using clock = vi.spyOn(performance, "now");
+    resolve.mockReturnValue({
+      ...service,
+      readRuntime: async (_env, options) => {
+        if (testCase.timeout) {
+          clock.mockReturnValue(performance.now() + (options?.timeoutMs ?? 0) + 1);
+        }
+        return { status: "running", pid: servicePid };
+      },
+    });
+    const owners = await import("../../infra/gateway-state-owner.js");
+    using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    const held = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid, local);
+    admission.mockImplementationOnce(() => {
+      throw held;
+    });
+    const refusal = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid);
+    preflightMock.mockRejectedValueOnce(refusal);
+    if (waits) {
+      await guard("gateway start");
+      expect(publishConfigMock).toHaveBeenCalled();
+    } else {
+      await expect(guard("gateway start")).rejects.toBe(refusal);
+    }
+    resetConfigGuardStateForTests();
+    preflightMock.mockResolvedValueOnce(preflightResult(failedRead(held)));
+    await guard("gateway start");
+    if (waits) {
+      expect(publishConfigMock).toHaveBeenCalledTimes(2);
+    } else {
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(errorOutput(runtime)).toContain("/tmp/openclaw.json");
+      expect(errorOutput(runtime)).toContain(held.message);
+    }
+  });
+
+  it("reports still-starting when the running service keeps its maintenance lock until the deadline", async () => {
+    const { resolveGatewayStartupTiming } =
+      await import("../../commands/gateway-startup-timing.js");
+    const services = await import("../../daemon/service.js");
+    const owners = await import("../../infra/gateway-state-owner.js");
+    const held = new StateDatabaseOfflineMaintenanceError(
+      statePath,
+      "offline maintenance",
+      42,
+      true,
+    );
+    const observed = Promise.withResolvers<void>();
+    const service = services.resolveGatewayService();
+    using resolve = vi.spyOn(services, "resolveGatewayService");
+    resolve.mockReturnValue({
+      ...service,
+      readRuntime: async () => ({ status: "running", pid: 42 }),
+    });
+    using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    admission.mockImplementation(() => {
+      observed.resolve();
+      throw held;
+    });
+    preflightMock.mockRejectedValueOnce(held);
+    process.argv = ["node", "openclaw", "gateway", "start", "--json"];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const output = await captureStdout(async () => {
+        const finished = expect(guard("gateway start")).rejects.toMatchObject({ code: 2 });
+        await observed.promise;
+        await vi.advanceTimersByTimeAsync(resolveGatewayStartupTiming().deadlineMs);
+        await finished;
+      });
+      expect(JSON.parse(output)).toMatchObject({
+        action: "start",
+        ok: false,
+        result: "still-starting",
+        error: "The Gateway is still starting.",
+        hints: [formatCliCommand("openclaw gateway status --deep")],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects changed state selectors before config or migration work", async () => {
     await expect(
       withExistingOpenClawStateSchema({ path: statePath }, async () => {
@@ -267,7 +442,6 @@ describe("ensureConfigReady", () => {
     });
     expect(getProcessPluginCache() === cache).toBe(true);
     expect(retired.aborted).toBe(false);
-    // Cache reuse must not freeze the Gateway inventory before its final config read.
     expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
   });
 
@@ -319,6 +493,53 @@ describe("ensureConfigReady", () => {
 
     expect(readSnapshotMock).toHaveBeenCalledTimes(2);
     expect(publishConfigMock).toHaveBeenCalledWith(undefined, {});
+  });
+
+  it("names the good copy instead of doctor when the config cannot be parsed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-last-good-"));
+    const configPath = path.join(dir, "openclaw.json");
+    fs.writeFileSync(`${configPath}.last-good`, "{}");
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    setInvalidSnapshot({
+      path: configPath,
+      raw: '{"gateway":{"mode":"lo',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: configPath,
+        },
+      ],
+    });
+    try {
+      const commandRuntime = await runGuard("gateway run");
+      expect(errorOutput(commandRuntime)).toContain(`${configPath}.last-good`);
+      expect(errorOutput(commandRuntime)).not.toContain("doctor --fix");
+      expect(recoveryMocks.confirm).not.toHaveBeenCalled();
+      expect(commandRuntime.exit).toHaveBeenCalledWith(78);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points at a broken include even when a comment precedes the root", async () => {
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    const snapshot = setInvalidSnapshot({
+      raw: '// main config\n{"$include":"broken.json"}\n',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: "/tmp/broken.json",
+        },
+      ],
+    });
+    expect(snapshot.path).not.toBe("/tmp/broken.json");
+    const commandRuntime = await runGuard("gateway run");
+    expect(errorOutput(commandRuntime)).toContain("Fix the include error shown above.");
+    expect(recoveryMocks.confirm).not.toHaveBeenCalled();
   });
 
   it("runs doctor and retries the config guard once after consent", async () => {
@@ -431,10 +652,59 @@ describe("ensureConfigReady", () => {
           expect(output).toContain(`- ${issue.path}: ${issue.message}`);
         }
         expect(output).toContain(formatCliCommand("openclaw config validate"));
-        expect(output).toContain("doctor commands still run with invalid config");
       }
     },
   );
+
+  it.each([true, false])(
+    "keeps an explicit default profile in invalid-config hints (suppressDoctorStdout=%s)",
+    async (suppressDoctorStdout) => {
+      const profile = await import("../profile.js");
+      using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
+      setInvalidSnapshot();
+      const commandRuntime = await withEnvAsync(
+        { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+        () => runGuard("message", suppressDoctorStdout),
+      );
+      const output = errorOutput(commandRuntime);
+      expect(output).toContain("Inspect: openclaw --profile default config validate");
+      if (suppressDoctorStdout) {
+        expect(output).toContain("Fix: openclaw --profile default doctor --fix");
+      } else {
+        expect(output).toContain(
+          'Run "openclaw --profile default doctor --fix" to repair the config, then retry.',
+        );
+      }
+    },
+  );
+
+  it("keeps pasted repair and inspection commands on the state .env config for an inherited default", async () => {
+    const shell = { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "default" };
+    const stateDir = path.join(home, ".openclaw");
+    const configPath = path.join(stateDir, "custom.json");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, ".env"), `OPENCLAW_CONFIG_PATH=${configPath}`);
+    setInvalidSnapshot({ path: configPath });
+    const commandRuntime = await withEnvAsync(
+      { ...shell, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_CONTAINER_HINT: undefined },
+      () => runGuard("message", true),
+    );
+    const commands = [...errorOutput(commandRuntime).matchAll(/^(?:Fix|Inspect): (.+)$/gm)];
+    expect(commands).toHaveLength(2);
+    for (const [, command] of commands) {
+      assert.isDefined(command);
+      const env = { ...shell };
+      const parsed = parseCliProfileArgs(["node", ...command.split(" ")]);
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.profile) {
+        applyCliProfileEnv({ profile: parsed.profile, env });
+      }
+      loadGlobalRuntimeDotEnvFiles({ env });
+      expect(resolveConfigPath(env)).toBe(configPath);
+    }
+  });
 
   it("replaces doctor fix advice for plugin packaging-only invalid config", async () => {
     setInvalidSnapshot(createPluginPackagingConfigIssues());

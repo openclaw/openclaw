@@ -17,11 +17,22 @@ const historicalWarning = warning("2026.9.5", "2026.9.4");
 const posixIt = process.platform === "win32" ? it.skip : it;
 type VersionField = "freshVersion" | "manifestVersion" | "afterVersion" | "beforeVersion";
 type Fixture = Partial<
-  Record<VersionField | "baseline" | "freshWarning" | "updateWarning", string> &
+  Record<
+    | VersionField
+    | "baseline"
+    | "expected"
+    | "installedBuild"
+    | "manifestName"
+    | "freshWarning"
+    | "updateWarning",
+    string
+  > &
     Record<"freshExit" | "updateExit" | "globalExit", number> & { foreignPath: boolean }
 >;
 function runFixture(options: Fixture = {}) {
   const root = tempDirs.make("installer-historical-warning-");
+  const expected = options.expected ?? "2026.9.5";
+  const baseline = options.baseline ?? "2026.9.4";
   const bin = path.join(root, "bin");
   const npmRoot = path.join(root, "global");
   const packageRoot = path.join(npmRoot, "openclaw");
@@ -44,16 +55,20 @@ esac
   }
   const json = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value));
   json(path.join(packageRoot, "package.json"), {
-    name: "openclaw",
-    version: options.manifestVersion ?? "2026.9.5",
+    name: options.manifestName ?? "openclaw",
+    version: options.manifestVersion ?? expected,
     bin: { openclaw: "openclaw.mjs" },
+  });
+  mkdirSync(path.join(packageRoot, "dist"));
+  json(path.join(packageRoot, "dist/build-info.json"), {
+    buildId: options.installedBuild ?? "candidate",
   });
   const payload = path.join(root, "payload.json");
   const url = "https://candidate.invalid/candidate.tgz";
   json(payload, {
     status: "ok",
-    before: { version: options.beforeVersion ?? "2026.9.4" },
-    after: { version: options.afterVersion ?? "2026.9.5" },
+    before: { version: options.beforeVersion ?? baseline },
+    after: { version: options.afterVersion ?? expected, buildId: "candidate" },
     steps: [
       { name: "global update", exitCode: options.globalExit ?? 0, command: `npm install ${url}` },
       { name: "openclaw doctor", exitCode: 0 },
@@ -73,14 +88,14 @@ run_update_candidate "$BASELINE" applied --no-restart
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       HOME: root,
       PACKAGE_NAME: "openclaw",
-      UPDATE_EXPECT_VERSION: "2026.9.5",
+      UPDATE_EXPECT_VERSION: expected,
       UPDATE_TAG_URL: url,
-      BASELINE: options.baseline ?? "2026.9.4",
+      BASELINE: baseline,
       PAYLOAD: payload,
       FAKE_NPM_ROOT: npmRoot,
       UPDATE_WARNING: options.updateWarning ?? historicalWarning,
       UPDATE_EXIT: String(options.updateExit ?? 0),
-      FRESH_VERSION: options.freshVersion ?? "2026.9.5",
+      FRESH_VERSION: options.freshVersion ?? expected,
       FRESH_WARNING: options.freshWarning ?? "",
       FRESH_EXIT: String(options.freshExit ?? 0),
       HELP_MARKER: path.join(root, "fresh-help"),
@@ -117,6 +132,36 @@ const negatives: Record<string, Fixture> = {
 };
 posixIt.each(Object.entries(negatives))("rejects %s", (_name, fixture) => {
   const result = runFixture(fixture);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).not.toContain("fresh PATH and global install verified");
+});
+
+const extended = {
+  baseline: "2026.11.33",
+  expected: "2026.11.34",
+  updateWarning: warning("2026.11.34", "2026.11.33"),
+};
+posixIt("retains the published 11.33 warning after verifying the 11.34 install", () => {
+  const result = runFixture(extended);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain(extended.updateWarning);
+  expect(result.stderr).toContain("fresh PATH and global install verified as 2026.11.34");
+  const clean = runFixture({ ...extended, updateWarning: "" });
+  expect(clean.status, clean.stderr).toBe(0);
+  expect(clean.stderr).not.toContain("old-process warning");
+});
+posixIt.each([
+  { baseline: "2026.11.32" },
+  { expected: "2026.11.35" },
+  { updateWarning: historicalWarning },
+  { updateWarning: `${extended.updateWarning} extra` },
+  { updateWarning: `${extended.updateWarning}\n${historicalWarning}` },
+  { updateExit: 7 },
+  { manifestVersion: "2026.11.33" },
+  { installedBuild: "other" },
+  { manifestName: "other" },
+])("rejects unverified 11.33 update %j", (override) => {
+  const result = runFixture({ ...extended, ...override });
   expect(result.status).not.toBe(0);
   expect(result.stderr).not.toContain("fresh PATH and global install verified");
 });

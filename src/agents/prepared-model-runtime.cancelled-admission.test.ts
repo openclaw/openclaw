@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { getPreparedModelRuntimeTestApi, usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { DatabaseSync } from "node:sqlite";
@@ -297,7 +296,6 @@ describe("prepared model runtime automatic selections", () => {
     });
     const resolveConfiguredOwner = owners.resolveConfiguredOwner;
     let iterations = 0;
-    // Bound the pre-fix microtask livelock; a timer cannot interrupt it.
     using _ = vi.spyOn(owners, "resolveConfiguredOwner").mockImplementation((...args) => {
       if (++iterations > 8) {
         throw new Error("lease admission repeated without completing");
@@ -335,6 +333,7 @@ describe("prepared model runtime automatic selections", () => {
         getBuildTimeoutMs: () => 120_000,
         getGatewayLifecycleActive: () => true,
         getPendingReplacement: () => replacement,
+        ensureReady: async () => {},
       }),
     ).rejects.toThrow("lease admission made no publication progress");
   });
@@ -361,6 +360,7 @@ describe("prepared model runtime automatic selections", () => {
             }
             return replacement;
           },
+          ensureReady: async () => {},
         },
         { waitForReplacementPublication: true },
       ),
@@ -392,6 +392,7 @@ describe("prepared model runtime automatic selections", () => {
           getBuildTimeoutMs: () => 120_000,
           getGatewayLifecycleActive: () => false,
           getPendingReplacement: () => gates[reads++],
+          ensureReady: async () => {},
         },
         { waitForReplacementPublication },
       ).then(
@@ -552,7 +553,7 @@ describe("borrowed preparation cancellation", () => {
       },
       undefined,
       metadata(config),
-      () => registry,
+      async () => registry,
     );
     const outcome = preparation.catch((error: unknown) => error);
     try {

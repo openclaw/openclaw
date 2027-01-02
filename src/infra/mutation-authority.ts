@@ -1,4 +1,3 @@
-/** Keep the first refusal across retries without changing its thrown value. */
 export function retainMutationAuthority<Args extends unknown[]>(
   assertion: (...args: Args) => unknown,
 ): (...args: Args) => void {
@@ -9,7 +8,6 @@ export function retainMutationAuthority<Args extends unknown[]>(
     }
     try {
       const returned: unknown = assertion(...args);
-      // TypeScript permits async callbacks for () => void; a promise cannot admit a mutation.
       if (
         returned !== null &&
         (typeof returned === "object" || typeof returned === "function") &&
