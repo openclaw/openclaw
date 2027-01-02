@@ -67,8 +67,6 @@ export async function requestChatSend(
     useTalkSettings?: true;
     sessionId?: string;
     expectedSessionId?: string;
-    requireIdle?: true;
-    retryAbortedAttempt?: string;
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
@@ -190,10 +188,6 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
-        ...(params.requireIdle ? { requireIdle: true } : {}),
-        ...(params.requireIdle && params.retryAbortedAttempt
-          ? { retryAbortedAttempt: params.retryAbortedAttempt }
-          : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,

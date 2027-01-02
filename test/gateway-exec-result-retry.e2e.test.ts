@@ -18,16 +18,23 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true }])(
-  "a command result is answered after its turn failed once, restart=$restart",
+const cases = [
+  { name: "is answered after its turn failed once", restart: false, goal: false },
+  { name: "is answered after its turn failed once and a restart", restart: true, goal: false },
+  { name: "reaches a goal chat once before the goal advances", restart: false, goal: true },
+];
+
+it.skipIf(process.platform === "win32").for(cases)(
+  "a command result $name",
   { timeout: 180_000 },
-  async ({ restart }, { signal }) => {
+  async ({ restart, goal }, { signal }) => {
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     const sessionKey = "agent:main:main";
     let refusals = 0;
     let commands = 0;
-    let answering = false;
+    let answering = goal;
+    const turns: string[] = [];
     let sequence = 0;
     const reservation = await reserveTestPortListener({
       offsets: [0],
@@ -39,6 +46,18 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
             const text = JSON.stringify(Array.isArray(body.input) ? body.input : []);
             const tools = restartToolNames(body);
             const ordinal = ++sequence;
+            const callTools = (calls: Array<{ name: string; args: Record<string, unknown> }>) =>
+              writeRestartToolCalls(
+                response,
+                `resp_${ordinal}`,
+                calls.map(({ name, args }, index) => ({
+                  type: "function_call",
+                  id: `fc_${ordinal}_${index}`,
+                  call_id: `call_${ordinal}_${index}`,
+                  name: tools.includes(name) ? name : "dispatch_action",
+                  arguments: JSON.stringify(tools.includes(name) ? args : { id: name, args }),
+                })),
+              );
             const reply = (value: string) =>
               body.stream === false
                 ? writeRestartJsonText(response, value, String(ordinal))
@@ -49,7 +68,17 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
                   });
             if (!tools.length) {
               reply("Title");
+            } else if (text.includes("Advance the active goal")) {
+              turns.push("goal");
+              if (turns.filter((turn) => turn === "goal").length === 1) {
+                callTools([{ name: "update_goal", args: { status: "complete" } }]);
+              } else {
+                reply("GOAL_FINISHED");
+              }
             } else if (text.includes("COMMAND_RESULT_READY")) {
+              turns.push(
+                text.includes("Your last turn with this result failed") ? "repeated" : "result",
+              );
               if (!answering) {
                 refusals++;
                 answering = !restart && refusals === 2;
@@ -64,35 +93,34 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
               }
             } else {
               commands++;
-              const calls = [
+              callTools([
+                ...(goal ? [{ name: "create_goal", args: { objective: "Use the result" } }] : []),
                 {
                   name: "exec",
                   args: { command: "sleep 3; printf 'COMMAND_RESULT_%s' READY", background: true },
                 },
                 { name: "sessions_yield", args: {} },
-              ];
-              writeRestartToolCalls(
-                response,
-                `resp_${ordinal}`,
-                calls.map(({ name, args }, index) => ({
-                  type: "function_call",
-                  id: `fc_${ordinal}_${index}`,
-                  call_id: `call_${ordinal}_${index}`,
-                  name: tools.includes(name) ? name : "dispatch_action",
-                  arguments: JSON.stringify(tools.includes(name) ? args : { id: name, args }),
-                })),
-              );
+              ]);
             }
           },
           { ignoreAborted: true },
         ),
     });
+    const config = restartResumeConfig(
+      buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
+    );
     const instance = await createOpenClawTestInstance({
-      name: `exec-result-retry-${restart}`,
+      name: `exec-result-retry-${restart}-${goal}`,
       signal,
-      config: restartResumeConfig(
-        buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
-      ),
+      config: goal
+        ? {
+            ...config,
+            tools: {
+              ...config.tools,
+              allow: [...(config.tools?.allow ?? []), "create_goal", "update_goal"],
+            },
+          }
+        : config,
       env: restartResumeEnv,
     });
     let client: Awaited<ReturnType<typeof connectRestartClient>> | undefined;
@@ -114,7 +142,7 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
         });
         await Promise.race([
           failed.promise,
-          vi.waitFor(() => expect(refusals).toBeGreaterThan(restart ? 0 : 1), {
+          vi.waitFor(() => expect(refusals).toBeGreaterThan(goal ? -1 : restart ? 0 : 1), {
             timeout: 60_000,
             interval: 20,
           }),
@@ -128,7 +156,10 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
           client = await connectRestartClient(instance, {}, signal);
         }
         await vi.waitFor(
-          async () => expect(JSON.stringify(await messages())).toContain("RESULT_ANSWERED"),
+          async () =>
+            expect(JSON.stringify(await messages())).toContain(
+              goal ? "GOAL_FINISHED" : "RESULT_ANSWERED",
+            ),
           { timeout: 60_000, interval: 250 },
         );
         await setTimeout(4_000, undefined, { signal });
@@ -139,7 +170,10 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
         expect(commands).toBe(1);
         expect(
           shown.filter((message) => JSON.stringify(message).includes("Model refused this once")),
-        ).toHaveLength(1);
+        ).toHaveLength(goal ? 0 : 1);
+        if (goal) {
+          expect(turns).toEqual(["result", "goal", "goal"]);
+        }
       },
       async () => {
         await client?.stopAndWait();

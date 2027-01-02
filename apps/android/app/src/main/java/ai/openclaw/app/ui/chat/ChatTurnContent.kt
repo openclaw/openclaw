@@ -110,6 +110,7 @@ internal fun ChatBubble(
   /** Set when someone else wrote this request. */
   peer: ChatPeer? = null,
   interrupted: Boolean = false,
+  delivery: (@Composable () -> Unit)? = null,
   reactions: List<ChatReactionSummary> = emptyList(),
   reactionViewerId: String? = null,
   onReact: ((String, String, Boolean) -> Unit)? = null,
@@ -206,6 +207,7 @@ internal fun ChatBubble(
       )
     },
     footer = {
+      delivery?.invoke()
       if (onReadFull != null && (folded || truncated)) {
         ChatMoreButton(nativeString("Show full message"), Modifier, PaddingValues(vertical = 14.dp), onReadFull)
       }

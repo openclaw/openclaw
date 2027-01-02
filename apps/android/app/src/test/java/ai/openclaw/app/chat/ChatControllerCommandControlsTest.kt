@@ -945,6 +945,30 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun onlyPeopleWhoCanSendChangeTheChatReadState() =
+    runTest {
+      val sharedViewer = """"sharingRole":"viewer","visibility":"shared""""
+      for ((access, sessionCap, patches) in listOf(
+        Triple(""""sharingRole":"member","invitedAccess":"send"""", null, 0),
+        Triple(""""sharingRole":"viewer","visibility":"suggest"""", null, 0),
+        Triple(sharedViewer, "view", 0),
+        Triple(sharedViewer, "suggest", 0),
+        Triple(sharedViewer, null, 1),
+      )) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.list", """{"sessions":[{"key":"main",$access,"unread":true}]}""")
+          }
+        controller.setReactionAccess(ChatReactionAccess(sessionCap = sessionCap))
+        controller.refreshSessions()
+        advanceUntilIdle()
+        controller.switchSession("main")
+        advanceUntilIdle()
+        assertEquals("$access $sessionCap", patches, requests.count { it.first == "sessions.patch" })
+      }
+    }
+
+  @Test
   fun manualUnreadOnOpenSessionSurvivesRunUpdatesUntilReactivation() =
     runTest {
       val (controller, requests) =

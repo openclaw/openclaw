@@ -51,6 +51,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -208,7 +209,7 @@ class ChatQuestionDraftLayoutTest {
 
     val worked = hasText("Worked", substring = true) and hasClickAction()
     history.performScrollToNode(worked)
-    composeRule.onNode(worked).performClick()
+    composeRule.onNode(worked).performSemanticsAction(SemanticsActions.OnClick)
     val firstNote = hasText("Earlier discussion 1:", substring = true)
     composeRule.onNode(firstNote).assertIsDisplayed()
     composeRule.onNodeWithText("0 steps").assertDoesNotExist()

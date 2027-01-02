@@ -15,7 +15,7 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { resolveSessionDisplayName, resolveSessionTitleText } from "../../lib/session-display.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenamePatch, resolveSessionRenameValue } from "../../lib/session-rename.ts";
 import {
@@ -42,6 +42,12 @@ const loadHeaderActions = () => import("./chat-pane-session-menu-actions.ts");
 export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   resolveHeaderSessionTitle(row: GatewaySessionRow | undefined): string {
     const state = this.state;
+    if (
+      row?.createdSurface === "side-chat" &&
+      !areUiSessionKeysEquivalent(row.key, this.sessionKey)
+    ) {
+      return resolveSessionTitleText(row.key, row) || t("chat.sessionHeader.sideChat");
+    }
     const confirmed = this.confirmedReconnectTitleRow();
     if (confirmed) {
       return resolveSessionDisplayName(confirmed.key, confirmed);
@@ -108,6 +114,18 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     void this.runSessionShortcut(row, { kind: "toggle-archived" });
     return true;
   };
+
+  protected archiveSideChat(row: GatewaySessionRow, parentSessionKey: string): void {
+    void retryControlUiImport(() => import("./side-chat-archive.runtime.ts"))
+      .then(({ archiveSideChat }) =>
+        archiveSideChat(row.key, this.context.sessions, {
+          sessionKey: () => this.sessionKey,
+          archive: () => this.runSessionShortcut(row, { kind: "toggle-archived" }),
+          change: (options) => this.onPaneSessionChange?.(this.paneId, parentSessionKey, options),
+        }),
+      )
+      .catch((error: unknown) => this.publishHeaderError(error));
+  }
 
   protected async loadHeaderPlatform(
     client: GatewayBrowserClient,
