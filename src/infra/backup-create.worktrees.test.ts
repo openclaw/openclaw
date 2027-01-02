@@ -5,6 +5,8 @@ import { withWorktreeAllocationLease } from "../agents/worktrees/allocation.js";
 import { reservePendingWorktree } from "../agents/worktrees/pending-slots.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
+import { withLocalWorkspaceStore } from "../gateway/worker-environments/local-workspace-store.js";
+import { localWorkspaceProjectionFixture } from "../gateway/worker-environments/local-workspace-store.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -19,7 +21,6 @@ import {
   restoreBackup,
   withDatabase,
 } from "./backup-create-family.test-support.js";
-import { createBackupArchive } from "./backup-create.js";
 import { listArchiveEntries } from "./backup-create.test-support.js";
 
 const record = (root: string, id: string, worktreePath: string) =>
@@ -34,45 +35,34 @@ describe("backup managed workspaces", () => {
     "backs up pre-Doctor state without rewriting schema %s",
     backupCase({ prefix: "backup-worktree-upgrade-" })(async (state, schemaVersion) => {
       const databasePath = resolveOpenClawStateSqlitePath(state.env);
-      const live = state.statePath("checkouts", "live");
-      const removed = state.statePath("checkouts", "removed");
-      await mkdirs(path.dirname(databasePath), live, removed);
-      await fs.writeFile(path.join(live, "source.txt"), "live checkout\n");
-      await fs.writeFile(path.join(removed, "source.txt"), "reused path\n");
+      await mkdirs(path.dirname(databasePath));
+      const liveFile = await state.writeText("checkouts/live/source.txt", "live checkout\n");
+      const reused = await state.writeText("checkouts/removed/source.txt", "reused path\n");
       createOwnedSqliteDatabase({ sqlitePath: databasePath, role: "global", schemaVersion });
       withDatabase(databasePath, (database) => {
-        database.exec(`CREATE TABLE state_leases (
-          scope TEXT NOT NULL
-        )`);
+        database.exec("CREATE TABLE state_leases (scope TEXT NOT NULL)");
         if (schemaVersion === 17) {
-          database.exec(`CREATE TABLE worktrees (
-            path TEXT NOT NULL, removed_at INTEGER
-          ) STRICT`);
-          for (const [root, removedAt] of [
-            [live, null],
-            [removed, 2],
-          ] as const) {
-            database
-              .prepare("INSERT INTO worktrees (path, removed_at) VALUES (?, ?)")
-              .run(root, removedAt);
-          }
+          database.exec("CREATE TABLE worktrees (path TEXT NOT NULL, removed_at INTEGER) STRICT");
+          const insert = database.prepare("INSERT INTO worktrees (path, removed_at) VALUES (?, ?)");
+          insert.run(path.dirname(liveFile), null);
+          insert.run(path.dirname(reused), 2);
         }
       });
+      const workspace = state.statePath("worktree-projections");
+      await state.writeConfig({ agents: { defaults: { workspace } } });
       const original = await fs.readFile(databasePath);
-      const archive = await createBackupArchive({
-        output: state.path("backup.tar.gz"),
-        includeWorkspace: false,
-      });
+      await fs.mkdir(workspace, { mode: 0o111 });
+      const archive = await createVerifiedBackup(state).finally(() => fs.chmod(workspace, 0o700));
       const restored = await restoreBackup(state, archive);
       const restoredPath = (source: string) =>
         path.join(restored.targetPath, buildBackupArchivePath(archive.archiveRoot, source));
       const readRestored = (source: string) => fs.readFile(restoredPath(source), "utf8");
       if (schemaVersion === 17) {
-        await expectAbsent(restoredPath(path.join(live, "source.txt")));
+        await expectAbsent(restoredPath(liveFile));
       } else {
-        await expect(readRestored(path.join(live, "source.txt"))).resolves.toBe("live checkout\n");
+        await expect(readRestored(liveFile)).resolves.toBe("live checkout\n");
       }
-      await expect(readRestored(path.join(removed, "source.txt"))).resolves.toBe("reused path\n");
+      await expect(readRestored(reused)).resolves.toBe("reused path\n");
       expectDatabaseRows(restoredPath(databasePath), "PRAGMA user_version", [
         { user_version: schemaVersion },
       ]);
@@ -93,10 +83,8 @@ describe("backup managed workspaces", () => {
       await mkdirs(protectedAgent, credentials);
       await fs.writeFile(includePath, JSON.stringify({ identity: { name: "Kept" } }));
       await fs.writeFile(path.join(credentials, "credential.txt"), "synthetic credential\n");
-      Object.assign(state.envVars, {
-        OPENCLAW_INCLUDE_ROOTS: oldRoot,
-        OPENCLAW_OAUTH_DIR: credentials,
-      });
+      state.envVars.OPENCLAW_INCLUDE_ROOTS = oldRoot;
+      state.envVars.OPENCLAW_OAUTH_DIR = credentials;
       state.applyEnv();
       await state.writeConfig({
         agents: {
@@ -154,21 +142,32 @@ describe("backup managed workspaces", () => {
   );
 
   it.each([false, true])(
-    "keeps the existing full-backup selection and resolves registered aliases (includeWorkspace=%s)",
+    "selects registered aliases and retained sandbox copies (includeWorkspace=%s)",
     backupCase({ prefix: "backup-worktree-alias-" })(async (state, includeWorkspace) => {
-      const root = state.statePath("worktrees", "chat");
+      const src = await state.writeText("worktrees/chat/source.txt", "managed source");
       const alias = state.statePath("chat-alias");
-      await fs.mkdir(root, { recursive: true });
-      await fs.writeFile(path.join(root, "source.txt"), "managed source\n");
-      await fs.symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
+      const root = "worktree-projections";
+      const id = "00000000-0000-4000-8000-000000000001";
+      const copy = await state.writeText(`${root}/${id}/workspace/copy.txt`, "copy");
+      const worktreeId = "00000000-0000-4000-8000-000000000002";
+      const kept = await state.writeText("ordinary/data.txt", "keep");
+      const link = state.statePath(root, "00000000-0000-4000-8000-000000000003", "workspace");
+      await mkdirs(path.dirname(link));
+      const kind = process.platform === "win32" ? "junction" : "dir";
+      await fs.symlink(path.dirname(kept), link, kind);
+      const row = localWorkspaceProjectionFixture(worktreeId, state.statePath(root));
+      await withLocalWorkspaceStore({ worktreeId, env: state.env }, (store) => store.create(row));
+      const edit = await state.writeText(`${root}/${worktreeId}/workspace/edit.txt`, "keep");
+      await fs.symlink(path.dirname(src), alias, kind);
       await insertRegistryWorktree(state.env, record(state.root, "aliased", alias));
       await closeStateDatabaseForTest();
-      const archive = await createVerifiedBackup(state, { includeWorkspace });
-      const entries = await listArchiveEntries(archive.archivePath);
-      for (const source of [path.join(root, "source.txt"), alias]) {
-        expect(entries.includes(buildBackupArchivePath(archive.archiveRoot, source))).toBe(
-          includeWorkspace,
-        );
+      const { archiveRoot, archivePath } = await createVerifiedBackup(state, { includeWorkspace });
+      const entries = await listArchiveEntries(archivePath);
+      for (const file of [edit, kept]) {
+        expect(entries).toContain(buildBackupArchivePath(archiveRoot, file));
+      }
+      for (const file of [src, alias, copy]) {
+        expect(entries.includes(buildBackupArchivePath(archiveRoot, file))).toBe(includeWorkspace);
       }
     }),
   );

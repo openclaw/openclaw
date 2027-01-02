@@ -761,9 +761,12 @@ const reviewedOperations = new Map([
     [
       {
         tier: "T3",
-        operations: ["createBackupSqliteSnapshotPlan.captureSource.capture.transform"],
+        operations: [
+          "createBackupSqliteSnapshotPlan.captureGlobalRegistry",
+          "createBackupSqliteSnapshotPlan.captureSource.capture.transform",
+        ],
         evidence:
-          "commands/backup.ts:55 calls backup-create.ts:314; createVerifiedSqliteSnapshot invokes this transform against its temporary backup image, never the live credential store. Doctor/update backup and developer reliability callers share that offline snapshot owner.",
+          "commands/backup.ts:55 calls backup-create.ts:314; createVerifiedSqliteSnapshot runs the transform and captureGlobalRegistry on the temporary backup image, never the live store. Doctor/update backup and developer reliability callers share that offline snapshot owner.",
       },
     ],
   ],
