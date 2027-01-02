@@ -22,6 +22,11 @@ export const pwAi = {
   getDocumentIdentitiesViaPlaywright: session.getDocumentIdentitiesViaPlaywright,
   getCurrentHistoryUrlViaPlaywright: session.getCurrentHistoryUrlViaPlaywright,
   getPageForTargetId: session.getPageForTargetId,
+  runPageEmulationTransitionForPage: <T>(
+    page: Parameters<typeof session.ensurePageState>[0],
+    signal: AbortSignal | undefined,
+    run: () => Promise<T>,
+  ) => state.runPageEmulationTransition({ state: session.ensurePageState(page), signal, run }),
   hasCachedPlaywrightBrowserConnection: session.hasCachedPlaywrightBrowserConnection,
   listPagesViaPlaywright: session.listPagesViaPlaywright,
   armDialogViaPlaywright: downloads.armDialogViaPlaywright,

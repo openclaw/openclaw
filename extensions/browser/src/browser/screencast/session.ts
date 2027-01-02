@@ -1,3 +1,4 @@
+import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CDPSession, Frame, Page } from "playwright-core";
 import { getPwAiModule } from "../pw-ai-module.js";
@@ -8,6 +9,10 @@ import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from 
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 const CONGESTED_ACK_DELAY_MS = 50;
+const SETTLE_STILL_DELAY_MS = 200;
+const SETTLE_STILL_MIN_QUALITY = 85;
+const MAX_SETTLED_SCALE = 2;
+const STILL_TRANSIENT_GUARD_MS = 250;
 const sessions = new Map<string, BrowserScreencastSession>();
 
 type ScreencastFrame = {
@@ -16,16 +21,32 @@ type ScreencastFrame = {
   metadata: {
     deviceWidth: number;
     deviceHeight: number;
+    pageScaleFactor?: number;
     scrollOffsetX: number;
     scrollOffsetY: number;
     timestamp?: number;
   };
+};
+type ScreencastViewport = {
+  url: string;
+  cssWidth: number;
+  cssHeight: number;
+  scrollX: number;
+  scrollY: number;
+};
+type ViewerSettledStill = {
+  viewport: ScreencastViewport;
+  sourceJpeg: Buffer;
+  capturedAtSec: number;
 };
 type ViewerRequester = {
   signal?: AbortSignal;
   isCurrent?: () => boolean;
   release?: () => void;
   trackWork?: <T>(work: Promise<T>) => Promise<T>;
+  maxWidth: number;
+  maxHeight: number;
+  settledStill?: ViewerSettledStill;
 };
 type ViewerIngress = Pick<ViewerRequester, "signal" | "isCurrent" | "trackWork">;
 
@@ -35,10 +56,20 @@ class BrowserScreencastSession {
   private readonly acknowledgements = new Set<ReturnType<typeof setTimeout>>();
   private pendingAck: (() => void) | undefined;
   private page?: Page;
+  private runEmulationTransition?: <T>(
+    page: Page,
+    signal: AbortSignal | undefined,
+    run: () => Promise<T>,
+  ) => Promise<T>;
   private capture?: { cdp: CDPSession; onFrame: (frame: ScreencastFrame) => void };
   private captureDrain: Promise<void> = Promise.resolve();
   closed = false;
   private navigationEpoch = 0;
+  private frameGeneration = 0;
+  private lastStillGeneration = 0;
+  private settleTimer?: ReturnType<typeof setTimeout>;
+  private stillInFlight = false;
+  private stillTransientGuardUntilMonoMs?: number;
   private checkedUrl?: string;
   private metadata?: { url: string; title: string };
   private passkeyPending = false;
@@ -142,6 +173,7 @@ class BrowserScreencastSession {
         return;
       }
       this.page = page;
+      this.runEmulationTransition = pw.runPageEmulationTransitionForPage;
       page.on("close", this.onTargetClosed);
       page.on("framenavigated", this.onNavigation);
       page.on("framedetached", this.onSelectFrameChanged);
@@ -358,22 +390,15 @@ class BrowserScreencastSession {
     if (url === undefined) {
       return;
     }
-    const header = Buffer.from(
-      JSON.stringify({
-        url,
-        cssWidth: frame.metadata.deviceWidth,
-        cssHeight: frame.metadata.deviceHeight,
-        scrollX: frame.metadata.scrollOffsetX,
-        scrollY: frame.metadata.scrollOffsetY,
-        ts: frame.metadata.timestamp,
-      }),
-      "utf8",
-    );
+    const viewport: ScreencastViewport = {
+      url,
+      cssWidth: frame.metadata.deviceWidth,
+      cssHeight: frame.metadata.deviceHeight,
+      scrollX: frame.metadata.scrollOffsetX,
+      scrollY: frame.metadata.scrollOffsetY,
+    };
     const jpeg = Buffer.from(frame.data, "base64");
-    const wire = Buffer.allocUnsafe(4 + header.length + jpeg.length);
-    wire.writeUInt32BE(header.length, 0);
-    header.copy(wire, 4);
-    jpeg.copy(wire, 4 + header.length);
+    const wire = this.encodeFrameWire({ ...viewport, ts: frame.metadata.timestamp }, jpeg);
     let acked = false;
     const ack = () => {
       if (this.pendingAck === ack) {
@@ -394,14 +419,52 @@ class BrowserScreencastSession {
           }),
       );
     };
+    const pageViewport = page.viewportSize?.();
+    if (
+      this.isTransientGuardActive() &&
+      pageViewport &&
+      (viewport.cssWidth !== pageViewport.width || viewport.cssHeight !== pageViewport.height)
+    ) {
+      ack();
+      return;
+    }
     let accepted = false;
+    let skippedSettledEcho = false;
+    let needsSettle = false;
+    let viewerUpdated = false;
     for (const ws of this.readyViewers) {
-      accepted = this.send(ws, wire, ack) || accepted;
+      const requester = this.viewers.get(ws);
+      if (!requester) {
+        continue;
+      }
+      if (this.isSettledStillEcho(requester, viewport, frame.metadata.timestamp, jpeg)) {
+        skippedSettledEcho = true;
+        continue;
+      }
+      const sent = this.send(ws, wire, ack);
+      if (sent) {
+        accepted = true;
+        viewerUpdated = true;
+        if (this.viewerMayWantDenserStill(requester, viewport, frame.metadata.pageScaleFactor)) {
+          needsSettle = true;
+        }
+      }
+    }
+    if (viewerUpdated) {
+      this.frameGeneration += 1;
+      this.clearSettleTimer();
     }
     if (accepted) {
+      if (needsSettle) {
+        this.scheduleSettledStill(cdp, viewport, jpeg, frame.metadata.timestamp);
+      }
       if (!acked) {
         this.pendingAck = ack;
       }
+      return;
+    }
+    if (skippedSettledEcho) {
+      ack();
       return;
     }
     const timer = setTimeout(() => {
@@ -410,6 +473,276 @@ class BrowserScreencastSession {
     }, CONGESTED_ACK_DELAY_MS);
     timer.unref();
     this.acknowledgements.add(timer);
+  }
+
+  private encodeFrameWire(meta: ScreencastViewport & { ts?: number }, jpeg: Buffer): Buffer {
+    const header = Buffer.from(JSON.stringify(meta), "utf8");
+    const wire = Buffer.allocUnsafe(4 + header.length + jpeg.length);
+    wire.writeUInt32BE(header.length, 0);
+    header.copy(wire, 4);
+    jpeg.copy(wire, 4 + header.length);
+    return wire;
+  }
+
+  private clearSettleTimer(): void {
+    if (this.settleTimer) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = undefined;
+    }
+  }
+
+  private clearViewerSettledStills(): void {
+    this.stillTransientGuardUntilMonoMs = undefined;
+    for (const requester of this.viewers.values()) {
+      requester.settledStill = undefined;
+    }
+  }
+
+  private isTransientGuardActive(): boolean {
+    const until = this.stillTransientGuardUntilMonoMs;
+    if (until === undefined) {
+      return false;
+    }
+    if (this.stillInFlight || performance.now() <= until) {
+      return true;
+    }
+    this.stillTransientGuardUntilMonoMs = undefined;
+    return false;
+  }
+
+  private sameViewport(a: ScreencastViewport, b: ScreencastViewport): boolean {
+    return (
+      a.url === b.url &&
+      a.cssWidth === b.cssWidth &&
+      a.cssHeight === b.cssHeight &&
+      a.scrollX === b.scrollX &&
+      a.scrollY === b.scrollY
+    );
+  }
+
+  private isSettledStillEcho(
+    requester: ViewerRequester,
+    viewport: ScreencastViewport,
+    frameTimestampSec: number | undefined,
+    jpeg: Buffer,
+  ): boolean {
+    const settled = requester.settledStill;
+    if (!settled) {
+      return false;
+    }
+    if (!this.sameViewport(settled.viewport, viewport)) {
+      requester.settledStill = undefined;
+      return false;
+    }
+    if (
+      (frameTimestampSec !== undefined && frameTimestampSec <= settled.capturedAtSec) ||
+      jpeg.equals(settled.sourceJpeg)
+    ) {
+      return true;
+    }
+    requester.settledStill = undefined;
+    return false;
+  }
+
+  private viewerMaxStillScale(requester: ViewerRequester, viewport: ScreencastViewport): number {
+    return Math.min(
+      MAX_SETTLED_SCALE,
+      requester.maxWidth / viewport.cssWidth,
+      requester.maxHeight / viewport.cssHeight,
+    );
+  }
+
+  private viewerMayWantDenserStill(
+    requester: ViewerRequester,
+    viewport: ScreencastViewport,
+    pageScaleFactor: number | undefined,
+  ): boolean {
+    if (!(viewport.cssWidth > 0 && viewport.cssHeight > 0)) {
+      return false;
+    }
+    if (pageScaleFactor !== undefined && Math.abs(pageScaleFactor - 1) > 0.01) {
+      return false;
+    }
+    const scale = this.viewerMaxStillScale(requester, viewport);
+    return Number.isFinite(scale) && scale > 1.05;
+  }
+
+  private scheduleSettledStill(
+    cdp: CDPSession,
+    viewport: ScreencastViewport,
+    sourceJpeg: Buffer,
+    ts: number | undefined,
+  ): void {
+    const epoch = this.navigationEpoch;
+    const generation = this.frameGeneration;
+    const timer = setTimeout(() => {
+      if (this.settleTimer === timer) {
+        this.settleTimer = undefined;
+      }
+      void this.trackWork(
+        this.captureSettledStill({ cdp, viewport, epoch, generation, sourceJpeg, ts }),
+      );
+    }, SETTLE_STILL_DELAY_MS);
+    timer.unref();
+    this.settleTimer = timer;
+  }
+
+  private async captureSettledStill(params: {
+    cdp: CDPSession;
+    viewport: ScreencastViewport;
+    epoch: number;
+    generation: number;
+    sourceJpeg: Buffer;
+    ts?: number;
+  }): Promise<void> {
+    const isStillCurrent = () =>
+      !this.closed &&
+      this.isCurrent() &&
+      this.capture?.cdp === params.cdp &&
+      this.navigationEpoch === params.epoch &&
+      this.frameGeneration === params.generation &&
+      this.checkedUrl === params.viewport.url &&
+      this.page?.url() === params.viewport.url;
+    if (this.stillInFlight || this.lastStillGeneration === params.generation || !isStillCurrent()) {
+      return;
+    }
+    const sourceMeta = await getImageMetadata(params.sourceJpeg).catch(() => null);
+    if (!isStillCurrent() || !sourceMeta?.width || !sourceMeta?.height) {
+      return;
+    }
+    const sourceScale = Math.max(
+      sourceMeta.width / params.viewport.cssWidth,
+      sourceMeta.height / params.viewport.cssHeight,
+    );
+    if (!Number.isFinite(sourceScale) || sourceScale <= 0) {
+      return;
+    }
+    const eligibleScales: number[] = [];
+    for (const ws of this.readyViewers) {
+      const requester = this.viewers.get(ws);
+      if (!requester || requester.settledStill) {
+        continue;
+      }
+      const viewerScale = this.viewerMaxStillScale(requester, params.viewport);
+      if (!Number.isFinite(viewerScale) || viewerScale <= sourceScale * 1.05) {
+        continue;
+      }
+      const targetW = Math.floor(params.viewport.cssWidth * viewerScale);
+      const targetH = Math.floor(params.viewport.cssHeight * viewerScale);
+      if (
+        targetW > sourceMeta.width &&
+        targetH > sourceMeta.height &&
+        targetW <= requester.maxWidth &&
+        targetH <= requester.maxHeight
+      ) {
+        eligibleScales.push(viewerScale);
+      }
+    }
+    if (eligibleScales.length === 0) {
+      return;
+    }
+    const targetScale = Math.min(...eligibleScales);
+    const clipScale = targetScale / sourceScale;
+    const page = this.page;
+    if (!page) {
+      return;
+    }
+    const viewportMatchesPage = () => {
+      const vp = page.viewportSize?.();
+      return (
+        !vp || (vp.width === params.viewport.cssWidth && vp.height === params.viewport.cssHeight)
+      );
+    };
+    this.stillInFlight = true;
+    let capturedData: string | undefined;
+    let capturedAtSec = params.ts ?? Date.now() / 1000;
+    try {
+      const runCapture = async () => {
+        if (!isStillCurrent() || !viewportMatchesPage()) {
+          return;
+        }
+        const attemptStartWallSec = Date.now() / 1000;
+        const attemptStartMonoMs = performance.now();
+        this.stillTransientGuardUntilMonoMs = Number.POSITIVE_INFINITY;
+        let result: unknown;
+        try {
+          result = await params.cdp.send("Page.captureScreenshot", {
+            format: "jpeg",
+            quality: Math.max(this.params.quality, SETTLE_STILL_MIN_QUALITY),
+            fromSurface: true,
+            clip: {
+              x: params.viewport.scrollX,
+              y: params.viewport.scrollY,
+              width: params.viewport.cssWidth,
+              height: params.viewport.cssHeight,
+              scale: clipScale,
+            },
+          });
+        } finally {
+          const attemptEndMonoMs = performance.now();
+          const attemptElapsedSec = Math.max(0, (attemptEndMonoMs - attemptStartMonoMs) / 1000);
+          const attemptEndWallSec = attemptStartWallSec + attemptElapsedSec;
+          if (this.stillTransientGuardUntilMonoMs === Number.POSITIVE_INFINITY) {
+            this.stillTransientGuardUntilMonoMs = attemptEndMonoMs + STILL_TRANSIENT_GUARD_MS;
+          }
+          capturedAtSec =
+            params.ts !== undefined && Math.abs(params.ts - attemptStartWallSec) > 5
+              ? params.ts
+              : attemptEndWallSec;
+        }
+        if (!isStillCurrent() || !viewportMatchesPage()) {
+          return;
+        }
+        const raw =
+          typeof result === "object" && result !== null && "data" in result
+            ? result.data
+            : undefined;
+        if (typeof raw === "string" && raw.length > 0) {
+          capturedData = raw;
+        }
+      };
+      if (this.runEmulationTransition) {
+        await this.runEmulationTransition(page, this.params.lifecycleSignal, runCapture);
+      } else {
+        await runCapture();
+      }
+    } catch {
+      capturedData = undefined;
+    } finally {
+      this.stillInFlight = false;
+    }
+    if (!capturedData || !isStillCurrent() || !viewportMatchesPage()) {
+      return;
+    }
+    const stillJpeg = Buffer.from(capturedData, "base64");
+    const stillMeta = await getImageMetadata(stillJpeg).catch(() => null);
+    if (
+      !isStillCurrent() ||
+      !stillMeta?.width ||
+      !stillMeta?.height ||
+      (stillMeta.width <= sourceMeta.width && stillMeta.height <= sourceMeta.height)
+    ) {
+      return;
+    }
+    this.lastStillGeneration = params.generation;
+    const wire = this.encodeFrameWire({ ...params.viewport, ts: params.ts }, stillJpeg);
+    for (const ws of this.readyViewers) {
+      const requester = this.viewers.get(ws);
+      if (
+        !requester ||
+        stillMeta.width > requester.maxWidth ||
+        stillMeta.height > requester.maxHeight
+      ) {
+        continue;
+      }
+      if (this.send(ws, wire)) {
+        requester.settledStill = {
+          viewport: params.viewport,
+          sourceJpeg: params.sourceJpeg,
+          capturedAtSec,
+        };
+      }
+    }
   }
 
   close(code?: number, reason?: string): Promise<void> {
@@ -445,6 +778,10 @@ class BrowserScreencastSession {
   private retireCapture(): Promise<void> {
     this.checkedUrl = undefined;
     this.navigationEpoch += 1;
+    this.frameGeneration += 1;
+    this.lastStillGeneration = 0;
+    this.clearSettleTimer();
+    this.clearViewerSettledStills();
     const capture = this.capture;
     this.capture = undefined;
     this.pendingAck = undefined;
@@ -488,7 +825,7 @@ export function attachBrowserScreencastViewer(
     return;
   }
   const key = `${params.profileName}:${params.targetId}`;
-  const requester = {
+  const requester: ViewerRequester = {
     signal: ingress?.signal
       ? params.requesterSignal
         ? AbortSignal.any([params.requesterSignal, ingress.signal])
@@ -497,6 +834,8 @@ export function attachBrowserScreencastViewer(
     isCurrent: () => params.isRequesterCurrent?.() !== false && ingress?.isCurrent?.() !== false,
     release: params.releaseRequester,
     trackWork: ingress?.trackWork,
+    maxWidth: params.maxWidth,
+    maxHeight: params.maxHeight,
   };
   let session = sessions.get(key);
   let previousDrain: Promise<void> | undefined;
