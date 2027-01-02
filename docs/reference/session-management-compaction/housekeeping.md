@@ -32,7 +32,7 @@ Config (`agents.defaults.compaction.memoryFlush`), full reference at [Agent defa
 The flush:
 
 - uses the active session model and its normal fallback chain. To keep memory extraction local, use a local session model and local fallbacks.
-- runs once per compaction cycle.
+- runs at most once per compaction cycle after a reply. A turn that compacts can save once more first, so input that arrived since that flush is kept.
 - runs only for embedded OpenClaw sessions. CLI backends and heartbeat turns skip it.
 - is skipped by Memory Core when the session workspace is read-only (`workspaceAccess: "ro"` or `"none"`).
 
