@@ -46,7 +46,7 @@ These variables are supported. Other `OPENCLAW_*` variables are internal and may
 
 **Precedence:** `OPENCLAW_HOME` > `$HOME` > `USERPROFILE` > Termux `PREFIX` home on Android > the OS home directory. `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and `OPENCLAW_GIT_DIR` still win over it.
 
-Service commands treat a changed home as isolated state, so they do not manage the account's Gateway service. For a second service, use the normal home and a named profile.
+Service commands treat a changed home as isolated state, so they do not manage the account's Gateway service. For a second service, use the normal home and a named profile. The node service is different: `openclaw node install` saves `OPENCLAW_HOME` for it. If your shell uses a different state directory than the installed node, reinstalling stops without changing the service, because the node would lose its pairing. To switch anyway, run `openclaw node uninstall`, then `openclaw node install`. Pair a node from that shell first if it has none. If the Gateway uses Cloudflare Access, also set its variables in that shell before you uninstall.
 
 **Example** (macOS LaunchDaemon):
 
@@ -121,7 +121,7 @@ Third-party plugins can add their own credential variables. See the plugin's doc
 | `OPENCLAW_DISABLE_BONJOUR`              | Force Bonjour advertising on (`0`) or off (`1`).                                                         |
 | `OPENCLAW_NO_AUTO_UPDATE`               | Disable automatic update checks, applies, and Gateway update telemetry with `1`.                         |
 | `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS`    | Allow trusted private-DNS `ws://` connections as a break-glass override.                                 |
-| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Allow multiple Gateway processes. Each still needs its own state directory.                              |
+| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Ignored. Each Gateway needs its own state directory, config file and port.                               |
 | `OPENCLAW_SKIP_CHANNELS`                | Start the Gateway without channel transports for troubleshooting.                                        |
 | `OPENCLAW_THEME`                        | Force the TUI palette to `light` or `dark`. Otherwise the TUI uses `COLORFGBG` if your terminal sets it. |
 
@@ -151,6 +151,10 @@ When you are signed in to ClawHub, OpenClaw reports the skills and plugins that 
 
 This also removes the analytics label from plugin searches in the Control UI and the label that says where a plugin install started. That label is sent even when you are not signed in. See [Telemetry controls](/gateway/telemetry#telemetry-controls). The older name `CLAWDHUB_DISABLE_TELEMETRY` still works.
 
+## uv package links
+
+OpenClaw ignores `UV_FIND_LINKS` in the workspace `.env`. If you rely on a local wheel directory or another package source, set `UV_FIND_LINKS` in the shell that starts OpenClaw or in the trusted global `.env` before restarting. Otherwise, uv may use a different source or fail to find a package.
+
 ## Yarn registry settings
 
 OpenClaw ignores `YARN_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `YARN_NPM_AUTH_TOKEN`, and `YARN_NPM_AUTH_IDENT` in workspace `.env` files. If you use a private registry, set them in the process environment or in the global `.env`, then restart OpenClaw. Otherwise Yarn may use its default registry or fail to authenticate.
@@ -169,6 +173,11 @@ Put them in any of the other [sources](#precedence-highest-to-lowest) instead. A
 Set `AZURE_OPENAI_RESOURCE_NAME` to a single DNS label, such as `my-resource`. For a custom endpoint, use `AZURE_OPENAI_BASE_URL` or model configuration.
 
 See [Workspace `.env` files](/gateway/security/secrets-and-storage#workspace-env-files) for the security rationale.
+
+Set `DOCKER_CONFIG` in the Gateway launcher environment, the global `.env`, or
+`env.vars` to choose a Docker client configuration directory. OpenClaw keeps
+existing service settings across reinstalls. Workspace `.env` files and
+per-command host exec overrides cannot set `DOCKER_CONFIG`.
 
 ## Config `env` block
 

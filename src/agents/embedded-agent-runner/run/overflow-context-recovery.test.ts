@@ -8,6 +8,7 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
+import { FailoverError } from "../../failover/error.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -188,6 +189,27 @@ describe("earlier-history rejection", () => {
     });
   const replaySafe = { replaySafe: true, hadPotentialSideEffects: false };
 
+  it.each([
+    { owner: "OpenClaw", ownsCompaction: false },
+    { owner: "the context engine", ownsCompaction: true },
+  ])("after a failed compaction by $owner", async ({ ownsCompaction }) => {
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-owner", async (input) => {
+      Object.assign(input.contextEngine.info, { ownsCompaction });
+      input.contextEngine.compact = async () => ({
+        ok: false,
+        compacted: false,
+        reason: "summary service unavailable",
+      });
+      const result = await recoverEmbeddedRunOverflow({
+        ...input,
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        prepareCompactedTranscriptRetry: async () => {},
+      });
+      expect(input.state.rejectedPrompt !== undefined).toBe(!ownsCompaction);
+      expect(JSON.stringify(result).includes("Use /reset (or /new)")).toBe(ownsCompaction);
+    });
+  });
+
   it("compacts once to the minimum tail, tells the person, and retries; a second rejection stays terminal", async () => {
     await withRecovery(SessionManager.inMemory("/tmp/workspace"), "run-rejected", async (input) => {
       const recorders: unknown[] = [];
@@ -303,6 +325,36 @@ describe("engine-requested compaction", () => {
         await compactForEngineRequest(recovery);
         expect(compact).toHaveBeenCalledTimes(2);
         expect(isEngineCompactionDeclined(runId)).toBe(true);
+      } finally {
+        clearBoundaryMaintenance(runId);
+      }
+    });
+  });
+});
+
+describe("summary hand-off", () => {
+  it("passes the refused summary on and leaves engine requests open when nothing is written", async () => {
+    const runId = "run-summary-hand-off";
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), runId, async (input) => {
+      try {
+        const compact = vi
+          .fn<ContextEngine["compact"]>()
+          .mockResolvedValue({ ok: true, compacted: false, reason: "every model refused" });
+        input.contextEngine.compact = compact;
+        const boundarySummaryFailure = new FailoverError("limited", { reason: "rate_limit" });
+
+        await expect(
+          compactForEngineRequest({
+            ...input,
+            attempt: makeAttemptResult({ boundarySummaryFailure }),
+          }),
+        ).resolves.toBe(false);
+
+        expect(
+          readCompactionAccountingRecorder(compact.mock.calls[0]?.[0].runtimeContext)
+            ?.primaryFailure,
+        ).toBe(boundarySummaryFailure);
+        expect(isEngineCompactionDeclined(runId)).toBe(false);
       } finally {
         clearBoundaryMaintenance(runId);
       }

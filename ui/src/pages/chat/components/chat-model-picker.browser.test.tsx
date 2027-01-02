@@ -380,6 +380,49 @@ it("focuses the filter on keyboard open and reopen, and returns Escape to the tr
   expect(params.onModelSelect).not.toHaveBeenCalled();
 });
 
+it("leaves modified arrows to native text editing in model search", async () => {
+  const { params, update, open } = mountPicker();
+  params.modelOptions = [
+    ...params.modelOptions,
+    modelOption("other", "gamma-mini", { label: "Gamma Mini" }),
+  ];
+  update();
+  const selectionAfter = async (input: HTMLInputElement, keys: string) => {
+    input.setSelectionRange(2, 2);
+    await userEvent.keyboard(keys);
+    return [input.selectionStart, input.selectionEnd];
+  };
+  const native = document.createElement("input");
+  native.type = "search";
+  native.value = "Gamma";
+  container.append(native);
+  native.focus();
+  const cases = [];
+  for (const modifier of ["Shift", "Control", "Alt", "Meta"]) {
+    for (const arrow of ["ArrowDown", "ArrowUp"]) {
+      const keys = `{${modifier}>}{${arrow}}{/${modifier}}`;
+      cases.push({ keys, expected: await selectionAfter(native, keys) });
+    }
+  }
+
+  await open();
+  const search = getSearch();
+  search.focus();
+  await userEvent.keyboard(native.value);
+  const gamma = option("other/gamma").id;
+  expect(search.getAttribute("aria-activedescendant")).toBe(gamma);
+  for (const { keys, expected } of cases) {
+    expect(await selectionAfter(search, keys), keys).toEqual(expected);
+    expect(search.getAttribute("aria-activedescendant"), keys).toBe(gamma);
+  }
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith(
+    "other/gamma-mini",
+    "main",
+    undefined,
+  );
+});
+
 it("preserves composition ownership and ordinary model-search keyboard behavior", async () => {
   const { picker, trigger, params, update, open, toggle } = mountPicker();
   const onModelSelect = vi.fn(async () => {});
@@ -1106,6 +1149,12 @@ it.each([
       ?.getAttribute("aria-selected"),
   ).toBe("true");
   expect(option(direct.value)).toBeVisible();
+  await userEvent.click(option(native.value));
+  expect(params.onModelSelect).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(picker.open).toBe(false));
+  params.selectedModelValue = direct.value;
+  update();
+  await open();
   await userEvent.click(option(native.value));
   expect(params.onModelSelect).toHaveBeenCalledWith(native.value, "main", undefined);
 });

@@ -11,7 +11,8 @@ runtime and a synthetic installer without installing a host Gateway service.
 --inline-browser uses a synthetic saved Gateway to exercise native child WebViews
 and requires xdotool for real pointer input.
 --window-chrome checks dragging, resizing, and window controls with xdotool and Openbox.
---gateway-switch checks saved connections, native windows and the private credential vault.
+--gateway-switch checks link registration in its own session, then saved connections,
+native windows and the private credential vault.
 --gateway-onboarding checks automatic first run and native authority under a Gateway base path.
 --quick-chat checks real Quick Chat streaming, disclosure, drafts and agent selection
 and requires a private gnome-keyring-daemon.
@@ -68,38 +69,38 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
         # the Ubuntu 22 and 24 AT-SPI API shapes.
         return Atspi.Text.get_text(text, 0, -1)
 
-    def nodes():
-        desktop = Atspi.get_desktop(0)
-        for index in range(desktop.get_child_count()):
-            owner = desktop.get_child_at_index(index)
-            if owner is None or owner.get_process_id() != app.pid:
-                continue
-            pending = [owner]
-            visited = 0
-            while pending:
-                node = pending.pop()
-                # A child can disappear while WebKit builds or replaces its tree.
-                if node is None:
-                    continue
-                visited += 1
-                if visited > 500:
-                    raise RuntimeError("First-run accessibility tree exceeded 500 nodes")
-                yield node
-                pending.extend(
-                    node.get_child_at_index(child)
-                    for child in range(node.get_child_count())
-                )
-
     def wait(label, role=None, *, prefix=False, predicate=None):
         deadline = time.monotonic() + 30
         last_error = None
         while time.monotonic() < deadline:
             if app.poll() is not None:
                 raise RuntimeError(f"Native app exited with {app.returncode} waiting for {label!r}")
+            last_headings.clear()
+            last_controls.clear()
+            last_error = None
             try:
-                last_headings.clear()
-                last_controls.clear()
-                for node in nodes():
+                desktop = Atspi.get_desktop(0)
+                pending = [(desktop, index) for index in reversed(range(desktop.get_child_count()))]
+            except GLib.Error as error:
+                last_error = error
+                pending = []
+            # After a restart WebKit can leave an inaccessible process ahead
+            # of a live window. Resolve one child at a time so a stale object
+            # cannot prevent the rest of this scan from reaching the button.
+            visited = 0
+            while pending:
+                parent, index = pending.pop()
+                try:
+                    node = parent.get_child_at_index(index)
+                    if node is None:
+                        continue
+                    if parent is desktop:
+                        if node.get_process_id() != app.pid:
+                            continue
+                        visited = 0
+                    visited += 1
+                    if visited > 500:
+                        raise RuntimeError("First-run accessibility tree exceeded 500 nodes")
                     name = node.get_name()
                     # WebKitGTK 2.50.4 emits shifted numeric AT-SPI roles. Ask it
                     # for the role name instead; the child locale is C.UTF-8.
@@ -136,10 +137,11 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
                     ):
                         print(f"Observed {label}", flush=True)
                         return node
-                last_error = None
-            except GLib.Error as error:
-                # WebKit can replace accessible objects during a screen transition.
-                last_error = error
+                    pending.extend((node, child) for child in range(node.get_child_count()))
+                except GLib.Error as error:
+                    last_error = error
+                    if time.monotonic() >= deadline:
+                        break
             time.sleep(0.1)
         raise RuntimeError(
             f"Timed out waiting for {label!r}; headings={sorted(last_headings)!r}; "
@@ -163,13 +165,13 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
 
     if inline_fixture is not None:
         if gateway_switch:
-            def restart(*arguments):
+            def restart(*arguments, executable=binary):
                 nonlocal app
                 app.terminate()
                 app.wait(timeout=10)
                 with Path("app.log").open("ab") as log:
                     app = subprocess.Popen(
-                        [str(binary), *arguments], stdin=subprocess.DEVNULL,
+                        [str(executable), *arguments], stdin=subprocess.DEVNULL,
                         stdout=log, stderr=subprocess.STDOUT,
                     )
                 inline_fixture.restarted_app = app
@@ -213,7 +215,7 @@ def interrupted(signum, _frame):
     raise RuntimeError(f"Native first-run smoke interrupted by signal {signum}")
 
 
-def drive(binary, *, remote_only, local_start_failure, inline_browser, window_chrome, gateway_switch, gateway_onboarding, quick_chat, desktop_sharing, artifacts_dir):
+def drive(binary, *, remote_only, local_start_failure, inline_browser, window_chrome, gateway_switch, gateway_onboarding, quick_chat, desktop_sharing, artifacts_dir, link_registration=False):
     try:
         import gi
 
@@ -278,10 +280,19 @@ def drive(binary, *, remote_only, local_start_failure, inline_browser, window_ch
         inline_fixture = WindowChromeFixture(artifacts_dir)
         inline_fixture.start()
     elif gateway_switch:
-        from gateway_switch import GatewaySwitchFixture
+        from gateway_switch import GatewaySwitchFixture, LinkRegistrationFixture
 
-        inline_fixture = GatewaySwitchFixture(artifacts_dir)
+        fixture = LinkRegistrationFixture if link_registration else GatewaySwitchFixture
+        inline_fixture = fixture(artifacts_dir)
         inline_fixture.start()
+        # Keep GTK resources available without importing the host's desktop
+        # entries or MIME preferences into the app or the test's URL openers.
+        share = Path.home() / "system-share"
+        share.mkdir()
+        for name in ("glib-2.0", "icons", "mime", "themes"):
+            (share / name).symlink_to(Path("/usr/share") / name)
+        os.environ["XDG_DATA_DIRS"] = str(share)
+        os.environ["XDG_CONFIG_DIRS"] = str(Path.home() / "system-config")
     elif gateway_onboarding or local_start_failure:
         from gateway_switch import GatewayOnboardingFixture
 
@@ -340,6 +351,7 @@ def main():
         "--artifacts-dir", type=Path,
         help="Retain a screenshot of the final native state (requires ImageMagick)",
     )
+    parser.add_argument("--link-registration", action="store_true", help=argparse.SUPPRESS)
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument(
         "--remote-only",
@@ -402,6 +414,8 @@ def main():
         if not all(os.access(f"/usr/bin/{tool}", os.X_OK) for tool in ("import", "identify")):
             parser.error("Screenshot capture requires ImageMagick's import and identify")
 
+    if args.link_registration and not (args.driver and args.gateway_switch):
+        parser.error("Link registration is a Gateway switch driver phase")
     if args.driver:
         drive(
             binary,
@@ -410,6 +424,7 @@ def main():
             inline_browser=args.inline_browser,
             window_chrome=args.window_chrome,
             gateway_switch=args.gateway_switch,
+            link_registration=args.link_registration,
             gateway_onboarding=args.gateway_onboarding,
             quick_chat=args.quick_chat,
             desktop_sharing=args.desktop_sharing,
@@ -419,6 +434,14 @@ def main():
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, interrupted)
+    # The registration matrix restarts the desktop hundreds of times. Give
+    # it its own HOME, bus and bounded driver before the storage scenario.
+    if args.gateway_switch:
+        run_driver(args, binary, link_registration=True)
+    run_driver(args, binary)
+
+
+def run_driver(args, binary, *, link_registration=False):
     with tempfile.TemporaryDirectory(prefix="openclaw-first-run-") as directory:
         root = Path(directory)
         # Allowlisting drops CLI/config overrides, credentials and existing desktop state.
@@ -474,9 +497,15 @@ def main():
             command.append("--quick-chat")
         if args.desktop_sharing:
             command.append("--desktop-sharing")
-        if args.artifacts_dir:
-            command.extend(["--artifacts-dir", str(args.artifacts_dir)])
+        artifacts = args.artifacts_dir
+        if link_registration:
+            command = ["dbus-run-session", "--", *command, "--link-registration"]
+            if artifacts:
+                artifacts = artifacts / "registration"
+        if artifacts:
+            command.extend(["--artifacts-dir", str(artifacts)])
         command.append(str(binary))
+        started = time.monotonic()
         worker = subprocess.Popen(
             command,
             cwd=root,
@@ -484,6 +513,7 @@ def main():
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+        scenario = "Link registration" if link_registration else "Native first-run"
         passed = False
         try:
             try:
@@ -491,10 +521,12 @@ def main():
                 timeout = 240 if args.desktop_sharing else 120
                 code = worker.wait(timeout=timeout)
             except subprocess.TimeoutExpired as error:
-                raise RuntimeError(f"Native first-run driver exceeded {timeout} seconds") from error
+                raise RuntimeError(f"{scenario} driver exceeded {timeout} seconds") from error
             if code:
-                raise RuntimeError(f"Native first-run driver exited with {code}")
+                raise RuntimeError(f"{scenario} driver exited with {code}")
             passed = True
+            if args.gateway_switch:
+                print(f"{scenario} driver finished in {time.monotonic() - started:.3f}s", flush=True)
         finally:
             try:
                 try:

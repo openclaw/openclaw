@@ -1,16 +1,22 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { otelTraceConfig } from "../../test/e2e/qa-lab/runtime/otel-runtime.test-support.js";
+import { startLocalOtlpReceiver } from "../../test/e2e/qa-lab/runtime/otel-test-support.js";
 import {
   closeHttpServer,
   listenLoopback,
   readRequestText,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { resolvePendingFinalDeliveryCompletion } from "../auto-reply/reply/pending-final-delivery.js";
 import { cliRecoveryEntrypoints } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
@@ -20,9 +26,15 @@ import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
 import { migrateLegacyDesktopStreamOptOuts } from "../infra/device-pairing-node-desktop-migration.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { markFinal } from "../infra/outbound/delivery-completion.shard-test-support.js";
@@ -34,6 +46,7 @@ import { refreshCostUsageCacheForAgent } from "../infra/session-cost-usage-aggre
 import { resetLogger } from "../logging/logger.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { createExporterDiagnosticsForTest } from "../plugins/service-diagnostics.test-support.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
 import type { SessionsUsageResult } from "../shared/usage-types.js";
@@ -43,6 +56,7 @@ import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-rea
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../state/openclaw-state-worker-store.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
@@ -570,9 +584,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     },
   );
 
-  it("serves recorded session usage over WebSocket on PostgreSQL", async () => {
-    const current = await fixture();
-    await using resources = new AsyncDisposableStack();
+  async function startSessionGateway(resources: AsyncDisposableStack) {
     const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     const token = "postgres-bootstrap-synthetic-token";
     const gateway = await startClaimedGateway(claim, () =>
@@ -582,7 +594,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         controlUiEnabled: false,
       }),
     );
-    resources.defer(() => gateway.close({ reason: "PostgreSQL usage test complete" }));
+    resources.defer(() => gateway.close({ reason: "PostgreSQL session test complete" }));
     await gateway.startupSettled;
     const gatewayClient = await connectGatewayClient({
       url: `ws://127.0.0.1:${claim.port}`,
@@ -590,6 +602,108 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       scopes: ["operator.admin"],
     });
     resources.defer(() => disconnectGatewayClient(gatewayClient));
+    return gatewayClient;
+  }
+
+  it("exports a blocked session write with separate PostgreSQL phases over OTLP", async () => {
+    const current = await fixture();
+    await using resources = new AsyncDisposableStack();
+    const gateway = await startSessionGateway(resources);
+    const key = "agent:main:postgres-trace";
+    const sessionId = randomUUID();
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: key, storePath },
+      { sessionId, updatedAt: Date.now() },
+    );
+    const anchor = await readPostgresAnchor(current, storePath);
+    if (!anchor) {
+      throw new Error("Missing PostgreSQL agent anchor");
+    }
+    const { createDiagnosticsOtelService } = await loadBundledPluginFacade<{
+      createDiagnosticsOtelService: () => import("../plugins/plugin-registration.types.js").OpenClawPluginService;
+    }>({ pluginId: "diagnostics-otel", artifactBasename: "runtime-api.ts" });
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    resources.defer(() => receiver.close());
+    const { diagnostics, lease } = createExporterDiagnosticsForTest("diagnostics-otel");
+    resources.defer(() => lease.revoke());
+    const original = areDiagnosticsEnabledForProcess();
+    setDiagnosticsEnabledForProcess(true);
+    resources.defer(() => setDiagnosticsEnabledForProcess(original));
+    const service = createDiagnosticsOtelService();
+    const ctx = {
+      config: {
+        diagnostics: otelTraceConfig(
+          { tracesEndpoint: "http://127.0.0.1:" + port + "/v1/traces" },
+          1,
+          1000,
+        ),
+      },
+      stateDir: current.stateDir,
+      logger: { info() {}, warn() {}, error() {} },
+      internalDiagnostics: diagnostics,
+    };
+    await service.start(ctx);
+    resources.defer(() => service.stop?.(ctx));
+    await client.query("BEGIN");
+    try {
+      await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+        createHash("sha256").update(anchor.storeId).digest().readBigInt64BE(),
+      ]);
+      const write = gateway.request("sessions.patch", {
+        key,
+        agentId: "main",
+        expectedSessionId: sessionId,
+        label: "Trace timing",
+      });
+      await awaitGateBeforeSettlement(
+        expect
+          .poll(
+            async () =>
+              (
+                await client.query(
+                  "SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+                )
+              ).rowCount,
+            { timeout: 10000 },
+          )
+          .toBeGreaterThan(0),
+        write,
+        "session write did not wait for the agent lock",
+      );
+      await client.query("COMMIT");
+      await write;
+    } finally {
+      if (client.getTransactionStatus() !== "I") {
+        await client.query("ROLLBACK");
+      }
+    }
+    await waitForDiagnosticEventsDrained();
+    await resources.disposeAsync();
+    const dispatch = receiver.capturedSpans.find(
+      (span) =>
+        span.name === "openclaw.gateway.rpc.dispatch" &&
+        span.attributes["openclaw.gateway.rpc.method"] === "sessions.patch",
+    );
+    expect(dispatch?.spanId).toBeTruthy();
+    const request = receiver.capturedSpans.find(
+      (span) =>
+        span.name === "openclaw.postgresql.request" &&
+        span.traceId === dispatch?.traceId &&
+        span.attributes["openclaw.postgresql.store"] === "agent" &&
+        span.parentSpanId === dispatch?.spanId &&
+        span.attributes["openclaw.sqlite.request_class"] === "session.entries.replace",
+    );
+    for (const phase of ["lock_wait_ms", "statement_ms", "commit_ms"]) {
+      expect(request?.attributes["openclaw.postgresql." + phase], phase).toBeGreaterThan(0);
+    }
+  }, 90_000);
+
+  it("serves recorded session usage over WebSocket on PostgreSQL", async () => {
+    const current = await fixture();
+    await using resources = new AsyncDisposableStack();
+    const gatewayClient = await startSessionGateway(resources);
     const sessionKey = "agent:main:postgres-usage";
     const sessionId = "postgres-usage";
     const scope = {
@@ -660,6 +774,94 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         {},
       );
       expect(agents.map(({ id }) => id)).toContain("helper");
+    });
+  }, 90_000);
+
+  it("updates old machine chats when the Gateway starts on PostgreSQL", async () => {
+    const current = await fixture();
+    const startGateway = async () => {
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      return await startClaimedGateway(claim, () =>
+        startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token: "postgres-bootstrap-synthetic-token" },
+          controlUiEnabled: false,
+        }),
+      );
+    };
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      const firstGateway = await startGateway();
+      try {
+        await firstGateway.startupSettled;
+        // Keep startup orphan retirement from removing the migration fixtures.
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+        for (const sessionId of ["active", "reclaimed", "failed", "local"]) {
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: `agent:main:${sessionId}`, storePath },
+            { sessionId, updatedAt: Date.now() },
+          );
+        }
+      } finally {
+        await firstGateway.close({ reason: "PostgreSQL schema created" });
+      }
+      await closeOpenClawAgentDatabasesAsync(current.stateDir);
+      await closeStateDatabaseForTest();
+      const anchor = await readPostgresAnchor(current);
+      if (!anchor) {
+        throw new Error("Gateway start did not open shared state");
+      }
+      const schema = quoteIdentifier(anchor.namespace);
+      await queryRows(
+        `INSERT INTO ${schema}.worker_environments (
+          environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
+          state, created_at_ms, updated_at_ms, state_changed_at_ms
+        ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3),
+          ('env-live', 'device', 'laptop', $1, 'op-live', 'failed', 1, 2, 3)`,
+        [JSON.stringify({ provider: "device", settings: {}, executionMode: "worker-turn" })],
+      );
+      await queryRows(
+        `INSERT INTO ${schema}.worker_session_placements (
+          session_id, agent_id, session_key, execution_mode, state, environment_id,
+          transition_generation, active_owner_epoch, workspace_base_manifest_ref,
+          remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
+          state_changed_at_ms, terminal_at_ms
+        ) VALUES
+          ('active', 'main', 'agent:main:active', 'worker-turn', 'active', 'env-live',
+            4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, NULL),
+          ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
+            4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
+          ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
+            4, 3, NULL, NULL, NULL, 'worker lost', 1, 2, 3, 5),
+          ('local', 'main', 'agent:main:local', NULL, 'local', NULL,
+            0, NULL, NULL, NULL, NULL, NULL, 1, 2, 3, NULL)`,
+        [],
+      );
+      clearSecretsRuntimeSnapshot();
+      resetConfigRuntimeState();
+      resetDatabaseEngineSelectionForTest();
+      const gateway = await startGateway();
+      try {
+        await gateway.startupSettled;
+        expect(getDatabaseProcessRole()).toBe("gateway");
+        expect(
+          await queryRows(
+            `SELECT session_id AS id, execution_mode AS mode FROM ${schema}.worker_session_placements
+             UNION ALL
+             SELECT environment_id, profile_snapshot_json::jsonb ->> 'executionMode'
+             FROM ${schema}.worker_environments ORDER BY id`,
+            [],
+          ),
+        ).toEqual([
+          { id: "active", mode: "remote-exec" },
+          { id: "env-live", mode: "remote-exec" },
+          { id: "env-old", mode: "worker-turn" },
+          { id: "failed", mode: null },
+          { id: "local", mode: null },
+          { id: "reclaimed", mode: "worker-turn" },
+        ]);
+      } finally {
+        await gateway.close({ reason: "PostgreSQL old chat test complete" });
+      }
     });
   }, 90_000);
 

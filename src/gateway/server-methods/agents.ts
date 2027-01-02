@@ -154,7 +154,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         diagnostics?.mark("inference");
         preparation = await prepareAgentOnboarding(options, identity.agentId, params);
       } catch (error) {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
+        const accountProblem =
+          error instanceof Error && "accountProblem" in error && error.accountProblem === true;
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            formatErrorMessage(error),
+            accountProblem ? { details: { accountProblem } } : undefined,
+          ),
+        );
         return;
       }
     }
@@ -189,7 +199,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         application.attach({}),
       );
       if (result.status === "error") {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, result.message));
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            result.message,
+            result.reason === "invalid-workspace"
+              ? { details: { mutationAccepted: false } }
+              : undefined,
+          ),
+        );
         return;
       }
       diagnostics?.mark("reviveDatabases");

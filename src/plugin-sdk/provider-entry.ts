@@ -128,7 +128,8 @@ type SingleProviderPluginDefinition = {
   auth?: SingleProviderPluginApiKeyAuthOptions[];
   manifestAuth?: ManifestProviderAuthOptions;
   extraAuth?: ProviderAuthMethod[];
-  catalog: SingleProviderPluginCatalogOptions;
+  catalog: SingleProviderPluginCatalogOptions &
+    Pick<ProviderPluginCatalog, "getUnlistedConfiguredModelIds">;
 } & Omit<
   ProviderPlugin,
   "id" | "label" | "docsPath" | "aliases" | "envVars" | "auth" | "catalog" | "staticCatalog"
@@ -365,6 +366,9 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
                 : result;
             },
           };
+        }
+        if (provider.catalog.getUnlistedConfiguredModelIds) {
+          catalog.getUnlistedConfiguredModelIds = provider.catalog.getUnlistedConfiguredModelIds;
         }
         const manifestStaticProvider =
           "run" in provider.catalog

@@ -1,5 +1,7 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
+import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteWithYieldingAdmission } from "../../state/openclaw-agent-db-transaction.js";
@@ -9,7 +11,11 @@ import {
   withOpenClawAgentDatabaseRuntime,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
-import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
+import {
+  captureOpenClawAgentDatabaseExecution,
+  captureOpenClawAgentDatabaseExecutionAsync,
+} from "../../state/openclaw-agent-execution.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
 import type {
   RecordInboundSessionMetaParams,
@@ -66,6 +72,7 @@ import { buildInboundSessionCreationStamp } from "./session-entry-provenance.js"
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import {
+  canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
@@ -406,14 +413,40 @@ async function patchSqliteSessionEntrySnapshot(
       : operation();
   };
   let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
+  const captureWorker = useWorker && !options.retainedExecution;
   const creatingExecution =
-    useWorker && !options.retainedExecution && targetIdentity.key.startsWith("path:")
+    captureWorker && targetIdentity.key.startsWith("path:")
       ? captureOpenClawAgentDatabaseExecution(databaseOptions, {
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
+  const chatKeys =
+    useWorker &&
+    getDatabaseEngineInput("agent") &&
+    !canPrepareSessionPredicates(options.workerGuard?.source)
+      ? params.selection.kind === "entry"
+        ? [sessionKey]
+        : [sessionKey, ...params.selection.target.storeKeys]
+      : undefined;
+  const shutdownCapture =
+    captureWorker &&
+    !creatingExecution &&
+    typeof params.update !== "function" &&
+    params.update.kind === "lifecycle" &&
+    typeof captured?.databaseIdentity === "string" &&
+    isGatewayRestartDraining()
+      ? captureOpenClawAgentDatabaseExecutionAsync(
+          databaseOptions,
+          toAgentExecutionConstraints(targetIdentity),
+        ).then(
+          (execution) => ({ execution }),
+          (error: unknown) => ({ error }),
+        )
+      : undefined;
+  let queuedExecution = creatingExecution;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
+      chatKeys,
       database: { ...databaseOptions, path: databasePath },
       expectedCreationIdentity: targetIdentity,
       databaseIdentity:
@@ -428,7 +461,7 @@ async function patchSqliteSessionEntrySnapshot(
       },
       shouldCommit: options.shouldCommit,
       preparedSource: source,
-      retainedExecution: options.retainedExecution ?? creatingExecution,
+      retainedExecution: options.retainedExecution ?? queuedExecution,
       reduction:
         typeof params.update === "function"
           ? undefined
@@ -459,11 +492,31 @@ async function patchSqliteSessionEntrySnapshot(
       return result.entry;
     });
   const sourceAssertion = options.workerGuard?.source;
+  const stop =
+    options.readStopActivity &&
+    typeof params.update !== "function" &&
+    params.update.kind === "lifecycle"
+      ? { lifecycle: params.update.lifecycle, readActivity: options.readStopActivity }
+      : undefined;
   const pendingCommit = runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
+      if (stop) {
+        stop.lifecycle.visibleActivityAt = await stop.readActivity();
+      }
       if (useWorker) {
+        if (shutdownCapture) {
+          const result = await shutdownCapture;
+          if ("error" in result) {
+            throw result.error;
+          }
+          queuedExecution = result.execution;
+        }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
+        if (chatKeys && (source.checks.length || source.transaction)) {
+          await source.release?.();
+          throw new Error("Session source changed during patch admission");
+        }
         const locality: "same-store" | "cross-store" =
           !source.nativeSource &&
           source.checks.every(
@@ -586,12 +639,21 @@ async function patchSqliteSessionEntrySnapshot(
       ? "foreground-reentrant"
       : "foreground",
     options.signal,
+    chatKeys,
+    stop ? "stop" : undefined,
   );
   let committed: SessionEntry | null;
   try {
     committed = await pendingCommit;
   } finally {
-    await creatingExecution?.release();
+    if (shutdownCapture) {
+      const result = await shutdownCapture;
+      if ("execution" in result) {
+        await result.execution.release();
+      }
+    } else {
+      await creatingExecution?.release();
+    }
   }
   if (writtenSource) {
     kickSessionEntryMaintenanceAfterWrite({
@@ -628,6 +690,10 @@ export async function recordInboundSessionMeta(
     {
       kind: "inbound-metadata",
       sessionKey: input.sessionKey,
+      expected: input.expectedOccurrence && {
+        sessionId: input.expectedOccurrence.sessionId,
+        lifecycleRevision: input.expectedOccurrence.lifecycleRevision,
+      },
       metadata,
       creation: buildInboundSessionCreationStamp(input.ctx),
     },

@@ -29,7 +29,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plugin-ids.js";
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
@@ -277,7 +277,8 @@ function resolveHooksReportTarget(config: OpenClawConfig, rawAgentId?: string) {
   if (rawAgentId !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  const requestedAgentId = requested ? normalizeAgentId(requested) : undefined;
+  const normalized = requested ? normalizeAgentIdSelectorStrict(requested) : undefined;
+  const requestedAgentId = normalized?.ok ? normalized.value : requested;
   if (requestedAgentId) {
     resolveConfiguredAgentId(config, requestedAgentId);
   }
@@ -324,15 +325,25 @@ async function loadHooksReport<T>(
 ): Promise<T | undefined> {
   const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
-  const target = resolveHooksReportTarget(config, agentId);
-  const { callGateway } = await import("../gateway/call.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const requested = agentId?.trim();
+  const local = await isImplicitLocalGatewayTarget({ config });
+  const explicit = local || !requested ? undefined : normalizeAgentIdSelectorStrict(requested);
+  let target: HooksReportTarget | undefined;
+  let rpcAgentId: string;
+  if (explicit?.ok) {
+    rpcAgentId = explicit.value;
+  } else {
+    target = resolveHooksReportTarget(config, agentId);
+    rpcAgentId = target.agentId;
+  }
   let report: HookStatusReport;
   try {
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
       signal,
-      params: { agentId: target.agentId },
+      params: { agentId: rpcAgentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
@@ -342,6 +353,7 @@ async function loadHooksReport<T>(
       return undefined;
     }
     if (
+      !target ||
       !(await canFallbackToImplicitLocalGateway({
         config,
         error,
@@ -353,7 +365,15 @@ async function loadHooksReport<T>(
     }
     return withHooksReport(config, target, consume);
   }
-  return signal?.aborted ? undefined : consume(report);
+  if (signal?.aborted) {
+    return undefined;
+  }
+  if (!Array.isArray(report?.hooks)) {
+    throw hooksCliFailure(
+      "Gateway hooks.status reply did not include a hooks array. Try again, or contact the Gateway admin if the problem persists.",
+    );
+  }
+  return consume(report);
 }
 
 function resolveHookSelection(
@@ -494,10 +514,13 @@ export function registerHooksCli(program: Command): void {
       .command(`${enabled ? "enable" : "disable"} <name>`)
       .description(enabled ? "Enable a hook" : "Disable a hook")
       .option("--agent <id>", "Agent id whose workspace to inspect")
-      .action(async (name, _opts: { agent?: string }, command: Command) =>
-        runOneShotHooksCliAction(async () => {
+      .option("--json", "Output as JSON", false)
+      .action(async (name, opts: HooksReportOptions, command: Command) => {
+        const json = hasJsonOutput(opts);
+        const failureOwner = json ? "root" : "command";
+        return runOneShotHooksCliAction(async () => {
           const agentId = resolveOptionFromCommand<string>(command, "agent");
-          return await runWithLocalStateOwner({
+          const selectedHook = await runWithLocalStateOwner({
             method: `hooks.${enabled ? "enable" : "disable"}`,
             params: {},
             target: `hook "${name}"`,
@@ -543,21 +566,26 @@ export function registerHooksCli(program: Command): void {
                         },
                       },
                     };
-                    return { nextConfig, result: { name: hook.name, emoji: hook.emoji } };
+                    return { nextConfig, result: hook };
                   }),
               });
-              const selectedHook = expectDefined(committed.result, "hook mutation result");
-              const prefix = enabled
-                ? `${theme.success("✓")} Enabled hook:`
-                : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
-              const formattedName = selectedHook.emoji
-                ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
-                : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
-              defaultRuntime.log(`${prefix} ${formattedName}`);
+              return expectDefined(committed.result, "hook mutation result");
             },
           });
-        }),
-      );
+          if (json) {
+            const { name: hookName, hookKey } = selectedHook;
+            defaultRuntime.writeJson({ name: hookName, hookKey, enabled });
+            return;
+          }
+          const prefix = enabled
+            ? `${theme.success("✓")} Enabled hook:`
+            : theme.warn(decorativePrefix("⏸", "Disabled hook:"));
+          const formattedName = selectedHook.emoji
+            ? `${terminalText`${selectedHook.emoji} `}${theme.command(terminalText`${selectedHook.name}`)}`
+            : decorativePrefix("🔗", theme.command(terminalText`${selectedHook.name}`));
+          defaultRuntime.log(`${prefix} ${formattedName}`);
+        }, failureOwner);
+      });
   }
 
   hooks

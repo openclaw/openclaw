@@ -1,10 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sql, type Selectable } from "kysely";
-import {
-  createSqliteQueryCache,
-  executeSqliteQuerySync,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -24,6 +20,7 @@ import {
 import { resolveConversationInDatabase } from "./session-accessor.sqlite-conversation-read.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type ConversationDeliveryRow = Selectable<
   OpenClawAgentKyselyDatabase["conversation_deliveries"]
@@ -82,7 +79,7 @@ function mapRow(row: ConversationDeliveryRow): ConversationDeliveryRecord {
   };
 }
 
-const operationQuery = createSqliteQueryCache((database: EngineConnection) => {
+const operationQuery = createTranscriptQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   return prepareSqliteQuerySync<string, ConversationDeliveryRow>(database, (parameter) =>
     db

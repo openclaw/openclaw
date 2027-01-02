@@ -54,7 +54,7 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 1. OpenClaw sends an HTTP GET with a Chrome-like User-Agent. It blocks private and internal hosts, and checks every redirect.
 2. It extracts the main content with Readability.
 3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl when one is available.
-4. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
+4. It caches results for 15 minutes by default. If a direct download is interrupted, `web_fetch` skips caching the partial response so you can retry the same URL. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
 
 If a fetch takes more than five seconds, the channel shows
 `Fetching page content...`.
@@ -223,7 +223,8 @@ When content exceeds the inline limit, the result includes `spill.path` and a
 **Full output** location. Use `read` with that path and bounded `offset`/`limit`
 to get the rest, including the rest of a document Firecrawl extracted. Saved
 output keeps the untrusted-content warning and is capped at 2,000,000 characters;
-`spill.truncated` marks an incomplete save.
+`spill.truncated` marks an incomplete save. Outside
+sandboxes, it is [removed after 30 days without activity](/tools#large-tool-results) in the conversation.
 
 This also works in local Docker and Podman sandboxes. Some other sandbox backends cannot
 save the file; the result then says full output is unavailable.

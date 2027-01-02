@@ -47,6 +47,7 @@ const attrs = new Set([
   "data-file-kind",
   "data-file-line",
   "data-file-path",
+  "data-file-document-relative",
   "data-template-package",
   "aria-haspopup",
   "aria-label",
@@ -92,7 +93,7 @@ export function renderMarkdownTokens(
     if (className && attributePolicy.isValidAttribute("code", "class", className)) {
       code.className = className;
     }
-    if (highlighted !== null) {
+    if (highlighted !== null && highlighted.includes("hljs-")) {
       const fragment = (highlightSanitizer ??= DOMPurify(window)).sanitize(highlighted, {
         ALLOWED_TAGS: ["span"],
         ALLOWED_ATTR: ["class"],
@@ -347,7 +348,7 @@ export function renderMarkdownTokens(
           parent.append("\n");
         }
       }
-      const node = element(token.tag);
+      const node = document.createElement(token.tag);
       for (const [name, value] of token.attrs || []) {
         if (
           !attrs.has(name) ||

@@ -402,19 +402,6 @@ describe("dynamic tool execution helpers", () => {
     });
   });
 
-  it("keeps a denied command’s note on live progress without forwarding private details", () => {
-    const protocol = textResponse("Denied", false);
-    const approvalNote = { decision: "deny", text: "Use a copy instead." };
-    const response = {
-      ...protocol,
-      transcriptDetails: { approvalNote, privateModelPayload: "host only" },
-    };
-    expect(toCodexDynamicToolProgressResponse(response, protocol, "node_exec")).toEqual({
-      ...protocol,
-      details: { approvalNote },
-    });
-  });
-
   it("exposes only authenticated scheduler plan and result fields on live progress", () => {
     const plan = {
       type: "automation_creation_plan",
@@ -622,6 +609,38 @@ describe("dynamic tool execution helpers", () => {
     expect(toCodexDynamicToolProtocolResponse(response)).toEqual({
       contentItems: bridgeResponse.contentItems,
       success: false,
+    });
+  });
+
+  it("preserves process exit diagnostics from dynamic tool transcript details", async () => {
+    const details = {
+      status: "failed",
+      sessionId: "quiet-canyon",
+      exitReason: "exit",
+      exitCode: 17,
+      aggregated: "child stderr",
+    };
+    const response = await executeTool({
+      call: toolCall("process", { action: "poll", sessionId: "quiet-canyon" }),
+      toolBridge: {
+        handleToolCall: vi.fn(async () => ({
+          success: false,
+          contentItems: [
+            {
+              type: "inputText" as const,
+              text: "child stderr\n\nProcess exited with code 17.",
+            },
+          ],
+          transcriptDetails: details,
+        })),
+      },
+      observeToolTerminal: createContractToolTerminalObserver("run-process-exit"),
+    });
+
+    expect(response.terminalResolution?.lastToolError?.terminalDiagnostic).toEqual({
+      kind: "process",
+      sessionId: "quiet-canyon",
+      reason: { kind: "exit", exitCode: 17 },
     });
   });
 

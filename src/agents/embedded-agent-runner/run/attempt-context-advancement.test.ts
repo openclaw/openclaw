@@ -194,7 +194,7 @@ describe("context advancement through embedded attempt guards", () => {
         getPrePromptMessageCount: () => history.length,
         getPromptCache: () => ({ retention: "none" }),
         getPromptCacheRetention: () => "none",
-        getServerToolClearingEnabled: () => false,
+        getSkipsClientPruning: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "system boundary text ".repeat(64),
         isOpenAIResponsesApi: false,

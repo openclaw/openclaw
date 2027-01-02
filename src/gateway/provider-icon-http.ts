@@ -146,6 +146,7 @@ export async function handleProviderIconHttpRequest(
     req,
     res,
     cfg: opts.cfg ?? opts.config,
+    allowTailscalePresentationRead: true,
   });
   if (!auth) {
     return true;

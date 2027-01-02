@@ -20,6 +20,11 @@ const proof = z.strictObject({
   operationId: z.string().uuid(),
   device: z.strictObject({ ed25519: z.string().length(86), mlDsa87: z.string().length(6170) }),
 });
+export class MembershipApprovalExpired extends Error {
+  constructor() {
+    super("Your approval expired. Review and sign it again.");
+  }
+}
 function requireApproval(ok: unknown): asserts ok {
   if (!ok) {
     throw new Error("Review and sign the current membership change on this device.");
@@ -117,6 +122,9 @@ export function createMembershipApprovals(read: () => ClientTrust | undefined) {
       const { statement, device, trust } = entry;
       pending.delete(statement.peerKey);
       const check = () => {
+        if (statement.expiresAtMs <= Date.now()) {
+          throw new MembershipApprovalExpired();
+        }
         const current = read();
         requireApproval(
           current &&
@@ -127,7 +135,6 @@ export function createMembershipApprovals(read: () => ClientTrust | undefined) {
             current.subjects === trust.subjects &&
             current.invites === trust.invites &&
             current.nodes === trust.nodes &&
-            statement.expiresAtMs > Date.now() &&
             actor.kind === statement.role &&
             (actor.kind === "owner" || actor.accountId === statement.accountId) &&
             method === statement.method &&
@@ -151,7 +158,7 @@ export function createMembershipApprovals(read: () => ClientTrust | undefined) {
         ),
       );
       check();
-      return check;
+      return { assertCurrent: check, expiresAtMs: statement.expiresAtMs };
     },
   };
 }

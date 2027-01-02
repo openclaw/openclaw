@@ -41,6 +41,7 @@ one required string, `input`:
 
 - Paths can be relative to the workspace or absolute. `~/file` is in your home directory; use `./~/file` for a directory named `~`.
 - `*** Add File:` and `*** Move to:` fail if the destination exists. To replace a file, delete it earlier in the same patch.
+- New `.bat` and `.cmd` files use CRLF line endings on every platform. Updates and moves keep the existing line endings.
 - Deleting a symlink removes the link, not its target. Inside a restricted workspace, you cannot add or move files through a symlinked directory.
 - The tool is not available in memory-flush runs or in `read-only` sessions.
 

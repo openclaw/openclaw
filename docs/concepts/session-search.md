@@ -62,9 +62,11 @@ Excerpts are not masked and can contain credentials.
 
 ## Control UI search
 
-- Message search covers the newest 2,000 matching messages in each agent's store. If you see **More matches may exist. Refine your search.**, add a distinctive word or narrow the session filters.
+- Message search covers your whole history but lists only some of the matches when there are many. If you see **More matches may exist. Refine your search.**, add a distinctive word or narrow the session filters.
 - The last word matches as a prefix: `session communi` finds **session communication**. The `sessions_search` tool matches whole words only.
 - Title search ignores punctuation, so `per session communi` finds **Per-session communication controls**.
+- In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.
+- If no active chat or message matches, the command palette checks a limited set of titles and excerpts for partial words and common typos. Try `court dep` for **courtyard deposit** or `tram deposit` for words in separate messages in the same chat. Select an excerpt to open that message.
 - The command palette includes sessions that an agent created and that you put in a sidebar group. It leaves out ungrouped spawned sessions and subagent runs.
 - Archived transcripts in cold storage are not searched. Open the session to restore it and make it searchable.
 
@@ -74,6 +76,11 @@ Excerpts are not masked and can contain credentials.
 
 Accents are ignored. When a Chinese, Japanese, or Korean query finds no whole-word
 match, OpenClaw retries it as literal text.
+
+Names copied from macOS, such as Korean or Japanese filenames, are found with the
+spelling you type. With SQLite, messages saved by an earlier release can still be
+missed until you run `openclaw doctor --fix` once. Doctor doesn't update PostgreSQL
+stores, so those older messages stay hard to find there.
 
 Imported and rewound sessions are indexed in the background, starting with your next
 search.

@@ -5,12 +5,14 @@ import type {
   SessionWriteStartFacts,
 } from "../../infra/exec-request-context.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
-import type { RootLineage } from "../openclaw-id/schedule-lineage.js";
+import type { ScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 
-export type AccessLossSelector = OperatorStartedWorkSelector | { openclawIdLineage: RootLineage };
+export type AccessLossSelector =
+  | OperatorStartedWorkSelector
+  | { openclawIdLineage: ScheduleLineage };
 
 export type RunningWorkerProcess = { workerId: string; processId: string };
 
@@ -25,6 +27,10 @@ export async function stopWorkerProcessesStartedBy(
   workerIds: string[];
   runningProcesses?: RunningWorkerProcess[];
 }> {
+  if ("openclawIdLineage" in selected && "v" in selected.openclawIdLineage) {
+    // Workers don't record it, so nothing here is known to belong to it.
+    return { unconfirmed: false, workerIds: [] };
+  }
   const placements = context.workerSessionPlacementService;
   const environments = context.workerEnvironmentService;
   if (

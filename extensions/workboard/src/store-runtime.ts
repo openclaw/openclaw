@@ -39,6 +39,7 @@ export class WorkboardStoreRuntime {
     ready?: Promise<void>,
     private readonly runWithWriteAuthority?: WorkboardWriteAuthority,
     private readonly readWriteToken?: () => string | undefined,
+    readonly cancelPendingAdmission?: () => void,
   ) {
     this.initialization = ready ?? Promise.resolve();
     void this.initialization.catch(() => {});
@@ -86,6 +87,7 @@ export class WorkboardStoreRuntime {
 
   close(): Promise<void> {
     this.sealed = true;
+    this.cancelPendingAdmission?.();
     this.closePromise ??= Promise.resolve()
       .then(async () => {
         while (this.operations.size > 0) {
@@ -143,6 +145,11 @@ export class WorkboardStoreRuntime {
           () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot),
           (result) => result === "updated",
         ),
+      maxPosition: (boardId, status) => this.runOperation(() => store.maxPosition(boardId, status)),
+      dependsOn: (cardId, targetParentId) =>
+        this.runOperation(() => store.dependsOn(cardId, targetParentId)),
+      countActiveByOwner: (now) => this.runOperation(() => store.countActiveByOwner(now)),
+      listReferencingCardIds: (id) => this.runOperation(() => store.listReferencingCardIds(id)),
       findCardIdsByPrefix: (prefix) => this.runOperation(() => store.findCardIdsByPrefix(prefix)),
       listCardStatuses: (ids) => this.runOperation(() => store.listCardStatuses(ids)),
       listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),

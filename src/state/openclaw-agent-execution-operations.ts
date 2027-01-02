@@ -8,6 +8,7 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.types.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
@@ -16,7 +17,6 @@ import {
   initializeReplacementTranscript,
   loadAgentTranscriptOperations,
   loadAgentTranscriptReadOperations,
-  type TranscriptInitialization,
 } from "./openclaw-agent-execution-transcript.worker.js";
 import { loadUsageCacheOperations } from "./openclaw-agent-execution-usage.worker.js";
 import { loadAgentVoiceSessionOperations } from "./openclaw-agent-execution-voice-operations.js";
@@ -106,7 +106,7 @@ async function loadAgentReplacementOperations() {
           result,
           current,
           {
-            captureFullFacts: true,
+            captureFullFacts: !input.fieldPatch,
             postimages,
           },
         );
@@ -149,6 +149,9 @@ async function loadAgentReplacementOperations() {
           context.admit("commit", publication);
           return candidate;
         },
+        undefined,
+        false,
+        input.postgresKeys,
       );
     },
   } satisfies Handlers;
@@ -191,6 +194,7 @@ async function loadAgentTurnOperations() {
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
+    "session.turn.commitGroup": turn.commitSessionTurnGroup,
   } satisfies Handlers;
 }
 
@@ -317,6 +321,7 @@ async function loadAgentTrajectoryOperations() {
             },
             undefined,
             receipt !== undefined,
+            input.postgresSessionKey,
           ),
       ).receipt.windowFacts;
     },
@@ -381,6 +386,36 @@ async function loadSessionColdOperations() {
   } satisfies Handlers;
 }
 
+async function loadSessionDeletedStateOperations() {
+  const { deleteDetachedSessionStateUnitInTransaction } =
+    await import("../config/sessions/session-deleted-state.kernel.js");
+  return {
+    "session.deletedState.sweep": (
+      input: Parameters<typeof deleteDetachedSessionStateUnitInTransaction>[1],
+      { open, writeTransaction, admit },
+    ) => {
+      const startedAt = performance.now();
+      const progress = writeTransaction(
+        "session.deleted-state.sweep",
+        "Deleted session cleanup",
+        (database) => {
+          const deleted = deleteDetachedSessionStateUnitInTransaction(database, input);
+          admit("commit");
+          return deleted;
+        },
+      );
+      if (progress.rows > 0) {
+        open().walMaintenance.reclaimFreePages({
+          checkpointMode: "PASSIVE",
+          maxPages: 0,
+          beforeMutation: () => admit("transaction"),
+        });
+      }
+      return { ...progress, elapsedMs: performance.now() - startedAt };
+    },
+  } satisfies Handlers;
+}
+
 async function loadAgentAcpOperations() {
   const kernel = await import("../acp/runtime/session-meta-entry.worker.js");
   return {
@@ -429,8 +464,17 @@ async function loadAgentPendingInputOperations() {
     ) => pending.readPendingInput(open(), input),
     "session.pendingInputs.mutate": (
       input: Parameters<typeof pending.mutatePendingInput>[0],
-      context,
-    ) => void pending.mutatePendingInput(input, context, deferSqliteWorkerCommitReceipt),
+      { admit, writeTransaction },
+    ) =>
+      void pending.mutatePendingInput(
+        input,
+        {
+          admit,
+          writeTransaction: (label, owner, run, diagnostics, singleStatement) =>
+            writeTransaction(label, owner, run, diagnostics, singleStatement, input.sessionKey),
+        },
+        deferSqliteWorkerCommitReceipt,
+      ),
     "session.pendingInputs.withdraw": (
       input: Parameters<typeof kernel.discardSessionPendingInputInWorker>[2],
       { open, options, admit },
@@ -551,13 +595,20 @@ async function loadSessionRowBackfillOperations() {
       input: Parameters<typeof backfillSessionRowTranscriptFieldsInDatabase>[1],
       { writeTransaction, admit },
     ) =>
-      writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
-          backfillSessionRowTranscriptFieldsInDatabase(database, input),
-        );
-        admit("commit");
-        return fields;
-      }),
+      writeTransaction(
+        "session.rowTranscript.backfill",
+        "Session row backfill",
+        (database) => {
+          const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
+            backfillSessionRowTranscriptFieldsInDatabase(database, input),
+          );
+          admit("commit");
+          return fields;
+        },
+        undefined,
+        false,
+        input.sessionKey,
+      ),
   } satisfies Handlers;
 }
 
@@ -575,6 +626,7 @@ export function createAgentWorkerOperationLoaders(
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
     "session.turn.prepare": loadAgentTurnOperations,
     "session.turn.commit": loadAgentTurnOperations,
+    "session.turn.commitGroup": loadAgentTurnOperations,
     "session.lifecycle.reset": async () => ({
       "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
         .commitSessionReset,
@@ -600,6 +652,7 @@ export function createAgentWorkerOperationLoaders(
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
     "session.cold.sweep": loadSessionColdOperations,
+    "session.deletedState.sweep": loadSessionDeletedStateOperations,
     "session.transcript.initialize": loadAgentTranscriptOperations,
     "session.transcript.rawDelta.read": loadAgentTranscriptReadOperations,
     "session.transcript.watermark.read": loadAgentTranscriptReadOperations,
@@ -632,6 +685,7 @@ export function createAgentWorkerOperationLoaders(
     "toolUsage.firstSeen": loadAgentToolUsageOperations,
     "toolUsage.reset": loadAgentToolUsageOperations,
     "toolUsage.import": loadAgentToolUsageOperations,
+    "usageCache.claimMoved": loadUsageCacheOperations,
     "usageCache.writeRollup": loadUsageCacheOperations,
     "usageCache.writeQuarters": loadUsageCacheOperations,
     "usageCache.prune": loadUsageCacheOperations,

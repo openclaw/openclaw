@@ -1,4 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDiagnosticTraceContextFromActiveScope } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { registerDiagnosticTracePropagationBridge } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { WorkshopChange } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -52,11 +54,13 @@ const generation = {
 };
 let config: OpenClawConfig;
 let forks: ForkParams[];
+let forkParent: string | undefined;
 let outcome: Outcome | "refused";
 
 beforeEach(() => {
   config = {};
   forks = [];
+  forkParent = undefined;
   outcome = { runId: "", ok: true, source: { sessionId: "session-1", lifecycleRevision: "rev-2" } };
   mocks.listWorkshopChanges.mockReset().mockResolvedValue([]);
   mocks.postWorkshopChangeNotice.mockReset().mockResolvedValue(undefined);
@@ -67,6 +71,7 @@ beforeEach(() => {
     system: { captureSessionGeneration: vi.fn(async () => generation) },
     subagent: {
       runForkedTurn: async (params: ForkParams) => {
+        forkParent = createDiagnosticTraceContextFromActiveScope().parentSpanId;
         forks.push(params);
         if (outcome === "refused") {
           return { status: "refused", reason: "tool_policy" };
@@ -81,8 +86,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function captureReviewTrace() {
+  const end = vi.fn();
+  const start = vi.fn(() => end);
+  const stop = registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: () => undefined,
+    startBackgroundCompletion: start,
+  });
+  return { start, end, stop };
+}
+
 it("forks the finished turn with only skill_workshop and the agent's run timeout", async () => {
-  await runSkillExperienceReview(candidate);
+  const { start, end, stop } = captureReviewTrace();
+  try {
+    await runSkillExperienceReview(candidate);
+  } finally {
+    stop();
+  }
+  expect(end).toHaveBeenCalledExactlyOnceWith(false);
+  expect(forkParent).toBeDefined();
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ spanId: forkParent }),
+    "skill-workshop-review",
+  );
   expect(forks).toHaveLength(1);
   expect(forks[0]).toMatchObject({
     sessionKey: candidate.source.sessionKey,
@@ -178,10 +204,17 @@ it.each(["off", "replaced", "refused"] as const)("runs nothing visible when %s",
   } else {
     outcome = "refused";
   }
+  const { end, stop } = captureReviewTrace();
   try {
-    await runSkillExperienceReview(candidate);
+    await expect(runSkillExperienceReview(candidate)).resolves.toBeUndefined();
   } finally {
+    stop();
     generation.sessionId = "session-1";
+  }
+  if (cause === "refused") {
+    expect(end).toHaveBeenCalledExactlyOnceWith(true);
+  } else {
+    expect(end).not.toHaveBeenCalled();
   }
   expect(forks).toHaveLength(cause === "refused" ? 1 : 0);
   expect(mocks.postWorkshopChangeNotice).not.toHaveBeenCalled();

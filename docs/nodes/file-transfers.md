@@ -151,6 +151,7 @@ Merge this into the **Gateway's** `openclaw.json`. Replace both node ID placehol
               ask: "off",
               allowReadPaths: ["/workspace", "/workspace/**"],
               allowWritePaths: ["/workspace", "/workspace/**"],
+              denyPaths: ["/workspace/secrets/**"],
               followSymlinks: false,
             },
           },
@@ -165,6 +166,9 @@ Merge this into the **Gateway's** `openclaw.json`. Replace both node ID placehol
 This grants read and write access to the whole node workspace, including hidden files. Use a directory with no unrelated private files.
 </Warning>
 
+The example also adds `denyPaths: ["/workspace/secrets/**"]` to deny operations on
+that subtree.
+
 To narrow the access, keep what each feature needs:
 
 | Operation           | Required commands                                   | Paths covered by the example                                      |
@@ -178,6 +182,34 @@ To narrow the access, keep what each feature needs:
 - Without a matching node policy, access is denied.
 - `ask` must not be `"always"`, because Memory and skills cannot wait for a prompt.
 - Bundled, managed, and plugin skills stay on the Gateway.
+
+Two more node-policy keys bound access. `denyPaths` is a list of exact or glob
+paths that always deny: a matching operation target returns `POLICY_DENIED`, and
+matching paths cannot be approved, so it wins over `allowReadPaths` /
+`allowWritePaths`, over `ask: "always"`, and over standing grants or interactive
+approvals for that path. It denies matching targets only; it does not hide entries
+in a listing of an allowed parent directory. With the example above, `dir.list` on
+`/workspace` still returns the `secrets` entry and its metadata, while operations
+on paths inside it are denied. `dir.fetch` checks every entry, so an archive of a
+directory that contains a denied path is refused.
+
+`dir.fetch` is not enabled by this example. It also needs `dir.fetch` in
+`gateway.nodes.commands.allow` before the tool is offered to the agent.
+
+`maxBytes` sets a per-node byte cap, rounded down to a whole number with a
+minimum of `1`; leave it unset for no per-node cap. It bounds `file.fetch`,
+`file.create`, and `dir.fetch`. For `file.fetch` and `file.create` it caps the
+file size; for `dir.fetch` it caps the compressed archive size, so a directory of
+highly compressible files can transfer under a cap smaller than any single file.
+An ordinary `file.write` is not subject to `maxBytes`; it enforces its own
+16 MB content limit. The gateway still applies its own workspace byte budget.
+
+`maxBytes` also caps the replies of the two workspace commands in the table above,
+not just file and archive transfers. A `workspace.memory` reply and a
+`workspace.skills` discovery reply must each fit under the cap, so a small value
+can make skill discovery fail even when no individual file is too large, and the
+failure surfaces as `Remote workspace skill discovery failed` with a
+`response exceeds` cause. Watch-mode replies are not capped.
 
 #### Select execution separately
 

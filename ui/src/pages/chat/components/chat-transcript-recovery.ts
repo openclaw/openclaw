@@ -64,7 +64,9 @@ export function projectTranscriptRecovery(
       if (expandedAssistantMessages.get(key) !== pending) {
         return;
       }
-      const message = result?.ok ? asNullableRecord(result.message) : null;
+      const recovered = result?.ok ? asNullableRecord(result.message) : null;
+      const metadata = asNullableRecord(recovered?.["__openclaw"]);
+      const message = metadata?.truncated === true && !metadata.truncatedField ? null : recovered;
       const markdown = message ? (extractTextCached(message) ?? "") : null;
       setExpansionState(
         expandedAssistantMessages,

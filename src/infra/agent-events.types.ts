@@ -52,7 +52,7 @@ export type AgentAssistantSourceReceipt = {
   committedMessageSeq?: number | null;
   committedMessageId?: string;
   /** Native transcript rows confirmed after the corresponding assistant deltas. */
-  nativeReplies?: Map<string, { key: string; end: number }>;
+  nativeReplies?: Map<string, { key: string; savedItemId?: string; start?: number; end: number }>;
 };
 
 export type AgentAssistantProjection = {

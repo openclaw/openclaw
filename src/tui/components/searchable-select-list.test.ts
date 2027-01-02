@@ -83,6 +83,18 @@ describe("SearchableSelectList", () => {
     expect(render(list, 120)).toContain(tail);
   });
 
+  it("distinguishes options even when only their clipped middle differs", () => {
+    const list = makeList([
+      item("local/123👩🏽‍💻-alpha-👩🏽‍💻e\u0301-abcdef"),
+      item("local/123👩🏽‍💻-bravo-👩🏽‍💻e\u0301-abcdef"),
+    ]);
+    list.screenReaderRows = () => 24;
+    expect(list.render(26).slice(-2)).toEqual([
+      "→ 1. local/123…👩🏽‍💻e\u0301-abcdef",
+      "  2. local/123…👩🏽‍💻e\u0301-abcdef",
+    ]);
+  });
+
   it("omits the description layout at width 40", () => {
     const list = makeList([item("one", "desc"), item("two", "desc")]);
     list.handleInput("\x1b[B");

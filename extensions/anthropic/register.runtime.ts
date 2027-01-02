@@ -54,18 +54,19 @@ import {
 } from "./fast-mode-policy.js";
 import { createFastModeUnsupportedModels } from "./fast-mode-unsupported.js";
 import { resolveModelProfileClasses } from "./model-profile-policy.js";
+import { ANTHROPIC_MODERN_PROFILE_DEFAULTS } from "./model-profiles/modern-output-limit.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { createAnthropicAuthMethods, createAnthropicProvider } from "./provider-contract-api.js";
-import anthropicProviderDiscovery from "./provider-discovery.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
 import {
   createClaudeSessionNodeInvokePolicies,
   registerClaudeSessionDiscovery,
 } from "./session-catalog-registration.js";
-import { fetchAnthropicUsage, resolveAnthropicUsageAuth } from "./usage.js";
 
 const loadAuthRuntime = createLazyRuntimeModule(() => import("./auth.runtime.js"));
+const loadProviderDiscovery = createLazyRuntimeModule(() => import("./provider-discovery.js"));
 const loadStreamRuntime = createLazyRuntimeModule(() => import("./stream-wrappers.js"));
+const loadUsageRuntime = createLazyRuntimeModule(() => import("./usage.js"));
 const buildOpenAICompatibleProviderCatalog = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("openclaw/plugin-sdk/provider-catalog-live-runtime")),
   (runtime) => runtime.buildOpenAICompatibleProviderCatalog,
@@ -84,7 +85,6 @@ function classifyAnthropicFailoverDescriptor(value: string | undefined) {
   }
 }
 const ANTHROPIC_1M_CONTEXT_TOKENS = 1_000_000;
-const ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS = 128_000;
 function buildAnthropicCatalogProvider() {
   return buildManifestModelProviderConfig({
     providerId: PROVIDER_ID,
@@ -238,7 +238,7 @@ function buildAnthropicForwardCompatModel(
     },
     contextWindow: resolveAnthropicFixedContextWindow(provider, trimmedModelId) ?? 200_000,
     maxTokens: isAnthropic128kOutputModel(trimmedModelId)
-      ? ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS
+      ? ANTHROPIC_MODERN_PROFILE_DEFAULTS.generation.maxOutputTokens
       : 64_000,
     ...(unreleasedGeneration
       ? { params: { canonicalModelId: resolveAnthropicUnreleasedCanonicalModelId(lower) } }
@@ -346,12 +346,13 @@ function normalizeAnthropicResolvedModel(
       },
     };
   }
+  const { maxOutputTokens } = ANTHROPIC_MODERN_PROFILE_DEFAULTS.generation;
   if (
     model.maxTokensSource !== "configured" &&
     isAnthropic128kOutputModel(contractModelId) &&
-    !(model.maxTokens >= ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS)
+    !(model.maxTokens >= maxOutputTokens)
   ) {
-    patch.maxTokens = ANTHROPIC_MODERN_MAX_OUTPUT_TOKENS;
+    patch.maxTokens = maxOutputTokens;
   }
   if (supportsAnthropicNativeMaxEffort(contractModelId)) {
     const current = model.thinkingLevelMap;
@@ -533,7 +534,8 @@ export function buildAnthropicProvider(): ProviderPlugin {
       );
     },
     normalizeResolvedModel: normalizeAnthropicResolvedModel,
-    prepareSyntheticAuth: anthropicProviderDiscovery.prepareSyntheticAuth,
+    prepareSyntheticAuth: async (ctx) =>
+      await (await loadProviderDiscovery()).default.prepareSyntheticAuth?.(ctx),
     ...buildProviderReplayFamilyHooks({ family: "native-anthropic-by-model" }),
     isModernModelRef: ({ provider, modelId }) =>
       matchesAnthropicModernModel(modelId) &&
@@ -541,7 +543,7 @@ export function buildAnthropicProvider(): ProviderPlugin {
         normalizeLowercaseStringOrEmpty(provider) === PROVIDER_ID),
     resolveReasoningOutputMode: () => "native",
     classifyFailoverReason: ({ code, errorType, errorMessage }) =>
-      /"error_code"\s*:\s*"credits_required"/.test(errorMessage)
+      /"error_code"\s*:\s*"(?:credits_required|enforced_spend_limit_reached)"/.test(errorMessage)
         ? "billing"
         : (classifyAnthropicFailoverDescriptor(errorType) ??
           classifyAnthropicFailoverDescriptor(code)),
@@ -556,8 +558,9 @@ export function buildAnthropicProvider(): ProviderPlugin {
       return async (...args) => (await loadStream())(...args);
     },
     resolveFastModeSupport,
-    resolveUsageAuth: resolveAnthropicUsageAuth,
-    fetchUsageSnapshot: fetchAnthropicUsage,
+    resolveUsageAuth: async (ctx) =>
+      await (await loadUsageRuntime()).resolveAnthropicUsageAuth(ctx),
+    fetchUsageSnapshot: async (ctx) => await (await loadUsageRuntime()).fetchAnthropicUsage(ctx),
     isCacheTtlEligible: () => true,
     buildAuthDoctorHint: async (ctx) =>
       (await loadAuthRuntime()).buildAnthropicAuthDoctorHint({

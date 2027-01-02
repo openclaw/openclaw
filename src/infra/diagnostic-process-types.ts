@@ -63,6 +63,28 @@ export type DiagnosticRuntimeMeasurementFields =
       workerSlot?: number;
     };
 
+type PostgresStatementTiming = {
+  operation: string;
+  store: string;
+  namespace?: string;
+  collection?: string;
+  startedAt: number;
+  durationMs: number;
+  outcome: "ok" | "error";
+};
+
+export type PostgresWorkerTiming = {
+  lockWaitMs?: number;
+  statementMs?: number;
+  commitMs?: number;
+};
+
+export type PostgresStatementBatch = {
+  failed?: true;
+  statements: PostgresStatementTiming[];
+  dropped: number;
+};
+
 export type DiagnosticWorkerRequestFields = {
   type: "worker.request";
   kind: WorkerRequestKind;
