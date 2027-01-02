@@ -13,7 +13,6 @@ import {
 import {
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
-  runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
@@ -124,7 +123,7 @@ export function createSubagentRegistryListener(config: {
       ) {
         return;
       }
-      void runWithGatewayIndependentRootWorkContinuation(async () => {
+      void runWithGatewayDetachedWorkContinuation(async () => {
         for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {
           if (child.waitForMessage && isYieldedSubagentRun(child)) {
             await settleUnreachableYieldedSubagentRun({

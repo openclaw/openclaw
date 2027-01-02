@@ -11,6 +11,7 @@ import {
   rotateAgentEventLifecycleGeneration,
 } from "../../../infra/agent-events.js";
 import {
+  getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -228,33 +229,55 @@ it("admits no requester settlement for a late change without a yielded child", a
   const warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
 
   publishLate();
+  expect(getActiveGatewayRootWorkCount()).toBe(0);
   await fixture.settle();
 
   expect(warn).not.toHaveBeenCalled();
 });
 
-it("settles an unreachable child when pausing it notifies its requester", async () => {
-  await useRealListener();
-  const runId = "listener-requester-scope";
-  const requesterSessionKey = "agent:main:missing-requester";
-  const { childSessionKey } = await registerChild(runId, requesterSessionKey);
-  await claimSubagentYield({
-    runId,
-    sessionKey: childSessionKey,
-    agentId: "main",
-    waitForMessage: true,
-    hasPendingWork: () => false,
-  });
-  await mutateSubagentRuns([runId], (rows) => {
-    const entry = { ...rows.get(runId)! };
-    markSubagentRunPausedAfterYield({ entry, endedAt: Date.now() });
-    return { value: undefined, postimages: new Map([[runId, entry]]) };
-  });
-  expect(subagentRuns.get(runId)?.pauseReason).toBe("sessions_yield");
-  await fixture.settle();
-  expect(stored(runId)?.pauseReason).toBeUndefined();
-  expect(stored(runId)?.execution.outcome).toMatchObject({
-    status: "error",
-    error: expect.stringMatching(/requester/i),
-  });
-});
+it.each([false, true])(
+  "settles an unreachable child when pausing it notifies its requester (after its request drains: %s)",
+  async (late) => {
+    await useRealListener();
+    const runId = `listener-requester-scope-${late}`;
+    const requesterSessionKey = "agent:main:missing-requester";
+    const { childSessionKey } = await registerChild(runId, requesterSessionKey);
+    await claimSubagentYield({
+      runId,
+      sessionKey: childSessionKey,
+      agentId: "main",
+      waitForMessage: true,
+      hasPendingWork: () => false,
+    });
+    const pause = () =>
+      mutateSubagentRuns([runId], (rows) => {
+        const entry = { ...rows.get(runId)! };
+        markSubagentRunPausedAfterYield({ entry, endedAt: Date.now() });
+        return { value: undefined, postimages: new Map([[runId, entry]]) };
+      });
+    let publish = pause;
+    if (late) {
+      const request = new AsyncWorkScope();
+      const admission = tryBeginGatewayRootWorkAdmission("original-request");
+      assert(admission, "Expected an admitted parent");
+      publish = await admission
+        .run(async () => request.run(() => AsyncLocalStorage.bind(pause)))
+        .finally(admission.release);
+      await request.drain();
+    }
+    const warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+
+    await publish();
+    expect(subagentRuns.get(runId)?.pauseReason).toBe("sessions_yield");
+    await fixture.settle();
+
+    expect(
+      warn.mock.calls.filter(([message]) => message === "requester settlement handler failed"),
+    ).toEqual([]);
+    expect(stored(runId)?.pauseReason).toBeUndefined();
+    expect(stored(runId)?.execution.outcome).toMatchObject({
+      status: "error",
+      error: expect.stringMatching(/requester/i),
+    });
+  },
+);
