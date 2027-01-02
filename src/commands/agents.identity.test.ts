@@ -533,4 +533,56 @@ describe("agents helpers", () => {
       "talk.agentId",
     ]);
   });
+
+  it("pruneAgentConfig prunes literal agent ID variants while preserving partial wildcards in tools.agentToAgent.allow", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          work: {},
+          worker: {},
+          home: {},
+        },
+      },
+      tools: {
+        agentToAgent: {
+          enabled: true,
+          allow: ["WORK", " WORK ", "work*", "*", "home"],
+        },
+      },
+    };
+
+    const result = pruneAgentConfig(cfg, "work");
+    expect(result.config.tools?.agentToAgent).toEqual({
+      enabled: true,
+      allow: ["work*", "*", "home"],
+    });
+    expect(result.removedAllow).toBe(2);
+  });
+
+  it("pruneAgentConfig disables tools.agentToAgent when pruning empties a restrictive allowlist", () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          work: {},
+          alpha: {},
+          beta: {},
+        },
+      },
+      tools: {
+        agentToAgent: {
+          enabled: true,
+          allow: ["WORK"],
+        },
+      },
+    };
+
+    const result = pruneAgentConfig(cfg, "work");
+    expect(result.config.tools?.agentToAgent).toEqual({
+      enabled: false,
+      allow: undefined,
+    });
+    expect(result.removedAllow).toBe(1);
+  });
 });

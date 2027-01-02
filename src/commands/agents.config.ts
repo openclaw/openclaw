@@ -20,7 +20,11 @@ import { listRouteBindings } from "../config/bindings.js";
 import type { AgentConfig } from "../config/types.agents.js";
 import type { IdentityConfig } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
+import {
+  normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
+  normalizeAgentIdStrict,
+} from "../routing/session-key.js";
 import {
   readAgentDatabaseAdmissionRefusal,
   type AgentDatabaseAdmissionRefusal,
@@ -204,6 +208,10 @@ export function pruneAgentConfig(
     const normalized = normalizeAgentIdStrict(candidate);
     return normalized.ok && normalized.value === id;
   };
+  const targetsDeletedLiteralAgent = (candidate: string) => {
+    const normalized = normalizeAgentIdSelectorStrict(candidate);
+    return normalized.ok && normalized.value === id;
+  };
   const clearOwnerRef = <T extends { agentId?: string }>(value: T | undefined, path: string) => {
     const owner = normalizeOptionalString(value?.agentId);
     if (!value || !owner || normalizeAgentId(owner) !== id) {
@@ -248,7 +256,7 @@ export function pruneAgentConfig(
   const filteredBindings = bindings.filter((binding) => normalizeAgentId(binding.agentId) !== id);
 
   const allow = cfg.tools?.agentToAgent?.allow ?? [];
-  const filteredAllow = allow.filter((entry) => entry !== id);
+  const filteredAllow = allow.filter((entry) => !targetsDeletedLiteralAgent(entry));
 
   const prunedDefaults = cfg.agents?.defaults?.subagents?.allowAgents
     ? {
@@ -304,11 +312,13 @@ export function pruneAgentConfig(
           entries: nextAgents,
         }
       : undefined;
+  const emptiedAllow = allow.length > 0 && filteredAllow.length === 0;
   const nextTools = cfg.tools?.agentToAgent
     ? {
         ...cfg.tools,
         agentToAgent: {
           ...cfg.tools.agentToAgent,
+          ...(emptiedAllow ? { enabled: false } : {}),
           allow: filteredAllow.length > 0 ? filteredAllow : undefined,
         },
       }
