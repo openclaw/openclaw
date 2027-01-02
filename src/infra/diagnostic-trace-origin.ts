@@ -13,34 +13,37 @@ export function isLocalDiagnosticSpan(value: unknown): boolean {
   return typeof value === "object" && value !== null && localSpans.has(value);
 }
 
+function bindOrigin(context: DiagnosticTraceContext, origin?: LocalSpan) {
+  const binding = origin ?? { span: { traceId: context.traceId, spanId: context.spanId } };
+  localSpans.set(context, binding);
+  return binding;
+}
+
 export function withSpanOrigin<const T extends DiagnosticTraceContext>(
   context: T,
   local: boolean,
   source?: object,
 ): T {
   if (local) {
-    localSpans.set(
-      context,
-      (source && localSpans.get(source)) ?? {
-        span: { traceId: context.traceId, spanId: context.spanId },
-      },
-    );
+    bindOrigin(context, source && localSpans.get(source));
   }
   return context;
+}
+
+function matchesParent(child: DiagnosticTraceContext, parent: ExportedSpan) {
+  return (
+    child.parentKind === (parent.remote ? undefined : "local") &&
+    child.traceId === parent.traceId &&
+    child.parentSpanId === parent.spanId
+  );
 }
 
 export function withDiagnosticParent(
   child: DiagnosticTraceContext,
   parent: ExportedSpan | undefined,
 ) {
-  const origin = localSpans.get(child);
-  if (
-    origin &&
-    parent &&
-    child.parentKind === (parent.remote ? undefined : "local") &&
-    child.traceId === parent.traceId &&
-    child.parentSpanId === parent.spanId
-  ) {
+  if (parent && matchesParent(child, parent)) {
+    const origin = localSpans.get(child) ?? bindOrigin(child);
     origin.parent = parent;
   }
   return child;
@@ -51,12 +54,7 @@ export function diagnosticTraceHandoff(context: DiagnosticTraceContext) {
   if (!origin || origin.span.traceId !== context.traceId || origin.span.spanId !== context.spanId) {
     return undefined;
   }
-  if (
-    origin.parent &&
-    (context.parentKind !== (origin.parent.remote ? undefined : "local") ||
-      origin.parent.traceId !== context.traceId ||
-      origin.parent.spanId !== context.parentSpanId)
-  ) {
+  if (origin.parent && !matchesParent(context, origin.parent)) {
     return { span: origin.span };
   }
   return origin;
