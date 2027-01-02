@@ -54,7 +54,7 @@ export function collectWhatsAppStatusIssues(
       const addIssue = (kind: ChannelStatusIssue["kind"], message: string, fix: string) => {
         issues.push({ channel: "whatsapp", accountId, kind, message, fix });
       };
-      const relink = `Run: ${formatCliCommand("openclaw channels login")} (scan QR on the gateway host).`;
+      const relink = `Run: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${accountId}`)} (scan QR on the gateway host).`;
       const repair =
         linked &&
         isWhatsApp5xx(lastDisconnect?.status) &&
