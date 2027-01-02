@@ -33,6 +33,7 @@ it("selects delivery aliases across agents without narrowing provider planning",
         for (const name of ["main", "unused"]) {
           writeSessionEntry(database, `agent:${agentId}:${name}`, {
             sessionId: `${agentId}-${name}`,
+            archivedAt: name === "unused" ? 1 : undefined,
             updatedAt: 1,
           });
         }
@@ -81,7 +82,17 @@ it("selects delivery aliases across agents without narrowing provider planning",
     projection,
   });
   planning.freeze();
-  expect(planning.sessionEntries.entriesForCatalog?.()).toHaveLength(5);
+  expect(
+    planning.sessionEntries
+      .entriesForCatalog?.()
+      .map(({ agentId, sessionKey }) => [agentId, sessionKey]),
+  ).toEqual([
+    ["main", "agent:main:main"],
+    ["main", "agent:main:unused"],
+    ["main", "global"],
+    ["work", "agent:work:main"],
+    ["work", "agent:work:unused"],
+  ]);
   const instances = new Map();
   for (const host of hosts) {
     planning.captureHostInstances(host, instances);
