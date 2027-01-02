@@ -32,7 +32,12 @@ export async function prepareReplySubagentContinuation(
   if (
     !turn.sessionKey ||
     (provenance && provenance.kind !== "external_user" && !handoff && !restart) ||
-    !(entry?.spawnedBy || entry?.subagentRole || (entry?.spawnDepth ?? 0) > 0)
+    !(
+      entry?.spawnedBy ||
+      entry?.subagentRole ||
+      (entry?.spawnDepth ?? 0) > 0 ||
+      (restart && entry?.$reportsToParent)
+    )
   ) {
     return;
   }

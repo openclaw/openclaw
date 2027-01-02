@@ -369,9 +369,13 @@ it.each([
     }),
 );
 
-it.each(["interrupted", "earlier"] as const)(
-  "resumes a crashed independent session beside an older registry row of its %s run",
-  (rowRun) =>
+it.each([
+  ["interrupted", "independent"],
+  ["earlier", "independent"],
+  ["interrupted", "handed-over"],
+] as const)(
+  "resumes a crashed session beside the registry row of its %s run (%s)",
+  (rowRun, kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -384,11 +388,16 @@ it.each(["interrupted", "earlier"] as const)(
         updatedAt: 110,
         startedAt: 110,
         lifecycleRunId: runId,
-        createdVia: "spawn",
-        createdIndependently: true,
-        spawnedBy: "agent:main:dashboard:creator",
+        ...(kind === "independent"
+          ? {
+              createdVia: "spawn" as const,
+              createdIndependently: true as const,
+              spawnedBy: "agent:main:dashboard:creator",
+            }
+          : { $sidebarParentKey: "agent:main:dashboard:creator", $reportsToParent: true as const }),
       });
-      if (rowRun === "earlier") {
+      const saved = rowRun === "earlier" || kind === "handed-over";
+      if (saved) {
         replaceSessionEntrySync(worker, {
           ...loadExactSessionEntry(worker)!.entry,
           resumeAfterRestart: { sourceRunId: runId, admittedSource: ownSource },
@@ -402,6 +411,7 @@ it.each(["interrupted", "earlier"] as const)(
           childAgentId: "main",
           childSessionIdentity: { sessionId: "independent" },
           requesterSessionKey: "agent:main:dashboard:creator",
+          ...(kind === "handed-over" ? { controllerSessionKey: worker.sessionKey } : {}),
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
@@ -420,7 +430,7 @@ it.each(["interrupted", "earlier"] as const)(
         expect(resumedSources).toEqual([recordedRestartSource]);
         expect(
           readSessionEventTargetPermissionCeiling(resume.mock.calls[0]![1].expectedTarget!),
-        ).toBe(rowRun === "earlier" ? "read-only" : undefined);
+        ).toBe(saved ? "read-only" : undefined);
 
         const [text, options] = resume.mock.calls[0]!;
         const ctx = buildSessionEventContext({
