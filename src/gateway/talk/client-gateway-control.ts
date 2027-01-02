@@ -430,11 +430,11 @@ export function createTalkClientGatewayControlOwner(
     },
     runAgentConsult,
     prepareClientConsultTranscript: (binding) => (message, sourceText) => {
-      if (signal.aborted) {
-        return message;
-      }
       if (!isTalkAgentConsultFinalMessage(message) || Reflect.get(message, "endTurn") === false) {
         return prepareTalkAgentConsultTranscript(message, sourceText);
+      }
+      if (signal.aborted) {
+        return message;
       }
       if (
         !params.appendConsultAnswer ||
@@ -447,19 +447,25 @@ export function createTalkClientGatewayControlOwner(
     },
     recordClientTranscript: (text) => {
       const spoken = normalizeVoiceTranscriptText(text);
+      let matchedRunId: string | undefined;
       for (const [runId, answer] of unspokenAnswers) {
+        const written = extractAssistantPhaseText(answer.message)?.trim();
+        if (!written || written !== spoken) {
+          continue;
+        }
         if (
+          matchedRunId !== undefined ||
           answer.message.content.some(
             (block) => block.type !== "text" && block.type !== "thinking",
           ) ||
           answer.message.openclawDelivery?.mediaUrls?.length
         ) {
-          continue;
+          return;
         }
-        const written = extractAssistantPhaseText(answer.message)?.trim();
-        if (written && written === spoken) {
-          unspokenAnswers.delete(runId);
-        }
+        matchedRunId = runId;
+      }
+      if (matchedRunId !== undefined) {
+        unspokenAnswers.delete(matchedRunId);
       }
     },
     sendSpeech: (text) => {

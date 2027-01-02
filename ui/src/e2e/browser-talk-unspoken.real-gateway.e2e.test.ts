@@ -153,7 +153,6 @@ suite.define(() => {
                   }
                 });
               });
-              const observations: unknown[] = [];
               for (const mode of ["before-final", "after-final", "spoken", "reset"] as const) {
                 key = `agent:main:talk-${mode}`;
                 model = createDeferred<() => void>();
@@ -241,11 +240,6 @@ suite.define(() => {
                   animations: "disabled",
                 });
                 await fs.writeFile(path.join(suite.artifactDir, `${mode}-clean.png`), frame.png);
-                observations.push({ mode, visible, persisted });
-                await fs.writeFile(
-                  path.join(suite.artifactDir, "observations.json"),
-                  JSON.stringify(observations, null, 2),
-                );
                 expect.soft(visible, mode).toBe(mode === "reset" ? 0 : 1);
                 expect.soft(persisted, `${mode} history`).toBe(mode === "reset" ? 0 : 1);
               }

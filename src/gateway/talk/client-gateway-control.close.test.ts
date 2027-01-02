@@ -44,6 +44,7 @@ describe("Talk client Gateway control teardown", () => {
       await owner.close();
       if (continuation) {
         expect(appendConsultAnswer).not.toHaveBeenCalled();
+        expect(prepare(message, text)).toHaveProperty("display", false);
         const final = prepare(
           makeAgentAssistantMessage({ content: [{ type: "text", text: "The complete answer." }] }),
           "The complete answer.",
@@ -59,6 +60,27 @@ describe("Talk client Gateway control teardown", () => {
       }
     },
   );
+  it("preserves ambiguous identical consult answers after one spoken transcript", async () => {
+    const recovered: string[] = [];
+    const { owner } = createControlFixture({
+      voiceSessionId: "voice-identical",
+      connId: "conn-identical",
+      appendConsultAnswer: async ({ runId }) => {
+        recovered.push(runId);
+      },
+    });
+    await activate(owner);
+    const text = "The requested file was saved.";
+    for (const runId of ["first", "second"]) {
+      const prepare = owner.prepareClientConsultTranscript({ runId, sessionId: "chat" });
+      expect(
+        prepare(makeAgentAssistantMessage({ content: [{ type: "text", text }] }), text),
+      ).toHaveProperty("display", false);
+    }
+    owner.recordClientTranscript(text);
+    await owner.close();
+    expect(recovered).toEqual(["first", "second"]);
+  });
   it.each(["close", "disconnect", "provider-close"] as const)(
     "detaches accepted tool-call consults on %s without aborting them",
     async (ending) => {
