@@ -308,8 +308,10 @@ If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
 are accepted. The checker verifies the two repository pins before launching a
-scanner. For the checked-in settings it passes regular `.yml` and `.yaml`
-files in `.github/workflows` to the tools in filename order.
+scanner. With the checked-in settings, the tools receive regular `.yml` and `.yaml`
+files in `.github/workflows` in filename order. An installed or Go-built
+actionlint also checks symbolic links to regular files. The stock hooks skip
+those links.
 
 On Windows, the checker enables [long paths](https://gitforwindows.org/faq.html)
 for Git in the hook process. This lets Git check out actionlint's nested
@@ -405,8 +407,9 @@ a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
 and each dependency checkout must match the configured revision and use their
-physical paths. The pinned GitHub HTTPS URLs also accept a trailing `.git`
-or slash. The checker keeps each original spelling as a separate cache key,
+physical paths. For either pinned repository you can use HTTPS, `git@github.com:`
+or `ssh://git@github.com/`, with an optional trailing `.git` or slash.
+The checker keeps each original spelling as a separate cache key,
 including the checkout used to read its manifest.
 
 On Windows, the checker asks the installed pre-commit command to write a
@@ -414,7 +417,9 @@ On Windows, the checker asks the installed pre-commit command to write a
 to identify its own Python interpreter. It reads the template without executing it
 or installing hooks in your checkout. It uses the interpreter's version and
 [pre-commit's search order](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/languages/python.py#L99-L121)
-to check the selected environment. An unused environment left over after an upgrade
+to check the selected environment. If the interpreter is known and the search finds
+neither a versioned command nor the Windows launcher, pre-commit uses
+`py_env-default`. An unused environment left over after an upgrade
 does not block offline reuse when the selection is known. If selection is uncertain,
 the checker still verifies all candidate environments.
 

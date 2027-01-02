@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
   isAlias,
@@ -264,7 +265,14 @@ function workflowPlan(
   const sources = source.get("repos") as Map<unknown, unknown>[];
   const projected = [];
   for (const [index, entry] of repos.entries()) {
-    if (entry.repo.toLowerCase().replace(/(?:\.git)?\/?$/u, "") !== pinnedRepo) {
+    const upstream = entry.repo
+      .toLowerCase()
+      .replace(
+        /^(?:git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/|https:\/\/github\.com:443\/)/u,
+        "https://github.com/",
+      )
+      .replace(/(?:\.git)?\/?$/u, "");
+    if (upstream !== pinnedRepo) {
       continue;
     }
     const hooks = entry.hooks.flatMap((hook, i) => (hook.id === tool ? [i] : []));
@@ -339,7 +347,8 @@ function workflowDigest(file: string) {
 
 type WorkflowPlan = ReturnType<typeof workflowPlan>;
 
-async function runPlan(plan: WorkflowPlan, files: string[], regular: string[]) {
+async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInputs>) {
+  const { files, regular, links } = inputs;
   const { tool } = plan;
   if (plan.kind === "stock" && preCommitSkips.has(tool)) {
     return;
@@ -355,12 +364,11 @@ async function runPlan(plan: WorkflowPlan, files: string[], regular: string[]) {
     }
     return;
   }
-  if (!regular.length) {
-    return;
-  }
   if (tool === "actionlint") {
-    runActionlint(plan, regular);
-  } else {
+    if (regular.length || links.length) {
+      runActionlint(plan, inputs);
+    }
+  } else if (regular.length) {
     await runZizmor(plan.cache, regular);
   }
 }
@@ -446,10 +454,20 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
   }
 }
 
-function runActionlint(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenames: string[]) {
+function runActionlint(
+  plan: Extract<WorkflowPlan, { kind: "stock" }>,
+  { links, regular }: ReturnType<typeof workflowInputs>,
+) {
   const { cache } = plan;
-  const lint = (command: string, env?: NodeJS.ProcessEnv) =>
-    runHookBatches("actionlint", command, [], [filenames], env);
+  const lint = (command: string, env?: NodeJS.ProcessEnv) => {
+    for (const file of links) {
+      if (!statSync(file).isFile()) {
+        throw new Error(`Expected a regular workflow file at ${file}`);
+      }
+    }
+    const native = links.length ? [...regular, ...links].toSorted() : regular;
+    return runHookBatches("actionlint", command, [], [native], env);
+  };
   const direct =
     hasPinnedActionlint() === true
       ? lint("actionlint")
@@ -460,11 +478,18 @@ function runActionlint(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenames
     }
     return;
   }
-  const cached = resolveCachedHook(cache, hasPinnedActionlint);
-  if (runCachedHook(cached, (command, env) => hookExit(lint(command, env)))) {
+  if (!regular.length) {
     return;
   }
-  runManagedHook(plan, filenames);
+  const cached = resolveCachedHook(cache, hasPinnedActionlint);
+  if (
+    runCachedHook(cached, (command, env) =>
+      hookExit(runHookBatches("actionlint", command, [], [regular], env)),
+    )
+  ) {
+    return;
+  }
+  runManagedHook(plan, regular);
 }
 
 function installedPreCommit(env: NodeJS.ProcessEnv) {
@@ -499,7 +524,11 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   }
   try {
     const version = /\/((python\d+)\.\d+)$/u.exec(realpathSync(executable));
-    return version?.slice(1).find(locate);
+    if (!version) {
+      return undefined;
+    }
+    const name = basename(executable);
+    return version.slice(1).find(locate) ?? (name !== "python" && locate(name) ? name : "default");
   } catch {
     return undefined;
   }
@@ -651,17 +680,23 @@ async function runZizmor(cache: HookCache, filenames: string[]) {
   }
 }
 
-try {
-  const config = readWorkflowConfig();
+function workflowInputs() {
   const workflows = readdirSync(WORKFLOW_DIR, { withFileTypes: true })
     .filter((entry) => /\.ya?ml$/u.test(entry.name))
     .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = workflows.map((entry) => `${WORKFLOW_DIR}/${entry.name}`);
   const regular = files.filter((_, index) => workflows[index]!.isFile());
+  const links = files.filter((_, index) => workflows[index]!.isSymbolicLink());
+  return { files, regular, links };
+}
+
+try {
+  const config = readWorkflowConfig();
+  const inputs = workflowInputs();
   const actionlint = workflowPlan(config, "actionlint", ACTIONLINT_REPO, ACTIONLINT_REVISION);
   const zizmor = workflowPlan(config, "zizmor", ZIZMOR_REPO, ZIZMOR_REVISION);
-  await runPlan(actionlint, files, regular);
-  await runPlan(zizmor, files, regular);
+  await runPlan(actionlint, inputs);
+  await runPlan(zizmor, inputs);
 
   run("node", ["scripts/generate-ci-git-owner.mts", "--check"]);
   run("node", ["scripts/check-composite-action-input-interpolation.mjs"]);

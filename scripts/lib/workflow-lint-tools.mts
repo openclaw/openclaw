@@ -860,7 +860,10 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
     }
   }
   const launcher = locate("py");
-  return launcher && version(launcher, ["-" + minor]) === minor ? preferred : undefined;
+  if (!launcher) {
+    return "default";
+  }
+  return version(launcher, ["-" + minor]) === minor ? preferred : undefined;
 }
 
 const pythonLauncher = /^python(?:\d+(?:\.\d+)?)?t?$/u;
@@ -917,7 +920,9 @@ function protectedVenvLink(checkout: string, file: string) {
 function hookEnvironment({ tool, languageVersion }: HookCache) {
   const prefix = tool === "actionlint" ? "golangenv-" : "py_env-";
   const name =
-    languageVersion && languageVersion !== "default" ? prefix + languageVersion : undefined;
+    languageVersion && (tool === "zizmor" || languageVersion !== "default")
+      ? prefix + languageVersion
+      : undefined;
   return { prefix, name };
 }
 

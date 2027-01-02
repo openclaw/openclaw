@@ -225,6 +225,17 @@ describe("check-workflows", () => {
         "install github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
       ]);
     }
+    if (scenario.expected === "installed" || scenario.expected === "go") {
+      expect(
+        readFileSync(marker + ".args", "utf8")
+          .trimEnd()
+          .split("\n"),
+      ).toEqual([
+        ".github/workflows/a.yaml",
+        ".github/workflows/symlink.yml",
+        ".github/workflows/two & words.yml",
+      ]);
+    }
     if (scenario.expected === "prek" || scenario.expected === "pnpm") {
       const runner = scenario.expected === "pnpm" ? "pnpm dlx @j178/prek@0.6.2" : "prek";
       const file = readFileSync(`${marker}.stage`, "utf8").trimEnd();
@@ -285,14 +296,16 @@ describe("check-workflows", () => {
           ],
     );
     if (scenario.actionlint === "pinned" && !scenario.status) {
-      writeFileSync(
-        configPath,
-        config.replace(/(repo: https:\/\/github\.com\/[^\s]+)/gu, "$1.git/"),
-      );
-      writeFileSync(marker, "");
-      const equivalent = run();
-      expect(equivalent.status, equivalent.stderr).toBe(0);
-      expect(readFileSync(marker, "utf8").trimEnd().split("\n")).toEqual(commands);
+      for (const host of ["https://github.com/", "git@github.com:", "ssh://git@github.com:22/"]) {
+        writeFileSync(
+          configPath,
+          config.replace(/repo: https:\/\/github\.com\/(\S+)/gu, "repo: " + host + "$1.git/"),
+        );
+        writeFileSync(marker, "");
+        const equivalent = run();
+        expect(equivalent.status, equivalent.stderr).toBe(0);
+        expect(readFileSync(marker, "utf8").trimEnd().split("\n")).toEqual(commands);
+      }
       writeFileSync(configPath, config.replace("github.com/rhysd/", "github.com/other/rhysd/"));
       writeFileSync(marker, "");
       const wrong = run();
@@ -423,6 +436,32 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "passes a link-only workflow error through native actionlint",
+    () => {
+      const { temp, workflowDir } = workflowFixture();
+      const workflow = path.join(workflowDir, "a.yaml");
+      renameSync(workflow, path.join(temp, "invalid.yml"));
+      symlinkSync("../../invalid.yml", workflow);
+      writeCommand(temp, "actionlint", [
+        'if [ "$1" = --version ]; then echo v1.7.13-0.20260419144658-011a6d15e749; exit 0; fi',
+        'test "$#" = 1 && test "$1" = .github/workflows/a.yaml && test -f "$1" || exit 22',
+        "exit 7",
+      ]);
+      writeCommand(temp, "zizmor", ["echo unexpected > scanned", "exit 42"]);
+      writeCommand(temp, "node", ["exit 0"]);
+      const run = (skip = "") =>
+        spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: { HOME: temp, PATH: temp, SKIP: skip },
+        });
+      expect(run().status).toBe(7);
+      expect(run("actionlint").status).toBe(0);
+      expect(existsSync(path.join(temp, "scanned"))).toBe(false);
+    },
+  );
+
   it.each(["actionlint", "zizmor"])(
     "rejects a second, unpinned %s hook before either scanner starts",
     (id) => {
@@ -431,7 +470,8 @@ describe("check-workflows", () => {
         repos: { repo: string; rev: string; hooks: { id: string }[] }[];
       };
       const repo = settings.repos.find((entry) => entry.hooks.some((hook) => hook.id === id))!;
-      settings.repos.push({ ...repo, repo: repo.repo + ".git", rev: "unpinned" });
+      const ssh = repo.repo.replace("https://github.com/", "ssh://git@github.com/");
+      settings.repos.push({ ...repo, repo: ssh + ".git", rev: "unpinned" });
       writeFileSync(configPath, stringify(settings));
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
@@ -500,7 +540,7 @@ describe("check-workflows", () => {
           args: ["--second"],
         },
       ];
-      repo.repo += ".git";
+      repo.repo = repo.repo.replace("https://github.com/", "git@github.com:") + ".git";
       repo.hooks = [hooks[0]!, { id: "unrelated", stages: null }, hooks[1]!];
       const inherited = stringify({ ...settings, ...selectors }).replace(
         "alias: ignored",
@@ -1282,7 +1322,8 @@ describe("check-workflows", () => {
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
       if (extras) {
-        const other = { ...repo, repo: repo.repo + ".git", hooks: [hook] };
+        const ssh = repo.repo.replace("https://github.com/", "git@github.com:");
+        const other = { ...repo, repo: ssh + ".git", hooks: [hook] };
         settings.repos.push(other);
         const store = new DatabaseSync(path.join(home, "db.db"));
         try {
@@ -1317,7 +1358,22 @@ describe("check-workflows", () => {
         chmodSync(build, 0o770);
         expect(run(dependencies, "default")).toMatch(/^private /u);
         chmodSync(build, 0o600);
-        writeFileSync(entry, saved, { mode: 0o755 });
+        const hidden = path.join(temp, "hidden");
+        mkdirSync(hidden);
+        rmSync(python);
+        writeCommand(hidden, language, ["shift", saved]);
+        rmSync(path.join(caller, "python3"));
+        symlinkSync(language, path.join(hidden, "python"));
+        writeFileSync(entry, "#!" + path.join(hidden, "python") + "\n" + saved, { mode: 0o755 });
+        const defaultEnv = path.join(checkout, "py_env-default");
+        renameSync(dir, defaultEnv);
+        expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
+        expect(run()).toMatch(/^private /u);
+        chmodSync(defaultEnv, 0o770);
+        expect(run(dependencies, "default")).toMatch(/^private /u);
+        chmodSync(defaultEnv, 0o700);
+        renameSync(defaultEnv, dir);
+        writeFileSync(entry, saved);
       }
       if (!go && !extras) {
         const obsolete = path.join(checkout, "py_env-python3.10", "bin");
@@ -1499,7 +1555,7 @@ describe("check-workflows", () => {
       const resolve = () => windowsPreCommitPython("python3", env);
       writeCommand(dir, "python3", ['test "$*" = "-I -S --version" && echo Python 3.14.4']);
       writeCommand(dir, "python3.13.exe", ["exit 1"]);
-      expect(resolve()).toBeUndefined();
+      expect(resolve()).toBe("default");
       writeCommand(dir, "py.exe", ['test "$*" = "-3.14 -I -S --version" && echo Python 3.13.5']);
       expect(resolve()).toBeUndefined();
       writeCommand(dir, "py.exe", ['test "$*" = "-3.14 -I -S --version" && echo Python 3.14.1']);
@@ -1521,10 +1577,15 @@ describe("check-workflows", () => {
         'command -p mkdir "$4/hooks" || exit 1',
         'echo "INSTALL_PYTHON=$RUNNER" > "$4/hooks/pre-commit"',
       ]);
+      const env = { PATH: dir, PATHEXT: ".EXE", PYTHONUTF8: "0", RUNNER: executable };
+      writeCommand(dir, "python.exe", ["exit 1"]);
+      expect(windowsPreCommitPython("pre-commit", env)).toBeUndefined();
+      writeCommand(dir, "python.exe", ["echo Python 3.14.4"]);
+      expect(windowsPreCommitPython("pre-commit", env)).toBe("default");
+      rmSync(executable);
       writeCommand(dir, "py.exe", ["echo Python 3.14.4"]);
       writeCommand(dir, "python3.14t.exe", ["echo Python 3.14.4"]);
       symlinkSync("python3.14t.exe", executable);
-      const env = { PATH: dir, PATHEXT: ".EXE", PYTHONUTF8: "0", RUNNER: executable };
       expect(windowsPreCommitPython("pre-commit", env)).toBe("python3.14t");
       expect(env.PYTHONUTF8).toBe("0");
       const venv = path.join(dir, "venv");
