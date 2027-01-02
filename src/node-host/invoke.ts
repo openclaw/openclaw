@@ -679,14 +679,16 @@ export async function handleInvoke(
         });
         const security = minSecurity(execPolicy.security, resolveExecSecurity(params.security));
         const ask = maxAsk(execPolicy.ask, resolveExecAsk(params.ask));
+        const strictInlineEval =
+          params.strictInlineEval === true ||
+          execPolicy.agentExec?.strictInlineEval === true ||
+          execPolicy.globalExec?.strictInlineEval === true;
         const bindApproval =
           params.security === undefined ||
           params.ask === undefined ||
           security !== "full" ||
           ask !== "off" ||
-          params.strictInlineEval === true ||
-          execPolicy.agentExec?.strictInlineEval === true ||
-          execPolicy.globalExec?.strictInlineEval === true;
+          strictInlineEval;
         const prepared = await buildSystemRunApprovalPlan(
           { ...params, ask },
           bindApproval,
@@ -743,7 +745,15 @@ export async function handleInvoke(
             ? await readExecHostApprovalFormats(execPolicy.approvals, runtime.signal, deadline)
             : undefined;
         const probeFailure = macCompanionProbeFailure(formats);
-        if (preferMacAppExecHost && prepared.reviewedFileRequirement && !formats?.reviewedFiles) {
+        const missingFileSupport =
+          preferMacAppExecHost && prepared.reviewedFileRequirement && !formats?.reviewedFiles;
+        const fullAccessOnMiss =
+          params.security === "full" &&
+          (params.ask === "off" || params.ask === "on-miss") &&
+          security === "full" &&
+          ask === "on-miss" &&
+          !strictInlineEval;
+        if (missingFileSupport && !fullAccessOnMiss) {
           const update =
             "Update the macOS companion app so it can verify the reviewed files, then retry the command.";
           await response.error(
@@ -754,6 +764,9 @@ export async function handleInvoke(
                 : update),
           );
           return;
+        }
+        if (missingFileSupport) {
+          delete plan.mutableFileOperand;
         }
         await response.json({
           plan,

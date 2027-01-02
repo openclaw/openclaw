@@ -1187,6 +1187,33 @@ it("requires a Mac companion update for reviewed scripts even with an absolute p
   await expect(prepare("daily.sh")).resolves.toMatchObject({ execHost: "app" });
 });
 
+it("runs a full-access Mac job on an older companion until policy tightens", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  await fs.writeFile(path.join(request.workdir, "note.txt"), "ONE");
+  savePolicy({ security: "full", ask: "on-miss" });
+  using probe = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(null);
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ONE", stderr: "" },
+  });
+  const run = () =>
+    execute({ command: "/bin/cat ./note.txt", ask: "on-miss", nonInteractiveApproval: true });
+  expect((await run()).details).toMatchObject({ status: "completed", aggregated: "ONE" });
+  expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+    command: ["/bin/sh", "-c", "/bin/cat ./note.txt"],
+    cwd: request.workdir,
+  });
+  expect(companion.mock.calls[0]?.[0].request.reviewedFiles).toBeUndefined();
+  afterPrepare = async () => savePolicy({ security: "allowlist", ask: "off" });
+  await expect(run()).rejects.toThrow("policy changed before dispatch");
+  expect(companion).toHaveBeenCalledOnce();
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(probe).toHaveBeenCalled();
+});
+
 it.each(["timeout", "unreachable", "missing", "supported"])(
   "checks reviewed directory support before Mac approval (%s)",
   async (reply) => {
