@@ -228,15 +228,29 @@ describe("getReplyFromConfig configOverride", () => {
     expect(runState.preRunRejection).toBe("session-directive-rejected");
     expect(runReply).not.toHaveBeenCalled();
   });
-  it("rethrows baseline work-start invalidation before reply execution", async () => {
-    const { ctx } = await prepareBaselineClaimSession("invalidated-get-reply");
+  it("rethrows baseline work-start invalidation before the first tool", async () => {
+    const { ctx, sessionKey } = await prepareBaselineClaimSession("invalidated-get-reply");
+    const tool = vi.fn();
+    mockFallbackDirectiveResult(sessionKey);
+    mocks.handleInlineActions.mockResolvedValue({
+      kind: "continue",
+      directives: {},
+      cleanedBody: "hello",
+      abortedLastRun: false,
+    });
+    runReply.mockImplementationOnce(async (params) => {
+      await params.opts?.awaitSessionDiffBaseline?.();
+      tool();
+      return { text: "ok" };
+    });
     mocks.captureBaseline.mockRejectedValueOnce(
       new SessionWorkStartInvalidatedError("session changed during baseline capture"),
     );
     await expect(getReplyFromConfig(ctx, undefined, {})).rejects.toBeInstanceOf(
       SessionWorkStartInvalidatedError,
     );
-    expect(runReply).not.toHaveBeenCalled();
+    expectCallCounts(1, runReply);
+    expect(tool).not.toHaveBeenCalled();
   });
   it("uses the admitted catalog through the native SDK resolver", async () => {
     const preparedRuntime = createPreparedDispatchRuntime();
