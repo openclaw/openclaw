@@ -545,42 +545,46 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(await inTime(later)).toMatchObject({ label: "later" });
     expect(await blocked()).toBe(1);
   });
-  it("keeps an unbound conversation predicate exclusive across chats", async () => {
-    const [a, b] = pair();
-    const address = {
-      channel: "slack",
-      accountId: "default",
-      kind: "channel" as const,
-      peerId: "channel:C_SYNTHETIC",
-      sessionKey: null,
-    };
-    const { agentId, sessionKey, storePath } = b.scope;
-    const check = await captureSessionEntryCurrentCheckAsyncInternal({
-      agentId,
-      sessionKey,
-      storePath,
-      alternatives: [{ conversations: [address] }],
-    });
-    try {
-      const blocked = await hold();
-      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-      const patch = track(
-        applySessionEntryOperation(
-          b.scope,
-          { kind: "fields", patch: { label: "unbound" } },
-          { workerGuard: { source: check.source }, skipMaintenance: true },
-        ),
-      );
-      await poll(blocked).toBe(1);
-      const later = send(a, "later");
-      await poll(pending(a.scope.storePath)).toBe(1);
-      await gate!.query("ROLLBACK");
-      expect(await patch).toMatchObject({ label: "unbound" });
-      await later;
-    } finally {
-      check.release();
-    }
-  });
+  it.each(["unbound conversation", "session ID"])(
+    "keeps the %s lookup exclusive across chats",
+    async (lookup) => {
+      const [a, b] = pair();
+      const address = {
+        channel: "slack",
+        accountId: "default",
+        kind: "channel" as const,
+        peerId: "channel:C_SYNTHETIC",
+        sessionKey: null,
+      };
+      const { agentId, sessionKey, sessionId, storePath } = b.scope;
+      const check = await captureSessionEntryCurrentCheckAsyncInternal({
+        agentId,
+        storePath,
+        ...(lookup === "session ID"
+          ? { sessionId }
+          : { sessionKey, alternatives: [{ conversations: [address] }] }),
+      });
+      try {
+        const blocked = await hold();
+        await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+        const patch = track(
+          applySessionEntryOperation(
+            b.scope,
+            { kind: "fields", patch: { label: "unbound" } },
+            { workerGuard: { source: check.source }, skipMaintenance: true },
+          ),
+        );
+        await poll(blocked).toBe(1);
+        const later = send(a, "later");
+        await poll(pending(a.scope.storePath)).toBe(1);
+        await gate!.query("ROLLBACK");
+        expect(await patch).toMatchObject({ label: "unbound" });
+        await later;
+      } finally {
+        check.release();
+      }
+    },
+  );
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {

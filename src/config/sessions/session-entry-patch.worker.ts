@@ -34,10 +34,7 @@ import {
 } from "./session-accessor.sqlite-replacement-publication.js";
 import { prepareSessionActorEntryPatch } from "./session-actor-entry-publication.worker.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
-import {
-  readSessionEntryPatchPredicate,
-  sessionEntryPatchKeys,
-} from "./session-entry-patch-guard.js";
+import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
   projectSessionEntryPatch,
   type SessionEntryPatchWriteIntent,
@@ -348,11 +345,7 @@ export function commitSessionEntryPatch(
     commit,
     undefined,
     false,
-    input.sources?.some((source) =>
-      source.conversationAlternatives?.some((alternative) => alternative.length > 0),
-    )
-      ? undefined
-      : sessionEntryPatchKeys(input, input.sources?.map((source) => source.sessionKey) ?? []),
+    input.chatKeys,
   );
 }
 

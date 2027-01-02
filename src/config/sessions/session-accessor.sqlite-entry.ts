@@ -50,10 +50,7 @@ import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { patchSessionActorEntryInScope } from "./session-actor-entry-adapter.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
-import {
-  readSessionEntryPatchPredicate,
-  sessionEntryPatchKeys,
-} from "./session-entry-patch-guard.js";
+import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
   mergeSessionEntryPatch,
   projectSessionEntryPatch,
@@ -428,7 +425,11 @@ async function patchSqliteSessionEntrySnapshot(
     useWorker && getDatabaseEngineInput("agent")
       ? sessionSourcePredicateKeys(sourceAssertion)
       : undefined;
-  const chatKeys = sourceKeys && sessionEntryPatchKeys(params, sourceKeys);
+  const chatKeys =
+    sourceKeys &&
+    (params.selection.kind === "target"
+      ? [sessionKey, ...params.selection.target.storeKeys, ...sourceKeys]
+      : [sessionKey, ...sourceKeys]);
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&
@@ -514,9 +515,13 @@ async function patchSqliteSessionEntrySnapshot(
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
         if (
-          sourceKeys &&
+          chatKeys &&
           (source.transaction ||
-            source.checks.some(({ predicate }) => !sourceKeys.includes(predicate.sessionKey)))
+            source.checks.some(
+              ({ predicate }) =>
+                !chatKeys.includes(predicate.sessionKey) ||
+                predicate.conversationAlternatives?.some((alternative) => alternative.length > 0),
+            ))
         ) {
           await source.release?.();
           throw new Error("Session source changed during patch admission");

@@ -273,6 +273,7 @@ export async function patchSessionEntryInWorker(params: {
       if (!prepared) {
         return { entry: null };
       }
+      prepared.chatKeys = params.chatKeys;
       if (source) {
         prepared.sources = sourceChecks.map((check) => check.predicate);
         source.assertCurrent();

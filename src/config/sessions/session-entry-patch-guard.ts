@@ -5,17 +5,7 @@ import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sql
 import type {
   SessionEntryPatchCommitted,
   SessionEntryPatchGuard,
-  SessionEntryPatchSelection,
 } from "./session-entry-patch.types.js";
-
-export function sessionEntryPatchKeys(
-  { sessionKey, selection }: { sessionKey: string; selection: SessionEntryPatchSelection },
-  sourceKeys: readonly string[],
-) {
-  return selection.kind === "target"
-    ? [sessionKey, ...selection.target.storeKeys, ...sourceKeys]
-    : [sessionKey, ...sourceKeys];
-}
 
 export function readSessionEntryPatchPredicate(
   database: OpenClawAgentDatabase,
