@@ -22,6 +22,22 @@ export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
 export const OPENAI_GPT_56_TERRA_MODEL_ID = "gpt-5.6-terra";
 export const OPENAI_GPT_56_LUNA_MODEL_ID = "gpt-5.6-luna";
+
+export const OPENAI_SOL_PROFILE_ROUTES = {
+  gpt6: {
+    profileName: "openai-gpt-6-sol",
+    parentProfileId: "openclaw/openai",
+    classId: "openclaw:openai-gpt-6-sol",
+    catalogModelIds: OPENAI_GPT_6_MODEL_IDS.filter((id) => id.endsWith("-sol")),
+  },
+  gpt56: {
+    profileName: "openai-gpt-5-6-sol",
+    parentProfileId: "openclaw/openai-gpt-5",
+    classId: "openclaw:openai-gpt-5-6-sol",
+    catalogModelIds: [OPENAI_GPT_56_SOL_MODEL_ID],
+  },
+} as const;
+
 export const OPENAI_GPT_55_MODEL_ID = "gpt-5.5";
 export const OPENAI_GPT_55_PRO_MODEL_ID = "gpt-5.5-pro";
 export const OPENAI_GPT_54_MODEL_ID = "gpt-5.4";

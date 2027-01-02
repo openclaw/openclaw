@@ -473,6 +473,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
 
+const CONTEXT_COMMAND_TEXT = " Use /context detail to reduce fixed context, ";
+
 function appendSanitizedErrorDetail(
   copy: string,
   message: string | undefined,
@@ -485,7 +487,11 @@ function appendSanitizedErrorDetail(
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
             .split(PUBLIC_SETTINGS_ADDRESS)
-            .map((part, index) => (index % 2 ? part : stripIdentifiers(part)))
+            .map((part, index) =>
+              index % 2
+                ? part
+                : part.split(CONTEXT_COMMAND_TEXT).map(stripIdentifiers).join(CONTEXT_COMMAND_TEXT),
+            )
             .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
