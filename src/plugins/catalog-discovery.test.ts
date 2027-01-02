@@ -43,13 +43,21 @@ describe("plugin discovery identity and local join", () => {
     (isInstalled) => {
       const packageName = "@tencent-connect/openclaw-qqbot";
       const canonical = installed({ id: "openclaw-qqbot", packageName, name: "QQ Bot" });
-      const local = catalogState(isInstalled ? [canonical] : []);
-      const retired = {
-        ...remote,
+      const retiredCatalogRow: PluginCatalogEntry = {
+        id: "@openclaw/qqbot",
+        name: "QQ Bot",
         packageName: "@openclaw/qqbot",
-        isOfficial: true,
-        runtimeId: "qqbot",
+        clawhubPackage: "@openclaw/qqbot",
+        origin: "official",
+        installed: false,
+        enabled: false,
+        state: "not-installed",
+        install: { source: "official", pluginId: "@openclaw/qqbot" },
       };
+      const local = catalogState(
+        isInstalled ? [retiredCatalogRow, canonical] : [retiredCatalogRow],
+      );
+      const retired = createRetiredQqBotDetailFixture();
       const items = joinClawHubPluginCatalog({
         remote: [retired, remote],
         local,
@@ -74,23 +82,25 @@ describe("plugin discovery identity and local join", () => {
         joinClawHubPluginDetail({
           local,
           allowRetiredReplacement: true,
-          remote: {
-            ...retired,
-            registry: "https://clawhub.ai",
-            tags: {},
-            selectedRelease: null,
-            downloadability: { status: "unknown", reason: "No release selected." },
-            metadata: { manifest: "missing", readme: "missing", security: "missing" },
-            topics: [],
-            configFields: [],
-            mcpServers: [],
-            skills: [],
-            versions: [],
-          },
+          remote: retired,
         }),
       ).toMatchObject({ plugin: replacement, detail: { packageName, origin: "local" } });
     },
   );
+
+  it("keeps an installed legacy QQ Bot attached to its own listing", () => {
+    const retired = createRetiredQqBotDetailFixture();
+    const local = catalogState([installed({ id: "qqbot", clawhubPackage: retired.packageName })]);
+    expect(
+      joinClawHubPluginDetail({ remote: retired, local, allowRetiredReplacement: true }),
+    ).toMatchObject({
+      plugin: {
+        catalog: { packageName: retired.packageName },
+        local: { pluginId: "qqbot", action: "manage" },
+      },
+      detail: { origin: "clawhub" },
+    });
+  });
 
   it("keeps an explicit remote inspection on the selected QQ Bot release", () => {
     const retired = createRetiredQqBotDetailFixture();

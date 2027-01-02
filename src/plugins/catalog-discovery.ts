@@ -164,7 +164,7 @@ export function joinClawHubPluginCatalog(params: {
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
     const replacement =
-      localPlugin || !allowRetiredReplacement
+      localPlugin?.installed || !allowRetiredReplacement
         ? undefined
         : resolveRetiredClawHubReplacement(plugin, params.local);
     if (replacement) {
@@ -441,7 +441,7 @@ export function joinClawHubPluginDetail(params: {
   const replacement =
     params.allowRetiredReplacement &&
     isDefaultClawHubBaseUrl(remote.registry) &&
-    !findLocalPluginByIdentity(local, remote.packageName)
+    !findLocalPluginByIdentity(local, remote.packageName)?.installed
       ? resolveRetiredClawHubReplacement(remote, local)
       : undefined;
   if (replacement) {
