@@ -114,6 +114,7 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
     return "";
   }
   let retryAfterSeconds: number | undefined;
+  let independentRetryAfterSeconds: number | undefined;
   let proofRequired = false;
   let rateLimited = false;
   for (const entry of results) {
@@ -121,11 +122,18 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
       continue;
     }
     rateLimited = true;
+    const hasToken = typeof entry.token === "string" && entry.token.trim().length > 0;
     const retry = entry.retryAfterSeconds;
     if (typeof retry === "number" && Number.isFinite(retry) && retry >= 0) {
       retryAfterSeconds = Math.max(retryAfterSeconds ?? 0, Math.ceil(retry));
+      if (!hasToken) {
+        independentRetryAfterSeconds = Math.max(
+          independentRetryAfterSeconds ?? 0,
+          Math.ceil(retry),
+        );
+      }
     }
-    if (typeof entry.token === "string" && entry.token.trim()) {
+    if (hasToken) {
       proofRequired = true;
     }
   }
@@ -133,7 +141,9 @@ function signalRateLimitSuffix(code: unknown, data: unknown): string {
     return "";
   }
   if (retryAfterSeconds !== undefined && proofRequired) {
-    return ` (rate limited: retry after ${retryAfterSeconds}s, or complete the requested verification proof)`;
+    return independentRetryAfterSeconds === undefined
+      ? ` (rate limited: retry after ${retryAfterSeconds}s, or complete the requested verification proof)`
+      : ` (rate limited: retry after ${retryAfterSeconds}s; verification proof also requested)`;
   }
   if (retryAfterSeconds !== undefined) {
     return ` (rate limited: retry after ${retryAfterSeconds}s)`;
