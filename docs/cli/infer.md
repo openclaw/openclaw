@@ -159,6 +159,7 @@ and the header under `tools.media.image`. Tokens can be
 ```bash
 openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "Focus on names and action items" --json
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
+openclaw infer audio transcribe --file ./memo.m4a --model llmman/hf.co/nvidia/nemotron-speech-streaming-en-0.6b --json
 ```
 
 With `--model`, only that model gets the file; there is no fallback. The auth

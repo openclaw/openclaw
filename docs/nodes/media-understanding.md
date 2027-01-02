@@ -132,7 +132,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
 3. **Audio only:** audio providers with auth, then local CLIs (`whisper-cli`, `sherpa-onnx-offline`, `parakeet-mlx`, and Python `whisper`, which defaults to the `turbo` model). See [Audio auto-detection](/nodes/audio#auto-detection-default).
 4. **Image and video:** providers with auth.
 
-Providers listed under `models.providers` come first, in config order. The rest follow their plugin's declared priority, lowest number first, then alphabetical order. `openclaw capability audio providers` and `openclaw capability video providers` list the providers on this host.
+Providers listed under `models.providers` come first, in config order. The rest follow their plugin's declared priority, lowest number first, then alphabetical order. For audio, llmman never joins this order and runs only from an explicit entry. `openclaw capability audio providers` and `openclaw capability video providers` list the providers on this host.
 
 Local CLIs must be on `PATH`; otherwise configure a CLI entry with the full command path. To turn off auto-detection for a capability, set `tools.media.<capability>.enabled: false`.
 
@@ -166,6 +166,7 @@ Run `openclaw infer audio providers` to see providers on this host.
 | `google`        | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
 | `google-vertex` | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-2.5-flash`              |
 | `groq`          | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `llmman`        | [llmman](/plugins/reference/llmman)         | Included in OpenClaw                                            | Not declared                    |
 | `mistral`       | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
 | `openai`        | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
 | `openrouter`    | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
