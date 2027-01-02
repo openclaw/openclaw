@@ -218,6 +218,7 @@ export type MarkdownParseOptions = {
   preserveSourceBlockSpacing?: boolean;
   preserveDunderIdentifiers?: boolean;
   allowAllLinkSchemes?: boolean;
+  detailsBlockTerminator?: boolean;
 };
 
 function appendHeadingSeparator(state: RenderState, nextBlockStart: number | undefined) {
@@ -247,7 +248,8 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     (options.enableSpoilers ? 16 : 0) |
     (options.tableMode && options.tableMode !== "off" ? 32 : 0) |
     (options.autolink === false ? 64 : 0) |
-    (options.allowAllLinkSchemes ? 128 : 0);
+    (options.allowAllLinkSchemes ? 128 : 0) |
+    (options.detailsBlockTerminator ? 256 : 0);
   const prepared = markdownParsers.get(key);
   if (prepared) {
     return prepared;
@@ -279,6 +281,24 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     md.core.ruler.before("assistant_transcript_roles", "markdown_core_spoilers", (state) => {
       applySpoilerTokens(state.tokens as MarkdownToken[]);
     });
+  }
+  if (options.detailsBlockTerminator) {
+    // Silent-only terminator: lets markdown-it end a paragraph/list item
+    // before a <details> opener while its own indent rules decide whether
+    // an indented opener stays inside the item. Never consumes the line.
+    md.block.ruler.before(
+      "html_block",
+      "markdown_core_details_terminator",
+      (state, startLine, _endLine, silent) => {
+        if (!silent || (state.sCount[startLine] ?? 0) - state.blkIndent >= 4) {
+          return false;
+        }
+        const start = (state.bMarks[startLine] ?? 0) + (state.tShift[startLine] ?? 0);
+        const line = state.src.slice(start, state.eMarks[startLine] ?? start);
+        return /^<details(?:[ \t]|\/?>|$)/i.test(line);
+      },
+      { alt: ["paragraph", "reference", "blockquote"] },
+    );
   }
   md.enable("strikethrough");
   if (options.tableMode && options.tableMode !== "off") {

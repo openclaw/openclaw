@@ -23,6 +23,36 @@ function expectLiteral(markdown: string, ...content: string[]) {
 }
 
 describe("block HTML islands", () => {
+  it.each([
+    ["- a", {}],
+    ["1. a", { value: 1, type: "1" }],
+  ])("ends a list before an unindented details opener after %s", (item, extra) => {
+    expect(blocksFor(`${item}\n<details><summary>S</summary>\n\nbody\n\n</details>`)).toEqual([
+      {
+        type: "list",
+        items: [{ blocks: [{ type: "paragraph", text: "a" }], ...extra }],
+      },
+      {
+        type: "details",
+        summary: "S",
+        blocks: [{ type: "paragraph", text: "body" }],
+      },
+    ]);
+  });
+
+  it.each([
+    "- a\n\n  <details><summary>S</summary>\n\n  body\n\n  </details>\n\n- b",
+    "- a\n  <details><summary>S</summary>body</details>\n  still inside item a\n- b",
+    "- a\n  <details><summary>S</summary>body</details>\n  - nested under a\n- b",
+    "1. a\n   <details><summary>S</summary>body</details>\n2. b",
+  ])("keeps an indented details opener inside its list item: %s", (markdown) => {
+    const blocks = blocksFor(markdown);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.type).toBe("list");
+    expect(JSON.stringify(blocks)).toContain('"type":"details"');
+    expect(JSON.stringify(blocks)).not.toContain("<details>");
+  });
+
   it("keeps Markdown lists inside <details> islands", () => {
     const block = single("<details><summary>List</summary>\n\n- item A\n- item B\n\n</details>");
     assert(block.type === "details");

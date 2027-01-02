@@ -514,6 +514,7 @@ export function markdownToTelegramRichBlocks(
     blockquotePrefix: "",
     tableMode,
     allowAllLinkSchemes: true,
+    detailsBlockTerminator: true,
   });
 
   let rootDegradationReasons = new Set<TelegramRichBlocksDegradationReason>();
