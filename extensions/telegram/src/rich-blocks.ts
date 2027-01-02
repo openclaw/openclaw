@@ -509,6 +509,7 @@ export function markdownToTelegramRichBlocks(
     assistantTranscriptRoleHeaders: true,
     linkify: true,
     enableSpoilers: true,
+    separateTableText: true,
     enableTaskLists: true,
     headingStyle: "rich",
     blockquotePrefix: "",
