@@ -438,7 +438,14 @@ defineDiscordVoiceTests((h) => {
     if (lifecycle.status !== "active") {
       throw new Error(`expected active realtime, got ${lifecycle.status}`);
     }
-    return { ...voice, realtime: lifecycle.instance, bridge: h.lastRealtimeBridge() };
+    return {
+      ...voice,
+      bridge: h.lastRealtimeBridge(),
+      speak: async () =>
+        lifecycle.instance
+          .beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE)
+          .sendInputAudio(Buffer.alloc(3_840)),
+    };
   }
 
   it("hears a realtime speaker while their chat is being checked", async () => {
@@ -474,7 +481,7 @@ defineDiscordVoiceTests((h) => {
     const bindings = h.registerRealtimeVoiceSelectionMock.mock.results.map(({ value }) =>
       h.vi.spyOn(value, "bindRun"),
     );
-    voice.realtime.beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE);
+    await voice.speak();
     voice.roles.delete(ALICE);
     await voice.bridge.bridgeParams.onToolCall?.(
       {
@@ -493,7 +500,7 @@ defineDiscordVoiceTests((h) => {
 
   it("does not control another chat's run after a realtime speaker's chat changes", async () => {
     const voice = await joinRealtime();
-    voice.realtime.beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE);
+    await voice.speak();
     voice.roles.delete(ALICE);
     await voice.bridge.bridgeParams.onToolCall?.(
       {
@@ -512,19 +519,15 @@ defineDiscordVoiceTests((h) => {
 
   it("answers a spoken control request after the speaker's chat changes", async () => {
     const voice = await joinRealtime("agent-proxy");
-    voice.realtime
-      .beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE)
-      .sendInputAudio(Buffer.alloc(3_840));
+    await voice.speak();
     voice.roles.delete(ALICE);
-    await h.flushRealtimeForcedConsultTimers(() =>
-      h.emitFinalRealtimeUserTranscript(voice.bridge.bridgeParams, "cancel that"),
-    );
-    expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
+    await h.emitFinalRealtimeUserTranscript(voice.bridge.bridgeParams, "cancel that");
     await h.vi.waitFor(() =>
       expect(h.agentCommandMock.mock.calls.map(([turn]) => turn)).toEqual([
         expect.objectContaining({ sessionKey: own }),
       ]),
     );
+    expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
   });
 
   it("does not need a channel name for a direct message target", async () => {
