@@ -574,7 +574,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                 { abortSignal: signal, deadlineAt },
               ),
         );
-    const warmSummary = options.warmSummary && bound(options.warmSummary);
+    const warmSummary = options.warmSummary && !selected ? bound(options.warmSummary) : undefined;
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
     if (hasCompactHandlers) {

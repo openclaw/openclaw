@@ -254,38 +254,54 @@ it("keeps history loaded for compaction when the session reloads", async () => {
   expect(reloaded.filter((message, index) => message !== loaded[index])).toEqual([]);
 });
 
-it("does not serialize stored entries to choose a model-limit checkpoint", async () => {
-  const { dir, scope } = await seedSession("compaction-measures-once", false);
-  const manager = await SessionManager.openAsync(scope, dir, {
-    maxBytes: 1024 * 1024,
-    maxEvents: 1_000,
-  });
-  const firstId = manager[sessionManagerReadTranscriptBranch]()[0]!.id;
-  streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
-    createAssistantResultStream(
-      createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
-    ),
-  );
-  const { session } = await createTestSession({
-    sessionManager: manager,
-    settingsManager: createAutoCompactionSettings(),
-  });
-  const stringify = vi.spyOn(JSON, "stringify");
-  try {
-    const compacted = await session[agentSessionRunWarmCompaction](undefined, {
-      timeoutMs: 60_000,
-      reason: "threshold",
+it.each(["cold", "warm", "bounded-warm"])(
+  "does not serialize stored entries to choose a model-limit checkpoint (%s)",
+  async (mode) => {
+    const { dir, scope } = await seedSession("compaction-measures-once", false);
+    const manager = await SessionManager.openAsync(scope, dir, {
+      maxBytes: 1024 * 1024,
+      maxEvents: mode === "bounded-warm" ? 8 : 1_000,
     });
-    expect(compacted).toBeDefined();
-    const measured = stringify.mock.calls.filter(
-      ([value]) => value?.type === "message" && value.id === firstId && value.message !== undefined,
-    );
-    expect(measured).toHaveLength(0);
-  } finally {
-    stringify.mockRestore();
-    session.dispose();
-  }
-});
+    const firstId = manager[sessionManagerReadTranscriptBranch]()[0]!.id;
+    const requests: string[] = [];
+    streamMocks.streamSimple.mockImplementation((activeModel: Model, context) => {
+      requests.push(JSON.stringify(context.messages));
+      return createAssistantResultStream(
+        createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+      );
+    });
+    const { session } = await createTestSession({
+      sessionManager: manager,
+      settingsManager: createAutoCompactionSettings(),
+    });
+    const warm =
+      mode === "cold"
+        ? undefined
+        : vi.fn(async () => createAssistant(testModel, [{ type: "text", text: checkpointText() }]));
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      const compacted = await session[agentSessionRunWarmCompaction](warm, {
+        timeoutMs: 60_000,
+        reason: "threshold",
+      });
+      expect(compacted).toBeDefined();
+      if (warm) {
+        expect(warm).toHaveBeenCalledTimes(mode === "bounded-warm" ? 0 : 1);
+      }
+      if (mode === "bounded-warm") {
+        expect(requests[0]).toContain("done: early turn 0");
+      }
+      const measured = stringify.mock.calls.filter(
+        ([value]) =>
+          value?.type === "message" && value.id === firstId && value.message !== undefined,
+      );
+      expect(measured).toHaveLength(0);
+    } finally {
+      stringify.mockRestore();
+      session.dispose();
+    }
+  },
+);
 
 it("still gives a compaction handler entries it can edit", async () => {
   let edited: number | undefined;
