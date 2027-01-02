@@ -180,8 +180,11 @@ async function retireNativeResourceBroker(source: NativeSource): Promise<boolean
     return true;
   }
   brokerLifetime.host = undefined;
-  await (brokerLifetime.closing = broker.close());
-  brokerLifetime.closing = undefined;
+  try {
+    await (brokerLifetime.closing = broker.close());
+  } finally {
+    brokerLifetime.closing = undefined;
+  }
   return true;
 }
 
