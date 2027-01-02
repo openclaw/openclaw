@@ -72,7 +72,7 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   errorReason?: () => SessionEventOutcome["errorReason"];
-  joinedReplyOwed: () => boolean;
+  joinedReplyOwed?: () => boolean;
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
@@ -201,7 +201,7 @@ export function createSessionEventReplyDelivery(params: {
           job,
           runStartedAt,
         });
-        if (stale && !params.joinedReplyOwed()) {
+        if (stale && !params.joinedReplyOwed?.()) {
           state.deliveryError = stale;
           return;
         }
