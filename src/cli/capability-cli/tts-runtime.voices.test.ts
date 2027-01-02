@@ -148,14 +148,14 @@ it("lists voices with a saved API key while preserving an explicit TTS key", asy
                     }
                   : {}),
               },
-              ...(scope === "channel" ? { channels: { telegram: { tts } } } : {}),
+              ...(scope === "channel" ? { channels: { feishu: { tts } } } : {}),
             };
             setRuntimeConfigSnapshot(config, config);
             const result = runTtsConvert({
               text: "Destination binding proof.",
               provider: "elevenlabs",
               transport: "local",
-              ...(scope === "channel" ? { channel: "telegram" } : {}),
+              ...(scope === "channel" ? { channel: "feishu" } : {}),
             });
             if (scope === "matching" || scope === "persona-key") {
               await expect(result).resolves.toMatchObject({ ok: true });
