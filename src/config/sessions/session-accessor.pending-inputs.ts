@@ -102,7 +102,7 @@ export function bindPendingChatRecovery(
 ): void {
   const owner = receiptOwners.get(receipt);
   if (owner) {
-    owner.deferredChatRecovery = marker?.admittedSource?.kind === "gateway" ? marker : undefined;
+    owner.deferredChatRecovery = marker?.admittedSource ? marker : undefined;
   }
 }
 
