@@ -81,7 +81,7 @@ it(
       expect(stripJobRuntimeFields(current)).not.toHaveProperty("messageEditTargets");
     },
   );
-  
+
   it.each([clearCronOwnerAccountPins, retireTransferredCronAuthority])(
     "does not transfer message-edit authorization through %s",
     (retire) => {
