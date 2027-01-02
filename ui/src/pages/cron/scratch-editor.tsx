@@ -2,6 +2,7 @@ import { readMissingScopeError } from "@openclaw/gateway-client/browser";
 import {
   action,
   affects,
+  createEffect,
   createMemo,
   createOptimistic,
   createSignal,
@@ -16,6 +17,7 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { CronScratchGetResult, CronScratchSetResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -32,7 +34,7 @@ type Props = {
   gateway: ApplicationContext["gateway"] | null;
   getRetired: () => Promise<void>;
 };
-type Scope = { jobId: string; gateway: ApplicationContext["gateway"]; epoch: number };
+type Scope = { jobId: string; gateway: ApplicationContext["gateway"]; owner: number };
 
 export function CronScratchEditor(props: Props) {
   let lifetime = Promise.withResolvers<void>();
@@ -57,11 +59,11 @@ export function CronScratchEditor(props: Props) {
       return gateway &&
         gateway === page.gateway &&
         readGatewayOperatorAccess(page.snapshot).canAdmin
-        ? { gateway, jobId: props.jobId, epoch: page.epoch }
+        ? { gateway, jobId: props.jobId, owner: gatewayPresentationScope(gateway).key }
         : null;
     },
     {
-      equals: (a, b) => a?.gateway === b?.gateway && a?.jobId === b?.jobId && a?.epoch === b?.epoch,
+      equals: (a, b) => a?.gateway === b?.gateway && a?.jobId === b?.jobId && a?.owner === b?.owner,
     },
   );
   return (
@@ -73,10 +75,10 @@ export function CronScratchEditor(props: Props) {
             connected={page.connected}
             getRetired={props.getRetired}
             getConnectionRetired={() => lifetime.promise}
+            readEpoch={page.readEpoch}
             isCurrent={() =>
               props.gateway === owner.gateway &&
               props.jobId === owner.jobId &&
-              page.readEpoch() === owner.epoch &&
               owner.gateway.snapshot.phase === "connected" &&
               readGatewayOperatorAccess(owner.gateway.snapshot).canAdmin
             }
@@ -93,6 +95,7 @@ function ScratchFields(props: {
   isCurrent: () => boolean;
   getRetired: () => Promise<void>;
   getConnectionRetired: () => Promise<void>;
+  readEpoch: () => number;
 }) {
   const [view, setView] = createStore<{
     snapshot: CronScratchGetResult | null;
@@ -117,6 +120,7 @@ function ScratchFields(props: {
     return null;
   };
   let pending = false;
+  let unanswered: string | null | undefined;
   let disposed = false;
   onSettled(() => () => {
     disposed = true;
@@ -140,6 +144,15 @@ function ScratchFields(props: {
       yield refresh(snapshotRead);
     }
   });
+
+  createEffect(
+    () => props.connected,
+    (connected) => {
+      if (connected && unanswered !== undefined) {
+        void save(unanswered);
+      }
+    },
+  );
 
   async function save(content: string | null) {
     const lifetime = props.getRetired();
@@ -180,21 +193,28 @@ function ScratchFields(props: {
       return undefined;
     }
     pending = true;
+    unanswered = content;
+    const epoch = props.readEpoch();
+    const ownsAnswer = () => isCurrent() && props.readEpoch() === epoch;
+    const readStored = () =>
+      client.request<CronScratchGetResult>("cron.scratch.get", { id: props.scope.jobId });
     setView((state) => {
       state.message = "";
     });
     const completion = (async () => {
       try {
-        const result = isSave
+        let result: CronScratchGetResult | CronScratchSetResult = isSave
           ? await client.request<CronScratchSetResult>("cron.scratch.set", {
               id: props.scope.jobId,
               content,
               expectedRevision: snapshot?.currentRevision,
             })
-          : await client.request<CronScratchGetResult>("cron.scratch.get", {
-              id: props.scope.jobId,
-            });
-        if (!isCurrent()) {
+          : await readStored();
+        if ("reason" in result && ownsAnswer()) {
+          const stored = await readStored();
+          result = (stored.scratch?.content ?? null) === content ? stored : result;
+        }
+        if (!ownsAnswer()) {
           return;
         }
         if ("reason" in result) {
@@ -219,11 +239,14 @@ function ScratchFields(props: {
             : "";
         });
       } catch (error) {
-        if (isCurrent()) {
+        if (ownsAnswer()) {
           throw error;
         }
       } finally {
         pending = false;
+        if (ownsAnswer()) {
+          unanswered = undefined;
+        }
       }
     })();
     void setReceipt({
