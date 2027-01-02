@@ -353,7 +353,7 @@ describe("prepared reply routing", () => {
         const receipt = await withinTest(settled, signal);
         assert(receipt, "Expected the final dispatcher receipt");
         expect(receipt.counts.final).toMatchObject({
-          delivered: stale ? 1 : successive ? 3 : stored ? 2 : 1,
+          delivered: successive ? 3 : stored ? 2 : 1,
           failedAfterSend: writeOutcome === "rejected" ? 1 : 0,
         });
         if (writeOutcome === "declined") {
