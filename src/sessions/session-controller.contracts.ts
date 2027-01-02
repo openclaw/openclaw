@@ -166,6 +166,7 @@ export type ReplyOperation = {
   readonly abortFrozen: boolean;
   registerExecutionCleanup(cleanup: () => Promise<void>): () => void;
   retainExecution(): () => void;
+  tryRetainExecution(): (() => void) | undefined;
   registerTerminalProducerFence(fence: () => Promise<boolean>): () => void;
   readonly terminalProducerBlocked: boolean;
   readonly staleExpiryReason?: ReplyOperationStaleReason;

@@ -195,8 +195,14 @@ function registerSkillsWorkshopCommands(skills: Command): void {
         runWorkshopAction(
           opts,
           command,
-          (agentId) =>
-            callSkillsWorkshop<SkillsWorkshopReadResult>(
+          (agentId) => {
+            if (opts.version !== undefined && !opts.version.trim()) {
+              throw new Error("--version must not be blank");
+            }
+            if (opts.file !== undefined && !opts.file.trim()) {
+              throw new Error("--file must not be blank");
+            }
+            return callSkillsWorkshop<SkillsWorkshopReadResult>(
               agentId,
               "read",
               {
@@ -212,7 +218,8 @@ function registerSkillsWorkshopCommands(skills: Command): void {
                   opts.file,
                   opts.version,
                 ),
-            ),
+            );
+          },
           (skill) => (skill.content.endsWith("\n") ? skill.content : `${skill.content}\n`),
         ),
     );

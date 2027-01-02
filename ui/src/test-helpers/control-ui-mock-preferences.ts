@@ -93,6 +93,7 @@ export function createControlUiMockPreferences<Socket extends PreferenceConnecti
   }
 
   return {
+    sameValue: samePreferenceValue,
     usesDefault: usesDefaultUserPreferences,
     publish: publishUserPreferenceCommit,
     commit(

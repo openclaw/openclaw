@@ -264,7 +264,6 @@ export function createTelegramInboundPipeline({
         return { kind: "ignored" };
       }
       dispatchDedupeClaims = dispatchDedupe.claims;
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
       const commandContext = {
         agentId: sessionState.agentId,
         skillContext: {
@@ -311,7 +310,10 @@ export function createTelegramInboundPipeline({
           ? isTelegramAbortAuthorized({ chatId, isGroup, senderId, gate })
           : Promise.resolve(false);
 
-      const cancelledQueuedCount = (await abortControlAuthorized)
+      const stopAuthorized = await abortControlAuthorized;
+      const saved = recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await (stopAuthorized ? saved.catch(() => undefined) : saved);
+      const cancelledQueuedCount = stopAuthorized
         ? cancelPending({
             chatId,
             threadSpec,

@@ -494,6 +494,7 @@ export async function runActiveReplySteer(
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
       ...(followupRun.run.typedInChatWindow ? { fromChatWindow: true as const } : {}),
+      ...(params.sessionCtx.MayJoinPeerRun ? { mayJoinPeerRun: true as const } : {}),
       ...(followupRun.userTurnTranscriptRecorder
         ? { userTurnTranscriptRecorder: followupRun.userTurnTranscriptRecorder }
         : {}),
